@@ -164,10 +164,9 @@ impl Host {
         let invocation = execution.committed.invocation.to_string();
         save(&file, &execution.committed)?;
         // A short private directory avoids Unix socket path length limits, including on macOS.
-        let directory = tempfile::Builder::new()
-            .prefix("bmux-resume-")
-            .tempdir_in("/tmp")
-            .map_err(|e| e.to_string())?;
+        let directory =
+            switchy_fs::standard::temp_dir::TempDir::with_prefix_in("bmux-resume-", "/tmp")
+                .map_err(|e| e.to_string())?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         let socket = directory.path().join("host");
@@ -353,7 +352,11 @@ impl Drop for Host {
     }
 }
 
-fn listen(entry: Arc<Entry>, listener: UnixListener, directory: tempfile::TempDir) {
+fn listen(
+    entry: Arc<Entry>,
+    listener: UnixListener,
+    directory: switchy_fs::standard::temp_dir::TempDir,
+) {
     std::thread::spawn(move || {
         let _directory = directory;
         while !entry.stopped.load(Ordering::SeqCst) {
@@ -422,10 +425,7 @@ fn save(path: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
         return Err("oversized checkpoint".into());
     }
     let parent = path.parent().ok_or("missing checkpoint directory")?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(&bytes).map_err(|e| e.to_string())?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| e.to_string())?;
+    switchy_fs::standard::sync::replace_with_tempfile(path, &bytes).map_err(|e| e.to_string())?;
     std::fs::File::open(parent)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())

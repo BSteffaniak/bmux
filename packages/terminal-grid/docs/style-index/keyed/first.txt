@@ -1,0 +1,40 @@
+tiny
+5 allocations / 467 requested bytes per batch
+           308390428  instructions retired
+p50=32458 p99=34542 ns/batch
+           306699308  instructions retired
+p50=21583 p99=78125 ns/batch
+           306475555  instructions retired
+p50=25917 p99=136459 ns/batch
+indexed
+13 allocations / 11747 requested bytes per batch
+           322720492  instructions retired
+p50=26458 p99=60209 ns/batch
+           319558771  instructions retired
+p50=26458 p99=364583 ns/batch
+           319971524  instructions retired
+p50=26416 p99=55125 ns/batch
+churn
+25 allocations / 769763 requested bytes per batch
+          1020903122  instructions retired
+p50=108333 p99=310042 ns/batch
+          1029257138  instructions retired
+p50=114708 p99=1071833 ns/batch
+          1045317630  instructions retired
+p50=106708 p99=374167 ns/batch
+repeat
+4 allocations / 347 requested bytes per batch
+           287698086  instructions retired
+p50=19834 p99=42750 ns/batch
+           289116491  instructions retired
+p50=19875 p99=64458 ns/batch
+           288708241  instructions retired
+p50=19834 p99=24875 ns/batch
+conflict
+27 allocations / 1539811 requested bytes per batch
+          2554639751  instructions retired
+p50=287042 p99=2199958 ns/batch
+          2624443921  instructions retired
+p50=307416 p99=2050084 ns/batch
+          2603968191  instructions retired
+p50=282625 p99=1693250 ns/batch

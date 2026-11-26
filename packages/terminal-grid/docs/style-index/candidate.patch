@@ -1,0 +1,68 @@
+--- a/packages/terminal-grid/src/style.rs
++++ b/packages/terminal-grid/src/style.rs
+@@ -38,6 +38,14 @@
+ // Styles are hashed on every interned SGR change: as two words, not field by field.
+ impl std::hash::Hash for Style {
+     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
++        let [fg, bg] = self.packed_words();
++        state.write_u64(fg);
++        state.write_u64(bg);
++    }
++}
++
++impl Style {
++    fn packed_words(&self) -> [u64; 2] {
+         let color = |color: Option<Color>| -> u64 {
+             match color {
+                 None => 0,
+@@ -54,8 +62,16 @@
+             | u64::from(self.dim) << 4
+             | u64::from(self.strike) << 5
+             | u64::from(self.hidden) << 6;
+-        state.write_u64(color(self.fg) | flags << 40);
+-        state.write_u64(color(self.bg));
++        [color(self.fg) | flags << 40, color(self.bg)]
++    }
++
++    // Each color contains a 24-bit payload and two tag bits. Fold out the
++    // unused gaps for a lossless single-word key; std RandomState still
++    // keys bucket selection independently of program-chosen SGR values.
++    fn index_key(&self) -> u64 {
++        let [fg, bg] = self.packed_words();
++        let compact = |word: u64| (word & 0xff_ffff) | ((word >> 32 & 3) << 24);
++        compact(fg) | compact(bg) << 26 | (fg >> 40) << 52
+     }
+ }
+ 
+@@ -120,7 +136,7 @@
+ struct StyleIndex {
+     /// Keyed by styles programs choose: a seeded hasher, but a fast one.
+     // simulation-safe: lookup only, never iterated
+-    ids: std::collections::HashMap<Style, u32, foldhash::fast::RandomState>,
++    ids: std::collections::HashMap<u64, u32>,
+     covered: usize,
+ }
+ 
+@@ -167,18 +183,19 @@
+             for (id, candidate) in self.styles.iter().enumerate().skip(index.covered) {
+                 index
+                     .ids
+-                    .entry(*candidate)
++                    .entry(candidate.index_key())
+                     .or_insert(u32::try_from(id).unwrap_or(u32::MAX));
+             }
+             index.covered = self.styles.len();
+         }
+-        if let Some(id) = self.index.ids.get(&style) {
++        let key = style.index_key();
++        if let Some(id) = self.index.ids.get(&key) {
+             return StyleId(*id);
+         }
+         let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
+         std::sync::Arc::make_mut(&mut self.styles).push(style);
+         let index = std::sync::Arc::make_mut(&mut self.index);
+-        index.ids.insert(style, id);
++        index.ids.insert(key, id);
+         index.covered = self.styles.len();
+         StyleId(id)
+     }

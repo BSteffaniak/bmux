@@ -1,0 +1,113 @@
+--- a/packages/terminal-grid/src/style.rs
++++ b/packages/terminal-grid/src/style.rs
+@@ -114,13 +114,39 @@
+     /// any it does not yet cover (a deserialized or shared palette starts with none).
+     #[serde(skip)]
+     index: std::sync::Arc<StyleIndex>,
++    // Palette-local hints: a hit never needs to unshare either Arc. Zero is
++    // a valid hint for the first style, even in a restored nondefault palette.
++    #[serde(skip)]
++    common: CommonIds,
++}
++
++#[derive(Debug, Clone)]
++struct CommonIds([u32; 64]);
++
++impl Default for CommonIds {
++    fn default() -> Self {
++        Self([0; 64])
++    }
++}
++
++impl CommonIds {
++    // Direct addressing is only a hint. A program choosing one slot for all
++    // colors gets one failed comparison, then the keyed spill (or <=8 scan).
++    fn slot(style: Style) -> usize {
++        let color = |color| match color {
++            None => 0,
++            Some(Color::Indexed(i)) => i,
++            Some(Color::Rgb { b, .. }) => b,
++        };
++        usize::from((color(style.fg) ^ color(style.bg).rotate_left(3) ^ u8::from(style.bold)) & 63)
++    }
+ }
+ 
+ #[derive(Debug, Clone, Default)]
+ struct StyleIndex {
+     /// Keyed by styles programs choose: a seeded hasher, but a fast one.
+     // simulation-safe: lookup only, never iterated
+-    ids: std::collections::HashMap<Style, u32, foldhash::fast::RandomState>,
++    ids: std::collections::HashMap<Style, u32>,
+     covered: usize,
+ }
+ 
+@@ -156,31 +182,54 @@
+         Self {
+             styles,
+             index: std::sync::Arc::default(),
++            common: CommonIds::default(),
+         }
+     }
+ 
+     /// Return an interned id for `style`: its first id when the palette holds it.
+     #[must_use]
+     pub fn intern(&mut self, style: Style) -> StyleId {
+-        if self.index.covered < self.styles.len() {
+-            let index = std::sync::Arc::make_mut(&mut self.index);
+-            for (id, candidate) in self.styles.iter().enumerate().skip(index.covered) {
+-                index
+-                    .ids
+-                    .entry(*candidate)
+-                    .or_insert(u32::try_from(id).unwrap_or(u32::MAX));
+-            }
+-            index.covered = self.styles.len();
++        let slot = CommonIds::slot(style);
++        let hint = self.common.0[slot];
++        if self.styles.get(hint as usize) == Some(&style) {
++            return StyleId(hint);
+         }
+-        if let Some(id) = self.index.ids.get(&style) {
+-            return StyleId(*id);
++        let id = if self.styles.len() <= 8 {
++            if let Some(id) = self.styles.iter().position(|s| *s == style) {
++                id as u32
++            } else {
++                let id = self.styles.len() as u32;
++                std::sync::Arc::make_mut(&mut self.styles).push(style);
++                id
++            }
++        } else {
++            self.intern_spilled(style)
++        };
++        self.common.0[slot] = id;
++        StyleId(id)
++    }
++
++    fn intern_spilled(&mut self, style: Style) -> u32 {
++        // Even a shared, partially rebuilt index can answer a covered hit.
++        if std::sync::Arc::strong_count(&self.index) != 1
++            && let Some(id) = self.index.ids.get(&style)
++        {
++            return *id;
+         }
+-        let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
+-        std::sync::Arc::make_mut(&mut self.styles).push(style);
+         let index = std::sync::Arc::make_mut(&mut self.index);
+-        index.ids.insert(style, id);
++        for (id, &candidate) in self.styles[index.covered..].iter().enumerate() {
++            index
++                .ids
++                .entry(candidate)
++                .or_insert_with(|| u32::try_from(index.covered + id).unwrap_or(u32::MAX));
++        }
+         index.covered = self.styles.len();
+-        StyleId(id)
++        *index.ids.entry(style).or_insert_with(|| {
++            let id = u32::try_from(index.covered).unwrap_or(u32::MAX);
++            std::sync::Arc::make_mut(&mut self.styles).push(style);
++            index.covered += 1;
++            id
++        })
+     }
+ 
+     /// Resolve a style id.

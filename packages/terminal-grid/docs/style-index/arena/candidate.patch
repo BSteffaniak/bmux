@@ -1,0 +1,278 @@
+--- a/packages/terminal-grid/src/style.rs
++++ b/packages/terminal-grid/src/style.rs
+@@ -118,12 +118,200 @@
+ 
+ #[derive(Debug, Clone, Default)]
+ struct StyleIndex {
+-    /// Keyed by styles programs choose: a seeded hasher, but a fast one.
+-    // simulation-safe: lookup only, never iterated
+-    ids: std::collections::HashMap<Style, u32, foldhash::fast::RandomState>,
++    ids: StyleLookup,
+     covered: usize,
+ }
+ 
++// Private, lossless identity: 26 bits per tagged color, seven independent flags.
++// Add one so an all-zero slot is empty, not the default style.
++fn style_key(s: Style) -> u64 {
++    fn color(c: Option<Color>) -> u64 {
++        match c {
++            None => 0,
++            Some(Color::Indexed(i)) => (1 << 24) | u64::from(i),
++            Some(Color::Rgb { r, g, b }) => {
++                (2 << 24) | (u64::from(r) << 16) | (u64::from(g) << 8) | u64::from(b)
++            }
++        }
++    }
++    let flags = u64::from(s.bold)
++        | u64::from(s.italic) << 1
++        | u64::from(s.underline) << 2
++        | u64::from(s.inverse) << 3
++        | u64::from(s.dim) << 4
++        | u64::from(s.strike) << 5
++        | u64::from(s.hidden) << 6;
++    (color(s.fg) | color(s.bg) << 26 | flags << 52) + 1
++}
++
++#[derive(Debug, Clone, Copy, Default)]
++#[repr(C, packed(4))]
++struct Slot {
++    key: u64,
++    id: u32,
++}
++
++// Compressed binary trie in a single geometrically growing arena. Branch bit
++// positions strictly decrease, independent of seed and insertion order.
++#[derive(Clone, Default)]
++struct Overflow {
++    nodes: Vec<Node>,
++}
++
++#[derive(Clone, Copy)]
++enum Node {
++    Leaf(Slot),
++    Branch { bit: u8, child: [usize; 2] },
++}
++
++impl Overflow {
++    fn side(key: u64, bit: u8) -> usize {
++        ((key >> bit) & 1) as usize
++    }
++
++    fn leaf(&self, key: u64) -> Option<Slot> {
++        let mut at = *self.nodes.first()?;
++        loop {
++            match at {
++                Node::Leaf(s) => return Some(s),
++                Node::Branch { bit, child } => at = self.nodes[child[Self::side(key, bit)]],
++            }
++        }
++    }
++
++    fn get(&self, key: u64) -> Option<u32> {
++        self.leaf(key).filter(|s| s.key == key).map(|s| s.id)
++    }
++
++    fn insert(&mut self, slot: Slot) {
++        let Some(other) = self.leaf(slot.key) else {
++            self.nodes.push(Node::Leaf(slot));
++            return;
++        };
++        let diff = other.key ^ slot.key;
++        if diff == 0 {
++            return;
++        } // preserve the first id
++        let bit = (63 - diff.leading_zeros()) as u8;
++        let mut at = 0;
++        while let Node::Branch { bit: above, child } = self.nodes[at] {
++            if above <= bit {
++                break;
++            }
++            at = child[Self::side(slot.key, above)];
++        }
++        let old = self.nodes[at];
++        let end = self.nodes.len();
++        self.nodes.extend([old, Node::Leaf(slot)]);
++        let mut child = [end; 2];
++        child[Self::side(slot.key, bit)] = end + 1;
++        self.nodes[at] = Node::Branch { bit, child };
++    }
++}
++
++#[derive(Clone)]
++struct StyleLookup {
++    inline: [Slot; 8],
++    slots: Vec<Slot>,
++    // Multiply-add-shift on the two 32-bit halves. Use high bits for addressing.
++    secret: [u64; 3],
++    used: usize,
++    // A long probe never becomes an unbounded linear search. Equality uses the
++    // whole key here and in the primary table, not a hash fingerprint.
++    overflow: Overflow,
++}
++
++impl std::fmt::Debug for StyleLookup {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("StyleLookup")
++            .field("used", &self.used)
++            .finish_non_exhaustive()
++    }
++}
++
++impl Default for StyleLookup {
++    fn default() -> Self {
++        Self {
++            inline: [Slot::default(); 8],
++            slots: Vec::new(),
++            secret: [0; 3],
++            used: 0,
++            overflow: Default::default(),
++        }
++    }
++}
++
++impl StyleLookup {
++    fn start(&self, key: u64) -> usize {
++        let [a, b, c] = self.secret;
++        let mixed = a
++            .wrapping_mul(key & 0xffff_ffff)
++            .wrapping_add(b.wrapping_mul(key >> 32))
++            .wrapping_add(c);
++        (mixed >> (64 - self.slots.len().trailing_zeros())) as usize
++    }
++    fn get(&self, key: u64) -> Option<u32> {
++        if self.slots.is_empty() {
++            return self.inline[..self.used]
++                .iter()
++                .find(|s| s.key == key)
++                .map(|s| s.id);
++        }
++        let start = self.start(key);
++        for step in 0..16 {
++            let slot = self.slots[(start + step) & (self.slots.len() - 1)];
++            if slot.key == key {
++                return Some(slot.id);
++            }
++            if slot.key == 0 {
++                break;
++            }
++        }
++        self.overflow.get(key)
++    }
++    // Caller already checked for duplicates. Tree entries remain there across growth.
++    fn insert(&mut self, key: u64, id: u32) {
++        let slot = Slot { key, id };
++        if self.slots.is_empty() {
++            if self.used < self.inline.len() {
++                self.inline[self.used] = slot;
++                self.used += 1;
++                return;
++            }
++            use std::hash::BuildHasher;
++            let seed = std::hash::RandomState::new();
++            self.secret = [seed.hash_one(0u8), seed.hash_one(1u8), seed.hash_one(2u8)];
++            self.slots.resize(32, Slot::default());
++            self.used = 0;
++            for old in self.inline {
++                self.place(old);
++            }
++        } else if self.used >= self.slots.len() / 2 {
++            let next = vec![Slot::default(); self.slots.len() * 2];
++            self.used = 0;
++            for old in std::mem::replace(&mut self.slots, next) {
++                if old.key != 0 {
++                    self.place(old);
++                }
++            }
++        }
++        self.place(slot);
++    }
++    fn place(&mut self, slot: Slot) {
++        let start = self.start(slot.key);
++        let mask = self.slots.len() - 1;
++        for step in 0..16 {
++            let dest = &mut self.slots[(start + step) & mask];
++            if dest.key == 0 {
++                *dest = slot;
++                self.used += 1;
++                return;
++            }
++        }
++        self.overflow.insert(slot);
++    }
++}
++
+ impl PartialEq for StylePalette {
+     fn eq(&self, other: &Self) -> bool {
+         self.styles == other.styles
+@@ -165,20 +353,21 @@
+         if self.index.covered < self.styles.len() {
+             let index = std::sync::Arc::make_mut(&mut self.index);
+             for (id, candidate) in self.styles.iter().enumerate().skip(index.covered) {
+-                index
+-                    .ids
+-                    .entry(*candidate)
+-                    .or_insert(u32::try_from(id).unwrap_or(u32::MAX));
++                let key = style_key(*candidate);
++                if index.ids.get(key).is_none() {
++                    index.ids.insert(key, u32::try_from(id).unwrap_or(u32::MAX));
++                }
+             }
+             index.covered = self.styles.len();
+         }
+-        if let Some(id) = self.index.ids.get(&style) {
+-            return StyleId(*id);
++        let key = style_key(style);
++        if let Some(id) = self.index.ids.get(key) {
++            return StyleId(id);
+         }
+         let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
+         std::sync::Arc::make_mut(&mut self.styles).push(style);
+         let index = std::sync::Arc::make_mut(&mut self.index);
+-        index.ids.insert(style, id);
++        index.ids.insert(key, id);
+         index.covered = self.styles.len();
+         StyleId(id)
+     }
+@@ -225,6 +414,42 @@
+     use super::*;
+ 
+     #[test]
++    fn forced_bucket_collisions_preserve_all_ids_after_growth() {
++        let mut ids = StyleLookup {
++            slots: vec![Slot::default(); 16],
++            ..Default::default()
++        };
++        // All addresses are zero, independent of table size.
++        for id in 1..=256 {
++            ids.insert(u64::from(id), id);
++        }
++        assert_eq!(ids.overflow.nodes.len(), 479);
++        for id in 1..=256 {
++            assert_eq!(ids.get(u64::from(id)), Some(id));
++        }
++        assert_eq!(ids.get(257), None);
++    }
++
++    #[test]
++    fn arena_preserves_first_id_for_each_key_and_rejects_near_misses() {
++        let mut trie = Overflow::default();
++        for i in (0..59).rev() {
++            trie.insert(Slot { key: 1 << i, id: i });
++        }
++        for i in 0..59 {
++            trie.insert(Slot {
++                key: 1 << i,
++                id: 99,
++            });
++        }
++        for i in 0..59 {
++            assert_eq!(trie.get(1 << i), Some(i));
++            assert_eq!(trie.get(3 << i), None);
++        }
++        assert_eq!(trie.nodes.len(), 117);
++    }
++
++    #[test]
+     fn replica_append_and_clone_keep_first_id_across_spill() {
+         let mut palette = StylePalette::default();
+         for i in 0..160 {

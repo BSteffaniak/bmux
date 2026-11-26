@@ -4515,6 +4515,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "tempfile",
  "tracing",
  "uuid",
@@ -4794,7 +4795,7 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "libc",
- "moosicbox_log_runtime",
+ "moosicbox_log_runtime 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "moosicbox_log_watch",
  "regex",
  "serde",
@@ -4809,7 +4810,6 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "toml_edit 0.25.20+spec-1.1.0",
  "tracing",
- "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
  "uuid",
@@ -5084,7 +5084,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "uuid",
+ "switchy_uuid 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
 [[package]]
@@ -5261,11 +5261,11 @@ dependencies = [
 name = "bmux_diagnostic_log"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "moosicbox_log_runtime 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "tracing-appender",
 ]
 
 [[package]]
@@ -6956,8 +6956,8 @@ dependencies = [
  "bterm_native_platform",
  "bytemuck",
  "fontdb",
- "pollster",
  "swash",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "thiserror 2.0.21",
  "wgpu",
 ]
@@ -12725,6 +12725,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moosicbox_log_runtime"
+version = "0.5.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#1ee68e2277fa427d07acaf5801a3b35c0e2817ff"
+dependencies = [
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "thiserror 2.0.21",
+ "time 0.3.55",
+ "tracing-log",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "moosicbox_log_watch"
 version = "0.5.0"
 source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#088421f115f9afdef573e270698ddf229d8e5b91"
@@ -14620,12 +14632,6 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "pollster"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "poly1305"
@@ -18181,7 +18187,7 @@ dependencies = [
  "switchy_telemetry",
  "switchy_time 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "switchy_upnp",
- "switchy_uuid",
+ "switchy_uuid 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "switchy_web_server",
  "switchy_web_server_core",
  "tokio",
@@ -18481,7 +18487,7 @@ dependencies = [
  "log 0.4.35",
  "moosicbox_assert",
  "moosicbox_env_utils",
- "moosicbox_log_runtime",
+ "moosicbox_log_runtime 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -18554,6 +18560,14 @@ dependencies = [
  "switchy_env 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "switchy_random 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "uuid",
+]
+
+[[package]]
+name = "switchy_uuid"
+version = "0.5.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#1ee68e2277fa427d07acaf5801a3b35c0e2817ff"
+dependencies = [
+ "switchy_random 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
 
 [[package]]

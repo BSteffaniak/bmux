@@ -1,0 +1,26 @@
+churn
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+160 allocations / 463587 requested bytes per batch
+25 allocations / 638787 requested bytes per batch
+conflict
+27 allocations / 1277763 requested bytes per batch
+31 allocations / 885363 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+314 allocations / 929955 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+408 allocations / 944739 requested bytes per batch
+1050 allocations / 751395 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch
+27 allocations / 1277763 requested bytes per batch

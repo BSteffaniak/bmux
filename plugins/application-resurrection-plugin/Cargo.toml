@@ -17,9 +17,12 @@ bmux_plugin_sdk                          = { workspace = true }
 libc                                     = { workspace = true }
 serde                                    = { workspace = true, features = ["derive", "std"] }
 serde_json                               = { workspace = true }
-tempfile                                 = { workspace = true }
+switchy_fs                               = { workspace = true, features = ["std", "sync"] }
 tracing                                  = { workspace = true }
 uuid                                     = { workspace = true, features = ["serde", "v4"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
