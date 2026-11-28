@@ -232,8 +232,7 @@ found is described in the implementation notes below.
 
 ## Implementation notes
 
-Status (2026-11-27): 18.1–18.4 and 18.6–18.10 landed. 18.5 landed in part; what is missing is
-listed under "Not done yet".
+Status (2026-11-28): 18.1–18.10 landed, the wider workload (18.5) included.
 
 ### What landed
 
@@ -275,6 +274,25 @@ listed under "Not done yet".
     reset). Invariant 15: a frame that does not apply, or a replica that, brought up to date
     as the pane closes, shows other than the pane's grid. A mutation that drops every frame
     after a replica's first is caught at once.
+  - Attaching clients (2026-11-28, epoch 4): the `attach` action attaches a client to a pane's
+    session as `bmux attach` does and takes an attach snapshot of the pane
+    (`grid_snapshots_for_panes`, the body of `attach_grid_snapshot_state`), hydrating a grid
+    from it; again while attached (a layout change), or one time in four it detaches. Frames
+    after a snapshot do not build on it (the first one resets the grid), so observing covers
+    them. Invariant 16 (below) checks the snapshot.
+  - Program executions, reservations and managed scopes (epoch 5): the `execute` action runs
+    `exit CODE` through the execution service as its clients do: reserve under a mutation id
+    (one time in three a known one, as a client whose reply was lost retries), launch, and
+    later wait, reconcile, retire and close. A `managed` profile (one in two of epoch 5)
+    activates every server as a managed companion of one execution target, whose store one
+    writer holds (`owner.lock`). The facade registers what the service finds through the host
+    (runtime, session manager, the reservation store beside the records, opened with orphan
+    retirement: `reservations::activate_at`), and runs each call on a request thread of the
+    server's. Invariants 17 and 18.
+  - Snapshots and resurrection (epoch 6): the `snapshot` action persists the pane runtime's
+    snapshot payload durably, as the snapshot orchestration does; a server started after a
+    crash or power cut restores it while it activates, before serving anything, and the
+    restored panes become open ones. Invariant 19.
 - **Invariants (18.6).**
   - 8: each program's exit is acted on at most once.
   - 9: nothing is left once every pane closed: no open master, no stray process, no session
@@ -294,6 +312,21 @@ listed under "Not done yet".
     the terminal reached end of file) are excused from 4, 6 and 9, as documented in
     `docs/pane-execution.md`; the plugin records each release for the simulation.
   - 5 now also fails an action that never finishes, naming the live threads.
+  - 16: an attach snapshot shows a state the pane passed through. `bmux_terminal_grid`'s
+    `check_passed_through` replays a stream's recorded input up to the output offset the
+    snapshot names (and the resizes right after it) and compares.
+  - 17: a mutation's reservation names one execution, the same on every retry and no other
+    mutation's; after a crash the new server never reports one the dead server launched as
+    still running.
+  - 18: an execution's exit code, in the runtime's status and in the reconciled receipt, is
+    its program's (unless a signal, a fault, a crash or a power cut ended it: on Windows a
+    process ended that way exits with code 1).
+  - 19: a crash's successor restores exactly the panes the last snapshot recorded, each on the
+    restored server, or, when it recorded a program execution's pane, refuses the whole
+    snapshot (as the plugin deliberately does), never for a shell.
+  - Each of 16–19 fails at once under a mutation of what it checks (a snapshot offset one
+    byte early; an exit code plus one; reservations under fresh ids; no orphan retirement; a
+    restore of only the first session).
 - **Metamorphic runs (18.6).** `--metamorphic` runs each seed as Linux, macOS and Windows,
   each in a process of its own, with the profile calmed (`Profile::calm`: one driver, no
   faults, crashes, restarts, interrupts, power losses or bystanders, no programs that exit at
@@ -393,8 +426,41 @@ In the simulation itself:
   invariant 9 counted as leaks; and invariant 4 skipped panes whose program had already
   exited.
 
+### Found with the wider workload (2026-11-28)
+
+- **The execution store's directories were not durable.** A managed target's store
+  directory (`targets/<id>`) was created without making its entry durable in its parent, so a
+  power cut could lose every launch it had admitted, and a client retrying a launch got a
+  second execution (invariant 17). `atomic_state::create_dir_all_durable` now makes each
+  directory it creates durable (Windows journals directory entries itself).
+- **The simulators' own bugs**, each now fixed in MoosicBox:
+  - a simulated `block_on` that kept finding work never let the clock move (it moves only
+    while every thread waits), so the execution service's `drive_startup` livelocked runs; it
+    now gives way as a system's scheduler would;
+  - simvar ended a fleet on a panic on an unjoined thread of a run without failing the run,
+    so fleets stopped early reporting "0 failed" (the facade's request thread panicked when
+    the thread-spawn fault struck);
+  - `close_masters` skipped a terminal that already hung up (see the crash leak above).
+- **The simulation's own mistakes:** the run's file system started with nothing durable, so a
+  power cut could lose the whole runtime directory (records and store included); the records
+  and state directories are now made durable, as a server's long-lived directories are.
+  After a crash, drivers resumed before resurrection, so a driver persisted the new, empty
+  server over the snapshot.
+
+### Open questions
+
+- **One program execution blocks restoring every pane.** A snapshot that records any program
+  execution's pane (nonresumable: its process authority died with the server) is refused
+  whole, shells included (`validate_resume_policy`, before any launch). That is the plugin's
+  deliberate choice; whether shells should still be restored is a product decision.
+
 ### Not done yet
 
-- **Wider workload:** attaching proper (an attached client's frames and its attach snapshot,
-  where observing covers the frames), program executions with exit codes, snapshots and
-  resurrection, managed scopes and reservations.
+- **Footprints for pruning.** Sleep sets need every piece of state threads share to be
+  tracked. Beyond `switchy_pty`'s kernel and `switchy_async`'s executor, a pane runtime run
+  shares state through `switchy_fs` (its operation hook uses the untracked `yield_point`),
+  named random streams (`switchy_async`'s injected yields, the workload's), the plugin's id
+  counter, and the clock; footprints for two of them alone would leave runs untracked, or
+  prune unsoundly. And `--explore` bounds delays, where `explore` does not prune at all
+  (sleep sets are only combined with a preemption bound). Worth doing only together with an
+  exploration mode that would use it.

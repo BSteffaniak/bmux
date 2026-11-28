@@ -424,8 +424,11 @@ fleets and determinism-verified runs), regression seeds for what it finds, and n
   instead of enumerating schedules itself: on the same build, every scenario made the same
   number of schedules both ways (for example 523, 1,063 and 7,459 for
   `interrupt-during-startup` and `crash-during-open` at one and two delays). Sleep sets stay
-  with preemption bounds. Still open: footprints from switchy_pty and switchy_async so
-  sleep sets can prune.
+  with preemption bounds. Not pursued (2026-11-28): footprints from switchy_pty and
+  switchy_async alone would not make pane runtime runs prunable, since they also share
+  state through `switchy_fs`'s untracked operation hook, named random streams, the plugin's
+  id counter and the clock, and delay-bounded explorations do not prune at all (see the
+  bug-hunting plan's "Not done yet").
 - **Measured** (on a 15-core laptop; with two delays, 12 explorations ran at once beside
   other builds, so those times are 3 to 4 times a run's unloaded cost, and the larger ones
   stopped at a 300,000-run cap):
