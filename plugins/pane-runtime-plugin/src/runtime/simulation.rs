@@ -873,14 +873,19 @@ impl Panes {
     }
 
     /// Restore the panes [`Self::persist`] recorded at `path` (if any), as a server starting
-    /// from a snapshot does, and wait until each one's program runs or fails to start.
+    /// from a snapshot does, and wait until each one's program runs or fails to start. Returns
+    /// them, and the ids of the panes it did not restore (program executions', which cannot be
+    /// resumed).
     ///
     /// # Errors
     ///
     /// * If the snapshot cannot be read or restored, or the server died meanwhile
-    pub async fn resurrect(&self, path: &std::path::Path) -> Result<Vec<(Pane, Restarted)>, String> {
+    pub async fn resurrect(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<(Vec<(Pane, Restarted)>, Vec<String>), String> {
         let path = path.to_path_buf();
-        let restored = self
+        let (restored, skipped) = self
             .on_server(move |server| {
                 Box::pin(async move {
                     let sessions = Arc::clone(&server.sessions);
@@ -905,7 +910,7 @@ impl Panes {
                 .unwrap_or(Restarted::Gone);
             started.push((pane, state));
         }
-        Ok(started)
+        Ok((started, skipped.iter().map(ToString::to_string).collect()))
     }
 
     /// Bytes of output `pane` has taken in.

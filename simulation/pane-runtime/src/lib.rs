@@ -58,7 +58,7 @@
 //! 19. A crashed server's successor restores the panes the last snapshot recorded: with the
 //!     `snapshot` action persisting the pane runtime's part of a server snapshot, a server
 //!     started after a crash (or a power cut) restores exactly those panes, each running a new
-//!     program.
+//!     program, but for program executions' (never replayed), and never skips a shell's.
 //!
 //! Panes run programs that misbehave as real ones do (see [`programs`]): they ignore
 //! termination, detach daemons, leave children holding the terminal, exit at once, flood

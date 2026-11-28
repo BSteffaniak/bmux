@@ -322,11 +322,10 @@ Status (2026-11-28): 18.1–18.10 landed, the wider workload (18.5) included.
     its program's (unless a signal, a fault, a crash or a power cut ended it: on Windows a
     process ended that way exits with code 1).
   - 19: a crash's successor restores exactly the panes the last snapshot recorded, each on the
-    restored server, or, when it recorded a program execution's pane, refuses the whole
-    snapshot (as the plugin deliberately does), never for a shell.
+    restored server, but for program executions' (never replayed), and never skips a shell's.
   - Each of 16–19 fails at once under a mutation of what it checks (a snapshot offset one
     byte early; an exit code plus one; reservations under fresh ids; no orphan retirement; a
-    restore of only the first session).
+    restore of only the first session; a restore that skips a shell).
 - **Metamorphic runs (18.6).** `--metamorphic` runs each seed as Linux, macOS and Windows,
   each in a process of its own, with the profile calmed (`Profile::calm`: one driver, no
   faults, crashes, restarts, interrupts, power losses or bystanders, no programs that exit at
@@ -447,12 +446,12 @@ In the simulation itself:
   After a crash, drivers resumed before resurrection, so a driver persisted the new, empty
   server over the snapshot.
 
-### Open questions
-
-- **One program execution blocks restoring every pane.** A snapshot that records any program
-  execution's pane (nonresumable: its process authority died with the server) is refused
-  whole, shells included (`validate_resume_policy`, before any launch). That is the plugin's
-  deliberate choice; whether shells should still be restored is a product decision.
+- **One program execution blocked restoring every pane.** A snapshot that recorded any
+  program execution's pane (nonresumable: its process authority died with the server) was
+  refused whole, shells included. Now only those panes are skipped (`snapshot::restorable`,
+  logged): a session keeps its other panes, its layout closing over the skipped ones and its
+  focus, zoom and floating surfaces repaired, and a session left with none is removed. An
+  execution's argv is still never replayed.
 
 ### Not done yet
 

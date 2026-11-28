@@ -344,19 +344,147 @@ fn validate_snapshot_owner(recorded: Option<&str>, selected: Option<&str>) -> an
     Ok(())
 }
 
-fn validate_resume_policy(payload: &PaneRuntimeSnapshotV1) -> anyhow::Result<()> {
-    if let Some(pane) = payload
-        .sessions
-        .iter()
-        .flat_map(|session| &session.panes)
-        .find(|pane| pane.resume_policy == ExecutionResumePolicy::Nonresumable)
-    {
-        anyhow::bail!(
-            "execution {} is nonresumable; original process authority was lost; explicit recovery required (argv will not be replayed)",
-            pane.id
-        );
+/// `payload` without the panes that cannot be resumed (program executions, whose process
+/// authority died with their server: their argv is never replayed), and the ids of those
+/// panes. Every other pane is kept: a session loses only those panes (its layout closes over
+/// them, as closing them would, and focus, zoom and floating surfaces that named them are
+/// repaired), and a session left with none is dropped.
+fn restorable(payload: &PaneRuntimeSnapshotV1) -> (PaneRuntimeSnapshotV1, Vec<Uuid>) {
+    let mut skipped = Vec::new();
+    let mut sessions = Vec::with_capacity(payload.sessions.len());
+    for entry in &payload.sessions {
+        let gone: Vec<Uuid> = entry
+            .panes
+            .iter()
+            .filter(|pane| pane.resume_policy == ExecutionResumePolicy::Nonresumable)
+            .map(|pane| pane.id)
+            .collect();
+        if gone.is_empty() {
+            sessions.push(entry.clone());
+            continue;
+        }
+        skipped.extend(gone.iter().copied());
+        let panes: Vec<PaneRuntimeSnapshotV1Pane> = entry
+            .panes
+            .iter()
+            .filter(|pane| !gone.contains(&pane.id))
+            .cloned()
+            .collect();
+        if panes.is_empty() {
+            continue;
+        }
+        let layout_root = entry
+            .layout_root
+            .as_ref()
+            .and_then(|layout| layout_without(layout, &gone));
+        let first_kept = layout_root
+            .as_ref()
+            .and_then(first_leaf)
+            .or_else(|| panes.first().map(|pane| pane.id));
+        let kept = |pane: &Option<Uuid>| pane.filter(|id| !gone.contains(id));
+        sessions.push(PaneRuntimeSessionSnapshotV1 {
+            focused_pane_id: kept(&entry.focused_pane_id).or(first_kept),
+            zoomed_pane_id: kept(&entry.zoomed_pane_id),
+            layout_root,
+            floating_surfaces: entry
+                .floating_surfaces
+                .iter()
+                .filter(|surface| !gone.contains(&surface.pane_id))
+                .cloned()
+                .map(|mut surface| {
+                    surface.anchor_pane_id = kept(&surface.anchor_pane_id);
+                    surface
+                })
+                .collect(),
+            panes,
+            ..entry.clone()
+        });
     }
-    Ok(())
+    (
+        PaneRuntimeSnapshotV1 {
+            sessions,
+            ..payload.clone()
+        },
+        skipped,
+    )
+}
+
+/// The runtime's record of the snapshot's pane `pane`.
+fn runtime_meta(pane: &PaneRuntimeSnapshotV1Pane) -> PaneRuntimeMeta {
+    PaneRuntimeMeta {
+        id: pane.id,
+        name: pane.name.clone(),
+        shell: pane.shell.clone(),
+        launch: pane.launch_command.as_ref().map(|command| PaneLaunchSpec {
+            program: command.program.clone(),
+            args: command.args.clone(),
+            cwd: command.cwd.clone(),
+            env: command.env.clone(),
+        }),
+        resurrection: PaneResurrectionSnapshot {
+            execution_token: pane.execution_token.clone(),
+            active_command: pane.active_command.clone(),
+            active_command_source: pane.active_command_source,
+            last_known_cwd: pane.last_known_cwd.clone(),
+        },
+    }
+}
+
+/// Say which panes of `payload` were not restored (`skipped`), and end the sessions that had
+/// only those (they are not in `restorable`).
+fn forget_unrestored(
+    session_manager: &bmux_session_state::SessionManagerHandle,
+    payload: &PaneRuntimeSnapshotV1,
+    restorable: &PaneRuntimeSnapshotV1,
+    skipped: &[Uuid],
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    warn!(
+        panes = ?skipped,
+        "not restoring program executions whose process authority was lost (argv is never replayed); every other pane is restored"
+    );
+    let kept: Vec<Uuid> = restorable.sessions.iter().map(|entry| entry.session_id).collect();
+    for entry in &payload.sessions {
+        if !kept.contains(&entry.session_id) {
+            let _ = session_manager.0.remove_session(SessionId(entry.session_id));
+        }
+    }
+}
+
+/// `layout` without the leaves of `gone`: a split that loses one side becomes the other.
+fn layout_without(
+    layout: &PaneRuntimeSnapshotV1Layout,
+    gone: &[Uuid],
+) -> Option<PaneRuntimeSnapshotV1Layout> {
+    match layout {
+        PaneRuntimeSnapshotV1Layout::Leaf { pane_id } => {
+            (!gone.contains(pane_id)).then(|| layout.clone())
+        }
+        PaneRuntimeSnapshotV1Layout::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => match (layout_without(first, gone), layout_without(second, gone)) {
+            (Some(first), Some(second)) => Some(PaneRuntimeSnapshotV1Layout::Split {
+                direction: *direction,
+                ratio: *ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
+            (Some(only), None) | (None, Some(only)) => Some(only),
+            (None, None) => None,
+        },
+    }
+}
+
+fn first_leaf(layout: &PaneRuntimeSnapshotV1Layout) -> Option<Uuid> {
+    match layout {
+        PaneRuntimeSnapshotV1Layout::Leaf { pane_id } => Some(*pane_id),
+        PaneRuntimeSnapshotV1Layout::Split { first, .. } => first_leaf(first),
+    }
 }
 
 fn validate_payload_restore(
@@ -368,16 +496,20 @@ fn validate_payload_restore(
         crate::runtime::managed_target_identity(host)
             .map_err(anyhow::Error::msg)?
             .as_deref(),
-    )?;
-    validate_resume_policy(payload)
+    )
 }
 
+/// Restore `payload`'s sessions, but for the panes that cannot be resumed (see
+/// [`restorable`]), whose ids it returns: a session that had only those is removed.
 fn apply_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
     payload: &PaneRuntimeSnapshotV1,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Uuid>> {
     validate_payload_restore(host, payload)?;
+    let (restorable, skipped) = restorable(payload);
     let session_manager = host.session_handle();
+    forget_unrestored(&session_manager, payload, &restorable, &skipped);
+    let payload = &restorable;
     let runtime_manager = host.session_runtime_handle();
     let padding_handle = host
         .states()
@@ -413,27 +545,7 @@ fn apply_pane_runtime_payload(
             );
         }
 
-        let runtime_panes = entry
-            .panes
-            .iter()
-            .map(|pane| PaneRuntimeMeta {
-                id: pane.id,
-                name: pane.name.clone(),
-                shell: pane.shell.clone(),
-                launch: pane.launch_command.as_ref().map(|command| PaneLaunchSpec {
-                    program: command.program.clone(),
-                    args: command.args.clone(),
-                    cwd: command.cwd.clone(),
-                    env: command.env.clone(),
-                }),
-                resurrection: PaneResurrectionSnapshot {
-                    execution_token: pane.execution_token.clone(),
-                    active_command: pane.active_command.clone(),
-                    active_command_source: pane.active_command_source,
-                    last_known_cwd: pane.last_known_cwd.clone(),
-                },
-            })
-            .collect::<Vec<_>>();
+        let runtime_panes = entry.panes.iter().map(runtime_meta).collect::<Vec<_>>();
 
         let focused_pane_id = entry
             .focused_pane_id
@@ -485,7 +597,7 @@ fn apply_pane_runtime_payload(
                 )
             })?;
     }
-    Ok(())
+    Ok(skipped)
 }
 
 impl StatefulPlugin for PaneRuntimeStateful {
@@ -598,7 +710,7 @@ pub(crate) fn persist_to(
 
 /// Restore the payload [`persist_to`] wrote to `path` (nothing when there is none), after
 /// `insert_session` made each of its sessions (the sessions plugin's part). Returns each
-/// session's panes it restored.
+/// session's panes it restored, and the panes it did not (program executions).
 ///
 /// # Errors
 ///
@@ -608,18 +720,20 @@ pub(crate) fn restore_from(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
     insert_session: impl Fn(Uuid),
-) -> anyhow::Result<Vec<(Uuid, Vec<Uuid>)>> {
+) -> anyhow::Result<(Vec<(Uuid, Vec<Uuid>)>, Vec<Uuid>)> {
     let bytes = match switchy_fs::sync::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
         Err(error) => return Err(error.into()),
     };
     let payload: PaneRuntimeSnapshotV1 = serde_json::from_slice(&bytes)?;
     for entry in &payload.sessions {
         insert_session(entry.session_id);
     }
-    apply_pane_runtime_payload(host, &payload)?;
-    Ok(payload_panes(&payload))
+    let skipped = apply_pane_runtime_payload(host, &payload)?;
+    Ok((payload_panes(&restorable(&payload).0), skipped))
 }
 
 #[cfg(feature = "simulator")]
@@ -957,9 +1071,8 @@ mod tests {
     }
 
     #[test]
-    fn nonresumable_restore_rejects_before_any_argv_launch() {
+    fn a_nonresumable_pane_is_skipped_without_launching_its_argv() {
         let host = crate::runtime::PaneRuntimeHost::detached();
-        let host = &host;
         let pane_id = crate::ids::new_uuid();
         let payload: super::PaneRuntimeSnapshotV1 = serde_json::from_value(serde_json::json!({
             "sessions": [{ "session_id": crate::ids::new_uuid(), "panes": [{
@@ -968,10 +1081,88 @@ mod tests {
             }]}]
         }))
         .unwrap();
-        // No manager is needed: validation precedes all restore side effects.
-        let error = super::apply_pane_runtime_payload(host, &payload).unwrap_err();
-        assert!(error.to_string().contains("nonresumable"));
-        assert!(error.to_string().contains(&pane_id.to_string()));
+        // Nothing is left to restore, so no manager is needed: the pane is only skipped.
+        assert_eq!(
+            super::apply_pane_runtime_payload(&host, &payload).unwrap(),
+            vec![pane_id]
+        );
+    }
+
+    /// Only the executions' panes are dropped: a session keeps its shells, its layout closes
+    /// over the dropped panes, and focus, zoom and floating surfaces naming them are repaired.
+    #[test]
+    fn restorable_drops_only_nonresumable_panes() {
+        let (session, shell, execution, other) = (
+            crate::ids::new_uuid(),
+            crate::ids::new_uuid(),
+            crate::ids::new_uuid(),
+            crate::ids::new_uuid(),
+        );
+        let only_execution = crate::ids::new_uuid();
+        let pane = |id: uuid::Uuid, nonresumable: bool| {
+            serde_json::json!({
+                "id": id, "shell": "/bin/sh",
+                "resume_policy": if nonresumable { "nonresumable" } else { "resumable" },
+            })
+        };
+        let surface = |id: uuid::Uuid, anchor: uuid::Uuid| {
+            serde_json::json!({
+                "id": crate::ids::new_uuid(), "pane_id": id, "anchor_pane_id": anchor,
+                "x": 0, "y": 0, "w": 1, "h": 1, "z": 0,
+                "visible": true, "opaque": true, "accepts_input": true, "cursor_owner": false,
+            })
+        };
+        let payload: super::PaneRuntimeSnapshotV1 = serde_json::from_value(serde_json::json!({
+            "sessions": [
+                {
+                    "session_id": session,
+                    "panes": [pane(shell, false), pane(execution, true), pane(other, false)],
+                    "focused_pane_id": execution,
+                    "zoomed_pane_id": execution,
+                    "layout_root": {
+                        "kind": "split", "direction": "vertical", "ratio": 0.5,
+                        "first": { "kind": "split", "direction": "horizontal", "ratio": 0.5,
+                            "first": { "kind": "leaf", "pane_id": execution },
+                            "second": { "kind": "leaf", "pane_id": shell } },
+                        "second": { "kind": "leaf", "pane_id": other }
+                    },
+                    "floating_surfaces": [surface(execution, shell), surface(other, execution)],
+                },
+                {
+                    "session_id": crate::ids::new_uuid(),
+                    "panes": [pane(only_execution, true)],
+                },
+            ]
+        }))
+        .unwrap();
+        let (restorable, skipped) = super::restorable(&payload);
+        assert_eq!(skipped, vec![execution, only_execution]);
+        assert_eq!(restorable.sessions.len(), 1, "the execution-only session is dropped");
+        let entry = &restorable.sessions[0];
+        assert_eq!(
+            entry.panes.iter().map(|pane| pane.id).collect::<Vec<_>>(),
+            vec![shell, other]
+        );
+        assert_eq!(
+            entry.layout_root,
+            Some(super::PaneRuntimeSnapshotV1Layout::Split {
+                direction: super::PaneRuntimeSnapshotV1SplitDirection::Vertical,
+                ratio: 0.5,
+                first: Box::new(super::PaneRuntimeSnapshotV1Layout::Leaf { pane_id: shell }),
+                second: Box::new(super::PaneRuntimeSnapshotV1Layout::Leaf { pane_id: other }),
+            })
+        );
+        assert_eq!(entry.focused_pane_id, Some(shell));
+        assert_eq!(entry.zoomed_pane_id, None);
+        assert_eq!(entry.floating_surfaces.len(), 1);
+        assert_eq!(entry.floating_surfaces[0].pane_id, other);
+        assert_eq!(entry.floating_surfaces[0].anchor_pane_id, None);
+        // A payload without executions is kept as it is.
+        let plain = super::PaneRuntimeSnapshotV1 {
+            sessions: restorable.sessions.clone(),
+            ..restorable.clone()
+        };
+        assert_eq!(super::restorable(&plain), (plain.clone(), Vec::new()));
     }
 
     #[test]
