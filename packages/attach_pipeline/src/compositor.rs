@@ -1959,6 +1959,9 @@ pub fn retained_repaint_plan_from_frame_damage(
     viewport: DamageRect,
     policy: DamageCoalescingPolicy,
 ) -> Vec<RetainedRepaintSurface> {
+    if frame_damage.is_empty() || scene.surfaces.is_empty() {
+        return Vec::new();
+    }
     let mut compositor = RetainedCompositor::new();
     let damage = retained_frame_damage_from_frame_damage(scene, frame_damage, viewport, policy);
     let _ = compositor.replace_surfaces(

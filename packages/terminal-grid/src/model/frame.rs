@@ -186,6 +186,8 @@ pub(super) struct Damage {
     history_cleared: Option<(u64, u64)>,
     /// The last epoch the open history line changed in.
     pending_at: u64,
+    /// When true, `moves` is not appended (for leaf replicas that never relay delta frames).
+    suppress_moves: bool,
 }
 
 impl Damage {
@@ -204,9 +206,24 @@ impl PhysicalRow {
 }
 
 impl TerminalGrid {
+    /// Control whether this grid logs row-scroll moves for downstream delta-frame replicas.
+    ///
+    /// Defaults to `true`. Leaf client replicas that never call [`Self::write_frame_since`]
+    /// may disable this to avoid retaining an unused move history.
+    pub fn set_record_frame_moves(&mut self, enabled: bool) {
+        self.damage.suppress_moves = !enabled;
+        if !enabled {
+            self.damage.moves.clear();
+            self.damage.moves.shrink_to_fit();
+        }
+    }
+
     /// Note that rows `top..=bottom` of the active screen moved by `rows` (positive up), for
     /// replicas.
     pub(super) fn log_move(&mut self, top: usize, bottom: usize, rows: i64) {
+        if self.damage.suppress_moves {
+            return;
+        }
         let screen = match self.mode {
             GridMode::Main => FrameScreen::Main,
             GridMode::Alternate => FrameScreen::Alternate,
@@ -229,6 +246,9 @@ impl TerminalGrid {
 
     /// Note a move of rows of either screen, for replicas.
     fn log_frame_move(&mut self, movement: FrameMove) {
+        if self.damage.suppress_moves {
+            return;
+        }
         let FrameMove {
             screen,
             top,
@@ -685,19 +705,22 @@ impl TerminalGrid {
 }
 
 /// Move `rows` by `shift` toward the start (`up`) or the end, filling the rows exposed at the
-/// other end with blank ones.
+/// other end with blank ones while preserving each row's `Vec<Cell>` allocation capacity.
 fn rotate_region(rows: &mut [PhysicalRow], shift: usize, up: bool) {
     let len = rows.len();
-    if up {
+    let exposed = if up {
         rows.rotate_left(shift);
-        for row in &mut rows[len - shift..] {
-            *row = PhysicalRow::new();
-        }
+        &mut rows[len - shift..]
     } else {
         rows.rotate_right(shift);
-        for row in &mut rows[..shift] {
-            *row = PhysicalRow::new();
-        }
+        &mut rows[..shift]
+    };
+    for row in exposed {
+        row.cells.clear();
+        row.wrapped = false;
+        row.changed = true;
+        row.fresh = true;
+        row.stamp = 0;
     }
 }
 

@@ -705,10 +705,12 @@ impl PaneRenderBuffer {
 
 impl Default for PaneRenderBuffer {
     fn default() -> Self {
+        let mut terminal_grid = TerminalGridStream::new(80, 24, GridLimits::default())
+            .expect("default pane render grid dimensions are valid");
+        terminal_grid.grid_mut().set_record_frame_moves(false);
         Self {
             local_zoom: PaneLocalZoom::default(),
-            terminal_grid: TerminalGridStream::new(80, 24, GridLimits::default())
-                .expect("default pane render grid dimensions are valid"),
+            terminal_grid,
             replica: bmux_terminal_grid::ReplicaCursor::default(),
             protocol_tracker: TerminalProtocolTracker::new(),
             rows_drawn: false,

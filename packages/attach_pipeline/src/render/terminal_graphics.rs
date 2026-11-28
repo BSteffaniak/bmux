@@ -18,6 +18,9 @@ fn retain_cached_terminal_graphics_for_visible_surfaces(
     graphics_cache: &TerminalGraphicsCache,
     active_terminal_graphics: &mut BTreeSet<u64>,
 ) {
+    if graphics_cache.is_empty() {
+        return;
+    }
     let visible_surfaces = scene
         .surfaces
         .iter()

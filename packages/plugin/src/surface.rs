@@ -661,6 +661,27 @@ impl std::fmt::Display for PluginSurfacePublishError {
 
 impl std::error::Error for PluginSurfacePublishError {}
 
+#[derive(Debug)]
+struct StoredSnapshot {
+    snapshot: PluginSurfaceSnapshot,
+    surface_arcs: Vec<std::sync::Arc<PluginSurface>>,
+}
+
+impl StoredSnapshot {
+    fn new(snapshot: PluginSurfaceSnapshot) -> Self {
+        let surface_arcs = snapshot
+            .surfaces
+            .iter()
+            .cloned()
+            .map(std::sync::Arc::new)
+            .collect();
+        Self {
+            snapshot,
+            surface_arcs,
+        }
+    }
+}
+
 /// Thread-safe retained surface snapshots keyed by plugin owner.
 #[derive(Debug)]
 pub struct PluginSurfaceRegistry {
@@ -668,7 +689,7 @@ pub struct PluginSurfaceRegistry {
     maximum_retained_items_per_surface: usize,
     maximum_text_bytes: usize,
     maximum_snapshot_bytes: usize,
-    snapshots: RwLock<BTreeMap<String, PluginSurfaceSnapshot>>,
+    snapshots: RwLock<BTreeMap<String, StoredSnapshot>>,
     revision_tx: tokio::sync::watch::Sender<u64>,
 }
 
@@ -794,36 +815,42 @@ impl PluginSurfaceRegistry {
             .write()
             .map_err(|_| PluginSurfacePublishError::ConflictingRevision)?;
         if let Some(current) = snapshots.get(owner_plugin_id) {
-            if snapshot.revision < current.revision {
+            if snapshot.revision < current.snapshot.revision {
                 return Ok(PluginSurfacePublishOutcome::Stale);
             }
-            if snapshot.revision == current.revision {
-                return if snapshot == *current {
+            if snapshot.revision == current.snapshot.revision {
+                return if snapshot == current.snapshot {
                     Ok(PluginSurfacePublishOutcome::Unchanged)
                 } else {
                     Err(PluginSurfacePublishError::ConflictingRevision)
                 };
             }
         }
-        let retained_ids = snapshots
-            .iter()
-            .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
-            .flat_map(|(_, current)| {
-                current
-                    .surfaces
-                    .iter()
-                    .map(|surface| surface.id.retained_id)
-            })
-            .collect::<BTreeSet<_>>();
-        if let Some(retained_id) = snapshot
-            .surfaces
-            .iter()
-            .map(|surface| surface.id.retained_id)
-            .find(|retained_id| retained_ids.contains(retained_id))
-        {
-            return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
+        let has_other_owners = snapshots
+            .keys()
+            .any(|owner| owner.as_str() != owner_plugin_id);
+        if has_other_owners {
+            let retained_ids = snapshots
+                .iter()
+                .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
+                .flat_map(|(_, current)| {
+                    current
+                        .snapshot
+                        .surfaces
+                        .iter()
+                        .map(|surface| surface.id.retained_id)
+                })
+                .collect::<BTreeSet<_>>();
+            if let Some(retained_id) = snapshot
+                .surfaces
+                .iter()
+                .map(|surface| surface.id.retained_id)
+                .find(|retained_id| retained_ids.contains(retained_id))
+            {
+                return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
+            }
         }
-        snapshots.insert(owner_plugin_id.to_owned(), snapshot);
+        snapshots.insert(owner_plugin_id.to_owned(), StoredSnapshot::new(snapshot));
         drop(snapshots);
         self.notify_changed();
         Ok(PluginSurfacePublishOutcome::Applied)
@@ -856,64 +883,74 @@ impl PluginSurfaceRegistry {
             self.maximum_text_bytes,
             self.maximum_snapshot_bytes,
         )?;
+        let mut rebased = false;
         if let Some(current) = snapshots.get(owner_plugin_id)
-            && snapshot.revision <= current.revision
-            && snapshot != *current
+            && snapshot.revision <= current.snapshot.revision
+            && snapshot != current.snapshot
         {
-            snapshot.revision = current.revision.saturating_add(1).max(1);
+            rebased = true;
+            snapshot.revision = current.snapshot.revision.saturating_add(1).max(1);
             for surface in &mut snapshot.surfaces {
                 surface.revision = snapshot.revision;
                 if let Some(metadata) = &mut surface.metadata
                     && let Some(selection) = metadata.selection.take()
                 {
-                    let mut rebased = bmux_tui::selection::SelectionScene::new();
+                    let mut rebased_selection = bmux_tui::selection::SelectionScene::new();
                     for scope in selection.scopes() {
                         let mut scope = scope.clone();
                         scope.revision = snapshot.revision;
-                        rebased.push_scope(scope);
+                        rebased_selection.push_scope(scope);
                     }
                     for fragment in selection.fragments() {
                         let mut fragment = fragment.clone();
                         fragment.revision = snapshot.revision;
-                        rebased.push_fragment(fragment);
+                        rebased_selection.push_fragment(fragment);
                     }
-                    metadata.selection = Some(rebased);
+                    metadata.selection = Some(rebased_selection);
                 }
             }
         }
-        validate_snapshot(
-            owner_plugin_id,
-            &snapshot,
-            self.maximum_surfaces_per_owner,
-            self.maximum_retained_items_per_surface,
-            self.maximum_text_bytes,
-            self.maximum_snapshot_bytes,
-        )?;
+        if rebased {
+            validate_snapshot(
+                owner_plugin_id,
+                &snapshot,
+                self.maximum_surfaces_per_owner,
+                self.maximum_retained_items_per_surface,
+                self.maximum_text_bytes,
+                self.maximum_snapshot_bytes,
+            )?;
+        }
         if snapshots
             .get(owner_plugin_id)
-            .is_some_and(|current| snapshot == *current)
+            .is_some_and(|current| snapshot == current.snapshot)
         {
             return Ok(PluginSurfacePublishOutcome::Unchanged);
         }
-        let retained_ids = snapshots
-            .iter()
-            .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
-            .flat_map(|(_, current)| {
-                current
-                    .surfaces
-                    .iter()
-                    .map(|surface| surface.id.retained_id)
-            })
-            .collect::<BTreeSet<_>>();
-        if let Some(retained_id) = snapshot
-            .surfaces
-            .iter()
-            .map(|surface| surface.id.retained_id)
-            .find(|retained_id| retained_ids.contains(retained_id))
-        {
-            return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
+        let has_other_owners = snapshots
+            .keys()
+            .any(|owner| owner.as_str() != owner_plugin_id);
+        if has_other_owners {
+            let retained_ids = snapshots
+                .iter()
+                .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
+                .flat_map(|(_, current)| {
+                    current
+                        .snapshot
+                        .surfaces
+                        .iter()
+                        .map(|surface| surface.id.retained_id)
+                })
+                .collect::<BTreeSet<_>>();
+            if let Some(retained_id) = snapshot
+                .surfaces
+                .iter()
+                .map(|surface| surface.id.retained_id)
+                .find(|retained_id| retained_ids.contains(retained_id))
+            {
+                return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
+            }
         }
-        snapshots.insert(owner_plugin_id.to_owned(), snapshot);
+        snapshots.insert(owner_plugin_id.to_owned(), StoredSnapshot::new(snapshot));
         drop(snapshots);
         self.notify_changed();
         Ok(PluginSurfacePublishOutcome::Applied)
@@ -950,7 +987,7 @@ impl PluginSurfaceRegistry {
         self.snapshots
             .read()
             .ok()
-            .and_then(|snapshots| snapshots.get(owner_plugin_id).cloned())
+            .and_then(|snapshots| snapshots.get(owner_plugin_id).map(|s| s.snapshot.clone()))
     }
 
     #[must_use]
@@ -960,7 +997,21 @@ impl PluginSurfaceRegistry {
             .map(|snapshots| {
                 snapshots
                     .values()
-                    .flat_map(|snapshot| snapshot.surfaces.iter().cloned())
+                    .flat_map(|stored| stored.snapshot.surfaces.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Return shared handles to all currently retained surfaces without deep-cloning payloads.
+    #[must_use]
+    pub fn surface_arcs(&self) -> Vec<std::sync::Arc<PluginSurface>> {
+        self.snapshots
+            .read()
+            .map(|snapshots| {
+                snapshots
+                    .values()
+                    .flat_map(|stored| stored.surface_arcs.iter().cloned())
                     .collect()
             })
             .unwrap_or_default()

@@ -52,11 +52,26 @@ impl ExtensionLayerSnapshot {
         surface_id: Uuid,
         pane_id: Uuid,
         surface_rect: ExtensionRect,
+        content_rect: PaneRect,
         layer: RenderExtensionLayer,
         frame_damage: &FrameDamage,
     ) -> Self {
-        let content_replay_damage = if frame_damage.content_surface_damaged(pane_id) {
+        let content_replay_damage = if frame_damage.is_full_frame() {
             RenderDamage::FullSurface
+        } else if frame_damage.content_surface_damaged(pane_id) {
+            let content = ExtensionRect::new(
+                content_rect.x,
+                content_rect.y,
+                content_rect.w,
+                content_rect.h,
+            );
+            if content.w == 0 || content.h == 0 {
+                RenderDamage::None
+            } else if content == surface_rect {
+                RenderDamage::FullSurface
+            } else {
+                RenderDamage::Regions(vec![content])
+            }
         } else {
             RenderDamage::None
         };
@@ -76,9 +91,13 @@ pub(super) fn extension_layer_snapshots_for_surface(
     surface_id: Uuid,
     pane_id: Uuid,
     surface_rect: ExtensionRect,
+    content_rect: PaneRect,
     layer: RenderExtensionLayer,
     frame_damage: &FrameDamage,
 ) -> Vec<ExtensionLayerSnapshot> {
+    if render_extensions.is_empty() {
+        return Vec::new();
+    }
     render_extensions
         .iter()
         .map(|extension| {
@@ -87,6 +106,7 @@ pub(super) fn extension_layer_snapshots_for_surface(
                 surface_id,
                 pane_id,
                 surface_rect,
+                content_rect,
                 layer,
                 frame_damage,
             )
@@ -365,7 +385,7 @@ pub(super) fn build_after_content_extension_output_plan(
         policy,
     );
     let retained_output_damage = merge_render_damage(
-        output_damage.clone(),
+        output_damage,
         plan.diff_plan.stale_cleanup_damage.clone(),
         snapshot.surface_rect,
         policy,
@@ -383,7 +403,7 @@ pub(super) fn build_after_content_extension_output_plan(
             scene: plan.scene,
             reused: plan.reused,
             content_replay_damage: plan.content_replay_damage,
-            output_damage,
+            output_damage: retained_output_damage,
             output_items,
         },
     })

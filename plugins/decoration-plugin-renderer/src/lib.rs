@@ -1004,8 +1004,37 @@ fn render_scene_for_surface_layer_with_capabilities(
         scene_capabilities,
         global_occluders,
     };
+    let suppressed_border_rects: Vec<SceneRect> = if layer == RenderExtensionLayer::AfterPaneContent
+    {
+        surface
+            .before_content_paint_commands
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| {
+                let PaintCommand::SemanticBorder { rect, .. } = command else {
+                    return None;
+                };
+                raster_border::semantic_border_graphic_items_with_occlusion(
+                    surface_id,
+                    u64::try_from(index).unwrap_or(u64::MAX),
+                    command,
+                    terminal_capabilities,
+                    scene_capabilities,
+                    global_occluders,
+                )
+                .map(|_| rect.clone())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut items = Vec::new();
     for (command_index, command) in ordered {
+        if let PaintCommand::BoxBorder { rect, .. } = command
+            && suppressed_border_rects.contains(rect)
+        {
+            continue;
+        }
         push_render_scene_items_for_command(&mut items, context, command_index, command);
     }
     RenderLayerScene::new(Some(surface_layer_revision(surface, layer)), items)
@@ -1058,11 +1087,26 @@ fn push_render_scene_items_for_command(
     }
 
     let mut ops = Vec::new();
+    let border_occluders = matches!(
+        command,
+        PaintCommand::BoxBorder { .. } | PaintCommand::SemanticBorder { .. }
+    );
+    let effective_occluders = if border_occluders {
+        if let PaintCommand::BoxBorder { rect, .. } = command {
+            let ext = extension_rect_from_scene(rect);
+            if border_perimeter_fully_occluded(ext, &terminal_cell_occluders) {
+                return;
+            }
+        }
+        context.global_occluders
+    } else {
+        &terminal_cell_occluders
+    };
     let Some(()) = push_render_ops_for_command_with_occluders(
         &mut ops,
         command,
         context.scene_capabilities,
-        &terminal_cell_occluders,
+        effective_occluders,
     ) else {
         return;
     };
@@ -1362,8 +1406,14 @@ fn clip_cell_block_to_occluders(
                 width,
                 1,
             );
-            if occluders.iter().any(|occluder| occluder.intersects(covered)) {
-                let style = block.get(column, row).map(|cell| cell.style).unwrap_or_default();
+            if occluders
+                .iter()
+                .any(|occluder| occluder.intersects(covered))
+            {
+                let style = block
+                    .get(column, row)
+                    .map(|cell| cell.style)
+                    .unwrap_or_default();
                 block.set(
                     column,
                     row,
@@ -1375,6 +1425,52 @@ fn clip_cell_block_to_occluders(
             }
         }
     }
+}
+
+fn border_perimeter_fully_occluded(border: ExtensionRect, occluders: &[ExtensionRect]) -> bool {
+    if border.w < 2 || border.h < 2 || occluders.is_empty() {
+        return false;
+    }
+    let top = ExtensionRect::new(border.x, border.y, border.w, 1);
+    let bottom = ExtensionRect::new(
+        border.x,
+        border.y.saturating_add(border.h.saturating_sub(1)),
+        border.w,
+        1,
+    );
+    let left = ExtensionRect::new(border.x, border.y, 1, border.h);
+    let right = ExtensionRect::new(
+        border.x.saturating_add(border.w.saturating_sub(1)),
+        border.y,
+        1,
+        border.h,
+    );
+    let edge_covered = |edge: ExtensionRect| {
+        occluders.iter().any(|occ| {
+            occ.x <= edge.x
+                && occ.y <= edge.y
+                && occ.right() >= edge.right()
+                && occ.bottom() >= edge.bottom()
+        })
+    };
+    edge_covered(top) && edge_covered(bottom) && edge_covered(left) && edge_covered(right)
+}
+
+const fn border_perimeter_intersects(border: ExtensionRect, occluder: ExtensionRect) -> bool {
+    if !border.intersects(occluder) {
+        return false;
+    }
+    if border.w < 2 || border.h < 2 {
+        return true;
+    }
+    let interior_x = border.x.saturating_add(1);
+    let interior_y = border.y.saturating_add(1);
+    let interior_right = border.right().saturating_sub(1);
+    let interior_bottom = border.bottom().saturating_sub(1);
+    !(occluder.x >= interior_x
+        && occluder.y >= interior_y
+        && occluder.right() <= interior_right
+        && occluder.bottom() <= interior_bottom)
 }
 
 fn push_border_render_op(
@@ -1390,7 +1486,10 @@ fn push_border_render_op(
     let rect = extension_rect_from_scene(rect);
     let glyphs = render_border_glyphs(glyphs)?;
     let style = render_style_from_scene(style);
-    if occluders.is_empty() {
+    if !occluders
+        .iter()
+        .any(|occluder| border_perimeter_intersects(rect, *occluder))
+    {
         ops.push(RenderOp::Border {
             rect,
             glyphs,

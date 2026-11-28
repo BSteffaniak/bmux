@@ -161,26 +161,55 @@ pub(super) fn retained_scene_items_for_render_damage<'a>(
     }
 }
 
+const fn item_intersects_rect(item: &RenderSceneItem, rect: ExtensionRect) -> bool {
+    if !item.bounds.intersects(rect) {
+        return false;
+    }
+    if let RenderLayerItem::Op(RenderOp::Border { rect: border, .. }) = &item.item
+        && border.w >= 2
+        && border.h >= 2
+    {
+        // A border only paints its 1-cell perimeter; a damage rect strictly inside
+        // its interior (e.g. pane content_rect) does not touch any border cell.
+        let interior_x = border.x.saturating_add(1);
+        let interior_y = border.y.saturating_add(1);
+        let interior_right = border.right().saturating_sub(1);
+        let interior_bottom = border.bottom().saturating_sub(1);
+        if rect.x >= interior_x
+            && rect.y >= interior_y
+            && rect.right() <= interior_right
+            && rect.bottom() <= interior_bottom
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn retained_scene_item_damage_for_render_damage(
     items: &[RenderSceneItem],
     damage: &RenderDamage,
     surface_rect: ExtensionRect,
     policy: DamageCoalescingPolicy,
 ) -> RenderDamage {
-    let damaged_rects = match damage {
+    let full = [surface_rect];
+    let damaged_rects: &[ExtensionRect] = match damage {
         RenderDamage::None => return RenderDamage::None,
-        RenderDamage::FullSurface => vec![surface_rect],
-        RenderDamage::Regions(regions) => regions.clone(),
+        RenderDamage::FullSurface => &full,
+        RenderDamage::Regions(regions) => regions.as_slice(),
     };
-    let item_rects = items
-        .iter()
-        .filter(|item| {
-            damaged_rects
-                .iter()
-                .any(|rect| item.bounds.intersects(*rect))
-        })
-        .map(|item| item.bounds)
-        .collect::<Vec<_>>();
+    let mut item_rects = Vec::new();
+    for item in items {
+        if damaged_rects
+            .iter()
+            .any(|rect| item_intersects_rect(item, *rect))
+        {
+            item_rects.push(item.bounds);
+        }
+    }
+    if item_rects.is_empty() {
+        return RenderDamage::None;
+    }
     coalesce_render_damage(RenderDamage::Regions(item_rects), surface_rect, policy)
 }
 

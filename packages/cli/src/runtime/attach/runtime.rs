@@ -12115,12 +12115,8 @@ fn build_retained_frame_plan(
     retained_surfaces.extend(prompt_surface.iter().cloned());
     let rejection =
         super::pane_zoom_native::prepare_frame(view_state, layout_state, &mut retained_surfaces);
-    let graph_damage = replace_retained_surfaces(
-        view_state,
-        retained_surfaces.clone(),
-        viewport,
-        damage_policy,
-    );
+    let graph_damage =
+        replace_retained_surfaces(view_state, retained_surfaces, viewport, damage_policy);
     let opaque_overlay_rects = view_state
         .retained_compositor
         .content_occluders()
@@ -12750,12 +12746,6 @@ fn render_attach_frame_inner(
         } else {
             view_state.active_mode_id.as_str()
         };
-        let opaque_overlay_rects = view_state
-            .retained_compositor
-            .content_occluders()
-            .into_iter()
-            .map(|rect| ExtensionRect::new(rect.x, rect.y, rect.w, rect.h))
-            .collect::<Vec<_>>();
         let active_runtime_appearance = runtime_appearance.for_mode(appearance_mode_id);
         let mut scene_render_stats = AttachSceneRenderStats::default();
         let cursor_state = if frame_plan.render_scene {
@@ -12792,7 +12782,7 @@ fn render_attach_frame_inner(
                     damage_policy,
                     &extensions,
                     terminal_render_capabilities,
-                    &opaque_overlay_rects,
+                    &view_state.opaque_overlay_rects,
                     render_trace.as_deref_mut(),
                 )?;
             scene_render_stats = stats;

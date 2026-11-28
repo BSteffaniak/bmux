@@ -100,7 +100,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
             return;
         }
         let mut grouped: BTreeMap<(Uuid, bool), Vec<Arc<PluginSurface>>> = BTreeMap::new();
-        for surface in self.registry.surfaces() {
+        for surface in self.registry.surface_arcs() {
             let PluginSurfaceTarget::Pane {
                 surface: pane,
                 depth,
@@ -114,7 +114,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
             grouped
                 .entry((pane, depth_is_under(depth)))
                 .or_default()
-                .push(Arc::new(surface));
+                .push(surface);
         }
         let Ok(mut current) = self.layers.write() else {
             return;

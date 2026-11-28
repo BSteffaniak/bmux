@@ -931,9 +931,13 @@ pub struct AttachSceneRenderStats {
 
 impl AttachSceneRenderStats {
     fn extension_entry(&mut self, extension_name: &str) -> &mut ExtensionRenderStats {
+        if !self.extension_stats.contains_key(extension_name) {
+            self.extension_stats
+                .insert(extension_name.to_owned(), ExtensionRenderStats::default());
+        }
         self.extension_stats
-            .entry(extension_name.to_string())
-            .or_default()
+            .get_mut(extension_name)
+            .expect("extension stats entry was just inserted")
     }
 
     fn record_extension_render_call(&mut self, extension_name: &str, damage: &RenderDamage) {
@@ -3699,6 +3703,7 @@ fn build_surface_output_plan<'a>(
         surface.id,
         pane_id,
         ext_rect,
+        content,
         RenderExtensionLayer::BeforePaneContent,
         frame_damage,
     );
@@ -3707,6 +3712,7 @@ fn build_surface_output_plan<'a>(
         surface.id,
         pane_id,
         ext_rect,
+        content,
         RenderExtensionLayer::AfterPaneContent,
         frame_damage,
     );
@@ -4183,7 +4189,7 @@ fn queue_pane_content_for_surface(
         let mut unchanged_rows: Option<Vec<bool>> = None;
         if stage.content_damage.requires_redraw() && !stage.sync_deferred {
             let moved = entry.terminal_grid.grid_mut().take_viewport_scroll();
-            let changes = entry.terminal_grid.grid_mut().take_viewport_changes();
+            let mut changes = entry.terminal_grid.grid_mut().take_viewport_changes();
             let live = stage.scrollback.is_none() && entry.rows_drawn;
             let mut rows_follow = moved == ViewportScroll::None;
             let mut exposed = 0..0;
@@ -4198,15 +4204,16 @@ fn queue_pane_content_for_surface(
             let same_appearance = entry.drawn_appearance.as_ref() == Some(stage.runtime_appearance)
                 && entry.drawn_text_rules == stage.text.key;
             if live && rows_follow && same_appearance {
-                let mut unchanged: Vec<bool> =
-                    changes.into_iter().map(|changed| !changed).collect();
+                for changed in &mut changes {
+                    *changed = !*changed;
+                }
                 // A move blanks the rows it exposes on the host.
                 for row in exposed {
-                    if let Some(unchanged) = unchanged.get_mut(row) {
+                    if let Some(unchanged) = changes.get_mut(row) {
                         *unchanged = false;
                     }
                 }
-                unchanged_rows = Some(unchanged);
+                unchanged_rows = Some(changes);
             }
             if !same_appearance {
                 entry.drawn_appearance = Some(stage.runtime_appearance.clone());
@@ -5453,6 +5460,12 @@ mod tests {
             Uuid::from_u128(90),
             Uuid::from_u128(91),
             ExtensionRect::new(0, 0, 10, 1),
+            PaneRect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 1,
+            },
             RenderExtensionLayer::BeforePaneContent,
             &FrameDamage::default(),
         );
@@ -5517,6 +5530,12 @@ mod tests {
             Uuid::from_u128(100),
             Uuid::from_u128(101),
             ExtensionRect::new(0, 0, 10, 1),
+            PaneRect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 1,
+            },
             RenderExtensionLayer::AfterPaneContent,
             &FrameDamage::default(),
         );
@@ -5556,19 +5575,41 @@ mod tests {
         let surface_id = Uuid::from_u128(10);
         let pane_id = Uuid::from_u128(11);
         let surface_rect = ExtensionRect::new(0, 0, 10, 4);
+        let full_content = PaneRect {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 4,
+        };
+        let inset_content = PaneRect {
+            x: 1,
+            y: 1,
+            w: 8,
+            h: 2,
+        };
         let extension: std::sync::Arc<dyn bmux_plugin::AttachRenderExtension> =
             std::sync::Arc::new(Quiet);
         let mut content_damage = FrameDamage::default();
         content_damage.mark_content_surface(pane_id);
-        for (damage, replay) in [
-            (content_damage, RenderDamage::FullSurface),
-            (FrameDamage::default(), RenderDamage::None),
+        for (content, damage, replay) in [
+            (
+                full_content,
+                content_damage.clone(),
+                RenderDamage::FullSurface,
+            ),
+            (
+                inset_content,
+                content_damage,
+                RenderDamage::Regions(vec![ExtensionRect::new(1, 1, 8, 2)]),
+            ),
+            (full_content, FrameDamage::default(), RenderDamage::None),
         ] {
             let snapshot = ExtensionLayerSnapshot::build(
                 &extension,
                 surface_id,
                 pane_id,
                 surface_rect,
+                content,
                 RenderExtensionLayer::AfterPaneContent,
                 &damage,
             );
