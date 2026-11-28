@@ -560,25 +560,15 @@ impl AttachSimHarness {
             },
             zoomed: false,
         });
-        let buffer = self
-            .view_state
-            .pane_buffers
-            .entry(pane_id)
-            .or_insert_with(|| PaneRenderBuffer {
-                terminal_grid: bmux_terminal_grid::TerminalGridStream::new(
-                    content_width,
-                    content_height,
-                    bmux_terminal_grid::GridLimits::default(),
-                )
-                .expect("attach-sim pane grid dimensions are valid"),
-                ..PaneRenderBuffer::default()
-            });
-        buffer.terminal_grid = bmux_terminal_grid::TerminalGridStream::new(
-            content_width,
-            content_height,
-            bmux_terminal_grid::GridLimits::default(),
-        )
-        .expect("attach-sim pane grid dimensions are valid");
+        let buffer = self.view_state.pane_buffers.entry(pane_id).or_default();
+        buffer.set_terminal_grid(
+            bmux_terminal_grid::TerminalGridStream::new(
+                content_width,
+                content_height,
+                bmux_terminal_grid::GridLimits::default(),
+            )
+            .expect("attach-sim pane grid dimensions are valid"),
+        );
         buffer.visual_row_fingerprints.clear();
         let mut bytes = lines.join("\r\n").into_bytes();
         bytes.extend_from_slice(format!("\x1b[{cursor_row};{cursor_col}H").as_bytes());

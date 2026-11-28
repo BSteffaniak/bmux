@@ -537,7 +537,7 @@ impl ScreenInspector {
                 stream
                     .grid_mut()
                     .keep_changes_since(buffer.terminal_grid.grid());
-                buffer.terminal_grid = stream;
+                buffer.set_terminal_grid(stream);
                 buffer.visual_row_fingerprints.clear();
             }
             buffer.sync_update_in_progress = state.sync_update_active;

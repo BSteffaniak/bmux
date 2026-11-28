@@ -226,6 +226,8 @@ pub struct PaneLocalZoom {
 
 pub struct PaneRenderBuffer {
     pub local_zoom: PaneLocalZoom,
+    /// The pane's grid, a leaf replica of the server's: install a new one with
+    /// [`Self::set_terminal_grid`].
     pub terminal_grid: TerminalGridStream,
     /// Where the grid is as a replica of the server's (the last frame applied to it).
     pub replica: bmux_terminal_grid::ReplicaCursor,
@@ -549,6 +551,12 @@ impl PaneScrollbackWindow {
 }
 
 impl PaneRenderBuffer {
+    /// Install `grid` as the pane's grid. A pane buffer is a leaf replica that never relays
+    /// frames, so its grid logs no row moves for replicas of its own.
+    pub fn set_terminal_grid(&mut self, grid: TerminalGridStream) {
+        self.terminal_grid = leaf_replica_grid(grid);
+    }
+
     /// Selection bounds in the same numbering as the currently displayed rows.
     #[must_use]
     pub fn scrollback_selection_bounds(
@@ -703,14 +711,20 @@ impl PaneRenderBuffer {
     }
 }
 
+/// `grid` set up as a leaf replica: it logs no row moves, since it never relays frames.
+fn leaf_replica_grid(mut grid: TerminalGridStream) -> TerminalGridStream {
+    grid.grid_mut().set_record_frame_moves(false);
+    grid
+}
+
 impl Default for PaneRenderBuffer {
     fn default() -> Self {
-        let mut terminal_grid = TerminalGridStream::new(80, 24, GridLimits::default())
-            .expect("default pane render grid dimensions are valid");
-        terminal_grid.grid_mut().set_record_frame_moves(false);
         Self {
             local_zoom: PaneLocalZoom::default(),
-            terminal_grid,
+            terminal_grid: leaf_replica_grid(
+                TerminalGridStream::new(80, 24, GridLimits::default())
+                    .expect("default pane render grid dimensions are valid"),
+            ),
             replica: bmux_terminal_grid::ReplicaCursor::default(),
             protocol_tracker: TerminalProtocolTracker::new(),
             rows_drawn: false,
@@ -740,6 +754,30 @@ pub struct AttachPaneMouseProtocolHints {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A pane buffer's grid is a leaf replica however it was installed: it logs no moves, so
+    /// any frame written from it is a reset frame.
+    #[test]
+    fn pane_grids_installed_later_stay_leaf_replicas() {
+        let frame_after_a_scroll = |buffer: &mut PaneRenderBuffer| {
+            let grid = buffer.terminal_grid.grid_mut();
+            let mut bytes = Vec::new();
+            let synced = grid
+                .write_frame_since(bmux_terminal_grid::ReplicaCursor::default(), 0, &mut bytes)
+                .next;
+            buffer.terminal_grid.process(b"\x1b[24;1H\r\nscrolled\r\n");
+            buffer
+                .terminal_grid
+                .grid_mut()
+                .write_frame_since(synced, 0, &mut bytes)
+        };
+        let mut buffer = PaneRenderBuffer::default();
+        assert!(frame_after_a_scroll(&mut buffer).reset);
+        buffer.set_terminal_grid(
+            TerminalGridStream::new(40, 6, GridLimits::default()).expect("valid grid"),
+        );
+        assert!(frame_after_a_scroll(&mut buffer).reset);
+    }
 
     #[test]
     fn captured_window_remaps_selection_and_cursor_across_widths() {

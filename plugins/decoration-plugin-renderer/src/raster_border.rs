@@ -53,23 +53,20 @@ pub fn semantic_border_graphic_items_with_occlusion(
     scene_capabilities: SceneRenderCapabilities,
     occluders: &[ExtensionRect],
 ) -> Option<Vec<RenderLayerItem>> {
+    if !semantic_border_renders_as_graphics(command, capabilities, scene_capabilities) {
+        return None;
+    }
     let PaintCommand::SemanticBorder {
         rect,
         style,
         thickness_px,
         radius_px,
         z,
-        when,
         ..
     } = command
     else {
         return None;
     };
-    if !is_graphics_capable_semantic_border(rect, *thickness_px, capabilities)
-        || !capability_query_matches(when.as_ref(), scene_capabilities)
-    {
-        return None;
-    }
 
     let color = raster_color_from_style(style);
     let segments = raster_border_segments(rect, *thickness_px, *radius_px, capabilities, occluders);
@@ -97,6 +94,27 @@ pub fn semantic_border_graphic_items_with_occlusion(
             })
             .collect(),
     )
+}
+
+/// Whether `command` is a semantic border these capabilities draw as terminal graphics (what
+/// [`semantic_border_graphic_items_with_occlusion`] returns items for), without planning them.
+#[must_use]
+pub fn semantic_border_renders_as_graphics(
+    command: &PaintCommand,
+    capabilities: TerminalRenderCapabilities,
+    scene_capabilities: SceneRenderCapabilities,
+) -> bool {
+    let PaintCommand::SemanticBorder {
+        rect,
+        thickness_px,
+        when,
+        ..
+    } = command
+    else {
+        return false;
+    };
+    is_graphics_capable_semantic_border(rect, *thickness_px, capabilities)
+        && capability_query_matches(when.as_ref(), scene_capabilities)
 }
 
 fn is_graphics_capable_semantic_border(

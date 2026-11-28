@@ -382,6 +382,44 @@ fn quiet_frames_carry_only_state_and_scrolls_move_rows_instead_of_resending_them
     assert_eq!(replicated(&replica.grid), replicated(source.grid()));
 }
 
+/// A grid that stops logging moves sends only reset frames, so a replica is never sent a delta
+/// missing scrolls; logging again resumes deltas after one more reset.
+#[test]
+fn a_grid_not_logging_moves_sends_reset_frames_until_it_logs_again() {
+    let mut source = TerminalGridStream::new(40, 4, GridLimits::default()).unwrap();
+    let mut replica = Replica::new();
+    replica.sync(&mut source, "start");
+    source.grid_mut().set_record_frame_moves(false);
+    for line in 0..6 {
+        source.process(format!("unlogged {line}\r\n").as_bytes());
+    }
+    let (frame, summary) = replica.frame(&mut source, usize::MAX);
+    assert!(summary.reset, "scrolls went unlogged: {summary:?}");
+    replica
+        .grid
+        .apply_frame(&frame, &mut replica.cursor)
+        .unwrap();
+    assert_eq!(replicated(&replica.grid), replicated(source.grid()));
+
+    source.grid_mut().set_record_frame_moves(true);
+    source.process(b"logged again\r\n");
+    let (frame, summary) = replica.frame(&mut source, usize::MAX);
+    assert!(summary.reset, "logging restarts from a reset: {summary:?}");
+    replica
+        .grid
+        .apply_frame(&frame, &mut replica.cursor)
+        .unwrap();
+    source.process(b"scrolled\r\n");
+    let (frame, summary) = replica.frame(&mut source, usize::MAX);
+    assert!(!summary.reset, "{summary:?}");
+    assert_eq!(summary.moves, 1, "{summary:?}");
+    replica
+        .grid
+        .apply_frame(&frame, &mut replica.cursor)
+        .unwrap();
+    assert_eq!(replicated(&replica.grid), replicated(source.grid()));
+}
+
 #[test]
 fn a_capped_first_frame_sends_recent_history_and_marks_the_rest_truncated() {
     let mut source = TerminalGridStream::new(30, 5, GridLimits::default()).unwrap();

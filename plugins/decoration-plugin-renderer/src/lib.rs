@@ -1004,25 +1004,22 @@ fn render_scene_for_surface_layer_with_capabilities(
         scene_capabilities,
         global_occluders,
     };
-    let suppressed_border_rects: Vec<SceneRect> = if layer == RenderExtensionLayer::AfterPaneContent
-    {
+    // A box border after content that repeats a semantic border drawn as graphics before
+    // content is its cell fallback: the graphic already shows it, so it is not painted over it.
+    let graphic_border_rects: Vec<&SceneRect> = if layer == RenderExtensionLayer::AfterPaneContent {
         surface
             .before_content_paint_commands
             .iter()
-            .enumerate()
-            .filter_map(|(index, command)| {
-                let PaintCommand::SemanticBorder { rect, .. } = command else {
-                    return None;
-                };
-                raster_border::semantic_border_graphic_items_with_occlusion(
-                    surface_id,
-                    u64::try_from(index).unwrap_or(u64::MAX),
+            .filter(|command| {
+                raster_border::semantic_border_renders_as_graphics(
                     command,
                     terminal_capabilities,
                     scene_capabilities,
-                    global_occluders,
                 )
-                .map(|_| rect.clone())
+            })
+            .filter_map(|command| match command {
+                PaintCommand::SemanticBorder { rect, .. } => Some(rect),
+                _ => None,
             })
             .collect()
     } else {
@@ -1031,7 +1028,7 @@ fn render_scene_for_surface_layer_with_capabilities(
     let mut items = Vec::new();
     for (command_index, command) in ordered {
         if let PaintCommand::BoxBorder { rect, .. } = command
-            && suppressed_border_rects.contains(rect)
+            && graphic_border_rects.contains(&rect)
         {
             continue;
         }
@@ -2957,7 +2954,165 @@ mod tests {
             ops.iter()
                 .any(|op| { matches!(op, RenderOp::TextRun { text, .. } if text == "HEADER") })
         );
+        // Not as one border op, nor as border cells: the bottom edge has nothing else on it.
         assert!(ops.iter().all(|op| !matches!(op, RenderOp::Border { .. })));
+        assert!(
+            ops.iter()
+                .all(|op| op_cells(op).iter().all(|&(_, y)| y != 7)),
+            "{ops:?}"
+        );
+    }
+
+    /// The cells `op` paints, for the cell operations border tests produce.
+    fn op_cells(op: &RenderOp) -> Vec<(u16, u16)> {
+        let row = |x: u16, y: u16, width: u16| (x..x.saturating_add(width)).map(move |x| (x, y));
+        match op {
+            RenderOp::TextRun { x, y, text, .. } => {
+                row(*x, *y, render_text_width_u16(text)).collect()
+            }
+            RenderOp::StyledText { x, y, spans } => {
+                let width = spans
+                    .iter()
+                    .map(|span| render_text_width_u16(&span.text))
+                    .fold(0, u16::saturating_add);
+                row(*x, *y, width).collect()
+            }
+            RenderOp::Border { rect, .. } => (rect.y..rect.bottom())
+                .flat_map(|y| row(rect.x, y, rect.w))
+                .filter(|&(x, y)| {
+                    x == rect.x || y == rect.y || x + 1 == rect.right() || y + 1 == rect.bottom()
+                })
+                .collect(),
+            other => panic!("unexpected op in a border test: {other:?}"),
+        }
+    }
+
+    fn box_border(rect: SceneRect, z: i16) -> PaintCommand {
+        PaintCommand::BoxBorder {
+            rect,
+            z,
+            glyphs: SceneBorderGlyphs::SingleLine,
+            style: scene_style(),
+        }
+    }
+
+    /// The ops a decoration of `commands` paints after content with `global_occluders`, in paint
+    /// order (z, then key).
+    fn after_content_ops(
+        commands: Vec<PaintCommand>,
+        global_occluders: &[ExtensionRect],
+    ) -> Vec<RenderOp> {
+        let surface_id = Uuid::from_u128(120);
+        let scene = render_scene_for_surface_layer_with_capabilities(
+            surface_id,
+            &surface(surface_id, commands),
+            RenderExtensionLayer::AfterPaneContent,
+            TerminalRenderCapabilities::default(),
+            SceneRenderCapabilities::default(),
+            global_occluders,
+        );
+        let mut items = scene.items.iter().collect::<Vec<_>>();
+        items.sort_by(|lhs, rhs| (lhs.z, &lhs.key).cmp(&(rhs.z, &rhs.key)));
+        ops_of(items.into_iter().map(|item| item.item.clone()).collect())
+    }
+
+    const BORDER_RECT: SceneRect = SceneRect {
+        x: 0,
+        y: 0,
+        w: 20,
+        h: 8,
+    };
+
+    #[test]
+    fn box_border_stays_one_op_that_later_header_text_paints_over() {
+        let ops = after_content_ops(
+            vec![
+                box_border(BORDER_RECT, 0),
+                PaintCommand::Text {
+                    col: 2,
+                    row: 0,
+                    z: 10,
+                    text: "HEADER".to_string(),
+                    style: scene_style(),
+                },
+            ],
+            &[],
+        );
+
+        let border = ops
+            .iter()
+            .position(|op| matches!(op, RenderOp::Border { rect, .. } if *rect == ExtensionRect::new(0, 0, 20, 8)))
+            .unwrap_or_else(|| panic!("one whole border op: {ops:?}"));
+        let header = ops
+            .iter()
+            .position(
+                |op| matches!(op, RenderOp::TextRun { x: 2, y: 0, text, .. } if text == "HEADER"),
+            )
+            .unwrap_or_else(|| panic!("the header: {ops:?}"));
+        assert!(
+            border < header,
+            "the header paints over the border: {ops:?}"
+        );
+        assert_eq!(ops.len(), 2, "{ops:?}");
+    }
+
+    #[test]
+    fn global_occluder_inside_the_border_keeps_it_one_op() {
+        let ops = after_content_ops(
+            vec![box_border(BORDER_RECT, 0)],
+            &[ExtensionRect::new(2, 2, 6, 3)],
+        );
+
+        assert!(
+            matches!(ops.as_slice(), [RenderOp::Border { rect, .. }] if *rect == ExtensionRect::new(0, 0, 20, 8)),
+            "{ops:?}"
+        );
+    }
+
+    #[test]
+    fn global_occluder_on_the_border_splits_it_around_the_occluder() {
+        let occluder = ExtensionRect::new(5, 0, 4, 3);
+        let ops = after_content_ops(vec![box_border(BORDER_RECT, 0)], &[occluder]);
+
+        assert!(
+            ops.iter().all(|op| !matches!(op, RenderOp::Border { .. })),
+            "{ops:?}"
+        );
+        let painted = ops
+            .iter()
+            .flat_map(op_cells)
+            .collect::<std::collections::BTreeSet<_>>();
+        let perimeter = op_cells(&RenderOp::Border {
+            rect: ExtensionRect::new(0, 0, 20, 8),
+            glyphs: render_border_glyphs(&SceneBorderGlyphs::SingleLine).expect("single line"),
+            style: RenderStyle::default(),
+        });
+        for cell in perimeter {
+            let covered = occluder.intersects(ExtensionRect::new(cell.0, cell.1, 1, 1));
+            assert_eq!(painted.contains(&cell), !covered, "cell {cell:?}: {ops:?}");
+        }
+    }
+
+    #[test]
+    fn box_border_fully_covered_by_later_fills_is_not_painted() {
+        let fill = |rect| PaintCommand::FilledRect {
+            rect,
+            z: 10,
+            glyph: "x".to_string(),
+            style: scene_style(),
+        };
+        let rect = SceneRect {
+            x: 0,
+            y: 0,
+            w: 6,
+            h: 4,
+        };
+        let ops = after_content_ops(vec![box_border(rect.clone(), 0), fill(rect)], &[]);
+
+        assert!(
+            ops.iter().all(|op| !matches!(op, RenderOp::Border { .. })),
+            "{ops:?}"
+        );
     }
 
     #[test]

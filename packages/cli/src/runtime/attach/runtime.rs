@@ -13917,7 +13917,7 @@ pub(super) async fn hydrate_attach_structured_grid_snapshots(
             frame_kept.push(snapshot.pane_id);
             continue;
         }
-        buffer.terminal_grid = stream;
+        buffer.set_terminal_grid(stream);
         buffer.protocol_tracker.set_protocol_state(protocol);
         buffer
             .protocol_tracker

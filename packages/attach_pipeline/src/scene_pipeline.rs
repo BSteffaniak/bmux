@@ -351,7 +351,7 @@ impl AttachScenePipeline {
             let protocol = stream.grid().protocol_state();
             let alternate_screen = stream.grid().mode() == GridMode::Alternate;
             let buffer = self.pane_buffers.entry(pane_snapshot.pane_id).or_default();
-            buffer.terminal_grid = stream;
+            buffer.set_terminal_grid(stream);
             buffer.visual_row_fingerprints.clear();
             buffer.protocol_tracker.restore(
                 protocol,

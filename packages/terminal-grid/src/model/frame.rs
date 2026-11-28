@@ -208,11 +208,18 @@ impl PhysicalRow {
 impl TerminalGrid {
     /// Control whether this grid logs row-scroll moves for downstream delta-frame replicas.
     ///
-    /// Defaults to `true`. Leaf client replicas that never call [`Self::write_frame_since`]
-    /// may disable this to avoid retaining an unused move history.
+    /// Defaults to `true`. Leaf client replicas that never relay frames may disable this to
+    /// avoid retaining an unused move history. While moves go unlogged, every frame
+    /// [`Self::write_frame_since`] writes is a reset frame; logging again starts from a reset,
+    /// so no replica is ever sent a delta missing the moves made meanwhile.
     pub fn set_record_frame_moves(&mut self, enabled: bool) {
+        if enabled != self.damage.suppress_moves {
+            return;
+        }
         self.damage.suppress_moves = !enabled;
-        if !enabled {
+        if enabled {
+            self.log_reset();
+        } else {
             self.damage.moves.clear();
             self.damage.moves.shrink_to_fit();
         }
@@ -336,6 +343,7 @@ impl TerminalGrid {
         }
         self.damage.epoch = sealed;
         let reset = base.epoch == 0
+            || self.damage.suppress_moves
             || base.epoch > sealed
             || base.epoch < self.damage.reset_at
             || base.epoch + 1 < self.damage.moves_from
