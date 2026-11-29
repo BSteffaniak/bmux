@@ -5881,6 +5881,19 @@ mod tests {
         fn log(&self) -> Vec<&'static str> {
             self.log.lock().unwrap().clone()
         }
+
+        /// Wait until the handler has logged `entry`: requests on different
+        /// lanes start concurrently, so a test that asserts their order must
+        /// first see the earlier one start.
+        async fn started(&self, entry: &str) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !self.log().contains(&entry) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("the request started");
+        }
     }
 
     #[cfg(unix)]
@@ -5888,6 +5901,7 @@ mod tests {
     async fn a_slow_command_does_not_hold_up_a_query_and_commands_stay_in_order() {
         let mut fixture = lane_fixture().await;
         fixture.send(2, &lane_request("slow")).await;
+        fixture.started("slow").await;
         fixture.send(3, &lane_request("fast")).await;
         fixture.send(4, &lane_request("read")).await;
         // The query is answered while the slow command still runs.
