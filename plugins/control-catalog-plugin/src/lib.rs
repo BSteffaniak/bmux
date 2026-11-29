@@ -29,17 +29,14 @@ use bmux_context_state::ContextStateHandle;
 use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
 use bmux_control_catalog_plugin_api::control_catalog_events::{self, CatalogEvent, CatalogScope};
 use bmux_control_catalog_plugin_api::control_catalog_state::{
-    self, ContextRow, ContextSessionBinding, SessionRow, Snapshot,
+    ContextRow, ContextSessionBinding, SessionRow, Snapshot,
 };
-use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller, TypedServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
-use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
+use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin_sdk::PluginCommandError;
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_session_state::SessionManagerHandle;
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
-use serde::{Deserialize, Serialize};
-use std::future::Future;
-use std::pin::Pin;
+use declaration::provides::control_catalog_state::v1::ControlCatalogState;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -91,13 +88,6 @@ impl CatalogState {
     }
 }
 
-/// Argument record for the `snapshot` query.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SnapshotArgs {
-    #[serde(default)]
-    since_revision: Option<u64>,
-}
-
 pub struct ControlCatalogPlugin {
     catalog: Arc<CatalogState>,
     /// The registry this instance was composed with or its activation
@@ -114,50 +104,36 @@ impl Default for ControlCatalogPlugin {
 
 impl Plugin for ControlCatalogPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|_, context, registry| {
-                Self::register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn ControlCatalogState>();
+    }
+
+    // Lifecycle hooks are `async fn` by signature; activation only binds
+    // host mechanisms and starts the subscriber, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let context = cx.native_with_capabilities();
+        self.catalog
+            .adopt_activation_bus(|| bmux_plugin::activation_event_bus(&context));
+        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(&context)));
+        self.start_subscriber()
+    }
+
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        let worker = self.take_subscriber()?;
+        author::blocking("control-catalog-stop-subscriber", move || {
+            join_subscriber(worker)
+        })
+        .await?
     }
 }
 
-impl ControlCatalogPlugin {
-    fn activate(
-        &self,
-        context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.catalog
-            .adopt_activation_bus(|| bmux_plugin::activation_event_bus(context));
-        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(context)));
-        self.start_subscriber()?;
-        Ok(())
-    }
-
-    fn deactivate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.stop_subscriber()?;
-        Ok(())
-    }
-
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        self.service(context)
-    }
-
-    fn register_typed_services(
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let caller = Arc::new(TypedServiceCaller::from_registration_context(context));
-
-        let state: Arc<dyn control_catalog_state::ControlCatalogStateService + Send + Sync> =
-            Arc::new(ControlCatalogStateHandle::new(caller));
-        let _ = control_catalog_state::register_provider(registry, state);
+impl ControlCatalogState for ControlCatalogPlugin {
+    // Provider methods are `async fn` by signature; a snapshot reads local
+    // state only, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn snapshot(&self, _cx: &Call, since_revision: Option<u64>) -> author::Result<Snapshot> {
+        self.build_snapshot(since_revision)
+            .map_err(PluginCommandError::failed)
     }
 }
 
@@ -200,18 +176,6 @@ impl ControlCatalogPlugin {
         {
             *state = states;
         }
-    }
-
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        // The endpoint comes from the BPDL world's provided interfaces, so a
-        // route the world does not declare fails to compile.
-        use crate::declaration::provides::control_catalog_state::client as state;
-        bmux_plugin_sdk::route_service!(context, {
-            state::SnapshotEndpoint => |req, _ctx| {
-                self.build_snapshot(req.since_revision)
-                    .map_err(|error| ServiceResponse::error("snapshot_failed", error))
-            },
-        })
     }
 
     fn start_subscriber(&self) -> std::result::Result<(), PluginCommandError> {
@@ -279,19 +243,21 @@ impl ControlCatalogPlugin {
         Ok(())
     }
 
-    fn stop_subscriber(&self) -> std::result::Result<(), PluginCommandError> {
+    /// Signal the subscriber to stop and take its thread for joining.
+    fn take_subscriber(
+        &self,
+    ) -> std::result::Result<Option<std::thread::JoinHandle<()>>, PluginCommandError> {
         self.catalog.stop.store(true, Ordering::Release);
-        let worker = self
+        Ok(self
             .subscriber
             .lock()
             .map_err(|_| PluginCommandError::failed("catalog subscriber lock poisoned"))?
-            .take();
-        if let Some(worker) = worker {
-            worker
-                .join()
-                .map_err(|_| PluginCommandError::failed("catalog subscriber panicked"))?;
-        }
-        Ok(())
+            .take())
+    }
+
+    #[cfg(test)]
+    fn stop_subscriber(&self) -> std::result::Result<(), PluginCommandError> {
+        join_subscriber(self.take_subscriber()?)
     }
 
     fn build_snapshot(&self, _since_revision: Option<u64>) -> Result<Snapshot, String> {
@@ -310,6 +276,17 @@ impl ControlCatalogPlugin {
             context_session_bindings,
         })
     }
+}
+
+fn join_subscriber(
+    worker: Option<std::thread::JoinHandle<()>>,
+) -> std::result::Result<(), PluginCommandError> {
+    if let Some(worker) = worker {
+        worker
+            .join()
+            .map_err(|_| PluginCommandError::failed("catalog subscriber panicked"))?;
+    }
+    Ok(())
 }
 
 impl Drop for ControlCatalogPlugin {
@@ -380,42 +357,6 @@ fn read_bindings(state: &PluginStateRegistry) -> Result<Vec<ContextSessionBindin
         .collect())
 }
 
-// ── Typed state handle ───────────────────────────────────────────────
-
-pub struct ControlCatalogStateHandle {
-    caller: Arc<TypedServiceCaller>,
-}
-
-impl ControlCatalogStateHandle {
-    const fn new(caller: Arc<TypedServiceCaller>) -> Self {
-        Self { caller }
-    }
-}
-
-impl control_catalog_state::ControlCatalogStateService for ControlCatalogStateHandle {
-    fn snapshot<'a>(
-        &'a self,
-        since_revision: Option<u64>,
-    ) -> Pin<Box<dyn Future<Output = Snapshot> + Send + 'a>> {
-        Box::pin(async move {
-            self.caller
-                .call_service::<SnapshotArgs, Snapshot>(
-                    bmux_control_catalog_plugin_api::capabilities::CATALOG_READ.as_str(),
-                    ServiceKind::Query,
-                    control_catalog_state::INTERFACE_ID.as_str(),
-                    "snapshot",
-                    &SnapshotArgs { since_revision },
-                )
-                .unwrap_or_else(|_| Snapshot {
-                    revision: 0,
-                    sessions: Vec::new(),
-                    contexts: Vec::new(),
-                    context_session_bindings: Vec::new(),
-                })
-        })
-    }
-}
-
 // The one definition both bundling and generated dynamic packaging use:
 // fresh default author state per created instance.
 bmux_plugin_sdk::plugin!(ControlCatalogPlugin);
@@ -475,6 +416,23 @@ mod lifecycle_tests {
         assert!(plugin.subscriber.lock().unwrap().is_none());
         plugin.start_subscriber().unwrap();
         plugin.stop_subscriber().unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_provider_reports_revision_and_disconnects() {
+        let plugin = ControlCatalogPlugin::with_host(
+            Arc::new(EventBus::new()),
+            Arc::new(PluginStateRegistry::new()),
+        );
+        let snapshot = plugin.snapshot(&Call::detached(), None).await.unwrap();
+        assert_eq!(snapshot.revision, 1);
+        assert_eq!(snapshot.sessions.len(), 0);
+        plugin.catalog.disconnected.store(true, Ordering::Release);
+        let error = plugin
+            .snapshot(&Call::detached(), Some(1))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("disconnected"), "{error:?}");
     }
 
     #[test]
