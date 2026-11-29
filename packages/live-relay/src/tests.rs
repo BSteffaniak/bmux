@@ -640,6 +640,11 @@ async fn http_routes_methods_bodies_and_media_types_keep_their_statuses() {
         .await,
         413
     );
+    // Routes that never read a body ignore its size: this fails on auth, not 413.
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/pause", "", &"x".repeat(2048))).await,
+        401
+    );
     // Authenticated, well-formed, but a lease is already active.
     let start = format!("{json}{auth}");
     let body = format!("{{\"publisher_id\":\"{}\"}}", Uuid::new_v4());

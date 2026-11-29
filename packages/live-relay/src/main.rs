@@ -31,8 +31,11 @@ type Response = http::Response;
 type HeaderMap = switchy_http_wire::Headers;
 type WebSocket = switchy_http::ws::WebSocket<http::Connection>;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Request bodies are small JSON control envelopes.
-const BODY_LIMIT: u64 = 1024;
+/// JSON control envelopes (the only bodies the relay reads) are at most 1 KiB.
+const BODY_LIMIT: usize = 1024;
+/// Bodies of routes that ignore them are still read off the connection, bounded by the
+/// same 2 MiB default body limit axum applied.
+const SERVER_BODY_LIMIT: u64 = 2 * 1024 * 1024;
 
 /// An HTTP status, as the handlers' error type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,7 @@ impl StatusCode {
     const NOT_ACCEPTABLE: Self = Self(406);
     const REQUEST_TIMEOUT: Self = Self(408);
     const CONFLICT: Self = Self(409);
+    const PAYLOAD_TOO_LARGE: Self = Self(413);
     const UNSUPPORTED_MEDIA_TYPE: Self = Self(415);
     const UNPROCESSABLE_ENTITY: Self = Self(422);
     const TOO_MANY_REQUESTS: Self = Self(429);
@@ -68,6 +72,9 @@ fn json_body<T: serde::de::DeserializeOwned>(request: &http::Request) -> Result<
     });
     if !json {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    if request.body.len() > BODY_LIMIT {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
     serde_json::from_slice(&request.body).map_err(|error| {
         if error.is_data() {
@@ -657,7 +664,7 @@ async fn route(app: App, request: http::Request) -> Reply {
 }
 fn server_config() -> http::ServerConfig {
     http::ServerConfig {
-        max_body: BODY_LIMIT,
+        max_body: SERVER_BODY_LIMIT,
         ..http::ServerConfig::default()
     }
 }
