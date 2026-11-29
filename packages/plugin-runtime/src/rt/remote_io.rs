@@ -297,7 +297,10 @@ pub(crate) fn exit_status_to_raw(status: std::process::ExitStatus) -> i64 {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::ExitStatusExt;
-        i64::from(status.into_raw())
+        // Windows has no wait status: the raw value is the exit code, which
+        // `code` always reports (as the same 32 bits, signed).
+        status
+            .code()
+            .map_or(0, |code| i64::from(code.cast_unsigned()))
     }
 }
