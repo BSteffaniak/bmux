@@ -88,6 +88,12 @@ const LEGACY_SYNC_COMMAND_EXECUTORS: [(&str, usize); 7] = [
     ("plugins/recording-plugin/src/process_runtime.rs", 1),
 ];
 
+/// Runtimes that are not command or service executors: the pane runtime simulation's own
+/// (built under the simulator, where it is the simulated run's runtime). Already present when
+/// plugin runtimes were Tokio's, and not counted then, when only Tokio's were.
+const SIMULATION_RUNTIMES: [(&str, usize); 1] =
+    [("plugins/pane-runtime-plugin/src/runtime/simulation.rs", 1)];
+
 #[test]
 fn plugin_code_never_builds_a_runtime() {
     let root = workspace_root();
@@ -113,6 +119,7 @@ fn plugin_code_never_builds_a_runtime() {
     }
     let mut allowed: Vec<(String, usize)> = LEGACY_SYNC_COMMAND_EXECUTORS
         .iter()
+        .chain(&SIMULATION_RUNTIMES)
         .map(|(path, count)| ((*path).to_string(), *count))
         .collect();
     observed.sort();
