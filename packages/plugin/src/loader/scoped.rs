@@ -60,13 +60,9 @@ use bmux_plugin_sdk::{
     NativeLifecycleContext, NativeStreamingServiceContext, PluginError, PluginInvocationId, Result,
     ServiceCancellation, ServiceEvent, ServiceEventSink, ServiceEventSinkHandle,
 };
-#[cfg(not(target_os = "macos"))]
-use libloading::Library;
-#[cfg(target_os = "macos")]
-#[path = "scoped/macos_library.rs"]
-mod macos_library;
-#[cfg(target_os = "macos")]
-use macos_library::Library;
+#[path = "scoped/native_library.rs"]
+mod native_library;
+use native_library::Library;
 use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -343,28 +339,9 @@ impl DefinitionArtifact {
     /// # Errors
     /// Loading, ABI validation, or metadata decoding fails.
     pub unsafe fn load(path: &Path) -> Result<Self> {
-        let library = unsafe { Library::new(path) }.map_err(|e| failure(e.to_string()))?;
-        #[cfg(target_os = "macos")]
+        let library = unsafe { Library::new(path) }.map_err(failure)?;
         let pointer = unsafe { library.descriptor() }.map_err(failure)?;
-        #[cfg(not(target_os = "macos"))]
-        let pointer = {
-            let entry: libloading::Symbol<
-                '_,
-                unsafe extern "C" fn() -> *const NativePluginDescriptor,
-            > = unsafe { library.get(abi::ENTRY_SYMBOL.as_bytes()) }
-                .map_err(|e| failure(e.to_string()))?;
-            unsafe { entry() }
-        };
-        #[cfg(target_os = "macos")]
         let install = unsafe { library.install_symbol() };
-        #[cfg(not(target_os = "macos"))]
-        let install = unsafe {
-            library.get::<bmux_plugin_runtime::rt::abi::PlugRtInstallV1>(
-                bmux_plugin_runtime::rt::abi::INSTALL_SYMBOL.as_bytes(),
-            )
-        }
-        .map(|symbol| *symbol)
-        .ok();
         let mut artifact = unsafe { Self::from_descriptor(library, pointer) }?;
         let plugin_id = artifact.metadata.plugin_id.clone();
         let ArtifactBackend::Dynamic(owner) = &mut artifact.backend else {
@@ -407,11 +384,7 @@ impl DefinitionArtifact {
     pub(super) unsafe fn from_process_descriptor(
         pointer: *const NativePluginDescriptor,
     ) -> Result<Self> {
-        #[cfg(target_os = "macos")]
-        let library = Library::this();
-        #[cfg(not(target_os = "macos"))]
-        let library = Library::from(libloading::os::unix::Library::this());
-        unsafe { Self::from_descriptor(library, pointer) }
+        unsafe { Self::from_descriptor(Library::this(), pointer) }
     }
 
     unsafe fn from_descriptor(
@@ -4015,7 +3988,11 @@ mod tests {
         let source = std::env::var_os("BMUX_VERIFIED_NATIVE_ARTIFACT").expect(
             "set BMUX_VERIFIED_NATIVE_ARTIFACT to a native component with embedded manifest",
         );
-        let root = tempfile::tempdir().unwrap();
+        // A non-ASCII directory: every loader backend must open the exact path.
+        let root = tempfile::Builder::new()
+            .prefix("bmux-plügïn-日本-")
+            .tempdir()
+            .unwrap();
         let source = std::path::PathBuf::from(source);
         let entry = root.path().join(source.file_name().unwrap());
         std::fs::copy(&source, &entry).unwrap();
@@ -4167,6 +4144,57 @@ mod tests {
             .unwrap();
         assert!(execution.verified_artifact().is_none());
         execution.destroy().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
+    async fn host_loads_selected_artifact_repeatedly_and_survives_source_replacement() {
+        let (_root, selected, digest) = verified_native_fixture();
+        let source = selected.candidate().plugin.manifest.entry.clone().unwrap();
+        assert!(source.to_str().unwrap().contains("plügïn-日本"));
+        let available: Vec<String> = selected
+            .candidate()
+            .plugin
+            .manifest
+            .required_capabilities
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let load = || unsafe {
+            crate::NativePluginLoader::load_selected_execution(
+                &selected,
+                PluginRuntimeScopeId::new(),
+                &available,
+                tokio::runtime::Handle::current(),
+            )
+        };
+        // Each host load retains its own private copy of the selected bytes.
+        let first = load().unwrap();
+        let second = load().unwrap();
+        assert_eq!(first.verified_artifact().unwrap().sha256(), digest);
+        assert_eq!(second.verified_artifact().unwrap().sha256(), digest);
+        assert_ne!(
+            first.verified_artifact().unwrap().instance(),
+            second.verified_artifact().unwrap().instance()
+        );
+        // Overwrite the selected file in place while both are loaded: neither
+        // maps it, so they keep running, and the host refuses the new bytes.
+        std::fs::write(&source, b"replacement is not the loaded artifact").unwrap();
+        let Err(error) = load() else {
+            panic!("replaced artifact loaded")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("selected plugin artifact identity mismatch"),
+            "{error}"
+        );
+        first.destroy().await.unwrap();
+        assert_eq!(second.verified_artifact().unwrap().sha256(), digest);
+        second.destroy().await.unwrap();
+        // Removing the selected file entirely is a plain missing-file error.
+        std::fs::remove_file(&source).unwrap();
+        assert!(load().is_err());
     }
 
     #[tokio::test]

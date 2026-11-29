@@ -49,7 +49,8 @@ def main(root):
         (["--lib"], ["loader::scoped::tests::" + name for name in [
             "verified_receipt_binds_retained_bytes_metadata_runtime_and_instance",
             "mismatched_selected_metadata_cannot_issue_artifact_receipt",
-            "bare_native_load_cannot_issue_verified_receipt"]]),
+            "bare_native_load_cannot_issue_verified_receipt",
+            "host_loads_selected_artifact_repeatedly_and_survives_source_replacement"]]),
     ]:
         build = run("cargo", "test", "--locked", "-p", "bmux_plugin", *selection,
                     "--no-run", "--message-format=json-render-diagnostics", stdout=subprocess.PIPE)

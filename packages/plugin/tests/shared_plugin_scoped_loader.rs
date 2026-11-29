@@ -581,22 +581,29 @@ fn native_loader_rejections() {
         details
     };
     let file = |name: &str| root.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
-    assert_eq!(
-        details(&file("absent")),
-        if cfg!(windows) {
-            "LoadLibraryExW failed"
-        } else {
-            "dlopen failed"
+    let (open, lookup) = if cfg!(windows) {
+        ("LoadLibraryExW", "GetProcAddress")
+    } else {
+        ("dlopen", "dlsym")
+    };
+    // Each failure names the operation, the artifact, and the system's reason.
+    for name in ["absent", "not_a_library"] {
+        let path = file(name);
+        if name == "not_a_library" {
+            std::fs::write(&path, b"not an executable image").unwrap();
         }
+        let message = details(&path);
+        let prefix = format!("{open} failed for {}: ", path.display());
+        assert!(message.starts_with(&prefix), "{message}");
+        assert!(message.len() > prefix.len(), "{message}");
+    }
+    let message = details(&file("no_entry"));
+    let prefix = format!(
+        "{lookup} failed for {} in {}: ",
+        bmux_plugin_sdk::abi::ENTRY_SYMBOL,
+        file("no_entry").display()
     );
-    assert_eq!(
-        details(&file("no_entry")),
-        if cfg!(windows) {
-            "GetProcAddress failed"
-        } else {
-            "dlsym failed"
-        }
-    );
+    assert!(message.starts_with(&prefix), "{message}");
     assert_eq!(
         details(&file("null_descriptor")),
         "invalid native v2 descriptor pointer"
@@ -605,8 +612,8 @@ fn native_loader_rejections() {
         details(&file("bad_header")),
         "unsupported native descriptor size/version"
     );
-    assert_eq!(
-        details(std::path::Path::new("interior\0nul")),
-        "interior zero element in parameter"
+    assert!(
+        details(std::path::Path::new("interior\0nul"))
+            .starts_with("native library path contains a NUL byte")
     );
 }

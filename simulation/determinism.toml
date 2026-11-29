@@ -580,12 +580,6 @@ verdict = "restricted"
 reason = "FFI declarations for the C library: calls into them run no Rust code, so coverage cannot see them. Forbidden in scanned crates (switchy_cargo's shared rules, with `extern` blocks); native backends name it in their native-only files."
 
 [[audit]]
-name = "libloading"
-version = "^0.9"
-verdict = "not-run"
-reason = "Linked through bmux_plugin; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
-
-[[audit]]
 name = "libm"
 version = "^0.2"
 verdict = "pure"
