@@ -1,7 +1,0 @@
-component_roles   = ["backend"]
-execution_class   = "native_fast"
-id                = "bmux.application_resurrection"
-name              = "Application Resurrection"
-owns_namespaces   = []
-provided_features = ["bmux.application_resurrection"]
-version           = "0.0.1-alpha.1"

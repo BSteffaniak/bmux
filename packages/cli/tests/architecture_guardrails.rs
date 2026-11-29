@@ -2712,6 +2712,52 @@ fn rust_source_files_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// BPDL is the single source of truth for plugin manifests: no Rust plugin
+/// crate carries a hand-written manifest, and no source reads one. Manifest
+/// settings belong in the package's `component`, `cli-command`,
+/// `cli-help`, `keybinding` and world declarations; the macros reject a
+/// `settings:` file. (Interpreter plugins without a Rust crate, such as
+/// the process examples, ship their deployment manifest as written.)
+#[test]
+fn plugin_manifests_are_generated_from_bpdl_only() {
+    let root = repo_root();
+    let mut failures = Vec::new();
+    for group in ["plugins", "examples"] {
+        for entry in std::fs::read_dir(root.join(group))
+            .expect("group dir")
+            .flatten()
+        {
+            let dir = entry.path();
+            if dir.join("Cargo.toml").is_file() && dir.join("plugin.toml").exists() {
+                failures.push(format!(
+                    "{}: declare manifest settings in BPDL instead",
+                    dir.join("plugin.toml").display()
+                ));
+            }
+            let tests = std::fs::read_dir(dir.join("tests"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "rs"));
+            for source in rust_source_files(&dir).into_iter().chain(tests) {
+                let text = std::fs::read_to_string(&source).unwrap_or_default();
+                if text.contains("plugin.toml\")") || text.contains("settings: \"") {
+                    failures.push(format!(
+                        "{}: reads a hand-written manifest; use the generated PLUGIN_MANIFEST",
+                        source.display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "hand-written plugin manifests are not allowed:\n  - {}",
+        failures.join("\n  - ")
+    );
+}
+
 #[test]
 fn plugin_implementations_do_not_recreate_domain_ipc_layers() {
     for plugin_dir in iter_plugin_dirs() {
