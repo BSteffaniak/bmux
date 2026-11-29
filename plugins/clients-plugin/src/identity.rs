@@ -1,9 +1,7 @@
 //! Local caller identity resolution. This is not federated authentication.
 
 use bmux_client_state::ClientPrincipalHandle;
-use bmux_clients_plugin_api::clients_identity::{
-    ClientsIdentityService, IdentityError, LocalPrincipal, StreamProvenance,
-};
+use bmux_clients_plugin_api::clients_identity::{IdentityError, LocalPrincipal, StreamProvenance};
 use bmux_session_models::ClientId;
 use uuid::Uuid;
 
@@ -32,39 +30,9 @@ pub fn current_stream_provenance(
     }
 }
 
-/// Bound only at invocation entry, never from a registration-time fallback connection.
-pub struct CallerIdentity {
-    states: std::sync::Arc<bmux_plugin::PluginStateRegistry>,
-    caller: Option<Uuid>,
-}
-
-impl CallerIdentity {
-    pub const fn new(
-        states: std::sync::Arc<bmux_plugin::PluginStateRegistry>,
-        caller: Option<Uuid>,
-    ) -> Self {
-        Self { states, caller }
-    }
-}
-
-impl ClientsIdentityService for CallerIdentity {
-    fn current_stream_provenance<'a>(
-        &'a self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<StreamProvenance, IdentityError>> + Send + 'a>,
-    > {
-        // This legacy principal-only adapter has no authenticated host bridge.
-        Box::pin(async { Err(IdentityError::UnsupportedContext) })
-    }
-    fn current_principal<'a>(
-        &'a self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<LocalPrincipal, IdentityError>> + Send + 'a>,
-    > {
-        Box::pin(async move { current_principal(&self.states, self.caller) })
-    }
-}
-
+/// The principal of the host-attributed caller (`Call::caller_client_id`),
+/// bound only at invocation entry, never from a registration-time fallback
+/// connection.
 pub fn current_principal(
     registry: &bmux_plugin::PluginStateRegistry,
     caller_client_id: Option<Uuid>,
@@ -116,44 +84,7 @@ mod tests {
         }
     }
 
-    // The fixture is the trusted host: caller provenance is captured here, not
-    // recovered from a consumer's serializable NativeServiceContext fields.
-    struct IdentityHostDispatch(
-        bmux_plugin_sdk::NativeServiceContext,
-        std::sync::Arc<bmux_plugin::PluginStateRegistry>,
-    );
-
-    impl bmux_plugin_sdk::HostServiceDispatch for IdentityHostDispatch {
-        // HostServiceDispatch fixes this return type to the SDK's PluginError.
-        #[allow(clippy::result_large_err)]
-        fn invoke(
-            &self,
-            _: &bmux_plugin_runtime::InvocationScope,
-            request: bmux_plugin_sdk::HostServiceRequest<'_>,
-        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-            use bmux_clients_plugin_api::clients_identity;
-
-            assert_eq!(request.capability, "bmux.clients.read");
-            assert_eq!(request.kind, bmux_plugin_sdk::ServiceKind::Query);
-            assert_eq!(request.interface, "clients-identity/v1");
-            let mut invocation = self.0.clone();
-            invocation.request.operation = request.operation.into();
-            invocation.request.payload = bmux_plugin_sdk::service_contract::decode_for(
-                request.interface,
-                clients_identity::SERVICE_CONTRACT,
-                request.payload,
-            )?
-            .to_vec();
-            let response = crate::ClientsPlugin::with_states(std::sync::Arc::clone(&self.1))
-                .invoke_service(&invocation);
-            assert!(response.error.is_none(), "{:?}", response.error);
-            Ok(bmux_plugin_sdk::service_contract::encode_response(
-                &response.payload,
-            ))
-        }
-    }
-
-    fn identity_service_context(first: Uuid) -> bmux_plugin_sdk::NativeServiceContext {
+    fn identity_service_context(caller: Option<Uuid>) -> bmux_plugin_sdk::NativeServiceContext {
         use bmux_plugin_sdk::{
             ApiVersion, HostConnectionInfo, HostMetadata, HostScope, NativeServiceContext,
             ProviderId, RegisteredService, ServiceKind, ServiceRequest,
@@ -195,15 +126,52 @@ mod tests {
             },
             settings: None,
             plugin_settings_map: BTreeMap::new(),
-            caller_client_id: Some(first),
+            caller_client_id: caller,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,
         }
     }
 
-    #[test]
-    fn generated_client_reaches_native_caller_bound_provider() {
+    /// Serve `current-principal` through the generated dispatch, with the
+    /// caller the host attributed to the invocation (checked frames, as a
+    /// dylib or cross-process consumer sends them).
+    async fn principal_for(
+        plugin: &crate::ClientsPlugin,
+        caller: Option<Uuid>,
+    ) -> Result<LocalPrincipal, IdentityError> {
         use bmux_clients_plugin_api::clients_identity;
+        use bmux_plugin_sdk::definition::PluginCallContext;
+
+        let mut context = identity_service_context(caller);
+        context.request.payload = bmux_plugin_sdk::service_contract::encode(
+            clients_identity::INTERFACE_ID.as_str(),
+            clients_identity::SERVICE_CONTRACT,
+            &bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+        )
+        .unwrap();
+        let call = bmux_plugin_sdk::author::Call::from_service(
+            PluginCallContext {
+                callback_execution: None,
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: None,
+            },
+            &context,
+        );
+        let response = clients_identity::v1::dispatch(plugin, call, context)
+            .await
+            .unwrap();
+        assert!(response.error.is_none(), "{:?}", response.error);
+        bmux_plugin_sdk::decode_service_message(
+            bmux_plugin_sdk::service_contract::decode_response(&response.payload).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The generated provider answers for exactly the caller the host
+    /// attributed to the invocation; nothing in the request chooses it.
+    #[tokio::test]
+    async fn generated_provider_resolves_only_the_host_attributed_caller() {
         use std::sync::{Arc, RwLock};
 
         let first = Uuid::from_u128(101);
@@ -213,74 +181,41 @@ mod tests {
         let lookup = ClientPrincipalHandle::new(Principals::default());
         lookup.0.set(ClientId(first), owner);
         lookup.0.set(ClientId(second), other_owner);
-        let state = Arc::new(RwLock::new(lookup.clone()));
         let states = Arc::new(bmux_plugin::PluginStateRegistry::new());
-        states.register(&state);
-        let context = identity_service_context(first);
-        let instance = bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(Uuid::from_u128(105)),
-        );
-        let activation = instance
-            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
-            .unwrap();
-        activation.mark_active().unwrap();
-        let bind = |caller| {
-            let invocation = activation.begin_invocation().unwrap();
-            let mut target = context.clone();
-            target.caller_client_id = Some(caller);
-            let port = bmux_plugin_sdk::BoundHostServicePort::new(
-                invocation.clone(),
-                Arc::new(IdentityHostDispatch(target, Arc::clone(&states))),
-            );
-            (
-                invocation,
-                bmux_plugin_sdk::PluginHostServices::from_bound(port),
-            )
-        };
-        let mut unbound = bmux_plugin::ServiceCallerDispatchClient::new(&context);
-        assert!(
-            bmux_plugin::block_on_typed_dispatch(clients_identity::client::current_principal(
-                &mut unbound
-            ),)
-            .is_err()
-        );
+        states.register(&Arc::new(RwLock::new(lookup.clone())));
+        let plugin = crate::ClientsPlugin::with_states(Arc::clone(&states));
         for (caller, expected) in [(first, owner), (second, other_owner)] {
-            let mut invocation = context.clone();
-            // Spoof the opposite connection in the consumer context: only the
-            // trusted bound port may determine the provider's caller.
-            invocation.caller_client_id = Some(if caller == first { second } else { first });
-            let (scope, port) = bind(caller);
-            invocation.host_service_port = Some(port);
-            let mut client = bmux_plugin::ServiceCallerDispatchClient::new(&invocation);
             assert_eq!(
-                bmux_plugin::block_on_typed_dispatch(clients_identity::client::current_principal(
-                    &mut client
-                ))
-                .unwrap(),
+                principal_for(&plugin, Some(caller)).await,
                 Ok(LocalPrincipal {
                     principal_id: expected
                 }),
             );
-            scope.close().unwrap();
-            assert!(
-                bmux_plugin::block_on_typed_dispatch(clients_identity::client::current_principal(
-                    &mut client
-                ),)
-                .is_err()
-            );
         }
-        lookup.0.remove(ClientId(first));
-        let (scope, port) = bind(first);
-        let disconnected = context.clone().with_host_service_port(port);
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(&disconnected);
         assert_eq!(
-            bmux_plugin::block_on_typed_dispatch(clients_identity::client::current_principal(
-                &mut client
-            ))
-            .unwrap(),
-            Err(IdentityError::PrincipalUnavailable),
+            principal_for(&plugin, None).await,
+            Err(IdentityError::NoCurrentClient)
         );
-        scope.close().unwrap();
+        lookup.0.remove(ClientId(first));
+        assert_eq!(
+            principal_for(&plugin, Some(first)).await,
+            Err(IdentityError::PrincipalUnavailable)
+        );
+    }
+
+    /// Without host services the provenance query fails closed, as a
+    /// missing kernel bridge does.
+    #[tokio::test]
+    async fn provenance_without_host_services_fails_closed() {
+        use bmux_clients_plugin_api::clients_identity::v1::ClientsIdentity;
+        let plugin = crate::ClientsPlugin::default();
+        assert_eq!(
+            plugin
+                .current_stream_provenance(&bmux_plugin_sdk::author::Call::detached())
+                .await
+                .unwrap(),
+            Err(IdentityError::UnsupportedContext)
+        );
     }
 
     struct KernelCaller {

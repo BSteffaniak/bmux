@@ -206,13 +206,56 @@ mod tests {
         use bmux_plugin_sdk::typed_dispatch::{
             SelectedServiceAvailability, ServiceAvailabilityKey,
         };
+        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        #[derive(Clone)]
         struct PolicyHost {
             mode: u8,
             origin: Option<StreamOrigin>,
-            calls: AtomicUsize,
+            calls: Arc<AtomicUsize>,
         }
+
+        // Generated clients call through the checked codec, as the host's
+        // services do; the fake answers through its raw service route.
+        impl bmux_plugin_sdk::TypedDispatchClient for PolicyHost {
+            fn requires_service_contracts(&self) -> bool {
+                true
+            }
+
+            fn invoke_service_raw(
+                &mut self,
+                capability: &str,
+                kind: bmux_ipc::InvokeServiceKind,
+                interface_id: &str,
+                operation: &str,
+                payload: Vec<u8>,
+            ) -> impl std::future::Future<
+                Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>,
+            > + Send {
+                let kind = match kind {
+                    bmux_ipc::InvokeServiceKind::Query => bmux_plugin_sdk::ServiceKind::Query,
+                    bmux_ipc::InvokeServiceKind::Command => bmux_plugin_sdk::ServiceKind::Command,
+                };
+                let result = bmux_plugin::ServiceCaller::call_service_raw(
+                    self,
+                    capability,
+                    kind,
+                    interface_id,
+                    operation,
+                    payload,
+                )
+                .map_err(|error| {
+                    bmux_plugin_sdk::TypedDispatchClientError::from_host_error(
+                        interface_id.to_owned(),
+                        operation.to_owned(),
+                        &error,
+                    )
+                });
+                std::future::ready(result)
+            }
+        }
+
         impl bmux_plugin::ServiceCaller for PolicyHost {
             fn selected_service_availability(
                 &self,
@@ -298,15 +341,15 @@ mod tests {
                 panic!("policy must use typed services")
             }
         }
-        #[test]
-        fn optional_policy_requires_proven_absence_and_trusted_local_origin() {
+        #[tokio::test]
+        async fn optional_policy_requires_proven_absence_and_trusted_local_origin() {
             let client = Uuid::from_u128(1);
             let session = Uuid::from_u128(2);
-            let check = |mode, origin, allowed, calls| {
+            let check = async |mode, origin, allowed, calls| {
                 let host = PolicyHost {
                     mode,
                     origin,
-                    calls: AtomicUsize::new(0),
+                    calls: Arc::new(AtomicUsize::new(0)),
                 };
                 assert_eq!(
                     crate::authorize_selection(
@@ -316,13 +359,14 @@ mod tests {
                         None,
                         session
                     )
+                    .await
                     .is_ok(),
                     allowed,
                 );
                 assert_eq!(host.calls.load(Ordering::SeqCst), calls);
             };
             // Proven absence allows only independently trusted local callers.
-            check(0, Some(StreamOrigin::Local), true, 0);
+            check(0, Some(StreamOrigin::Local), true, 0).await;
             for origin in [
                 None,
                 Some(StreamOrigin::Invalid),
@@ -332,17 +376,17 @@ mod tests {
                     connection_id: Uuid::from_u128(4),
                 }),
             ] {
-                check(0, origin, false, 0);
+                check(0, origin, false, 0).await;
             }
             // Advertised denial, storage failure, corrupt response and unsupported
             // dispatch never become the optional-provider fallback.
             for mode in [1, 2, 4, 5] {
-                check(mode, Some(StreamOrigin::Local), false, 1);
+                check(mode, Some(StreamOrigin::Local), false, 1).await;
             }
-            check(3, Some(StreamOrigin::Local), true, 1);
+            check(3, Some(StreamOrigin::Local), true, 1).await;
             // Unsupported negotiation and failed lookup are not absence.
             for mode in [6, 7] {
-                check(mode, Some(StreamOrigin::Local), false, 0);
+                check(mode, Some(StreamOrigin::Local), false, 0).await;
             }
         }
     }

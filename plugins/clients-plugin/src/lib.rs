@@ -30,36 +30,41 @@ use bmux_client_state::{
     FollowStateSnapshot, FollowStateWriter, FollowTargetGoneUpdate, FollowTargetUpdate,
 };
 use bmux_clients_plugin_api::clients_commands::{
-    self, ClientAck, ClientsCommandsService, SetCurrentSessionError, SetFollowingError,
+    ClientAck, SetCurrentSessionError, SetFollowingError,
 };
 use bmux_clients_plugin_api::clients_events::{self, ClientEvent};
-use bmux_clients_plugin_api::clients_follow_v1::{self, FollowForError};
-use bmux_clients_plugin_api::clients_presence_commands_v1::{self, PresenceError};
-use bmux_clients_plugin_api::clients_presence_state_v1::{self, Presence};
+use bmux_clients_plugin_api::clients_follow_v1::FollowForError;
+use bmux_clients_plugin_api::clients_identity::{IdentityError, LocalPrincipal, StreamProvenance};
+use bmux_clients_plugin_api::clients_presence_commands_v1::PresenceError;
+use bmux_clients_plugin_api::clients_presence_state_v1::Presence;
 use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
-use bmux_clients_plugin_api::clients_state::{
-    self, ClientQueryError, ClientSummary, ClientsStateService,
-};
-use bmux_contexts_plugin_api::contexts_commands;
+use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
 use bmux_contexts_plugin_api::contexts_state::ContextSelector;
-use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller, TypedServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
-    StatefulPluginResult, StatefulPluginSnapshot, TypedServiceRegistrationContext,
-    TypedServiceRegistry,
+    StatefulPluginResult, StatefulPluginSnapshot, TypedDispatchClient,
 };
 use bmux_session_models::{ClientId, SessionId};
 use bmux_session_state::SessionManagerHandle;
-use bmux_sessions_plugin_api::sessions_commands;
 use bmux_snapshot_runtime::StatefulPluginRegistry;
-use serde::{Deserialize, Serialize};
-use std::future::Future;
-use std::pin::Pin;
+use declaration::provides::{
+    clients_commands, clients_follow_v1, clients_identity, clients_presence_commands_v1,
+    clients_presence_state_v1, clients_selection_commands_v1 as selection_commands,
+    clients_selection_state_v1, clients_state,
+};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
+
+/// The host services a provider body calls through: onward typed calls
+/// (generated clients) and the synchronous host primitives it runs on the
+/// blocking pool. `PluginHostServices` in production; tests supply fakes.
+trait Host: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static {}
+
+impl<T: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static> Host for T {}
 
 /// Adapter wrapping the plugin's `Arc<RwLock<FollowState>>` and
 /// implementing the domain-agnostic [`FollowStateReader`] +
@@ -101,12 +106,6 @@ impl ClientEvents {
             let _ = bus.emit(&clients_events::EVENT_KIND, event);
         }
     }
-}
-
-const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
-    caller: &C,
-) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
 }
 
 impl FollowStateAdapter {
@@ -410,14 +409,8 @@ fn decode_clients_snapshot(
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SetCurrentSessionArgs {
-    session_id: Uuid,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 struct SetFollowingArgs {
-    #[serde(default)]
     target_client_id: Option<Uuid>,
     global: bool,
 }
@@ -447,8 +440,9 @@ impl ClientsPlugin {
     /// `set-following` for an attachment's command (key binding or palette,
     /// run by the server's instance) against this instance's own follow
     /// state, or `None` for a standalone CLI invocation, which dispatches.
-    fn set_following_here(
+    async fn set_following_here(
         &self,
+        host: &impl Host,
         ctx: &NativeCommandContext,
         follower: Option<Uuid>,
         target: Option<Uuid>,
@@ -461,16 +455,19 @@ impl ClientsPlugin {
         events.states.get::<FollowState>()?;
         // An attachment acts for itself unless it names another client.
         let follower = follower.or(ctx.caller_client_id);
-        Some(set_following_for(
-            &events,
-            ctx,
-            ctx.caller_client_id,
-            follower,
-            &SetFollowingArgs {
-                target_client_id: target,
-                global,
-            },
-        ))
+        Some(
+            set_following_for(
+                &events,
+                host,
+                ctx.caller_client_id,
+                follower,
+                &SetFollowingArgs {
+                    target_client_id: target,
+                    global,
+                },
+            )
+            .await,
+        )
     }
 
     fn events(&self) -> ClientEvents {
@@ -483,35 +480,25 @@ impl ClientsPlugin {
 
 impl Plugin for ClientsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_command("list-clients", |_, ctx| cli::list(ctx))
-            .blocking_command("follow", |plugin, ctx| {
-                cli::follow(ctx, &|follower, target, global| {
-                    plugin.set_following_here(ctx, follower, target, global)
-                })
-            })
-            .blocking_command("unfollow", |plugin, ctx| {
-                cli::unfollow(ctx, &|follower, target, global| {
-                    plugin.set_following_here(ctx, follower, target, global)
-                })
-            })
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn clients_identity::v1::ClientsIdentity>()
+            .provide::<dyn clients_state::v1::ClientsState>()
+            .provide::<dyn clients_commands::v1::ClientsCommands>()
+            .provide::<dyn clients_follow_v1::v1::ClientsFollowV1>()
+            .provide::<dyn clients_selection_state_v1::v1::ClientsSelectionStateV1>()
+            .provide::<dyn selection_commands::v1::ClientsSelectionCommandsV1>()
+            .provide::<dyn clients_presence_state_v1::v1::ClientsPresenceStateV1>()
+            .provide::<dyn clients_presence_commands_v1::v1::ClientsPresenceCommandsV1>()
+            .commands::<dyn declaration::Commands>();
     }
-}
 
-impl ClientsPlugin {
-    fn activate(
-        &self,
-        context: &NativeLifecycleContext,
-        tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
+    // `Plugin::activate` is async by signature; this one registers host
+    // state synchronously and awaits nothing.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let native = cx.native_with_capabilities();
         *slot_mut(&self.events)? = ClientEvents::new(
-            bmux_plugin::activation_event_bus(context),
-            bmux_plugin::activation_state_registry(context),
+            bmux_plugin::activation_event_bus(&native),
+            bmux_plugin::activation_state_registry(&native),
         );
         let registry = Arc::clone(&self.events().states);
         // Register the follow-state handle on this activation's view of the
@@ -558,198 +545,226 @@ impl ClientsPlugin {
 
         if let Some(bus) = &self.events().bus {
             bus.register_channel::<ClientEvent>(clients_events::EVENT_KIND);
-            if let Some(tasks) = tasks {
-                spawn_follow_observer(
-                    &tasks,
-                    Arc::clone(bus),
-                    self.events(),
-                    Arc::new(TypedServiceCaller::from_lifecycle_context(context)),
-                )?;
+            if let (Some(tasks), Ok(host)) = (cx.tasks(), cx.host()) {
+                spawn_follow_observer(tasks, Arc::clone(bus), self.events(), host)?;
             }
         }
         Ok(())
     }
+}
 
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "clients-selection-state-v1", "current" => |_req: (), ctx| {
-                Ok::<Result<Selection, SelectionError>, ServiceResponse>(selection_operation(&self.events(), ctx.caller_client_id, |state, client| state.selection(client)))
-            },
-            "clients-selection-commands-v1", "recover" => |req: clients_selection_commands_v1::client::RecoverRequest, ctx| {
-                Ok::<Result<Selection, SelectionError>, ServiceResponse>(selection_operation(&self.events(), ctx.caller_client_id, |state, client| state.recover_selection(client, req.expected_revision)))
-            },
-            "clients-selection-commands-v1", "begin" => |req: clients_selection_commands_v1::client::BeginRequest, ctx| {
-                Ok::<Result<Selection, SelectionError>, ServiceResponse>(selection_operation(&self.events(), ctx.caller_client_id, |state, client| state.begin_selection(client, req.expected_revision)))
-            },
-            "clients-selection-commands-v1", "commit" => |req: clients_selection_commands_v1::client::CommitRequest, ctx| {
-                Ok::<Result<Selection, SelectionError>, ServiceResponse>(commit_client_selection(&self.events(), ctx, ctx.caller_client_id, &req))
-            },
-            "clients-identity/v1", "current-stream-provenance" => |_req: (), ctx| {
-                Ok::<_, ServiceResponse>(identity::current_stream_provenance(ctx))
-            },
-            "clients-identity/v1", "current-principal" => |_req: (), ctx| {
-                let identity = identity::CallerIdentity::new(
-                    Arc::clone(&self.events().states),
-                    ctx.caller_client_id,
-                );
-                Ok::<_, ServiceResponse>(bmux_plugin::block_on_typed_dispatch(
-                    bmux_clients_plugin_api::clients_identity::ClientsIdentityService::current_principal(&identity),
-                ))
-            },
-            "clients-presence-state-v1", "list-presence" => |_req: (), _ctx| {
-                Ok::<Vec<Presence>, ServiceResponse>(list_presence(&self.events()))
-            },
-            "clients-presence-commands-v1", "set-terminal-focus" => |req: clients_presence_commands_v1::client::SetTerminalFocusRequest, ctx| {
-                Ok::<Result<(), PresenceError>, ServiceResponse>(set_terminal_focus(&self.events(), ctx.caller_client_id, req.focused))
-            },
-            "clients-state", "list-clients" => |_req: (), _ctx| {
-                list_clients_local(&self.events())
-                    .map_err(|e| ServiceResponse::error("list_failed", e))
-            },
-            "clients-state", "current-client" => |_req: (), ctx| {
-                Ok::<Result<ClientSummary, ClientQueryError>, ServiceResponse>(
-                    current_client_local(&self.events(), ctx.caller_client_id)
-                )
-            },
-            "clients-commands", "set-current-session" => |req: SetCurrentSessionArgs, ctx| {
-                Ok::<Result<ClientAck, SetCurrentSessionError>, ServiceResponse>(
-                    set_current_session_local(&self.events(), ctx, ctx.caller_client_id, req.session_id)
-                )
-            },
-            "clients-commands", "set-following" => |req: SetFollowingArgs, ctx| {
-                Ok::<Result<ClientAck, SetFollowingError>, ServiceResponse>(
-                    set_following_via_ipc(&self.events(), ctx, ctx.caller_client_id, &req)
-                )
-            },
-            "clients-follow-v1", "set-following-for" => |req: clients_follow_v1::client::SetFollowingForRequest, ctx| {
-                Ok::<Result<ClientAck, FollowForError>, ServiceResponse>(set_following_for(
-                    &self.events(),
-                    ctx,
-                    ctx.caller_client_id,
-                    req.follower_client_id,
-                    &SetFollowingArgs {
-                        target_client_id: req.target_client_id,
-                        global: req.global,
-                    },
-                ))
-            },
-        })
-    }
+// Provider bodies run on the invocation that admitted them, inside its
+// callback entry, with the caller the host attributed (`cx`). Onward calls
+// go through the invocation's own host services.
 
-    fn register_typed_services(
+impl clients_identity::v1::ClientsIdentity for ClientsPlugin {
+    /// The kernel request runs from this body, which holds the invocation's
+    /// callback entry while it awaits: the host's probe behind it (and any
+    /// nested `@reentrant` provenance query) keeps this call chain.
+    async fn current_stream_provenance(
         &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let caller = Arc::new(TypedServiceCaller::from_registration_context(context));
-
-        let state: Arc<dyn ClientsStateService + Send + Sync> =
-            Arc::new(ClientsStateHandle::new(Arc::clone(&caller)));
-        let _ = clients_state::register_provider(registry, state);
-
-        let selection = Arc::new(SelectionHandle {
-            caller: caller.clone(),
-            events: self.events(),
-        });
-        let _ = bmux_clients_plugin_api::clients_selection_state_v1::register_provider(
-            registry,
-            selection.clone(),
-        );
-        let _ = clients_selection_commands_v1::register_provider(registry, selection.clone());
-        let _ = clients_presence_state_v1::register_provider(registry, selection.clone());
-        let _ = clients_presence_commands_v1::register_provider(registry, selection);
-        let commands = Arc::new(ClientsCommandsHandle::new(caller, self.events()));
-        let _ = clients_follow_v1::register_provider(registry, commands.clone());
-        let commands: Arc<dyn ClientsCommandsService + Send + Sync> = commands;
-        let _ = clients_commands::register_provider(registry, commands);
-    }
-}
-
-struct SelectionHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: ClientEvents,
-}
-
-impl bmux_clients_plugin_api::clients_selection_state_v1::ClientsSelectionStateV1Service
-    for SelectionHandle
-{
-    fn current<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<Selection, SelectionError>> + Send + 'a>> {
-        Box::pin(async move {
-            selection_operation(
-                &self.events,
-                current_client_id_for_typed_handle(&self.caller),
-                |state, client| state.selection(client),
-            )
+        cx: &Call,
+    ) -> author::Result<Result<StreamProvenance, IdentityError>> {
+        // Fail closed without a host bridge, as a missing kernel bridge does.
+        let Some(host) = cx.host().cloned() else {
+            return Ok(Err(IdentityError::UnsupportedContext));
+        };
+        author::blocking("clients-current-stream-provenance", move || {
+            identity::current_stream_provenance(&host)
         })
+        .await
+    }
+
+    // Async by signature; reads the principal registry synchronously.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn current_principal(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<LocalPrincipal, IdentityError>> {
+        Ok(identity::current_principal(
+            &self.events().states,
+            cx.caller_client_id(),
+        ))
     }
 }
 
-impl clients_selection_commands_v1::ClientsSelectionCommandsV1Service for SelectionHandle {
-    fn begin<'a>(
-        &'a self,
+// Generated provider methods are `async fn` by signature; these bodies read
+// plugin-owned state synchronously and await nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_state::v1::ClientsState for ClientsPlugin {
+    async fn list_clients(&self, _cx: &Call) -> author::Result<Vec<ClientSummary>> {
+        list_clients_local(&self.events()).map_err(author::Error::failed)
+    }
+
+    async fn current_client(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<ClientSummary, ClientQueryError>> {
+        Ok(current_client_local(&self.events(), cx.caller_client_id()))
+    }
+}
+
+impl clients_commands::v1::ClientsCommands for ClientsPlugin {
+    async fn set_current_session(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+    ) -> author::Result<Result<ClientAck, SetCurrentSessionError>> {
+        let host = cx.require_host("set-current-session")?;
+        Ok(
+            set_current_session_local(&self.events(), host, cx.caller_client_id(), session_id)
+                .await,
+        )
+    }
+
+    async fn set_following(
+        &self,
+        cx: &Call,
+        target_client_id: Option<Uuid>,
+        global: bool,
+    ) -> author::Result<Result<ClientAck, SetFollowingError>> {
+        let host = cx.require_host("set-following")?;
+        let caller = cx.caller_client_id();
+        Ok(set_following_of(
+            &self.events(),
+            host,
+            caller,
+            caller,
+            &SetFollowingArgs {
+                target_client_id,
+                global,
+            },
+        )
+        .await)
+    }
+}
+
+impl clients_follow_v1::v1::ClientsFollowV1 for ClientsPlugin {
+    async fn set_following_for(
+        &self,
+        cx: &Call,
+        follower_client_id: Option<Uuid>,
+        target_client_id: Option<Uuid>,
+        global: bool,
+    ) -> author::Result<Result<ClientAck, FollowForError>> {
+        let host = cx.require_host("set-following-for")?;
+        Ok(set_following_for(
+            &self.events(),
+            host,
+            cx.caller_client_id(),
+            follower_client_id,
+            &SetFollowingArgs {
+                target_client_id,
+                global,
+            },
+        )
+        .await)
+    }
+}
+
+// Generated provider methods are `async fn` by signature; these bodies read
+// plugin-owned state synchronously and await nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_selection_state_v1::v1::ClientsSelectionStateV1 for ClientsPlugin {
+    async fn current(&self, cx: &Call) -> author::Result<Result<Selection, SelectionError>> {
+        Ok(selection_operation(
+            &self.events(),
+            cx.caller_client_id(),
+            |state, client| state.selection(client),
+        ))
+    }
+}
+
+impl selection_commands::v1::ClientsSelectionCommandsV1 for ClientsPlugin {
+    // Async by signature; a synchronous state transition.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn recover(
+        &self,
+        cx: &Call,
         expected_revision: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<Selection, SelectionError>> + Send + 'a>> {
-        Box::pin(async move {
-            selection_operation(
-                &self.events,
-                current_client_id_for_typed_handle(&self.caller),
-                |state, client| state.begin_selection(client, expected_revision),
-            )
-        })
+    ) -> author::Result<Result<Selection, SelectionError>> {
+        Ok(selection_operation(
+            &self.events(),
+            cx.caller_client_id(),
+            |state, client| state.recover_selection(client, expected_revision),
+        ))
     }
-    fn recover<'a>(
-        &'a self,
+
+    // Async by signature; a synchronous state transition.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn begin(
+        &self,
+        cx: &Call,
         expected_revision: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<Selection, SelectionError>> + Send + 'a>> {
-        Box::pin(async move {
-            selection_operation(
-                &self.events,
-                current_client_id_for_typed_handle(&self.caller),
-                |state, client| state.recover_selection(client, expected_revision),
-            )
-        })
+    ) -> author::Result<Result<Selection, SelectionError>> {
+        Ok(selection_operation(
+            &self.events(),
+            cx.caller_client_id(),
+            |state, client| state.begin_selection(client, expected_revision),
+        ))
     }
-    fn commit<'a>(
-        &'a self,
+
+    async fn commit(
+        &self,
+        cx: &Call,
         expected_revision: u64,
         context_id: Option<Uuid>,
         session_id: Option<Uuid>,
-    ) -> Pin<Box<dyn Future<Output = Result<Selection, SelectionError>> + Send + 'a>> {
-        Box::pin(async move {
-            commit_client_selection(
-                &self.events,
-                self.caller.as_ref(),
-                current_client_id_for_typed_handle(&self.caller),
-                &clients_selection_commands_v1::client::CommitRequest {
-                    expected_revision,
-                    context_id,
-                    session_id,
-                },
-            )
-        })
+    ) -> author::Result<Result<Selection, SelectionError>> {
+        let host = cx.require_host("commit")?;
+        Ok(commit_client_selection(
+            &self.events(),
+            host,
+            cx.caller_client_id(),
+            &clients_selection_commands_v1::client::CommitRequest {
+                expected_revision,
+                context_id,
+                session_id,
+            },
+        )
+        .await)
     }
 }
 
-impl clients_presence_state_v1::ClientsPresenceStateV1Service for SelectionHandle {
-    fn list_presence<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<Presence>> + Send + 'a>> {
-        Box::pin(async move { list_presence(&self.events) })
+// Generated provider methods are `async fn` by signature; these bodies read
+// plugin-owned state synchronously and await nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_presence_state_v1::v1::ClientsPresenceStateV1 for ClientsPlugin {
+    async fn list_presence(&self, _cx: &Call) -> author::Result<Vec<Presence>> {
+        Ok(list_presence(&self.events()))
     }
 }
 
-impl clients_presence_commands_v1::ClientsPresenceCommandsV1Service for SelectionHandle {
-    fn set_terminal_focus<'a>(
-        &'a self,
+// Generated provider methods are `async fn` by signature; these bodies read
+// plugin-owned state synchronously and await nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_presence_commands_v1::v1::ClientsPresenceCommandsV1 for ClientsPlugin {
+    async fn set_terminal_focus(
+        &self,
+        cx: &Call,
         focused: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), PresenceError>> + Send + 'a>> {
-        Box::pin(async move {
-            set_terminal_focus(
-                &self.events,
-                current_client_id_for_typed_handle(&self.caller),
-                focused,
-            )
-        })
+    ) -> author::Result<Result<(), PresenceError>> {
+        Ok(set_terminal_focus(
+            &self.events(),
+            cx.caller_client_id(),
+            focused,
+        ))
+    }
+}
+
+// Hand-declared commands (`plugin.toml`), run on this instance. They do not
+// rely on holding the command's callback entry.
+impl declaration::Commands for ClientsPlugin {
+    async fn list_clients(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::list(cx, &context).await
+    }
+
+    async fn follow(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::follow(self, cx, &context).await
+    }
+
+    async fn unfollow(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::unfollow(self, cx, &context).await
     }
 }
 
@@ -800,15 +815,15 @@ fn set_terminal_focus(
     Ok(())
 }
 
-fn commit_client_selection(
+async fn commit_client_selection(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     client: Option<Uuid>,
     req: &clients_selection_commands_v1::client::CommitRequest,
 ) -> Result<Selection, SelectionError> {
     let client_id = client.ok_or(SelectionError::NoCurrentClient)?;
     if let Some(session) = req.session_id {
-        authorize_selection(events, caller, client_id, req.context_id, session)?;
+        authorize_selection(events, host, client_id, req.context_id, session).await?;
         let manager = events
             .states
             .get::<SessionManagerHandle>()
@@ -856,9 +871,21 @@ fn commit_client_selection(
     })
 }
 
-fn authorize_selection(
+/// The invocation's host-authenticated origin. A synchronous host query, run
+/// on the blocking pool from the body that holds the invocation's entry.
+async fn stream_origin(host: &impl Host) -> Result<bmux_plugin::StreamOrigin, String> {
+    let host = host.clone();
+    author::blocking("clients-stream-origin", move || {
+        host.current_stream_origin()
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+async fn authorize_selection(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     client: Uuid,
     context: Option<Uuid>,
     session: Uuid,
@@ -868,20 +895,22 @@ fn authorize_selection(
 
     let descriptor =
         bmux_permissions_plugin_api::session_policy_state::client::CheckEndpoint::service_descriptor();
-    let availability = bmux_plugin::block_on_typed_dispatch(caller.selected_service_availability(
+    let availability = ServiceCaller::selected_service_availability(
+        host,
         ServiceAvailabilityKey {
             capability: descriptor.capability.to_string(),
             kind: descriptor.kind,
             interface_id: descriptor.interface_id.to_string(),
         },
-    ))
+    )
+    .await
     .map_err(|error| SelectionError::Failed {
         reason: format!("selection policy availability failed: {error}"),
     })?;
     if availability == SelectedServiceAvailability::Absent {
         // Absence is not locality: only independently authenticated local input
         // retains the optional permissions plugin's single-user fallback.
-        return match caller.current_stream_origin() {
+        return match stream_origin(host).await {
             Ok(bmux_plugin::StreamOrigin::Local) => Ok(()),
             Ok(_) => Err(SelectionError::Failed {
                 reason: "selection policy absent for non-local caller".into(),
@@ -897,27 +926,27 @@ fn authorize_selection(
         .and_then(|handle| handle.read().ok().map(|value| value.clone()))
         .and_then(|handle| handle.0.get(ClientId(client)))
         .unwrap_or_else(Uuid::nil);
-    let mut dispatch = dispatch_client(caller);
-    let decision = match bmux_plugin::block_on_typed_dispatch(
-        bmux_permissions_plugin_api::session_policy_state::client::check(
-            &mut dispatch,
-            session,
-            context,
-            client,
-            principal,
-            "session.select".to_string(),
-            None,
-            None,
-            None,
-        ),
-    ) {
-        Ok(decision) => decision,
-        Err(error) => {
-            return Err(SelectionError::Failed {
-                reason: format!("selection authorization failed: {error}"),
-            });
-        }
-    };
+    let decision =
+        match bmux_permissions_plugin_api::session_policy_state::v1::Client::remote(host.clone())
+            .check(
+                session,
+                context,
+                client,
+                principal,
+                "session.select".to_string(),
+                None,
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(decision) => decision,
+            Err(error) => {
+                return Err(SelectionError::Failed {
+                    reason: format!("selection authorization failed: {error}"),
+                });
+            }
+        };
     if !decision.allowed {
         return Err(SelectionError::Failed {
             reason: decision
@@ -961,12 +990,12 @@ fn selection_operation(
     operation(&mut guard, client)
 }
 
-// ── IPC helpers ──────────────────────────────────────────────────────
+// ── Onward-call helpers ───────────────────────────────────────────────
 
 #[allow(clippy::too_many_lines)]
-fn set_current_session_local(
+async fn set_current_session_local(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     caller_client_id: Option<Uuid>,
     session_id: Uuid,
 ) -> Result<ClientAck, SetCurrentSessionError> {
@@ -983,15 +1012,16 @@ fn set_current_session_local(
             reason: "sessions plugin state not registered".to_string(),
         });
     };
-    let sessions = sessions
+    let known = sessions
         .read()
         .map_err(|_| SetCurrentSessionError::Denied {
             reason: "sessions plugin state lock poisoned".to_string(),
-        })?;
-    if !sessions.0.contains(next_session) {
+        })?
+        .0
+        .contains(next_session);
+    if !known {
         return Err(SetCurrentSessionError::NotFound);
     }
-    drop(sessions);
 
     let Some(state_handle) = events.states.get::<FollowState>() else {
         return Err(SetCurrentSessionError::Denied {
@@ -1048,18 +1078,19 @@ fn set_current_session_local(
     };
 
     if previous_session != Some(next_session) {
-        reconcile_client_membership_via_typed_dispatch(
-            caller,
+        reconcile_client_membership(
+            host,
             self_id,
             previous_session.map(|s| s.0),
             Some(session_id),
         )
+        .await
         .map_err(|reason| SetCurrentSessionError::Denied { reason })?;
     }
 
     commit_client_selection(
         events,
-        caller,
+        host,
         Some(self_id),
         &clients_selection_commands_v1::client::CommitRequest {
             expected_revision: reservation.revision,
@@ -1067,6 +1098,7 @@ fn set_current_session_local(
             session_id: Some(session_id),
         },
     )
+    .await
     .map_err(|error| SetCurrentSessionError::Denied {
         reason: format!("selection commit failed; input suspended: {error:?}"),
     })?;
@@ -1091,12 +1123,13 @@ fn set_current_session_local(
                 })
                 .flatten();
             if previous != Some(update_session) {
-                let _ = reconcile_client_membership_via_typed_dispatch(
-                    caller,
+                let _ = reconcile_client_membership(
+                    host,
                     update.follower_client_id.0,
                     previous.map(|s| s.0),
                     Some(update_session.0),
-                );
+                )
+                .await;
             }
 
             events.emit(ClientEvent::FollowTargetChanged {
@@ -1144,15 +1177,6 @@ fn current_client_local(
         .find(|entry| entry.id == self_id)
         .map(primitive_summary_to_typed)
         .ok_or(ClientQueryError::NotFound)
-}
-
-fn set_following_via_ipc(
-    events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
-    caller_client_id: Option<Uuid>,
-    req: &SetFollowingArgs,
-) -> Result<ClientAck, SetFollowingError> {
-    set_following_of(events, caller, caller_client_id, caller_client_id, req)
 }
 
 /// The principal a client connected as, when the host recorded one.
@@ -1224,28 +1248,28 @@ fn resolve_follower(
 }
 
 /// `clients-follow-v1.set-following-for`.
-fn set_following_for(
+async fn set_following_for(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     caller_client_id: Option<Uuid>,
     follower: Option<Uuid>,
     req: &SetFollowingArgs,
 ) -> Result<ClientAck, FollowForError> {
     let follower = resolve_follower(events, caller_client_id, follower)?;
-    set_following_of(events, caller, caller_client_id, Some(follower), req).map_err(|error| {
-        match error {
+    set_following_of(events, host, caller_client_id, Some(follower), req)
+        .await
+        .map_err(|error| match error {
             SetFollowingError::TargetNotFound => FollowForError::TargetNotFound,
             SetFollowingError::Denied { reason } => FollowForError::Denied { reason },
-        }
-    })
+        })
 }
 
 /// Set or stop following for `follower`, on behalf of `invoking_client_id`
 /// (the same client, or another attachment of its principal).
 #[allow(clippy::too_many_lines)]
-fn set_following_of(
+async fn set_following_of(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     invoking_client_id: Option<Uuid>,
     follower_client_id: Option<Uuid>,
     req: &SetFollowingArgs,
@@ -1336,9 +1360,9 @@ fn set_following_of(
             // The follower's own invocation selects for itself; acting for
             // another attachment selects on its behalf.
             let _ = if Some(self_id) == invoking_client_id {
-                select_context_via_typed_dispatch(caller, initial_target_context)
+                select_context(host, initial_target_context).await
             } else {
-                select_for_client_via_typed_dispatch(caller, self_id, initial_target_context)
+                select_for_client(host, self_id, initial_target_context).await
             };
         }
 
@@ -1378,12 +1402,13 @@ fn set_following_of(
 
         // Reconcile session-manager client membership via typed dispatch.
         if previous_session != initial_target_session {
-            let _ = reconcile_client_membership_via_typed_dispatch(
-                caller,
+            let _ = reconcile_client_membership(
+                host,
                 self_id,
                 previous_session.map(|s| s.0),
                 initial_target_session.map(|s| s.0),
-            );
+            )
+            .await;
         }
     }
 
@@ -1424,11 +1449,10 @@ fn spawn_follow_observer(
     tasks: &bmux_plugin_sdk::HostAsyncHandle,
     bus: Arc<EventBus>,
     events: ClientEvents,
-    caller: Arc<TypedServiceCaller>,
+    host: PluginHostServices,
 ) -> std::result::Result<(), PluginCommandError> {
     use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
     use tokio::sync::broadcast::error::RecvError;
-    let worker = tasks.clone();
     tasks
         .spawn_background(
             "clients-follow-observer",
@@ -1458,23 +1482,17 @@ fn spawn_follow_observer(
                     else {
                         continue;
                     };
-                    let events = events.clone();
-                    let caller = Arc::clone(&caller);
-                    let followed = worker
-                        .run_blocking(move || {
-                            follow_leader(
-                                &events,
-                                caller.as_ref(),
-                                ClientId(leader),
-                                context_id,
-                                SessionId(session_id),
-                            );
-                        })
-                        .await?;
-                    // Teardown refused the step: a normal stop, as on cancellation.
-                    if followed.is_none() {
-                        return Ok(());
-                    }
+                    // Each step runs to completion, as a blocking step did. The
+                    // activation's host services mint a fresh invocation per
+                    // call and fail closed once teardown begins.
+                    follow_leader(
+                        &events,
+                        &host,
+                        ClientId(leader),
+                        context_id,
+                        SessionId(session_id),
+                    )
+                    .await;
                 }
             },
         )
@@ -1482,9 +1500,9 @@ fn spawn_follow_observer(
 }
 
 /// Move every global follower of `leader` to the leader's new tab.
-fn follow_leader(
+async fn follow_leader(
     events: &ClientEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     leader: ClientId,
     context_id: Uuid,
     session_id: SessionId,
@@ -1515,18 +1533,20 @@ fn follow_leader(
     };
     for update in updates {
         let follower = update.follower_client_id;
-        if let Err(error) = select_for_client_via_typed_dispatch(caller, follower.0, context_id) {
-            let _ = bmux_plugin::HostRuntimeApi::log_write(
-                caller,
-                &bmux_plugin_sdk::LogWriteRequest {
-                    level: bmux_plugin_sdk::LogWriteLevel::Warn,
-                    message: format!(
-                        "follower {} could not follow its leader to tab {context_id}: {error}",
-                        follower.0
-                    ),
-                    target: Some("bmux.clients.follow".to_string()),
-                },
-            );
+        if let Err(error) = select_for_client(host, follower.0, context_id).await {
+            let request = bmux_plugin_sdk::LogWriteRequest {
+                level: bmux_plugin_sdk::LogWriteLevel::Warn,
+                message: format!(
+                    "follower {} could not follow its leader to tab {context_id}: {error}",
+                    follower.0
+                ),
+                target: Some("bmux.clients.follow".to_string()),
+            };
+            let host = host.clone();
+            let _ = author::blocking("clients-follow-log", move || {
+                bmux_plugin::HostRuntimeApi::log_write(&host, &request)
+            })
+            .await;
             continue;
         }
         let previous = previous_sessions
@@ -1534,12 +1554,13 @@ fn follow_leader(
             .find_map(|(client, previous)| (*client == follower).then_some(*previous))
             .flatten();
         if previous != Some(session_id) {
-            let _ = reconcile_client_membership_via_typed_dispatch(
-                caller,
+            let _ = reconcile_client_membership(
+                host,
                 follower.0,
                 previous.map(|session| session.0),
                 Some(session_id.0),
-            );
+            )
+            .await;
         }
         events.emit(ClientEvent::FollowTargetChanged {
             follower_client_id: follower.0,
@@ -1550,22 +1571,17 @@ fn follow_leader(
     }
 }
 
-fn select_for_client_via_typed_dispatch(
-    caller: &(impl ServiceCaller + Sync),
+async fn select_for_client(
+    host: &impl Host,
     client_id: Uuid,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_contexts_plugin_api::contexts_client_selection_v1::client::select_for_client(
-            &mut client,
-            client_id,
-            context_id,
-        ),
-    )
-    .map_err(|error| error.to_string())?
-    .map(|_| ())
-    .map_err(|error| format!("{error:?}"))
+    bmux_contexts_plugin_api::contexts_client_selection_v1::v1::Client::remote(host.clone())
+        .select_for_client(client_id, context_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
 }
 
 fn leader_selection(
@@ -1585,179 +1601,28 @@ fn leader_selection(
     ))
 }
 
-fn select_context_via_typed_dispatch(
-    caller: &(impl ServiceCaller + Sync),
-    context_id: Uuid,
-) -> Result<(), String> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::select_context(
-        &mut client,
-        ContextSelector {
+async fn select_context(host: &impl Host, context_id: Uuid) -> Result<(), String> {
+    let result = bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host.clone())
+        .select_context(ContextSelector {
             id: Some(context_id),
             name: None,
-        },
-    ))
-    .map_err(|err| err.to_string())?;
+        })
+        .await
+        .map_err(|err| err.to_string())?;
     result.map(|_| ()).map_err(|err| format!("{err:?}"))
 }
 
-fn reconcile_client_membership_via_typed_dispatch(
-    caller: &(impl ServiceCaller + Sync),
+async fn reconcile_client_membership(
+    host: &impl Host,
     client_id: Uuid,
     previous: Option<Uuid>,
     next: Option<Uuid>,
 ) -> Result<(), String> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        sessions_commands::client::reconcile_client_membership(
-            &mut client,
-            client_id,
-            previous,
-            next,
-        ),
-    )
-    .map_err(|err| err.to_string())?;
+    let result = bmux_sessions_plugin_api::sessions_commands::v1::Client::remote(host.clone())
+        .reconcile_client_membership(client_id, previous, next)
+        .await
+        .map_err(|err| err.to_string())?;
     result.map(|_| ()).map_err(|err| format!("{err:?}"))
-}
-
-// ── Typed handles ────────────────────────────────────────────────────
-
-pub struct ClientsStateHandle {
-    caller: Arc<TypedServiceCaller>,
-}
-
-impl ClientsStateHandle {
-    const fn new(caller: Arc<TypedServiceCaller>) -> Self {
-        Self { caller }
-    }
-}
-
-impl ClientsStateService for ClientsStateHandle {
-    fn list_clients<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<ClientSummary>> + Send + 'a>> {
-        Box::pin(async move {
-            self.caller
-                .call_service::<(), Vec<ClientSummary>>(
-                    bmux_clients_plugin_api::capabilities::CLIENTS_READ.as_str(),
-                    ServiceKind::Query,
-                    clients_state::INTERFACE_ID.as_str(),
-                    "list-clients",
-                    &(),
-                )
-                .unwrap_or_default()
-        })
-    }
-
-    fn current_client<'a>(
-        &'a self,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<ClientSummary, ClientQueryError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            self.caller
-                .call_service::<(), Result<ClientSummary, ClientQueryError>>(
-                    bmux_clients_plugin_api::capabilities::CLIENTS_READ.as_str(),
-                    ServiceKind::Query,
-                    clients_state::INTERFACE_ID.as_str(),
-                    "current-client",
-                    &(),
-                )
-                .unwrap_or(Err(ClientQueryError::NoCurrentClient))
-        })
-    }
-}
-
-pub struct ClientsCommandsHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: ClientEvents,
-}
-
-impl ClientsCommandsHandle {
-    const fn new(caller: Arc<TypedServiceCaller>, events: ClientEvents) -> Self {
-        Self { caller, events }
-    }
-}
-
-impl ClientsCommandsService for ClientsCommandsHandle {
-    fn set_current_session<'a>(
-        &'a self,
-        session_id: Uuid,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = std::result::Result<ClientAck, SetCurrentSessionError>> + Send + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            let caller_client_id = current_client_id_for_typed_handle(self.caller.as_ref());
-            set_current_session_local(
-                &self.events,
-                self.caller.as_ref(),
-                caller_client_id,
-                session_id,
-            )
-        })
-    }
-
-    fn set_following<'a>(
-        &'a self,
-        target_client_id: Option<Uuid>,
-        global: bool,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<ClientAck, SetFollowingError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            // Handle callers don't have `caller_client_id` threaded
-            // through (TypedServiceCaller doesn't carry it), so fall
-            // back to a typed `current-client` lookup to obtain it.
-            let caller_client_id = current_client_id_for_typed_handle(self.caller.as_ref());
-            set_following_via_ipc(
-                &self.events,
-                self.caller.as_ref(),
-                caller_client_id,
-                &SetFollowingArgs {
-                    target_client_id,
-                    global,
-                },
-            )
-        })
-    }
-}
-
-impl clients_follow_v1::ClientsFollowV1Service for ClientsCommandsHandle {
-    fn set_following_for<'a>(
-        &'a self,
-        follower_client_id: Option<Uuid>,
-        target_client_id: Option<Uuid>,
-        global: bool,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<ClientAck, FollowForError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let caller_client_id = current_client_id_for_typed_handle(self.caller.as_ref());
-            set_following_for(
-                &self.events,
-                self.caller.as_ref(),
-                caller_client_id,
-                follower_client_id,
-                &SetFollowingArgs {
-                    target_client_id,
-                    global,
-                },
-            )
-        })
-    }
-}
-
-// ── Helpers ─────────────────────────────────────────────────────────
-
-fn current_client_id_for_typed_handle(caller: &TypedServiceCaller) -> Option<Uuid> {
-    match caller.call_service::<(), std::result::Result<ClientSummary, ClientQueryError>>(
-        bmux_clients_plugin_api::capabilities::CLIENTS_READ.as_str(),
-        ServiceKind::Query,
-        clients_state::INTERFACE_ID.as_str(),
-        clients_state::OP_CURRENT_CLIENT.as_str(),
-        &(),
-    ) {
-        Ok(Ok(summary)) => Some(summary.id),
-        _ => None,
-    }
 }
 
 const fn primitive_summary_to_typed(summary: &PrimitiveClientSummary) -> ClientSummary {

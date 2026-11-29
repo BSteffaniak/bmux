@@ -1,8 +1,8 @@
-use super::{clients_commands, clients_follow_v1, clients_state, dispatch_client};
+use super::{ClientsPlugin, clients_follow_v1, clients_state};
 use bmux_clients_plugin_api::clients_follow_v1::FollowForError;
-use bmux_plugin::block_on_typed_dispatch;
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
-use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary as TypedSessionSummary};
+use bmux_sessions_plugin_api::sessions_state::SessionSummary as TypedSessionSummary;
 use uuid::Uuid;
 
 fn short_uuid(id: Uuid) -> String {
@@ -27,11 +27,14 @@ fn require_cli(ctx: &NativeCommandContext) -> Result<(), PluginCommandError> {
     }
 }
 
-pub fn list(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> {
     require_cli(ctx)?;
     let as_json = ctx.arguments.iter().any(|arg| arg == "--json");
-    let mut api = dispatch_client(ctx);
-    let self_id = block_on_typed_dispatch(clients_state::client::current_client(&mut api))
+    let host = cx.require_host("list-clients")?;
+    let clients_api = clients_state::v1::Client::remote(host.clone());
+    let self_id = clients_api
+        .current_client()
+        .await
         .map_err(|error| {
             PluginCommandError::failed(format!(
                 "clients-state current-client dispatch failed: {error}"
@@ -41,12 +44,11 @@ pub fn list(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
             PluginCommandError::failed(format!("clients-state current-client failed: {err:?}"))
         })?
         .id;
-    let mut clients = block_on_typed_dispatch(clients_state::client::list_clients(&mut api))
-        .map_err(|error| {
-            PluginCommandError::failed(format!(
-                "clients-state list-clients dispatch failed: {error}"
-            ))
-        })?;
+    let mut clients = clients_api.list_clients().await.map_err(|error| {
+        PluginCommandError::failed(format!(
+            "clients-state list-clients dispatch failed: {error}"
+        ))
+    })?;
     clients.sort_by_key(|client| (client.id != self_id, client.id));
 
     if as_json {
@@ -64,7 +66,9 @@ pub fn list(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         return Ok(0);
     }
 
-    let sessions = block_on_typed_dispatch(sessions_state::client::list_sessions(&mut api))
+    let sessions = bmux_sessions_plugin_api::sessions_state::v1::Client::remote(host.clone())
+        .list_sessions()
+        .await
         .map_err(|error| {
             PluginCommandError::failed(format!(
                 "sessions-state list-sessions dispatch failed: {error}"
@@ -119,25 +123,27 @@ pub fn list(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
 /// A standalone command line acts for the person's attached terminal through
 /// `clients-follow-v1`: the one named by `--client`, else their only one.
 /// Returns the client that now follows (or stopped following).
-fn set_following(
+async fn set_following(
+    plugin: &ClientsPlugin,
+    cx: &Call,
     ctx: &NativeCommandContext,
-    local: &SetFollowingHere<'_>,
     args: &FollowArgs,
 ) -> Result<Uuid, PluginCommandError> {
-    let result = if let Some(result) = local(args.follower, args.target, args.global) {
+    let host = cx.require_host(&ctx.command)?;
+    let result = if let Some(result) = plugin
+        .set_following_here(host, ctx, args.follower, args.target, args.global)
+        .await
+    {
         result
     } else {
-        block_on_typed_dispatch(clients_follow_v1::client::set_following_for(
-            &mut dispatch_client(ctx),
-            args.follower,
-            args.target,
-            args.global,
-        ))
-        .map_err(|error| {
-            PluginCommandError::failed(format!(
-                "clients-follow-v1 set-following-for dispatch failed: {error}"
-            ))
-        })?
+        clients_follow_v1::v1::Client::remote(host.clone())
+            .set_following_for(args.follower, args.target, args.global)
+            .await
+            .map_err(|error| {
+                PluginCommandError::failed(format!(
+                    "clients-follow-v1 set-following-for dispatch failed: {error}"
+                ))
+            })?
     };
     result
         .map(|ack| ack.client_id)
@@ -161,16 +167,6 @@ fn describe_follow_error(error: &FollowForError) -> String {
         FollowForError::Denied { reason } => format!("follow denied: {reason}"),
     }
 }
-
-/// Sets following in this process's follow state for a follower (the
-/// invoking attachment when `None`), or `None` when this process has none
-/// (the command runs outside the server).
-pub type SetFollowingHere<'a> = dyn Fn(
-        Option<Uuid>,
-        Option<Uuid>,
-        bool,
-    ) -> Option<Result<clients_commands::ClientAck, FollowForError>>
-    + 'a;
 
 /// Parsed `follow` / `unfollow` arguments.
 #[derive(Debug, PartialEq, Eq)]
@@ -225,12 +221,13 @@ fn follow_args(args: &[String], allow_target: bool) -> Result<FollowArgs, Plugin
 /// palette) that attachment follows; from a command line, the person's
 /// attached terminal does (see [`set_following`]). Only a standalone CLI
 /// invocation prints, since an attachment's terminal is in raw mode.
-pub fn follow(
+pub async fn follow(
+    plugin: &ClientsPlugin,
+    cx: &Call,
     ctx: &NativeCommandContext,
-    local: &SetFollowingHere<'_>,
-) -> Result<i32, PluginCommandError> {
+) -> author::Result<i32> {
     let args = follow_args(&ctx.arguments, true)?;
-    let follower = set_following(ctx, local, &args)?;
+    let follower = set_following(plugin, cx, ctx, &args).await?;
     if ctx.invocation_source.is_cli() {
         println!(
             "client {follower} now follows {}{}",
@@ -243,12 +240,13 @@ pub fn follow(
 }
 
 /// Stop following, for the same client [`follow`] would act on.
-pub fn unfollow(
+pub async fn unfollow(
+    plugin: &ClientsPlugin,
+    cx: &Call,
     ctx: &NativeCommandContext,
-    local: &SetFollowingHere<'_>,
-) -> Result<i32, PluginCommandError> {
+) -> author::Result<i32> {
     let args = follow_args(&ctx.arguments, false)?;
-    let follower = set_following(ctx, local, &args)?;
+    let follower = set_following(plugin, cx, ctx, &args).await?;
     if ctx.invocation_source.is_cli() {
         println!("client {follower} stopped following");
     }
