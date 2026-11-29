@@ -29,3 +29,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 [dev-dependencies]
 bmux_tui          = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["connect", "handshake"] }
+
+[package.metadata.cargo-machete]
+# switchy_async is linked only to select its Tokio backend (see [dependencies]).
+ignored = ["switchy_async"]

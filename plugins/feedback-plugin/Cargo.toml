@@ -35,8 +35,9 @@ tracing                       = { workspace = true }
 
 [package.metadata.cargo-machete]
 # The BPDL bindings of the imported interfaces name bmux_ipc types; the embedded
-# Bcode's plugins are chosen by enabling bcode_bundled_plugins' features.
-ignored = ["bcode_bundled_plugins", "bmux_ipc"]
+# Bcode's plugins are chosen by enabling bcode_bundled_plugins' features. switchy_async is
+# linked only to select its Tokio backend (see [dependencies]).
+ignored = ["bcode_bundled_plugins", "bmux_ipc", "switchy_async"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

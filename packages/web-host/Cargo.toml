@@ -62,3 +62,7 @@ fail-on-warnings = [
     "bmux_web_renderer?/fail-on-warnings",
 ]
 presentation = ["dep:anyhow", "dep:bmux_tui", "dep:bmux_web_renderer"]
+
+[package.metadata.cargo-machete]
+# switchy_async is linked only to select its Tokio backend (see [dependencies]).
+ignored = ["switchy_async"]
