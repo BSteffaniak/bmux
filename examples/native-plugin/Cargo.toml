@@ -24,7 +24,6 @@ bmux_plugin_sdk             = { workspace = true }
 bmux_tab_bar_plugin_api     = { workspace = true }
 bmux_tabs_plugin_api        = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
-serde_json                  = { workspace = true }
 uuid                        = { workspace = true, features = ["std"] }
 
 [features]

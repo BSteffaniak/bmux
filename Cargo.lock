@@ -5367,7 +5367,6 @@ dependencies = [
  "bmux_tab_bar_plugin_api",
  "bmux_tabs_plugin_api",
  "serde",
- "serde_json",
  "uuid",
 ]
 
