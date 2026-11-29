@@ -26,11 +26,10 @@ name = "greet"
 name = "status"
 "#;
 
-/// Live author entries; the authority refuses entry when `refuse` is set.
+/// Counts live author entries.
 #[derive(Default)]
 struct Authority {
     live: Arc<AtomicUsize>,
-    refuse: bool,
 }
 
 struct Live(Arc<AtomicUsize>);
@@ -45,11 +44,6 @@ impl PluginCallbackAuthoritySource for Authority {
         Ok(())
     }
     fn enter_adapter_entry(&self, _: LoadedInstanceId) -> PluginResult<PluginCallbackEntryGuard> {
-        if self.refuse {
-            return Err(PluginCommandError::unavailable(
-                "recursive callback dependency rejected",
-            ));
-        }
         self.live.fetch_add(1, Ordering::SeqCst);
         Ok(PluginCallbackEntryGuard::from_host(Live(self.live.clone())))
     }
@@ -226,7 +220,6 @@ async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_
     let instance = instance(live.clone());
     let authority = Authority {
         live: live.clone(),
-        refuse: false,
     };
     let outcome = instance
         .command(
@@ -241,12 +234,8 @@ async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_
             .get(crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY),
         Some(&serde_json::json!("hello ada"))
     );
-    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        live.load(Ordering::SeqCst),
-        0,
-        "the entry ends with the body"
-    );
+    // Like `native_command` bodies, handlers hold no author entry.
+    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), 0);
 
     let invalid = instance
         .command(call(None), command("greet", &["--nope", "x"]))
