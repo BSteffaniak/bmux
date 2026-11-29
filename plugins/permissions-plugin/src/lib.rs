@@ -13,12 +13,10 @@ pub mod declaration {
     }
 }
 
-use bmux_pane_runtime_plugin_api::pane_runtime_commands;
 use bmux_permissions_plugin_api::permissions_commands::CommandAck;
 use bmux_permissions_plugin_api::permissions_commands::client::{GrantRequest, RevokeRequest};
 use bmux_permissions_plugin_api::permissions_state::PermissionEntry;
-use bmux_permissions_plugin_api::permissions_state::client::ListPermissionsRequest;
-use bmux_permissions_plugin_api::remote_role_types::RemoteRoleAck;
+use bmux_permissions_plugin_api::remote_role_types::{RemoteRole, RemoteRoleAck};
 use bmux_permissions_plugin_api::session_policy_commands::client::{
     GrantHotPathOverrideRequest, RevokeHotPathOverrideRequest,
 };
@@ -30,21 +28,46 @@ use bmux_permissions_plugin_api::session_policy_state::{
     HotPathDecisionResponse, HotPathOverrideEntry, SessionPolicyCheckResponse,
 };
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest};
+use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, TypedDispatchClient};
+use declaration::provides::{
+    permissions_commands, permissions_state, remote_role_commands, remote_role_state,
+    session_policy_commands, session_policy_state,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
-// ── Domain IPC helpers ───────────────────────────────────────────────
+// ── Domain helpers ───────────────────────────────────────────────────
 //
 // permissions-plugin is a non-foundational plugin; it consumes domain
-// data (sessions, contexts, clients) through the typed plugin-api
-// dispatch surface. These local wrappers encapsulate the
-// `call_service` / `execute_kernel_request` plumbing so individual
-// permission logic sites call a one-line helper instead of repeating
-// the service lookup.
+// data (sessions, contexts, clients) through the generated typed clients
+// of their plugin APIs. These local wrappers keep individual permission
+// logic sites to a one-line call.
+
+/// The host services a body calls through: onward typed calls (generated
+/// clients) and the synchronous host primitives (storage, caller origin) it
+/// runs on the blocking pool. `PluginHostServices` in production; tests
+/// supply fakes.
+trait Host: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static {}
+
+impl<T: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static> Host for T {}
+
+/// Run a synchronous host primitive on the blocking pool from an async body
+/// (a provider body holds its invocation's callback entry while it awaits),
+/// as the blocking body it replaces did.
+async fn on_host<H: Host, T: Send + 'static>(
+    host: &H,
+    name: &str,
+    work: impl FnOnce(&H) -> T + Send + 'static,
+) -> Result<T, String> {
+    let host = host.clone();
+    author::blocking(name, move || work(&host))
+        .await
+        .map_err(|error| error.to_string())
+}
 
 /// Selector for context-id resolution by either uuid or name.
 #[derive(Debug, Clone)]
@@ -80,64 +103,53 @@ struct CurrentClientSnapshot {
     selected_session_id: Option<Uuid>,
 }
 
-const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
-    caller: &C,
-) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
+async fn list_sessions(host: &impl Host) -> Result<Vec<SessionSummary>, String> {
+    bmux_sessions_plugin_api::sessions_state::v1::Client::remote(host.clone())
+        .list_sessions()
+        .await
+        .map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| SessionSummary {
+                    id: entry.id,
+                    name: entry.name,
+                    client_count: entry.client_count as usize,
+                })
+                .collect()
+        })
+        .map_err(|err| err.to_string())
 }
 
-fn list_sessions(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<SessionSummary>, String> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_sessions_plugin_api::sessions_state::client::list_sessions(&mut client),
-    )
-    .map(|entries| {
-        entries
-            .into_iter()
-            .map(|entry| SessionSummary {
-                id: entry.id,
-                name: entry.name,
-                client_count: entry.client_count as usize,
-            })
-            .collect()
-    })
-    .map_err(|err| err.to_string())
+async fn list_contexts(host: &impl Host) -> Result<Vec<ContextSummary>, String> {
+    bmux_contexts_plugin_api::contexts_state::v1::Client::remote(host.clone())
+        .list_contexts()
+        .await
+        .map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| ContextSummary {
+                    id: entry.id,
+                    name: entry.name,
+                    attributes: entry.attributes,
+                })
+                .collect()
+        })
+        .map_err(|err| err.to_string())
 }
 
-fn list_contexts(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<ContextSummary>, String> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_contexts_plugin_api::contexts_state::client::list_contexts(&mut client),
-    )
-    .map(|entries| {
-        entries
-            .into_iter()
-            .map(|entry| ContextSummary {
-                id: entry.id,
-                name: entry.name,
-                attributes: entry.attributes,
-            })
-            .collect()
-    })
-    .map_err(|err| err.to_string())
+async fn current_context_id(host: &impl Host) -> Result<Option<Uuid>, String> {
+    bmux_contexts_plugin_api::contexts_state::v1::Client::remote(host.clone())
+        .current_context()
+        .await
+        .map(|context| context.map(|entry| entry.id))
+        .map_err(|err| err.to_string())
 }
 
-fn current_context_id(caller: &(impl ServiceCaller + Sync)) -> Result<Option<Uuid>, String> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_contexts_plugin_api::contexts_state::client::current_context(&mut client),
-    )
-    .map(|context| context.map(|entry| entry.id))
-    .map_err(|err| err.to_string())
-}
-
-fn current_client_snapshot(
-    caller: &(impl ServiceCaller + Sync),
-) -> Result<CurrentClientSnapshot, String> {
-    use bmux_clients_plugin_api::clients_state;
-
-    let mut client = dispatch_client(caller);
-    match bmux_plugin::block_on_typed_dispatch(clients_state::client::current_client(&mut client)) {
+async fn current_client_snapshot(host: &impl Host) -> Result<CurrentClientSnapshot, String> {
+    match bmux_clients_plugin_api::clients_state::v1::Client::remote(host.clone())
+        .current_client()
+        .await
+    {
         Ok(Ok(summary)) => Ok(CurrentClientSnapshot {
             selected_session_id: summary.selected_session_id,
         }),
@@ -150,120 +162,365 @@ mod remote_roles;
 
 #[derive(Default)]
 pub struct PermissionsPlugin {
-    remote: remote_roles::RemoteRoles,
+    remote: Arc<remote_roles::RemoteRoles>,
 }
 
 impl Plugin for PermissionsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(|plugin, context, _| {
-            plugin.remote.activate(context);
-            Ok(())
-        })
-        .blocking_deactivate(|plugin, _| {
-            plugin.remote.deactivate();
-            Ok(())
-        });
-        d.blocking_command("permissions", |_, a0| Self::run_command(a0))
-            .blocking_command("hot-path-policy", |_, a0| Self::run_command(a0))
-            .blocking_command("permissions-current", |_, a0| Self::run_command(a0))
-            .blocking_command("grant", |_, a0| Self::run_command(a0))
-            .blocking_command("revoke", |_, a0| Self::run_command(a0))
-            .blocking_command("grant-hot-path-override", |_, a0| Self::run_command(a0))
-            .blocking_command("revoke-hot-path-override", |_, a0| Self::run_command(a0))
-            .blocking_command("list-hot-path-overrides", |_, a0| Self::run_command(a0))
-            .blocking_services(Self::invoke_service, None);
+        d.provide::<dyn permissions_state::v1::PermissionsState>()
+            .provide::<dyn permissions_commands::v1::PermissionsCommands>()
+            .provide::<dyn remote_role_commands::v1::RemoteRoleCommands>()
+            .provide::<dyn remote_role_state::v1::RemoteRoleState>()
+            .provide::<dyn session_policy_state::v1::SessionPolicyState>()
+            .provide::<dyn session_policy_commands::v1::SessionPolicyCommands>()
+            .commands::<dyn declaration::Commands>();
+    }
+
+    /// Load persisted remote roles (a synchronous storage read through the
+    /// activation's context) and register the authorizer.
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let native = cx.native_with_capabilities();
+        let remote = Arc::clone(&self.remote);
+        author::blocking("permissions-activate", move || remote.activate(&native)).await
+    }
+
+    // `Plugin::deactivate` is async by signature; withdrawing the authorizer
+    // is synchronous and awaits nothing.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.remote.deactivate();
+        Ok(())
+    }
+}
+
+// Provider bodies run on the invocation that admitted them, inside its
+// callback entry; onward calls use the invocation's own host services.
+// Failures keep their messages (the generic `provider_failed` code replaces
+// the hand-picked codes, which no caller inspects).
+
+impl permissions_state::v1::PermissionsState for PermissionsPlugin {
+    async fn list_permissions(
+        &self,
+        cx: &Call,
+        session: String,
+    ) -> author::Result<Vec<PermissionEntry>> {
+        let host = cx.require_host("list-permissions")?;
+        list_entries(host, &session)
+            .await
+            .map_err(author::Error::failed)
+    }
+}
+
+impl permissions_commands::v1::PermissionsCommands for PermissionsPlugin {
+    async fn grant(
+        &self,
+        cx: &Call,
+        session: String,
+        client_id: String,
+        role: String,
+    ) -> author::Result<CommandAck> {
+        let host = cx.require_host("grant")?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        let mutation = grant_entry(
+            host,
+            GrantRequest {
+                session,
+                client_id,
+                role,
+            },
+        )
+        .await
+        .map_err(author::Error::failed)?;
+        apply_permission_cache_mutation(host, &mutation)
+            .await
+            .map_err(author::Error::failed)?;
+        Ok(CommandAck { ok: true })
+    }
+
+    async fn revoke(
+        &self,
+        cx: &Call,
+        session: String,
+        client_id: String,
+    ) -> author::Result<CommandAck> {
+        let host = cx.require_host("revoke")?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        let mutation = revoke_entry(host, &RevokeRequest { session, client_id })
+            .await
+            .map_err(author::Error::failed)?;
+        apply_permission_cache_mutation(host, &mutation)
+            .await
+            .map_err(author::Error::failed)?;
+        Ok(CommandAck { ok: true })
     }
 }
 
 impl PermissionsPlugin {
-    fn run_command(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        handle_command(context)?;
-        Ok(EXIT_OK)
+    /// Set (`Some`) or clear (`None`) a remote principal's role, for the
+    /// host-local owner only. The durable write runs on the blocking pool.
+    async fn change_remote_role(
+        &self,
+        cx: &Call,
+        operation: &str,
+        principal_id: Uuid,
+        role: Option<RemoteRole>,
+    ) -> author::Result<RemoteRoleAck> {
+        let host = cx.require_host(operation)?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        let remote = Arc::clone(&self.remote);
+        on_host(host, "permissions-set-remote-role", move |host| {
+            remote.set(host, principal_id, role)
+        })
+        .await
+        .and_then(|result| result)
+        .map_err(author::Error::failed)?;
+        Ok(RemoteRoleAck { ok: true })
+    }
+}
+
+impl remote_role_commands::v1::RemoteRoleCommands for PermissionsPlugin {
+    async fn set_remote_role(
+        &self,
+        cx: &Call,
+        principal_id: Uuid,
+        role: RemoteRole,
+    ) -> author::Result<RemoteRoleAck> {
+        self.change_remote_role(cx, "set-remote-role", principal_id, Some(role))
+            .await
     }
 
-    /// Serve one hand-routed service invocation (synchronous body).
-    #[must_use]
-    pub fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "permissions-state", "list-permissions" => |req: ListPermissionsRequest, ctx| {
-                let entries = list_entries(ctx, &req.session)
-                    .map_err(|e| ServiceResponse::error("list_failed", e))?;
-                Ok(entries)
+    async fn clear_remote_role(
+        &self,
+        cx: &Call,
+        principal_id: Uuid,
+    ) -> author::Result<RemoteRoleAck> {
+        self.change_remote_role(cx, "clear-remote-role", principal_id, None)
+            .await
+    }
+}
+
+impl remote_role_state::v1::RemoteRoleState for PermissionsPlugin {
+    async fn remote_role(
+        &self,
+        cx: &Call,
+        principal_id: Uuid,
+    ) -> author::Result<Option<RemoteRole>> {
+        let host = cx.require_host("remote-role")?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        Ok(self.remote.get(principal_id))
+    }
+}
+
+impl session_policy_state::v1::SessionPolicyState for PermissionsPlugin {
+    // The parameters are the BPDL `check` operation's.
+    #[allow(clippy::too_many_arguments)]
+    async fn check(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        context_id: Option<Uuid>,
+        client_id: Uuid,
+        principal_id: Uuid,
+        action: String,
+        plugin_id: Option<String>,
+        capability: Option<String>,
+        execution_class: Option<String>,
+    ) -> author::Result<SessionPolicyCheckResponse> {
+        let host = cx.require_host("check")?;
+        let request = SessionPolicyCheckRequest {
+            session_id,
+            context_id,
+            client_id,
+            principal_id,
+            action,
+            plugin_id,
+            capability,
+            execution_class,
+        };
+        evaluate_authoritative_policy(&self.remote, host, cx.caller_client_id(), &request)
+            .await
+            .map_err(author::Error::failed)
+    }
+
+    async fn list_hot_path_overrides(
+        &self,
+        cx: &Call,
+        session: Option<String>,
+        context: Option<String>,
+    ) -> author::Result<Vec<HotPathOverrideEntry>> {
+        let host = cx.require_host("list-hot-path-overrides")?;
+        list_hot_path_overrides(host, ListHotPathOverridesRequest { session, context })
+            .await
+            .map_err(author::Error::failed)
+    }
+
+    async fn resolve_hot_path_decision(
+        &self,
+        cx: &Call,
+        plugin_id: String,
+        capability: String,
+        execution_class: String,
+        session: Option<String>,
+        context: Option<String>,
+    ) -> author::Result<HotPathDecisionResponse> {
+        let host = cx.require_host("resolve-hot-path-decision")?;
+        inspect_hot_path_decision(
+            host,
+            &CheckHotPathDecisionRequest {
+                plugin_id,
+                capability,
+                execution_class,
+                session,
+                context,
             },
-            "permissions-commands", "grant" => |req: GrantRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                let mutation = grant_entry(ctx, req)
-                    .map_err(|e| ServiceResponse::error("grant_failed", e))?;
-                apply_permission_cache_mutation(ctx, &mutation)
-                    .map_err(|e| ServiceResponse::error("grant_failed", e))?;
-                Ok(CommandAck { ok: true })
+        )
+        .await
+        .map_err(author::Error::failed)
+    }
+}
+
+impl session_policy_commands::v1::SessionPolicyCommands for PermissionsPlugin {
+    async fn grant_hot_path_override(
+        &self,
+        cx: &Call,
+        plugin_id: String,
+        capability: String,
+        execution_class: String,
+        scope: String,
+        session: Option<String>,
+        context: Option<String>,
+    ) -> author::Result<bmux_permissions_plugin_api::session_policy_commands::CommandAck> {
+        let host = cx.require_host("grant-hot-path-override")?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        grant_hot_path_override(
+            host,
+            GrantHotPathOverrideRequest {
+                plugin_id,
+                capability,
+                execution_class,
+                scope,
+                session,
+                context,
             },
-            "permissions-commands", "revoke" => |req: RevokeRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                let mutation = revoke_entry(ctx, &req)
-                    .map_err(|e| ServiceResponse::error("revoke_failed", e))?;
-                apply_permission_cache_mutation(ctx, &mutation)
-                    .map_err(|e| ServiceResponse::error("revoke_failed", e))?;
-                Ok(CommandAck { ok: true })
+        )
+        .await
+        .map_err(author::Error::failed)?;
+        Ok(bmux_permissions_plugin_api::session_policy_commands::CommandAck { ok: true })
+    }
+
+    async fn revoke_hot_path_override(
+        &self,
+        cx: &Call,
+        plugin_id: String,
+        capability: String,
+        execution_class: String,
+        scope: String,
+        session: Option<String>,
+        context: Option<String>,
+    ) -> author::Result<bmux_permissions_plugin_api::session_policy_commands::CommandAck> {
+        let host = cx.require_host("revoke-hot-path-override")?;
+        require_local_owner(host)
+            .await
+            .map_err(author::Error::failed)?;
+        revoke_hot_path_override(
+            host,
+            &RevokeHotPathOverrideRequest {
+                plugin_id,
+                capability,
+                execution_class,
+                scope,
+                session,
+                context,
             },
-            "remote-role-commands", "set-remote-role" => |req: bmux_permissions_plugin_api::remote_role_commands::client::SetRemoteRoleRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                self.remote.set(ctx, req.principal_id, Some(req.role))
-                    .map_err(|e| ServiceResponse::error("role_failed", e))?;
-                Ok(RemoteRoleAck { ok: true })
-            },
-            "remote-role-commands", "clear-remote-role" => |req: bmux_permissions_plugin_api::remote_role_commands::client::ClearRemoteRoleRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                self.remote.set(ctx, req.principal_id, None)
-                    .map_err(|e| ServiceResponse::error("role_failed", e))?;
-                Ok(RemoteRoleAck { ok: true })
-            },
-            "remote-role-state", "remote-role" => |req: bmux_permissions_plugin_api::remote_role_state::client::RemoteRoleRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                Ok(self.remote.get(req.principal_id))
-            },
-            "session-policy-state", "check" => |req: SessionPolicyCheckRequest, ctx| {
-                evaluate_authoritative_policy(&self.remote, ctx, &req)
-                    .map_err(|e| ServiceResponse::error("policy_failed", e))
-            },
-            "session-policy-state", "list-hot-path-overrides" => |req: ListHotPathOverridesRequest, ctx| {
-                list_hot_path_overrides(ctx, req)
-                    .map_err(|e| ServiceResponse::error("list_hot_path_overrides_failed", e))
-            },
-            "session-policy-state", "resolve-hot-path-decision" => |req: CheckHotPathDecisionRequest, ctx| {
-                inspect_hot_path_decision(ctx, &req)
-                    .map_err(|e| ServiceResponse::error("resolve_hot_path_decision_failed", e))
-            },
-            "session-policy-commands", "grant-hot-path-override" => |req: GrantHotPathOverrideRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                grant_hot_path_override(ctx, req)
-                    .map_err(|e| ServiceResponse::error("grant_hot_path_override_failed", e))?;
-                Ok(bmux_permissions_plugin_api::session_policy_commands::CommandAck { ok: true })
-            },
-            "session-policy-commands", "revoke-hot-path-override" => |req: RevokeHotPathOverrideRequest, ctx| {
-                require_local_owner(ctx)
-                    .map_err(|e| ServiceResponse::error("admin_denied", e))?;
-                revoke_hot_path_override(ctx, &req)
-                    .map_err(|e| ServiceResponse::error("revoke_hot_path_override_failed", e))?;
-                Ok(bmux_permissions_plugin_api::session_policy_commands::CommandAck { ok: true })
-            },
-        })
+        )
+        .await
+        .map_err(author::Error::failed)?;
+        Ok(bmux_permissions_plugin_api::session_policy_commands::CommandAck { ok: true })
+    }
+}
+
+/// Run one hand-declared command (`plugin.toml`) through the host services
+/// of its invocation.
+async fn run_command(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+    let host = cx.require_host(&context.command)?;
+    handle_command(host, context).await?;
+    Ok(EXIT_OK)
+}
+
+// The generated handler trait has one method per hand-declared command; each
+// runs on this instance and does not rely on holding the command's callback
+// entry.
+impl declaration::Commands for PermissionsPlugin {
+    async fn permissions(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn hot_path_policy(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn permissions_current(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn grant(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn revoke(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn grant_hot_path_override(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn revoke_hot_path_override(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run_command(cx, &context).await
+    }
+
+    async fn list_hot_path_overrides(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run_command(cx, &context).await
     }
 }
 
 #[allow(clippy::too_many_lines)]
-fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
+async fn handle_command(host: &impl Host, context: &NativeCommandContext) -> Result<(), String> {
     if matches!(
         context.command.as_str(),
         "grant" | "revoke" | "grant-hot-path-override" | "revoke-hot-path-override"
     ) {
-        require_local_owner(context)?;
+        require_local_owner(host).await?;
     }
     // Gate stdout writes on invocation source: attach keybindings run
     // inside a raw-mode TUI, where `println!` would corrupt pane
@@ -277,7 +534,7 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
         "permissions" => {
             let session = required_option_value(&context.arguments, "session")?;
             let as_json = has_flag(&context.arguments, "json");
-            let entries = list_entries(context, &session)?;
+            let entries = list_entries(host, &session).await?;
             if emit_to_stdout {
                 if as_json {
                     let output =
@@ -295,9 +552,9 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
             Ok(())
         }
         "permissions-current" => {
-            let session = resolve_current_session(context)?;
+            let session = resolve_current_session(host).await?;
             let as_json = has_flag(&context.arguments, "json");
-            let entries = list_entries(context, &session)?;
+            let entries = list_entries(host, &session).await?;
             if emit_to_stdout {
                 if as_json {
                     let output =
@@ -320,8 +577,8 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
                 client_id: required_option_value(&context.arguments, "client")?,
                 role: required_option_value(&context.arguments, "role")?,
             };
-            let mutation = grant_entry(context, request)?;
-            apply_permission_cache_mutation(context, &mutation)?;
+            let mutation = grant_entry(host, request).await?;
+            apply_permission_cache_mutation(host, &mutation).await?;
             if emit_to_stdout {
                 println!("granted permission");
             }
@@ -332,8 +589,8 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
                 session: required_option_value(&context.arguments, "session")?,
                 client_id: required_option_value(&context.arguments, "client")?,
             };
-            let mutation = revoke_entry(context, &request)?;
-            apply_permission_cache_mutation(context, &mutation)?;
+            let mutation = revoke_entry(host, &request).await?;
+            apply_permission_cache_mutation(host, &mutation).await?;
             if emit_to_stdout {
                 println!("revoked permission");
             }
@@ -348,7 +605,7 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
                 session: option_value(&context.arguments, "session"),
                 context: option_value(&context.arguments, "context"),
             };
-            grant_hot_path_override(context, request)?;
+            grant_hot_path_override(host, request).await?;
             if emit_to_stdout {
                 println!("granted hot-path override");
             }
@@ -363,7 +620,7 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
                 session: option_value(&context.arguments, "session"),
                 context: option_value(&context.arguments, "context"),
             };
-            revoke_hot_path_override(context, &request)?;
+            revoke_hot_path_override(host, &request).await?;
             if emit_to_stdout {
                 println!("revoked hot-path override");
             }
@@ -374,7 +631,7 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
                 session: option_value(&context.arguments, "session"),
                 context: option_value(&context.arguments, "context"),
             };
-            let response = list_hot_path_overrides(context, request)?;
+            let response = list_hot_path_overrides(host, request).await?;
             if emit_to_stdout {
                 if has_flag(&context.arguments, "json") {
                     let output = serde_json::to_string_pretty(&response)
@@ -434,14 +691,15 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
             // watch loop writes to stdout repeatedly.
             if emit_to_stdout {
                 watch_hot_path_policy_decision(
-                    context,
+                    host,
                     &request,
                     as_json,
                     compact,
                     watch,
                     interval_ms,
                     iterations,
-                )?;
+                )
+                .await?;
             }
             Ok(())
         }
@@ -449,9 +707,9 @@ fn handle_command(context: &NativeCommandContext) -> Result<(), String> {
     }
 }
 
-fn resolve_current_session(caller: &(impl HostRuntimeApi + Sync)) -> Result<String, String> {
-    let current_client = current_client_snapshot(caller)?;
-    let sessions = list_sessions(caller)?;
+async fn resolve_current_session(host: &impl Host) -> Result<String, String> {
+    let current_client = current_client_snapshot(host).await?;
+    let sessions = list_sessions(host).await?;
     let preferred = current_client.selected_session_id.and_then(|selected_id| {
         sessions
             .iter()
@@ -466,35 +724,37 @@ fn resolve_current_session(caller: &(impl HostRuntimeApi + Sync)) -> Result<Stri
 
 // Host-bound origin comes from the invocation itself, never from a domain
 // service: asking the clients plugin here re-entered it during selection.
-fn caller_provenance(
-    caller: &(impl ServiceCaller + Sync),
-) -> Result<bmux_plugin::StreamOrigin, String> {
-    caller
-        .current_stream_origin()
-        .map_err(|error| format!("trusted provenance unavailable: {error}"))
+async fn caller_provenance(host: &impl Host) -> Result<bmux_plugin::StreamOrigin, String> {
+    on_host(host, "permissions-caller-origin", |host| {
+        host.current_stream_origin()
+    })
+    .await?
+    .map_err(|error| format!("trusted provenance unavailable: {error}"))
 }
 
-fn require_local_owner(caller: &(impl ServiceCaller + Sync)) -> Result<(), String> {
-    if matches!(caller_provenance(caller)?, bmux_plugin::StreamOrigin::Local) {
+async fn require_local_owner(host: &impl Host) -> Result<(), String> {
+    if matches!(
+        caller_provenance(host).await?,
+        bmux_plugin::StreamOrigin::Local
+    ) {
         Ok(())
     } else {
         Err("administration requires positively recorded host-local authority".into())
     }
 }
 
-fn evaluate_authoritative_policy(
+async fn evaluate_authoritative_policy(
     remote: &remote_roles::RemoteRoles,
-    ctx: &NativeServiceContext,
+    host: &impl Host,
+    caller_client_id: Option<Uuid>,
     request: &SessionPolicyCheckRequest,
 ) -> Result<SessionPolicyCheckResponse, String> {
     use bmux_plugin::StreamOrigin as StreamProvenance;
-    match caller_provenance(ctx)? {
+    match caller_provenance(host).await? {
         StreamProvenance::Local => {
             let mut request = request.clone();
-            request.client_id = ctx
-                .caller_client_id
-                .ok_or("host-local caller identity unavailable")?;
-            evaluate_policy(ctx, &request)
+            request.client_id = caller_client_id.ok_or("host-local caller identity unavailable")?;
+            evaluate_policy(host, &request).await
         }
         // A remote principal acts with its role; wire client/principal
         // claims never choose the subject.
@@ -525,12 +785,9 @@ impl StoredPermissions {
     }
 }
 
-fn list_entries(
-    caller: &(impl HostRuntimeApi + Sync),
-    session: &str,
-) -> Result<Vec<PermissionEntry>, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let state = load_state(caller)?;
+async fn list_entries(host: &impl Host, session: &str) -> Result<Vec<PermissionEntry>, String> {
+    let session_id = resolve_session_id(host, session).await?;
+    let state = load_state(host).await?;
     Ok(state
         .by_session_id
         .get(&session_id)
@@ -555,16 +812,16 @@ fn parse_client_id(client_id: &str) -> Result<Uuid, String> {
     Uuid::parse_str(client_id).map_err(|_| "client-id must be a UUID".to_string())
 }
 
-fn grant_entry(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn grant_entry(
+    host: &impl Host,
     request: GrantRequest,
 ) -> Result<PermissionMutation, String> {
     validate_role(&request.role)?;
-    let session_id = resolve_session_id(caller, &request.session)?;
+    let session_id = resolve_session_id(host, &request.session).await?;
     let client_id = parse_client_id(&request.client_id)?;
     let normalized_client_id = client_id.to_string();
     let allowed = evaluate_role_action(&request.role, "pane.direct_input").allowed;
-    let mut state = load_state(caller)?;
+    let mut state = load_state(host).await?;
     let rollback_state = state.clone();
     let entries = state.by_session_id.entry(session_id).or_default();
     if let Some(entry) = entries
@@ -578,7 +835,7 @@ fn grant_entry(
             role: request.role,
         });
     }
-    save_state(caller, &state)?;
+    save_state(host, &state).await?;
     Ok(PermissionMutation {
         cache_update: PermissionCacheUpdate {
             session_id,
@@ -589,14 +846,14 @@ fn grant_entry(
     })
 }
 
-fn revoke_entry(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn revoke_entry(
+    host: &impl Host,
     request: &RevokeRequest,
 ) -> Result<PermissionMutation, String> {
-    let session_id = resolve_session_id(caller, &request.session)?;
+    let session_id = resolve_session_id(host, &request.session).await?;
     let client_id = parse_client_id(&request.client_id)?;
     let normalized_client_id = client_id.to_string();
-    let mut state = load_state(caller)?;
+    let mut state = load_state(host).await?;
     let rollback_state = state.clone();
     if let Some(entries) = state.by_session_id.get_mut(&session_id) {
         entries.retain(|entry| entry.client_id != normalized_client_id);
@@ -610,7 +867,7 @@ fn revoke_entry(
             client_id: normalized_client_id,
             role: "revoked".into(),
         });
-    save_state(caller, &state)?;
+    save_state(host, &state).await?;
     Ok(PermissionMutation {
         cache_update: PermissionCacheUpdate {
             session_id,
@@ -621,15 +878,15 @@ fn revoke_entry(
     })
 }
 
-fn evaluate_policy(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn evaluate_policy(
+    host: &impl Host,
     request: &SessionPolicyCheckRequest,
 ) -> Result<SessionPolicyCheckResponse, String> {
     if request.action == "hot_path_execution" {
-        return evaluate_hot_path_execution_policy(caller, request);
+        return evaluate_hot_path_execution_policy(host, request).await;
     }
 
-    let state = load_state(caller)?;
+    let state = load_state(host).await?;
     let entries = state
         .by_session_id
         .get(&request.session_id)
@@ -650,8 +907,8 @@ fn evaluate_policy(
     Ok(decision)
 }
 
-fn evaluate_hot_path_execution_policy(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn evaluate_hot_path_execution_policy(
+    host: &impl Host,
     request: &SessionPolicyCheckRequest,
 ) -> Result<SessionPolicyCheckResponse, String> {
     let Some(execution_class) = request.execution_class.as_deref() else {
@@ -680,7 +937,7 @@ fn evaluate_hot_path_execution_policy(
         });
     };
 
-    let state = load_state(caller)?;
+    let state = load_state(host).await?;
     if hot_path_override_allows(
         &state.hot_path_overrides,
         plugin_id,
@@ -703,20 +960,20 @@ fn evaluate_hot_path_execution_policy(
     }
 }
 
-fn list_hot_path_overrides(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn list_hot_path_overrides(
+    host: &impl Host,
     request: ListHotPathOverridesRequest,
 ) -> Result<Vec<HotPathOverrideEntry>, String> {
     let session_id = match request.session {
-        Some(session) => Some(resolve_session_id(caller, &session)?),
+        Some(session) => Some(resolve_session_id(host, &session).await?),
         None => None,
     };
     let context_id = match request.context {
-        Some(context) => Some(resolve_context_id(caller, &context)?),
+        Some(context) => Some(resolve_context_id(host, &context).await?),
         None => None,
     };
 
-    let state = load_state(caller)?;
+    let state = load_state(host).await?;
     let entries = state
         .hot_path_overrides
         .into_iter()
@@ -726,8 +983,8 @@ fn list_hot_path_overrides(
     Ok(entries)
 }
 
-fn grant_hot_path_override(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn grant_hot_path_override(
+    host: &impl Host,
     request: GrantHotPathOverrideRequest,
 ) -> Result<(), String> {
     validate_hot_path_override_fields(
@@ -737,12 +994,13 @@ fn grant_hot_path_override(
         &request.scope,
     )?;
     let (session_id, context_id) = resolve_override_scope(
-        caller,
+        host,
         &request.scope,
         request.session.as_deref(),
         request.context.as_deref(),
-    )?;
-    let mut state = load_state(caller)?;
+    )
+    .await?;
+    let mut state = load_state(host).await?;
     let entry = HotPathOverrideEntry {
         plugin_id: request.plugin_id,
         capability: request.capability,
@@ -758,11 +1016,11 @@ fn grant_hot_path_override(
     {
         state.hot_path_overrides.push(entry);
     }
-    save_state(caller, &state)
+    save_state(host, &state).await
 }
 
-fn revoke_hot_path_override(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn revoke_hot_path_override(
+    host: &impl Host,
     request: &RevokeHotPathOverrideRequest,
 ) -> Result<(), String> {
     validate_hot_path_override_fields(
@@ -772,12 +1030,13 @@ fn revoke_hot_path_override(
         &request.scope,
     )?;
     let (session_id, context_id) = resolve_override_scope(
-        caller,
+        host,
         &request.scope,
         request.session.as_deref(),
         request.context.as_deref(),
-    )?;
-    let mut state = load_state(caller)?;
+    )
+    .await?;
+    let mut state = load_state(host).await?;
     state.hot_path_overrides.retain(|entry| {
         !(entry.plugin_id == request.plugin_id
             && entry.capability == request.capability
@@ -786,7 +1045,7 @@ fn revoke_hot_path_override(
             && entry.session_id == session_id
             && entry.context_id == context_id)
     });
-    save_state(caller, &state)
+    save_state(host, &state).await
 }
 
 fn hot_path_override_allows(
@@ -841,8 +1100,8 @@ fn validate_hot_path_override_fields(
     Ok(())
 }
 
-fn resolve_override_scope(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn resolve_override_scope(
+    host: &impl Host,
     scope: &str,
     session: Option<&str>,
     context: Option<&str>,
@@ -852,12 +1111,12 @@ fn resolve_override_scope(
         "session" => {
             let session =
                 session.ok_or_else(|| "--session is required for scope=session".to_string())?;
-            Ok((Some(resolve_session_id(caller, session)?), None))
+            Ok((Some(resolve_session_id(host, session).await?), None))
         }
         "context" => {
             let context =
                 context.ok_or_else(|| "--context is required for scope=context".to_string())?;
-            Ok((None, Some(resolve_context_id(caller, context)?)))
+            Ok((None, Some(resolve_context_id(host, context).await?)))
         }
         "session_context" => {
             let session = session
@@ -865,16 +1124,16 @@ fn resolve_override_scope(
             let context = context
                 .ok_or_else(|| "--context is required for scope=session_context".to_string())?;
             Ok((
-                Some(resolve_session_id(caller, session)?),
-                Some(resolve_context_id(caller, context)?),
+                Some(resolve_session_id(host, session).await?),
+                Some(resolve_context_id(host, context).await?),
             ))
         }
         _ => Err(format!("unsupported scope '{scope}'")),
     }
 }
 
-fn inspect_hot_path_decision(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn inspect_hot_path_decision(
+    host: &impl Host,
     request: &CheckHotPathDecisionRequest,
 ) -> Result<HotPathDecisionResponse, String> {
     if request.plugin_id.trim().is_empty() {
@@ -904,15 +1163,15 @@ fn inspect_hot_path_decision(
 
     let session_name = match request.session.as_deref() {
         Some(session) => session.to_string(),
-        None => resolve_current_session(caller)?,
+        None => resolve_current_session(host).await?,
     };
-    let session_id = resolve_session_id(caller, &session_name)?;
+    let session_id = resolve_session_id(host, &session_name).await?;
     let context_id = match request.context.as_deref() {
-        Some(context) => Some(resolve_context_id(caller, context)?),
-        None => current_context_id(caller)?,
+        Some(context) => Some(resolve_context_id(host, context).await?),
+        None => current_context_id(host).await?,
     };
 
-    let state = load_state(caller)?;
+    let state = load_state(host).await?;
     let matched_scope = matched_hot_path_override_scope(
         &state.hot_path_overrides,
         &request.plugin_id,
@@ -944,8 +1203,8 @@ fn inspect_hot_path_decision(
     })
 }
 
-fn watch_hot_path_policy_decision(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn watch_hot_path_policy_decision(
+    host: &impl Host,
     request: &CheckHotPathDecisionRequest,
     as_json: bool,
     compact: bool,
@@ -956,7 +1215,7 @@ fn watch_hot_path_policy_decision(
     let mut printed = 0usize;
     let mut last: Option<HotPathDecisionResponse> = None;
     loop {
-        let decision = inspect_hot_path_decision(caller, request)?;
+        let decision = inspect_hot_path_decision(host, request).await?;
         if !watch || last.as_ref() != Some(&decision) {
             if as_json {
                 let output =
@@ -988,7 +1247,7 @@ fn watch_hot_path_policy_decision(
         if iterations > 0 && printed >= iterations {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+        bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(interval_ms)).await;
     }
     Ok(())
 }
@@ -1159,42 +1418,42 @@ fn classify_action(action: &str) -> PolicyActionKind {
     }
 }
 
-fn load_state(caller: &impl HostRuntimeApi) -> Result<StoredPermissions, String> {
-    let response = caller
-        .storage_get(&StorageGetRequest::new(bmux_plugin_sdk::storage_key!(
+async fn load_state(host: &impl Host) -> Result<StoredPermissions, String> {
+    let response = on_host(host, "permissions-storage-get", |host| {
+        host.storage_get(&StorageGetRequest::new(bmux_plugin_sdk::storage_key!(
             "permissions-v1"
         )))
-        .map_err(|error| error.to_string())?;
+    })
+    .await?
+    .map_err(|error| error.to_string())?;
     response.value.map_or_else(
         || Ok(StoredPermissions::with_default()),
         |value| decode_service_message(&value).map_err(|error| error.to_string()),
     )
 }
 
-fn save_state(caller: &impl HostRuntimeApi, state: &StoredPermissions) -> Result<(), String> {
+async fn save_state(host: &impl Host, state: &StoredPermissions) -> Result<(), String> {
     let value = encode_service_message(state).map_err(|error| error.to_string())?;
-    caller
-        .storage_set(&StorageSetRequest::new(
+    on_host(host, "permissions-storage-set", move |host| {
+        host.storage_set(&StorageSetRequest::new(
             bmux_plugin_sdk::storage_key!("permissions-v1"),
             value,
         ))
-        .map_err(|error| error.to_string())?;
+    })
+    .await?
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
-fn sync_pane_runtime_write_permission(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn sync_pane_runtime_write_permission(
+    host: &impl Host,
     update: &PermissionCacheUpdate,
 ) -> Result<(), String> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        pane_runtime_commands::client::set_client_write_permission(
-            &mut client,
-            update.session_id,
-            update.client_id,
-            update.allowed,
-        ),
+    let result = bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::Client::remote(
+        host.clone(),
     )
+    .set_client_write_permission(update.session_id, update.client_id, update.allowed)
+    .await
     .map_err(|error| {
         format!(
             "failed syncing pane-runtime write permission cache for session {} client {} allowed={}: {error}",
@@ -1209,12 +1468,12 @@ fn sync_pane_runtime_write_permission(
     })
 }
 
-fn apply_permission_cache_mutation(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn apply_permission_cache_mutation(
+    host: &impl Host,
     mutation: &PermissionMutation,
 ) -> Result<(), String> {
-    if let Err(error) = sync_pane_runtime_write_permission(caller, &mutation.cache_update) {
-        return match save_state(caller, &mutation.rollback_state) {
+    if let Err(error) = sync_pane_runtime_write_permission(host, &mutation.cache_update).await {
+        return match save_state(host, &mutation.rollback_state).await {
             Ok(()) => Err(format!(
                 "{error}; rolled back stored permissions to avoid stale direct-input authorization"
             )),
@@ -1226,10 +1485,7 @@ fn apply_permission_cache_mutation(
     Ok(())
 }
 
-fn resolve_session_id(
-    caller: &(impl HostRuntimeApi + Sync),
-    session: &str,
-) -> Result<Uuid, String> {
+async fn resolve_session_id(host: &impl Host, session: &str) -> Result<Uuid, String> {
     // When the input parses as a UUID we treat it as an authoritative
     // session id: further existence verification happens at the site
     // of actual mutation (grant_entry / list_entries / etc.).
@@ -1244,7 +1500,7 @@ fn resolve_session_id(
     // in isolated unit tests without a typed fixture) we fall back
     // to an empty list so the caller sees "session not found"
     // instead of a transport error.
-    let sessions = list_sessions(caller).unwrap_or_default();
+    let sessions = list_sessions(host).await.unwrap_or_default();
     sessions
         .into_iter()
         .find(|entry| entry.name.as_deref() == Some(session))
@@ -1252,10 +1508,7 @@ fn resolve_session_id(
         .ok_or_else(|| format!("session '{session}' not found"))
 }
 
-fn resolve_context_id(
-    caller: &(impl HostRuntimeApi + Sync),
-    context: &str,
-) -> Result<Uuid, String> {
+async fn resolve_context_id(host: &impl Host, context: &str) -> Result<Uuid, String> {
     let selector = if let Ok(id) = Uuid::parse_str(context) {
         ContextSelector::ById(id)
     } else if context.trim().is_empty() {
@@ -1263,7 +1516,7 @@ fn resolve_context_id(
     } else {
         ContextSelector::ByName(context.to_string())
     };
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(host).await?;
     contexts
         .into_iter()
         .find(|entry| match &selector {

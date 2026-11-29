@@ -25,6 +25,23 @@ impl bmux_plugin_sdk::HostServiceDispatch for InvocationTestDispatch {
             request.payload.to_vec(),
         )
     }
+
+    fn invoke_async(
+        &self,
+        _: &bmux_plugin_runtime::InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        let result = (self.router)(
+            self.plugin,
+            self.caller,
+            &request.capability,
+            request.kind,
+            &request.interface,
+            &request.operation,
+            request.payload,
+        );
+        Box::pin(std::future::ready(result))
+    }
 }
 
 impl InvocationTestHost {
@@ -86,6 +103,7 @@ fn checked_test_router(
 }
 
 use super::*;
+use bmux_permissions_plugin_api::permissions_state::client::ListPermissionsRequest;
 use bmux_plugin::ServiceCaller;
 use bmux_plugin::test_support::TestServiceRouter;
 use bmux_plugin_sdk::{
@@ -95,11 +113,75 @@ use bmux_plugin_sdk::{
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone)]
 struct MockHost {
     sessions: Vec<SessionSummary>,
     contexts: Vec<ContextSummary>,
     selected_session_id: Option<Uuid>,
-    storage: Mutex<BTreeMap<String, Vec<u8>>>,
+    storage: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+}
+
+// Generated clients call through the checked codec, as the host's services
+// do; the mock answers them through its raw service route.
+impl bmux_plugin_sdk::TypedDispatchClient for MockHost {
+    fn requires_service_contracts(&self) -> bool {
+        true
+    }
+
+    fn invoke_service_raw(
+        &mut self,
+        capability: &str,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>> + Send
+    {
+        let kind = match kind {
+            bmux_ipc::InvokeServiceKind::Query => ServiceKind::Query,
+            bmux_ipc::InvokeServiceKind::Command => ServiceKind::Command,
+        };
+        let result = self
+            .call_service_raw(capability, kind, interface_id, operation, payload)
+            .map_err(|error| {
+                bmux_plugin_sdk::TypedDispatchClientError::from_host_error(
+                    interface_id.to_owned(),
+                    operation.to_owned(),
+                    &error,
+                )
+            });
+        std::future::ready(result)
+    }
+}
+
+impl PermissionsPlugin {
+    /// Serve one service invocation through the generated dispatch of the
+    /// interface it names, with the host-built call a real invocation gets.
+    async fn serve(&self, context: &NativeServiceContext) -> ServiceResponse {
+        use bmux_plugin_sdk::definition::PluginCallContext;
+        let call = bmux_plugin_sdk::author::Call::from_service(
+            PluginCallContext {
+                callback_execution: None,
+                invocation_id: context.cancellation.invocation_id.clone(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: context.host_service_port.clone(),
+            },
+            context,
+        );
+        let context = context.clone();
+        let result = match context.request.service.interface_id.as_str() {
+            "permissions-state" => permissions_state::v1::dispatch(self, call, context).await,
+            "permissions-commands" => permissions_commands::v1::dispatch(self, call, context).await,
+            "remote-role-commands" => remote_role_commands::v1::dispatch(self, call, context).await,
+            "remote-role-state" => remote_role_state::v1::dispatch(self, call, context).await,
+            "session-policy-state" => session_policy_state::v1::dispatch(self, call, context).await,
+            "session-policy-commands" => {
+                session_policy_commands::v1::dispatch(self, call, context).await
+            }
+            other => panic!("no generated provider for '{other}'"),
+        };
+        result.unwrap_or_else(|error| bmux_plugin_sdk::author::error_response(&error))
+    }
 }
 
 impl MockHost {
@@ -116,7 +198,7 @@ impl MockHost {
                 attributes: BTreeMap::new(),
             }],
             selected_session_id: Some(id),
-            storage: Mutex::new(BTreeMap::new()),
+            storage: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -129,7 +211,7 @@ impl MockHost {
             }],
             selected_session_id: sessions.first().map(|session| session.id),
             sessions,
-            storage: Mutex::new(BTreeMap::new()),
+            storage: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -145,7 +227,7 @@ impl MockHost {
                 attributes: BTreeMap::new(),
             }],
             selected_session_id,
-            storage: Mutex::new(BTreeMap::new()),
+            storage: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 }
@@ -301,7 +383,10 @@ fn install_authorization_router(
                     encode_service_message(&())
                 }
                 ("pane-runtime-commands", "set-client-write-permission") => {
-                    encode_service_message(&Ok::<_, pane_runtime_commands::PaneCommandError>(0_u8))
+                    encode_service_message(&Ok::<
+                        _,
+                        bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError,
+                    >(0_u8))
                 }
                 _ => Err(bmux_plugin_sdk::PluginError::UnsupportedHostOperation {
                     operation: "test_router",
@@ -479,8 +564,8 @@ fn service_fixture_storage_uses_only_its_explicit_host_port() {
     assert_eq!(second.storage_get(&request).unwrap().value, None);
 }
 
-#[test]
-fn provenance_fixture_queries_are_isolated_without_kernel_authority() {
+#[tokio::test]
+async fn provenance_fixture_queries_are_isolated_without_kernel_authority() {
     let local =
         install_authorization_router(Arc::new(Mutex::new(bmux_plugin::StreamOrigin::Local)));
     let invalid =
@@ -498,7 +583,12 @@ fn provenance_fixture_queries_are_isolated_without_kernel_authority() {
             ServiceKind::Query,
             Path::new("provenance-fixture"),
         );
-        assert_eq!(caller_provenance(&context).unwrap(), expected);
+        assert_eq!(
+            caller_provenance(context.host_service_port.as_ref().unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
         assert!(
             context
                 .host_service_port
@@ -517,8 +607,8 @@ fn service_test_data_dir() -> PathBuf {
     dir
 }
 
-#[test]
-fn resolve_current_session_uses_selected_session_name() {
+#[tokio::test]
+async fn resolve_current_session_uses_selected_session_name() {
     let alpha_id = Uuid::new_v4();
     let beta_id = Uuid::new_v4();
     let host = MockHost::with_sessions_and_selected(
@@ -536,12 +626,14 @@ fn resolve_current_session_uses_selected_session_name() {
         ],
         Some(beta_id),
     );
-    let session = resolve_current_session(&host).expect("active session should resolve");
+    let session = resolve_current_session(&host)
+        .await
+        .expect("active session should resolve");
     assert_eq!(session, "beta");
 }
 
-#[test]
-fn resolve_current_session_falls_back_when_selected_session_missing() {
+#[tokio::test]
+async fn resolve_current_session_falls_back_when_selected_session_missing() {
     let alpha_id = Uuid::new_v4();
     let host = MockHost::with_sessions_and_selected(
         vec![SessionSummary {
@@ -551,21 +643,23 @@ fn resolve_current_session_falls_back_when_selected_session_missing() {
         }],
         Some(Uuid::new_v4()),
     );
-    let session =
-        resolve_current_session(&host).expect("fallback to first listed session should work");
+    let session = resolve_current_session(&host)
+        .await
+        .expect("fallback to first listed session should work");
     assert_eq!(session, "alpha");
 }
 
-#[test]
-fn resolve_current_session_requires_available_sessions() {
+#[tokio::test]
+async fn resolve_current_session_requires_available_sessions() {
     let host = MockHost::with_sessions(Vec::new());
     let error = resolve_current_session(&host)
+        .await
         .expect_err("missing sessions should produce an actionable error");
     assert!(error.contains("no active session"));
 }
 
-#[test]
-fn observer_role_denies_mutation_and_admin() {
+#[tokio::test]
+async fn observer_role_denies_mutation_and_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -578,6 +672,7 @@ fn observer_role_denies_mutation_and_admin() {
             role: "observer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let mutation = evaluate_policy(
@@ -593,6 +688,7 @@ fn observer_role_denies_mutation_and_admin() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!mutation.allowed);
 
@@ -609,6 +705,7 @@ fn observer_role_denies_mutation_and_admin() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!admin.allowed);
 }
@@ -654,8 +751,8 @@ fn pane_mutation_actions_are_explicit_and_role_gated() {
     }
 }
 
-#[test]
-fn writer_role_allows_mutation_but_denies_admin() {
+#[tokio::test]
+async fn writer_role_allows_mutation_but_denies_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -668,6 +765,7 @@ fn writer_role_allows_mutation_but_denies_admin() {
             role: "writer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let mutation = evaluate_policy(
@@ -683,6 +781,7 @@ fn writer_role_allows_mutation_but_denies_admin() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(mutation.allowed);
 
@@ -699,12 +798,13 @@ fn writer_role_allows_mutation_but_denies_admin() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!admin.allowed);
 }
 
-#[test]
-fn owner_role_allows_admin() {
+#[tokio::test]
+async fn owner_role_allows_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -717,6 +817,7 @@ fn owner_role_allows_admin() {
             role: "owner".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let admin = evaluate_policy(
@@ -732,12 +833,13 @@ fn owner_role_allows_admin() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(admin.allowed);
 }
 
-#[test]
-fn observer_role_denies_granular_mutation_action() {
+#[tokio::test]
+async fn observer_role_denies_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -750,6 +852,7 @@ fn observer_role_denies_granular_mutation_action() {
             role: "observer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
@@ -765,12 +868,13 @@ fn observer_role_denies_granular_mutation_action() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!decision.allowed);
 }
 
-#[test]
-fn writer_role_allows_granular_mutation_action() {
+#[tokio::test]
+async fn writer_role_allows_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -783,6 +887,7 @@ fn writer_role_allows_granular_mutation_action() {
             role: "writer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
@@ -798,12 +903,13 @@ fn writer_role_allows_granular_mutation_action() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(decision.allowed);
 }
 
-#[test]
-fn policy_rejects_legacy_alias_action_names() {
+#[tokio::test]
+async fn policy_rejects_legacy_alias_action_names() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -816,6 +922,7 @@ fn policy_rejects_legacy_alias_action_names() {
             role: "writer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
 
     let decision = evaluate_policy(
@@ -831,6 +938,7 @@ fn policy_rejects_legacy_alias_action_names() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
 
     assert!(!decision.allowed);
@@ -841,8 +949,8 @@ fn policy_rejects_legacy_alias_action_names() {
     );
 }
 
-#[test]
-fn missing_entry_defaults_to_allow() {
+#[tokio::test]
+async fn missing_entry_defaults_to_allow() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -860,6 +968,7 @@ fn missing_entry_defaults_to_allow() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(decision.allowed);
 }
@@ -898,8 +1007,8 @@ fn remote_policy_allowed(response: &ServiceResponse) -> bool {
 
 // One scenario walks the role lifecycle; splitting it would repeat the setup.
 #[allow(clippy::too_many_lines)]
-#[test]
-fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
+#[tokio::test]
+async fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
     use bmux_plugin::StreamOrigin as StreamProvenance;
     use bmux_plugin_sdk::RouteAccess;
@@ -955,7 +1064,8 @@ fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     *origin.lock().unwrap() = admitted();
     assert!(
         plugin
-            .invoke_service(&policy("pane.direct_input"))
+            .serve(&policy("pane.direct_input"))
+            .await
             .error
             .is_some()
     );
@@ -963,16 +1073,18 @@ fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     // Only the local owner sets roles.
     assert_eq!(
         plugin
-            .invoke_service(&set(Some(RemoteRole::Full)))
+            .serve(&set(Some(RemoteRole::Full)))
+            .await
             .error
             .unwrap()
-            .code,
-        "admin_denied"
+            .message,
+        "administration requires positively recorded host-local authority"
     );
     *origin.lock().unwrap() = StreamProvenance::Local;
     assert!(
         plugin
-            .invoke_service(&set(Some(RemoteRole::Full)))
+            .serve(&set(Some(RemoteRole::Full)))
+            .await
             .error
             .is_none()
     );
@@ -980,17 +1092,18 @@ fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     assert!(!authorizer.allows(subject, RouteAccess::OwnerLocal));
     *origin.lock().unwrap() = admitted();
     assert!(remote_policy_allowed(
-        &plugin.invoke_service(&policy("pane.direct_input"))
+        &plugin.serve(&policy("pane.direct_input")).await
     ));
     assert!(!remote_policy_allowed(
-        &plugin.invoke_service(&policy("admin"))
+        &plugin.serve(&policy("admin")).await
     ));
 
     // View-only observes but cannot change anything.
     *origin.lock().unwrap() = StreamProvenance::Local;
     assert!(
         plugin
-            .invoke_service(&set(Some(RemoteRole::ViewOnly)))
+            .serve(&set(Some(RemoteRole::ViewOnly)))
+            .await
             .error
             .is_none()
     );
@@ -998,7 +1111,7 @@ fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     assert!(!authorizer.allows(subject, RouteAccess::Input));
     *origin.lock().unwrap() = admitted();
     assert!(!remote_policy_allowed(
-        &plugin.invoke_service(&policy("pane.direct_input"))
+        &plugin.serve(&policy("pane.direct_input")).await
     ));
 
     // Roles persist through plugin storage: a fresh instance reads them back.
@@ -1015,25 +1128,26 @@ fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     assert_eq!(stored.get(&subject), Some(&RemoteRole::ViewOnly));
 
     *origin.lock().unwrap() = StreamProvenance::Local;
-    assert!(plugin.invoke_service(&set(None)).error.is_none());
+    assert!(plugin.serve(&set(None)).await.error.is_none());
     assert!(!authorizer.allows(subject, RouteAccess::Observe));
     *origin.lock().unwrap() = StreamProvenance::Invalid;
     assert!(
         plugin
-            .invoke_service(&policy("pane.direct_input"))
+            .serve(&policy("pane.direct_input"))
+            .await
             .error
             .is_some()
     );
 }
 
-#[test]
-fn absent_host_provenance_is_never_local_owner() {
+#[tokio::test]
+async fn absent_host_provenance_is_never_local_owner() {
     let host = MockHost::with_session(Uuid::new_v4(), "alpha");
-    assert!(require_local_owner(&host).is_err());
+    assert!(require_local_owner(&host).await.is_err());
 }
 
-#[test]
-fn revoke_preserves_explicit_denial_in_policy_state() {
+#[tokio::test]
+async fn revoke_preserves_explicit_denial_in_policy_state() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -1046,6 +1160,7 @@ fn revoke_preserves_explicit_denial_in_policy_state() {
             role: "observer".to_string(),
         },
     )
+    .await
     .expect("grant should succeed");
     revoke_entry(
         &host,
@@ -1054,6 +1169,7 @@ fn revoke_preserves_explicit_denial_in_policy_state() {
             client_id: client_id.to_string(),
         },
     )
+    .await
     .expect("revoke should succeed");
 
     let decision = evaluate_policy(
@@ -1069,6 +1185,7 @@ fn revoke_preserves_explicit_denial_in_policy_state() {
             execution_class: None,
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!decision.allowed);
 }
@@ -1091,8 +1208,8 @@ impl bmux_plugin_sdk::PluginCallbackAuthoritySource for LiveTestAuthority {
 }
 
 /// Test-only selected executor. It validates the entered dependency and
-/// runs the author callback on a dedicated worker thread, joining before
-/// settling so the single-poll typed-dispatch bridge observes completion.
+/// runs a blocking author callback on a dedicated worker thread. Generated
+/// provider bodies enter through the authority and run as async bodies.
 struct WorkerThreadTestExecutor;
 impl bmux_plugin_sdk::PluginCallbackExecution for WorkerThreadTestExecutor {
     fn execute(
@@ -1135,8 +1252,8 @@ fn selected_test_execution() -> bmux_plugin_sdk::PluginCallbackContext {
     )
 }
 
-#[test]
-fn checked_instance_mutation_is_validated_and_applied_once() {
+#[tokio::test]
+async fn checked_instance_mutation_is_validated_and_applied_once() {
     use bmux_plugin_sdk::definition::{PluginCallContext, PluginInstance};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let host = install_service_test_router();
@@ -1192,13 +1309,13 @@ fn checked_instance_mutation_is_validated_and_applied_once() {
             cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
             host_services: context.host_service_port.clone(),
         };
-        bmux_plugin::block_on_typed_dispatch(plugin.invoke(call, context))
+        plugin.invoke(call, context)
     };
     let mut wrong = contract.to_vec();
     wrong[0] ^= 1;
-    assert!(invoke(context(&wrong)).is_err());
+    assert!(invoke(context(&wrong)).await.is_err());
     assert_eq!(writes.load(Ordering::SeqCst), 0);
-    let response = invoke(context(contract)).unwrap();
+    let response = invoke(context(contract)).await.unwrap();
     assert!(response.error.is_none(), "{:?}", response.error);
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     let payload = bmux_plugin_sdk::service_contract::decode_response(&response.payload).unwrap();
@@ -1206,8 +1323,8 @@ fn checked_instance_mutation_is_validated_and_applied_once() {
     assert!(ack.ok);
 }
 
-#[test]
-fn invoke_service_grant_list_and_revoke_roundtrip() {
+#[tokio::test]
+async fn invoke_service_grant_list_and_revoke_roundtrip() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1228,7 +1345,7 @@ fn invoke_service_grant_list_and_revoke_roundtrip() {
         ServiceKind::Command,
         &data_dir,
     );
-    let grant = plugin.invoke_service(&grant_context);
+    let grant = plugin.serve(&grant_context).await;
     assert!(
         grant.error.is_none(),
         "unexpected grant error: {:?}",
@@ -1247,7 +1364,7 @@ fn invoke_service_grant_list_and_revoke_roundtrip() {
         ServiceKind::Query,
         &data_dir,
     );
-    let listed = plugin.invoke_service(&list_context);
+    let listed = plugin.serve(&list_context).await;
     assert!(
         listed.error.is_none(),
         "unexpected list error: {:?}",
@@ -1272,7 +1389,7 @@ fn invoke_service_grant_list_and_revoke_roundtrip() {
         ServiceKind::Command,
         &data_dir,
     );
-    let revoke = plugin.invoke_service(&revoke_context);
+    let revoke = plugin.serve(&revoke_context).await;
     assert!(
         revoke.error.is_none(),
         "unexpected revoke error: {:?}",
@@ -1291,7 +1408,7 @@ fn invoke_service_grant_list_and_revoke_roundtrip() {
         ServiceKind::Query,
         &data_dir,
     );
-    let relisted = plugin.invoke_service(&relist_context);
+    let relisted = plugin.serve(&relist_context).await;
     assert!(
         relisted.error.is_none(),
         "unexpected relist error: {:?}",
@@ -1303,8 +1420,8 @@ fn invoke_service_grant_list_and_revoke_roundtrip() {
     assert_eq!(relisted_payload[0].role, "revoked");
 }
 
-#[test]
-fn invoke_service_policy_check_denies_observer_mutation() {
+#[tokio::test]
+async fn invoke_service_policy_check_denies_observer_mutation() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1325,7 +1442,7 @@ fn invoke_service_policy_check_denies_observer_mutation() {
         ServiceKind::Command,
         &data_dir,
     );
-    let grant = plugin.invoke_service(&grant_context);
+    let grant = plugin.serve(&grant_context).await;
     assert!(
         grant.error.is_none(),
         "unexpected grant error: {:?}",
@@ -1351,7 +1468,7 @@ fn invoke_service_policy_check_denies_observer_mutation() {
         ServiceKind::Query,
         &data_dir,
     );
-    let policy = plugin.invoke_service(&policy_context);
+    let policy = plugin.serve(&policy_context).await;
     assert!(
         policy.error.is_none(),
         "unexpected policy error: {:?}",
@@ -1363,8 +1480,8 @@ fn invoke_service_policy_check_denies_observer_mutation() {
     assert!(decision.reason.is_some());
 }
 
-#[test]
-fn invoke_service_grant_rejects_invalid_role() {
+#[tokio::test]
+async fn invoke_service_grant_rejects_invalid_role() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1383,14 +1500,14 @@ fn invoke_service_grant_rejects_invalid_role() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     let error = response.error.expect("expected grant failure");
-    assert_eq!(error.code, "grant_failed");
+    assert_eq!(error.code, "provider_failed");
     assert!(error.message.contains("invalid role"));
 }
 
-#[test]
-fn invoke_service_rejects_invalid_grant_payload() {
+#[tokio::test]
+async fn invoke_service_rejects_invalid_grant_payload() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1404,13 +1521,13 @@ fn invoke_service_rejects_invalid_grant_payload() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     let error = response.error.expect("expected invalid request error");
     assert_eq!(error.code, "invalid_request");
 }
 
-#[test]
-fn invoke_service_list_reports_missing_session() {
+#[tokio::test]
+async fn invoke_service_list_reports_missing_session() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1427,14 +1544,14 @@ fn invoke_service_list_reports_missing_session() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     let error = response.error.expect("expected list failure");
-    assert_eq!(error.code, "list_failed");
+    assert_eq!(error.code, "provider_failed");
     assert!(error.message.contains("not found"));
 }
 
-#[test]
-fn invoke_service_policy_defaults_to_allow_without_entry() {
+#[tokio::test]
+async fn invoke_service_policy_defaults_to_allow_without_entry() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1458,7 +1575,7 @@ fn invoke_service_policy_defaults_to_allow_without_entry() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     assert!(
         response.error.is_none(),
         "unexpected policy error: {:?}",
@@ -1470,8 +1587,8 @@ fn invoke_service_policy_defaults_to_allow_without_entry() {
     assert!(decision.reason.is_none());
 }
 
-#[test]
-fn invoke_service_rejects_invalid_policy_payload() {
+#[tokio::test]
+async fn invoke_service_rejects_invalid_policy_payload() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1485,13 +1602,13 @@ fn invoke_service_rejects_invalid_policy_payload() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     let error = response.error.expect("expected invalid request");
     assert_eq!(error.code, "invalid_request");
 }
 
-#[test]
-fn invoke_service_rejects_unsupported_operation() {
+#[tokio::test]
+async fn invoke_service_rejects_unsupported_operation() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1505,7 +1622,7 @@ fn invoke_service_rejects_unsupported_operation() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     let error = response
         .error
         .expect("expected unsupported operation error");
@@ -1533,8 +1650,8 @@ fn session_creation_uses_mutation_role_policy() {
     assert!(!evaluate_role_action("unknown-role", "session.create").allowed);
 }
 
-#[test]
-fn invoke_service_policy_denies_unknown_action() {
+#[tokio::test]
+async fn invoke_service_policy_denies_unknown_action() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
     let data_dir = service_test_data_dir();
@@ -1555,7 +1672,7 @@ fn invoke_service_policy_denies_unknown_action() {
         ServiceKind::Command,
         &data_dir,
     );
-    let grant = plugin.invoke_service(&grant_context);
+    let grant = plugin.serve(&grant_context).await;
     assert!(
         grant.error.is_none(),
         "unexpected grant error: {:?}",
@@ -1582,7 +1699,7 @@ fn invoke_service_policy_denies_unknown_action() {
         &data_dir,
     );
 
-    let response = plugin.invoke_service(&context);
+    let response = plugin.serve(&context).await;
     assert!(
         response.error.is_none(),
         "unexpected policy error: {:?}",
@@ -1598,8 +1715,8 @@ fn invoke_service_policy_denies_unknown_action() {
     );
 }
 
-#[test]
-fn hot_path_execution_denies_interpreter_without_override() {
+#[tokio::test]
+async fn hot_path_execution_denies_interpreter_without_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
     let host = MockHost::with_session(session_id, "alpha");
@@ -1616,12 +1733,13 @@ fn hot_path_execution_denies_interpreter_without_override() {
             execution_class: Some("interpreter".to_string()),
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(!decision.allowed);
 }
 
-#[test]
-fn hot_path_execution_allows_with_scoped_override() {
+#[tokio::test]
+async fn hot_path_execution_allows_with_scoped_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
     let host = MockHost::with_session(session_id, "alpha");
@@ -1636,6 +1754,7 @@ fn hot_path_execution_allows_with_scoped_override() {
             context: Some("default".to_string()),
         },
     )
+    .await
     .expect("override grant should succeed");
 
     let decision = evaluate_policy(
@@ -1651,12 +1770,13 @@ fn hot_path_execution_allows_with_scoped_override() {
             execution_class: Some("interpreter".to_string()),
         },
     )
+    .await
     .expect("policy evaluation should succeed");
     assert!(decision.allowed);
 }
 
-#[test]
-fn inspect_hot_path_decision_reports_precedence_scope() {
+#[tokio::test]
+async fn inspect_hot_path_decision_reports_precedence_scope() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
     grant_hot_path_override(
@@ -1670,6 +1790,7 @@ fn inspect_hot_path_decision_reports_precedence_scope() {
             context: None,
         },
     )
+    .await
     .expect("global grant should succeed");
     grant_hot_path_override(
         &host,
@@ -1682,6 +1803,7 @@ fn inspect_hot_path_decision_reports_precedence_scope() {
             context: None,
         },
     )
+    .await
     .expect("session grant should succeed");
 
     let decision = inspect_hot_path_decision(
@@ -1694,13 +1816,14 @@ fn inspect_hot_path_decision_reports_precedence_scope() {
             context: None,
         },
     )
+    .await
     .expect("decision should resolve");
     assert!(decision.allowed);
     assert_eq!(decision.matched_scope.as_deref(), Some("session"));
 }
 
-#[test]
-fn inspect_hot_path_decision_allows_native_fast_without_override() {
+#[tokio::test]
+async fn inspect_hot_path_decision_allows_native_fast_without_override() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
     let decision = inspect_hot_path_decision(
@@ -1713,6 +1836,7 @@ fn inspect_hot_path_decision_allows_native_fast_without_override() {
             context: None,
         },
     )
+    .await
     .expect("decision should resolve");
     assert!(decision.allowed);
     assert!(decision.matched_scope.is_none());
@@ -1735,11 +1859,22 @@ fn compact_hot_path_decision_format_includes_reason_for_denies() {
 fn remote_roles_may_select_their_own_view_but_view_only_never_writes() {
     for role in ["observer", "writer"] {
         for action in ["session.select", "context.select"] {
-            assert!(evaluate_remote_role_action(role, action).allowed, "{role} {action}");
+            assert!(
+                evaluate_remote_role_action(role, action).allowed,
+                "{role} {action}"
+            );
         }
     }
-    for action in ["pane.direct_input", "pane.resize", "session.create", "session.kill"] {
-        assert!(!evaluate_remote_role_action("observer", action).allowed, "{action}");
+    for action in [
+        "pane.direct_input",
+        "pane.resize",
+        "session.create",
+        "session.kill",
+    ] {
+        assert!(
+            !evaluate_remote_role_action("observer", action).allowed,
+            "{action}"
+        );
     }
     assert!(evaluate_remote_role_action("writer", "pane.resize").allowed);
     // Local observers keep their session policy.

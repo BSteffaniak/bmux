@@ -27,6 +27,7 @@ uuid                         = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }
+tokio               = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

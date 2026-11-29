@@ -5765,6 +5765,7 @@ dependencies = [
  "bmux_sessions_plugin_api",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "uuid",
 ]
