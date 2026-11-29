@@ -6337,8 +6337,8 @@ dependencies = [
  "bmux_sessions_plugin_api",
  "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",
- "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 

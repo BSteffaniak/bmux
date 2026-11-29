@@ -1,7 +1,5 @@
-use super::{
-    NativeCommandContext, PluginCommandError, dispatch_client, sessions_commands, sessions_state,
-};
-use bmux_plugin::block_on_typed_dispatch;
+use super::{NativeCommandContext, PluginCommandError, sessions_commands, sessions_state};
+use bmux_plugin_sdk::author::Call;
 
 // These shell commands emit tables/status lines; an attach keybinding must
 // never write them into a terminal currently owned by the attach renderer.
@@ -15,10 +13,16 @@ fn require_cli(ctx: &NativeCommandContext) -> Result<(), PluginCommandError> {
     }
 }
 
-pub fn new(ctx: &NativeCommandContext, name: Option<String>) -> Result<i32, PluginCommandError> {
+pub async fn new(
+    cx: &Call,
+    ctx: &NativeCommandContext,
+    name: Option<String>,
+) -> Result<i32, PluginCommandError> {
     require_cli(ctx)?;
-    let mut client = dispatch_client(ctx);
-    let result = block_on_typed_dispatch(sessions_commands::client::new_session(&mut client, name))
+    let host = cx.require_host("sessions-commands/new-session")?.clone();
+    let result = sessions_commands::v1::Client::remote(host)
+        .new_session(name)
+        .await
         .map_err(|error| {
             PluginCommandError::failed(format!(
                 "sessions-commands new-session dispatch failed: {error}"
@@ -36,11 +40,13 @@ pub fn new(ctx: &NativeCommandContext, name: Option<String>) -> Result<i32, Plug
     }
 }
 
-pub fn list(ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> Result<i32, PluginCommandError> {
     require_cli(ctx)?;
     let as_json = ctx.arguments.iter().any(|arg| arg == "--json");
-    let mut client = dispatch_client(ctx);
-    let sessions = block_on_typed_dispatch(sessions_state::client::list_sessions(&mut client))
+    let host = cx.require_host("sessions-state/list-sessions")?.clone();
+    let sessions = sessions_state::v1::Client::remote(host)
+        .list_sessions()
+        .await
         .map_err(|error| {
             PluginCommandError::failed(format!(
                 "sessions-state list-sessions dispatch failed: {error}"

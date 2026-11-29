@@ -38,74 +38,67 @@ pub fn definition(client: TerminalClient) -> bmux_plugin_sdk::definition::Plugin
     .expect("valid sessions declaration")
 }
 
-impl SessionsPlugin {
-    pub(super) fn run_terminal_command(
-        &self,
-        ctx: &NativeCommandContext,
-    ) -> Result<i32, PluginCommandError> {
-        let client = self
-            .terminal
-            .as_ref()
-            .filter(|_| {
-                ctx.invocation_source == NativeCommandInvocationSource::LocalProcess
-                    && ctx.caller_client_id.is_none()
-            })
-            .ok_or_else(|| {
-                PluginCommandError::unavailable(
-                    "session command requires a standalone terminal client",
-                )
-            })?;
-        let args = &ctx.arguments;
-        let result = match ctx.command.as_str() {
-            "session-attach" => {
-                let mut target = None;
-                let mut follow = None;
-                let mut global = false;
-                let mut iter = args.iter().map(String::as_str);
-                while let Some(arg) = iter.next() {
-                    match arg {
-                        "--follow" => {
-                            follow = Some(iter.next().ok_or_else(|| {
-                                PluginCommandError::invalid_arguments(
-                                    "--follow requires a client UUID",
-                                )
-                            })?);
-                        }
-                        "--global" => global = true,
-                        _ if target.is_none() => target = Some(arg),
-                        _ => {
-                            return Err(PluginCommandError::invalid_arguments(
-                                "unexpected attach argument",
-                            ));
-                        }
+/// Run one standalone terminal command (synchronous: it drives terminal I/O).
+pub(super) fn run_terminal_command(
+    terminal: Option<&TerminalClient>,
+    ctx: &NativeCommandContext,
+) -> Result<i32, PluginCommandError> {
+    let client = terminal
+        .filter(|_| {
+            ctx.invocation_source == NativeCommandInvocationSource::LocalProcess
+                && ctx.caller_client_id.is_none()
+        })
+        .ok_or_else(|| {
+            PluginCommandError::unavailable("session command requires a standalone terminal client")
+        })?;
+    let args = &ctx.arguments;
+    let result = match ctx.command.as_str() {
+        "session-attach" => {
+            let mut target = None;
+            let mut follow = None;
+            let mut global = false;
+            let mut iter = args.iter().map(String::as_str);
+            while let Some(arg) = iter.next() {
+                match arg {
+                    "--follow" => {
+                        follow = Some(iter.next().ok_or_else(|| {
+                            PluginCommandError::invalid_arguments("--follow requires a client UUID")
+                        })?);
+                    }
+                    "--global" => global = true,
+                    _ if target.is_none() => target = Some(arg),
+                    _ => {
+                        return Err(PluginCommandError::invalid_arguments(
+                            "unexpected attach argument",
+                        ));
                     }
                 }
-                if global && follow.is_none() {
-                    return Err(PluginCommandError::invalid_arguments(
-                        "--global requires --follow",
-                    ));
+            }
+            if global && follow.is_none() {
+                return Err(PluginCommandError::invalid_arguments(
+                    "--global requires --follow",
+                ));
+            }
+            (client.attach)(target, follow, global)
+        }
+        "detach" => (client.detach)(),
+        "kill-session" | "kill-all-sessions" => {
+            let force = args.iter().any(|s| s == "--force-local");
+            (client.drive)(Box::pin(async {
+                if ctx.command == "kill-all-sessions" {
+                    kill::run_session_kill_all(force, client).await
+                } else {
+                    let target = args
+                        .iter()
+                        .find(|s| s.as_str() != "--force-local")
+                        .ok_or_else(|| anyhow::anyhow!("missing session target"))?;
+                    kill::run_session_kill(target, force, client).await
                 }
-                (client.attach)(target, follow, global)
-            }
-            "detach" => (client.detach)(),
-            "kill-session" | "kill-all-sessions" => {
-                let force = args.iter().any(|s| s == "--force-local");
-                (client.drive)(Box::pin(async {
-                    if ctx.command == "kill-all-sessions" {
-                        kill::run_session_kill_all(force, client).await
-                    } else {
-                        let target = args
-                            .iter()
-                            .find(|s| s.as_str() != "--force-local")
-                            .ok_or_else(|| anyhow::anyhow!("missing session target"))?;
-                        kill::run_session_kill(target, force, client).await
-                    }
-                }))
-            }
-            other => return Err(PluginCommandError::unknown_command(other)),
-        };
-        result
-            .map(i32::from)
-            .map_err(|error| PluginCommandError::failed(format!("{error:#}")))
-    }
+            }))
+        }
+        other => return Err(PluginCommandError::unknown_command(other)),
+    };
+    result
+        .map(i32::from)
+        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))
 }

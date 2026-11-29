@@ -9,10 +9,10 @@
 //! Consumers pattern:
 //!
 //! ```ignore
-//! use bmux_sessions_plugin_api::sessions_state::SessionsStateService;
+//! use bmux_sessions_plugin_api::sessions_state;
 //!
-//! fn somewhere(state: &dyn SessionsStateService) {
-//!     let sessions = state.list_sessions();
+//! async fn somewhere(host: PluginHostServices) -> author::Result<()> {
+//!     let sessions = sessions_state::v1::Client::remote(host).list_sessions().await?;
 //!     // ...
 //! }
 //! ```

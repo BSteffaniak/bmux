@@ -34,13 +34,12 @@ pub mod session_manager;
 pub mod standalone;
 pub use session_manager::SessionManager;
 
-use bmux_plugin::{EventBus, PluginStateRegistry, ServiceCaller, TypedServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
     PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
-    StatefulPluginResult, StatefulPluginSnapshot, TypedServiceRegistrationContext,
-    TypedServiceRegistry,
+    StatefulPluginResult, StatefulPluginSnapshot,
 };
 use bmux_session_models::{
     ClientId, Session, SessionId, SessionInfo, SessionSelector as PrimitiveSessionSelector,
@@ -50,27 +49,20 @@ use bmux_session_state::{
 };
 use bmux_sessions_plugin_api::sessions_commands::{
     self, KillSessionError, NewSessionError, ReconcileError, RenameSessionError,
-    SelectSessionError, SessionAck, SessionsCommandsService,
+    SelectSessionError, SessionAck,
 };
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use bmux_sessions_plugin_api::sessions_state::{
     self, SessionQueryError, SessionSelector as StateSessionSelector, SessionSummary,
-    SessionsStateService,
 };
+use bmux_sessions_plugin_api::{sessions_program_v1, sessions_spawn_v1};
 use bmux_snapshot_runtime::StatefulPluginRegistry;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 const COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY: &str = "bmux.contexts.selected_context_id";
-
-const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
-    caller: &C,
-) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
-}
 
 /// Adapter wrapping the plugin's `Arc<RwLock<SessionManager>>` and
 /// implementing the domain-agnostic [`SessionManagerReader`] +
@@ -250,60 +242,14 @@ fn decode_sessions_snapshot(
     })
 }
 
-/// Wire-format argument for the typed `new-session` byte-dispatch call.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct NewSessionArgs {
-    name: Option<String>,
-}
-
-/// Wire-format argument for the `kill-session` byte-dispatch call.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct KillSessionArgs {
-    selector: WireSelector,
-    force_local: bool,
-}
-
-/// Wire-format argument for selector-only calls.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SelectorArgs {
-    selector: WireSelector,
-}
-
-/// Wire-format argument for `rename-session`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RenameSessionArgs {
-    selector: WireSelector,
-    name: String,
-}
-
-/// Wire-format argument for `reconcile-client-membership`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ReconcileArgs {
-    client_id: ::uuid::Uuid,
-    #[serde(default)]
-    previous: Option<::uuid::Uuid>,
-    #[serde(default)]
-    next: Option<::uuid::Uuid>,
-}
-
-/// Wire-format selector.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct WireSelector {
-    #[serde(default)]
-    id: Option<::uuid::Uuid>,
-    #[serde(default)]
-    name: Option<String>,
-}
-
-impl WireSelector {
-    fn to_selector(&self) -> Option<PrimitiveSessionSelector> {
-        if let Some(id) = self.id {
-            return Some(PrimitiveSessionSelector::ById(id));
-        }
-        self.name
-            .as_ref()
-            .map(|name| PrimitiveSessionSelector::ByName(name.clone()))
+fn primitive_selector(selector: &StateSessionSelector) -> Option<PrimitiveSessionSelector> {
+    if let Some(id) = selector.id {
+        return Some(PrimitiveSessionSelector::ById(id));
     }
+    selector
+        .name
+        .as_ref()
+        .map(|name| PrimitiveSessionSelector::ByName(name.clone()))
 }
 
 struct SessionsShutdown(Arc<dyn SessionManagerWriter>);
@@ -357,21 +303,16 @@ impl Default for SessionsPlugin {
 
 impl Plugin for SessionsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_command("kill-session", Self::run_terminal_command)
-            .blocking_command("kill-all-sessions", Self::run_terminal_command)
-            .blocking_command("session-attach", Self::run_terminal_command)
-            .blocking_command("detach", Self::run_terminal_command)
-            .blocking_command("session-new", |_, ctx| {
-                cli::new(ctx, ctx.arguments.first().cloned())
-            })
-            .blocking_command("list-sessions", |_, ctx| cli::list(ctx))
-            .blocking_command("new-session", |_, a0| Self::run_command(a0))
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn sessions_state::v1::SessionsState>()
+            .provide::<dyn sessions_commands::v1::SessionsCommands>()
+            .provide::<dyn sessions_program_v1::v1::SessionsProgramV1>()
+            .provide::<dyn sessions_spawn_v1::v1::SessionsSpawnV1>()
+            .commands::<dyn declaration::Commands>();
+    }
+
+    // Activation only registers state and channels; nothing to await.
+    fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
+        std::future::ready(self.activate_with(&cx.native_with_capabilities()))
     }
 }
 
@@ -397,17 +338,14 @@ impl SessionsPlugin {
         )
     }
 
-    /// Activate this instance (synchronous body).
-    ///
-    /// # Errors
-    /// Returns the failure the synchronous body reports.
+    /// Register this activation's session state, persistence participants
+    /// and event channel.
     ///
     /// # Panics
     /// Panics if the freshly created session-manager lock is poisoned.
-    pub fn activate(
+    fn activate_with(
         &self,
         context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
         *write(&self.events)? = SessionEvents(bmux_plugin::activation_event_bus(context));
         *write(&self.states)? = bmux_plugin::activation_state_registry(context);
@@ -460,109 +398,192 @@ impl SessionsPlugin {
         Ok(())
     }
 
-    fn run_command(context: &NativeCommandContext) -> std::result::Result<i32, PluginCommandError> {
-        match context.command.as_str() {
-            "new-session" => {
-                let name = option_value(&context.arguments, "name").or_else(|| {
-                    context
-                        .arguments
-                        .windows(2)
-                        .find_map(|v| (v[0] == "-n").then(|| v[1].clone()))
-                });
-                // With the plugin loaded the pre-migration top-level command
-                // selected a context. Keep that behavior for omitted/flag names.
-                if context.invocation_source.is_cli()
-                    && name.is_none()
-                    && let Some(positional) = context.arguments.first()
-                {
-                    return cli::new(context, Some(positional.clone()));
-                }
-                match new_session_with_context(context, name) {
-                    Ok(ack) => {
-                        record_selected_context_outcome(ack.id);
-                        if context.invocation_source.is_cli() {
-                            println!("created session: {}", ack.id);
-                        }
-                        Ok(bmux_plugin_sdk::EXIT_OK)
-                    }
-                    Err(error) => Err(PluginCommandError::failed(format!(
-                        "new-session failed: {error:?}"
-                    ))),
-                }
-            }
-            other => Err(PluginCommandError::unknown_command(other)),
-        }
-    }
-
-    /// Serve one hand-routed service invocation (synchronous body).
-    pub fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        let (events, states) = (self.events(), self.states());
-        bmux_plugin_sdk::route_service!(context, {
-            "sessions-state", "list-sessions" => |_req: (), _ctx| {
-                list_sessions_local(&states)
-                    .map_err(|e| ServiceResponse::error("list_failed", e))
-            },
-            "sessions-state", "get-session" => |req: SelectorArgs, _ctx| {
-                get_session_local(&states, &req.selector)
-                    .map_err(|e| ServiceResponse::error("get_failed", e))
-            },
-            "sessions-program-v1", "new-program-session" => |req: bmux_sessions_plugin_api::sessions_program_v1::client::NewProgramSessionRequest, ctx| {
-                Ok::<_, ServiceResponse>(new_program_session(&events, ctx, req.name, req.options))
-            },
-            "sessions-spawn-v1", "new-session" => |req: bmux_sessions_plugin_api::sessions_spawn_v1::client::NewSessionRequest, ctx| {
-                Ok::<_, ServiceResponse>(new_session_with_options(&events, ctx, req.name, req.options))
-            },
-            "sessions-commands", "new-session" => |req: NewSessionArgs, ctx| {
-                Ok::<Result<SessionAck, NewSessionError>, ServiceResponse>(
-                    new_session_via_ipc(&events, ctx, req.name)
-                )
-            },
-            "sessions-commands", "kill-session" => |req: KillSessionArgs, ctx| {
-                Ok::<Result<SessionAck, KillSessionError>, ServiceResponse>(
-                    kill_session_via_ipc(&events, &states, ctx, &req.selector, req.force_local)
-                )
-            },
-            "sessions-commands", "select-session" => |req: SelectorArgs, ctx| {
-                Ok::<Result<SessionAck, SelectSessionError>, ServiceResponse>(
-                    select_session_via_ipc(&events, ctx, &req.selector)
-                )
-            },
-            "sessions-commands", "rename-session" => |req: RenameSessionArgs, _ctx| {
-                Ok::<Result<SessionAck, RenameSessionError>, ServiceResponse>(
-                    rename_session_local(&events, &states, &req.selector, &req.name)
-                )
-            },
-            "sessions-commands", "reconcile-client-membership" => |req: ReconcileArgs, _ctx| {
-                Ok::<Result<SessionAck, ReconcileError>, ServiceResponse>(
-                    reconcile_client_membership_local(&states, &req)
-                )
-            },
-        })
-    }
-
-    fn register_typed_services(
+    /// Run a standalone terminal command (attach, detach, kill) on the
+    /// host's blocking pool: its body drives terminal I/O synchronously.
+    async fn terminal_command(
         &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let caller = Arc::new(TypedServiceCaller::from_registration_context(context));
+        name: &'static str,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        let terminal = self.terminal.clone();
+        author::blocking(name, move || {
+            standalone::run_terminal_command(terminal.as_ref(), &context)
+        })
+        .await?
+    }
+}
 
-        let state: Arc<dyn SessionsStateService + Send + Sync> =
-            Arc::new(SessionsStateHandle::new(Arc::clone(&caller)));
-        let _ = sessions_state::register_provider(registry, state);
+// ── Generated command handlers ───────────────────────────────────────
 
-        let commands: Arc<dyn SessionsCommandsService + Send + Sync> = Arc::new(
-            SessionsCommandsHandle::new(Arc::clone(&caller), self.events(), self.states()),
-        );
-        let _ = sessions_commands::register_provider(registry, commands);
-        let spawn: Arc<
-            dyn bmux_sessions_plugin_api::sessions_spawn_v1::SessionsSpawnV1Service + Send + Sync,
-        > = Arc::new(SessionsCommandsHandle::new(
-            caller,
-            self.events(),
-            self.states(),
-        ));
-        let _ = bmux_sessions_plugin_api::sessions_spawn_v1::register_provider(registry, spawn);
+impl declaration::Commands for SessionsPlugin {
+    async fn new_session(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_new_session(cx, &context).await
+    }
+
+    async fn list_sessions(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::list(cx, &context).await
+    }
+
+    async fn session_new(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let name = context.arguments.first().cloned();
+        cli::new(cx, &context, name).await
+    }
+
+    async fn kill_session(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.terminal_command("kill-session", context).await
+    }
+
+    async fn kill_all_sessions(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.terminal_command("kill-all-sessions", context).await
+    }
+
+    async fn session_attach(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.terminal_command("session-attach", context).await
+    }
+
+    async fn detach(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.terminal_command("detach", context).await
+    }
+}
+
+async fn run_new_session(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+    let name = option_value(&context.arguments, "name").or_else(|| {
+        context
+            .arguments
+            .windows(2)
+            .find_map(|v| (v[0] == "-n").then(|| v[1].clone()))
+    });
+    // With the plugin loaded the pre-migration top-level command
+    // selected a context. Keep that behavior for omitted/flag names.
+    if context.invocation_source.is_cli()
+        && name.is_none()
+        && let Some(positional) = context.arguments.first()
+    {
+        return cli::new(cx, context, Some(positional.clone())).await;
+    }
+    match new_session_with_context(cx, name).await {
+        Ok(ack) => {
+            record_selected_context_outcome(cx, ack.id);
+            if context.invocation_source.is_cli() {
+                println!("created session: {}", ack.id);
+            }
+            Ok(bmux_plugin_sdk::EXIT_OK)
+        }
+        Err(error) => Err(PluginCommandError::failed(format!(
+            "new-session failed: {error:?}"
+        ))),
+    }
+}
+
+// ── Generated providers ──────────────────────────────────────────────
+//
+// Each provider method runs inside its invocation's callback entry, so the
+// onward calls it awaits carry the invocation as their call-chain parent.
+
+impl sessions_state::v1::SessionsState for SessionsPlugin {
+    fn list_sessions(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<SessionSummary>>> + Send {
+        std::future::ready(list_sessions_local(&self.states()).map_err(author::Error::failed))
+    }
+
+    fn get_session(
+        &self,
+        _cx: &Call,
+        selector: StateSessionSelector,
+    ) -> impl Future<Output = author::Result<Result<SessionSummary, SessionQueryError>>> + Send
+    {
+        std::future::ready(
+            get_session_local(&self.states(), &selector).map_err(author::Error::failed),
+        )
+    }
+}
+
+impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
+    async fn new_session(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+    ) -> author::Result<Result<SessionAck, NewSessionError>> {
+        Ok(new_session_via_ipc(&self.events(), cx, name).await)
+    }
+
+    async fn kill_session(
+        &self,
+        cx: &Call,
+        selector: StateSessionSelector,
+        force_local: bool,
+    ) -> author::Result<Result<SessionAck, KillSessionError>> {
+        Ok(kill_session_via_ipc(&self.events(), &self.states(), cx, &selector, force_local).await)
+    }
+
+    async fn select_session(
+        &self,
+        cx: &Call,
+        selector: StateSessionSelector,
+    ) -> author::Result<Result<SessionAck, SelectSessionError>> {
+        Ok(select_session_via_ipc(&self.events(), cx, &selector).await)
+    }
+
+    fn rename_session(
+        &self,
+        _cx: &Call,
+        selector: StateSessionSelector,
+        name: String,
+    ) -> impl Future<Output = author::Result<Result<SessionAck, RenameSessionError>>> + Send {
+        std::future::ready(Ok(rename_session_local(
+            &self.events(),
+            &self.states(),
+            &selector,
+            &name,
+        )))
+    }
+
+    fn reconcile_client_membership(
+        &self,
+        _cx: &Call,
+        client_id: ::uuid::Uuid,
+        previous: Option<::uuid::Uuid>,
+        next: Option<::uuid::Uuid>,
+    ) -> impl Future<Output = author::Result<Result<SessionAck, ReconcileError>>> + Send {
+        std::future::ready(Ok(reconcile_client_membership_local(
+            &self.states(),
+            client_id,
+            previous,
+            next,
+        )))
+    }
+}
+
+impl sessions_program_v1::v1::SessionsProgramV1 for SessionsPlugin {
+    async fn new_program_session(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+        options: sessions_program_v1::ProgramOptions,
+    ) -> author::Result<Result<sessions_program_v1::ExecutionRef, sessions_program_v1::ProgramError>>
+    {
+        Ok(new_program_session(&self.events(), cx, name, options).await)
+    }
+}
+
+impl sessions_spawn_v1::v1::SessionsSpawnV1 for SessionsPlugin {
+    async fn new_session(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+        options: sessions_spawn_v1::InitialShellOptions,
+    ) -> author::Result<Result<SessionAck, NewSessionError>> {
+        Ok(new_session_with_options(&self.events(), cx, name, options).await)
     }
 }
 
@@ -584,9 +605,9 @@ fn list_sessions_local(states: &PluginStateRegistry) -> Result<Vec<SessionSummar
 
 fn get_session_local(
     states: &PluginStateRegistry,
-    selector: &WireSelector,
+    selector: &StateSessionSelector,
 ) -> Result<Result<SessionSummary, SessionQueryError>, String> {
-    let Some(session_selector) = selector.to_selector() else {
+    let Some(session_selector) = primitive_selector(selector) else {
         return Ok(Err(SessionQueryError::InvalidSelector {
             reason: "selector must specify either id or name".to_string(),
         }));
@@ -625,10 +646,10 @@ fn session_info_to_typed(info: bmux_session_models::SessionInfo) -> SessionSumma
 
 fn reconcile_client_membership_local(
     states: &PluginStateRegistry,
-    req: &ReconcileArgs,
+    client_id: ::uuid::Uuid,
+    previous: Option<::uuid::Uuid>,
+    next: Option<::uuid::Uuid>,
 ) -> Result<SessionAck, ReconcileError> {
-    use bmux_session_models::{ClientId, SessionId};
-
     let Some(state) = states.get::<SessionManager>() else {
         return Err(ReconcileError::Failed {
             reason: "sessions plugin state not registered".to_string(),
@@ -638,15 +659,15 @@ fn reconcile_client_membership_local(
         reason: "session manager lock poisoned".to_string(),
     })?;
 
-    let client_id = ClientId(req.client_id);
+    let client_id = ClientId(client_id);
 
-    if let Some(previous_uuid) = req.previous
+    if let Some(previous_uuid) = previous
         && let Some(session) = manager.get_session_mut(&SessionId(previous_uuid))
     {
         session.remove_client(&client_id);
     }
 
-    if let Some(next_uuid) = req.next
+    if let Some(next_uuid) = next
         && let Some(session) = manager.get_session_mut(&SessionId(next_uuid))
     {
         session.add_client(client_id);
@@ -654,80 +675,85 @@ fn reconcile_client_membership_local(
     drop(manager);
 
     Ok(SessionAck {
-        id: req.next.unwrap_or_else(::uuid::Uuid::nil),
+        id: next.unwrap_or_else(::uuid::Uuid::nil),
     })
 }
 
-// ── IPC helpers ──────────────────────────────────────────────────────
+// ── Onward calls ─────────────────────────────────────────────────────
 
-fn new_session_with_context(
-    caller: &(impl ServiceCaller + Sync),
+/// Host services for onward calls, or why the call carries none.
+fn onward_host(cx: &Call, operation: &str) -> Result<PluginHostServices, String> {
+    cx.require_host(operation)
+        .cloned()
+        .map_err(|error| error.to_string())
+}
+
+async fn new_session_with_context(
+    cx: &Call,
     name: Option<String>,
 ) -> Result<SessionAck, NewSessionError> {
     // CLI callers do not own context state. Let the activated contexts provider
     // allocate, bind and select in the caller's target runtime; do not preallocate
     // a session here, which would orphan it if context creation cannot run.
-    let mut client = dispatch_client(caller);
-    let context = bmux_plugin::block_on_typed_dispatch(
-        bmux_contexts_plugin_api::contexts_commands::client::create_context(
-            &mut client,
+    let failed = |error: String| NewSessionError::Failed {
+        reason: format!("contexts-commands/create-context failed: {error}"),
+    };
+    let host = onward_host(cx, "contexts-commands/create-context").map_err(failed)?;
+    let context = bmux_contexts_plugin_api::contexts_commands::v1::Client::remote(host)
+        .create_context(
             name,
             BTreeMap::from([("workspace".to_string(), "default".to_string())]),
-        ),
-    )
-    .map_err(|error| NewSessionError::Failed {
-        reason: format!("contexts-commands/create-context failed: {error}"),
-    })?
-    .map_err(|error| NewSessionError::Failed {
-        reason: format!("context creation failed: {error:?}"),
-    })?;
+        )
+        .await
+        .map_err(|error| failed(error.to_string()))?
+        .map_err(|error| NewSessionError::Failed {
+            reason: format!("context creation failed: {error:?}"),
+        })?;
     Ok(SessionAck { id: context.id })
 }
 
-fn record_selected_context_outcome(context_id: ::uuid::Uuid) {
-    bmux_plugin_sdk::record_command_outcome_metadata(
+fn record_selected_context_outcome(cx: &Call, context_id: ::uuid::Uuid) {
+    cx.record_outcome(
         COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
         serde_json::json!(context_id),
     );
 }
 
-fn new_program_session(
+async fn new_program_session(
     events: &SessionEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     name: Option<String>,
-    options: bmux_sessions_plugin_api::sessions_program_v1::ProgramOptions,
-) -> Result<
-    bmux_sessions_plugin_api::sessions_program_v1::ExecutionRef,
-    bmux_sessions_plugin_api::sessions_program_v1::ProgramError,
-> {
+    options: sessions_program_v1::ProgramOptions,
+) -> Result<sessions_program_v1::ExecutionRef, sessions_program_v1::ProgramError> {
     use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as execution;
-    use bmux_sessions_plugin_api::sessions_program_v1::{ExecutionRef, ProgramError};
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(execution::client::new_program_session(
-        &mut client,
-        name.clone(),
-        execution::TerminalProgramOptions {
-            program: options.program,
-            args: options.args,
-            cwd: options.cwd,
-            env: options.env,
-            cols: options.cols,
-            rows: options.rows,
-        },
-    ))
-    .map_err(|error| ProgramError::LaunchFailed {
-        reason: error.to_string(),
-    })?
-    .map_err(|error| match error {
-        execution::TerminalExecutionError::Unavailable => ProgramError::Unavailable,
-        execution::TerminalExecutionError::Denied { reason } => ProgramError::Denied { reason },
-        execution::TerminalExecutionError::InvalidOptions { reason } => {
-            ProgramError::InvalidOptions { reason }
-        }
-        other => ProgramError::LaunchFailed {
-            reason: format!("{other:?}"),
-        },
-    })?;
+    use sessions_program_v1::{ExecutionRef, ProgramError};
+    let launch_failed = |reason: String| ProgramError::LaunchFailed { reason };
+    let host =
+        onward_host(cx, "pane-runtime-execution-v4/new-program-session").map_err(launch_failed)?;
+    let result = execution::v1::Client::remote(host)
+        .new_program_session(
+            name.clone(),
+            execution::TerminalProgramOptions {
+                program: options.program,
+                args: options.args,
+                cwd: options.cwd,
+                env: options.env,
+                cols: options.cols,
+                rows: options.rows,
+            },
+        )
+        .await
+        .map_err(|error| launch_failed(error.to_string()))?
+        .map_err(|error| match error {
+            execution::TerminalExecutionError::Unavailable => ProgramError::Unavailable,
+            execution::TerminalExecutionError::Denied { reason } => ProgramError::Denied { reason },
+            execution::TerminalExecutionError::InvalidOptions { reason } => {
+                ProgramError::InvalidOptions { reason }
+            }
+            other => ProgramError::LaunchFailed {
+                reason: format!("{other:?}"),
+            },
+        })?;
     events.emit(SessionEvent::Created {
         session_id: result.session_id,
         name,
@@ -739,46 +765,49 @@ fn new_program_session(
     })
 }
 
-fn new_session_with_options(
+async fn new_session_with_options(
     events: &SessionEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     name: Option<String>,
-    options: bmux_sessions_plugin_api::sessions_spawn_v1::InitialShellOptions,
+    options: sessions_spawn_v1::InitialShellOptions,
 ) -> Result<SessionAck, NewSessionError> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::new_session(
-            &mut client,
-            name.clone(),
-            bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions {
-                cwd: options.cwd,
-            },
-        ),
-    )
-    .map_err(|error| NewSessionError::Failed {
-        reason: error.to_string(),
-    })?
-    .map_err(|error| NewSessionError::Failed {
-        reason: format!("{error:?}"),
-    })?;
+    let failed = |reason: String| NewSessionError::Failed { reason };
+    let host = onward_host(cx, "pane-runtime-spawn-commands-v1/new-session").map_err(failed)?;
+    let result =
+        bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::v1::Client::remote(host)
+            .new_session(
+                name.clone(),
+                bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions {
+                    cwd: options.cwd,
+                },
+            )
+            .await
+            .map_err(|error| failed(error.to_string()))?
+            .map_err(|error| NewSessionError::Failed {
+                reason: format!("{error:?}"),
+            })?;
     let session_id = result.session_id;
     events.emit(SessionEvent::Created { session_id, name });
     Ok(SessionAck { id: session_id })
 }
 
-fn new_session_via_ipc(
+/// The generated `pane-runtime-commands` client over this call's host services.
+fn pane_runtime_commands(
+    cx: &Call,
+    operation: &str,
+) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::Client, String> {
+    onward_host(cx, &format!("pane-runtime-commands/{operation}"))
+        .map(bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::Client::remote)
+}
+
+async fn new_session_via_ipc(
     events: &SessionEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     name: Option<String>,
 ) -> Result<SessionAck, NewSessionError> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        bmux_pane_runtime_plugin_api::pane_runtime_commands::client::new_session_with_runtime(
-            &mut client,
-            name.clone(),
-        ),
-    );
-    match result {
+    let client = pane_runtime_commands(cx, "new-session-with-runtime")
+        .map_err(|reason| NewSessionError::Failed { reason })?;
+    match client.new_session_with_runtime(name.clone()).await {
         Ok(Ok(ack)) => {
             let session_id = ack.session_id;
             events.emit(SessionEvent::Created { session_id, name });
@@ -793,24 +822,20 @@ fn new_session_via_ipc(
     }
 }
 
-fn kill_session_via_ipc(
+async fn kill_session_via_ipc(
     events: &SessionEvents,
     states: &PluginStateRegistry,
-    caller: &impl ServiceCaller,
-    selector: &WireSelector,
+    cx: &Call,
+    selector: &StateSessionSelector,
     force_local: bool,
 ) -> Result<SessionAck, KillSessionError> {
-    #[derive(serde::Serialize)]
-    struct Args {
-        session_id: ::uuid::Uuid,
-        force_local: bool,
-    }
+    use bmux_pane_runtime_plugin_api::pane_runtime_commands::SessionRuntimeCommandError;
     // Name-based selection resolves to an id locally via the
     // plugin-owned `SessionManager` so the typed pane-runtime call
     // can receive a concrete uuid.
     let session_id = match selector {
-        WireSelector { id: Some(id), .. } => *id,
-        WireSelector {
+        StateSessionSelector { id: Some(id), .. } => *id,
+        StateSessionSelector {
             id: None,
             name: Some(name),
         } => {
@@ -831,35 +856,25 @@ fn kill_session_via_ipc(
                 None => return Err(KillSessionError::NotFound),
             }
         }
-        _ => {
+        StateSessionSelector {
+            id: None,
+            name: None,
+        } => {
             return Err(KillSessionError::Failed {
                 reason: "selector must specify either id or name".to_string(),
             });
         }
     };
 
-    let result = caller.call_service::<Args, Result<
-        bmux_pane_runtime_plugin_api::pane_runtime_commands::SessionAck,
-        bmux_pane_runtime_plugin_api::pane_runtime_commands::SessionRuntimeCommandError,
-    >>(
-        bmux_pane_runtime_plugin_api::capabilities::PANE_RUNTIME_WRITE.as_str(),
-        ServiceKind::Command,
-        bmux_pane_runtime_plugin_api::pane_runtime_commands::INTERFACE_ID.as_str(),
-        "kill-session-runtime",
-        &Args {
-            session_id,
-            force_local,
-        },
-    );
-    match result {
+    let client = pane_runtime_commands(cx, "kill-session-runtime")
+        .map_err(|reason| KillSessionError::Failed { reason })?;
+    match client.kill_session_runtime(session_id, force_local).await {
         Ok(Ok(ack)) => {
             let id = ack.session_id;
             events.emit(SessionEvent::Removed { session_id: id });
             Ok(SessionAck { id })
         }
-        Ok(Err(
-            bmux_pane_runtime_plugin_api::pane_runtime_commands::SessionRuntimeCommandError::SessionNotFound,
-        )) => Err(KillSessionError::NotFound),
+        Ok(Err(SessionRuntimeCommandError::SessionNotFound)) => Err(KillSessionError::NotFound),
         Ok(Err(err)) => Err(KillSessionError::Failed {
             reason: format!("{err:?}"),
         }),
@@ -899,12 +914,12 @@ fn validate_rename_name(name: &str) -> Result<String, String> {
 fn rename_session_local(
     events: &SessionEvents,
     states: &PluginStateRegistry,
-    selector: &WireSelector,
+    selector: &StateSessionSelector,
     name: &str,
 ) -> Result<SessionAck, RenameSessionError> {
     let name =
         validate_rename_name(name).map_err(|reason| RenameSessionError::InvalidName { reason })?;
-    let Some(session_selector) = selector.to_selector() else {
+    let Some(session_selector) = primitive_selector(selector) else {
         return Err(RenameSessionError::Failed {
             reason: "selector must specify either id or name".to_string(),
         });
@@ -952,24 +967,21 @@ fn map_attach_session_error(
     }
 }
 
-fn select_session_via_ipc(
+async fn select_session_via_ipc(
     events: &SessionEvents,
-    caller: &(impl ServiceCaller + Sync),
-    selector: &WireSelector,
+    cx: &Call,
+    selector: &StateSessionSelector,
 ) -> Result<SessionAck, SelectSessionError> {
-    let Some(session_selector) = selector.to_selector() else {
+    let Some(session_selector) = primitive_selector(selector) else {
         return Err(SelectSessionError::Denied {
             reason: "selector must specify either id or name".to_string(),
         });
     };
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        bmux_pane_runtime_plugin_api::attach_runtime_commands::client::attach_session(
-            &mut client,
-            pane_runtime_session_selector(session_selector),
-            true,
-        ),
-    );
+    let host = onward_host(cx, "attach-runtime-commands/attach-session")
+        .map_err(|reason| SelectSessionError::Denied { reason })?;
+    let result = bmux_pane_runtime_plugin_api::attach_runtime_commands::v1::Client::remote(host)
+        .attach_session(pane_runtime_session_selector(session_selector), true)
+        .await;
     match result {
         Ok(Ok(grant)) => {
             events.emit(SessionEvent::Selected {
@@ -983,182 +995,6 @@ fn select_session_via_ipc(
         Err(err) => Err(SelectSessionError::Denied {
             reason: err.to_string(),
         }),
-    }
-}
-
-// ── Typed state (query) handle ───────────────────────────────────────
-
-pub struct SessionsStateHandle {
-    caller: Arc<TypedServiceCaller>,
-}
-
-impl SessionsStateHandle {
-    const fn new(caller: Arc<TypedServiceCaller>) -> Self {
-        Self { caller }
-    }
-}
-
-impl SessionsStateService for SessionsStateHandle {
-    fn list_sessions<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Vec<SessionSummary>> + Send + 'a>> {
-        Box::pin(async move {
-            self.caller
-                .call_service::<(), Vec<SessionSummary>>(
-                    bmux_sessions_plugin_api::capabilities::SESSIONS_READ.as_str(),
-                    ServiceKind::Query,
-                    sessions_state::INTERFACE_ID.as_str(),
-                    "list-sessions",
-                    &(),
-                )
-                .unwrap_or_default()
-        })
-    }
-
-    fn get_session<'a>(
-        &'a self,
-        selector: StateSessionSelector,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = std::result::Result<SessionSummary, SessionQueryError>> + Send + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            #[derive(serde::Serialize)]
-            struct Args {
-                selector: StateSessionSelector,
-            }
-            self.caller
-                .call_service::<Args, Result<SessionSummary, SessionQueryError>>(
-                    bmux_sessions_plugin_api::capabilities::SESSIONS_READ.as_str(),
-                    ServiceKind::Query,
-                    sessions_state::INTERFACE_ID.as_str(),
-                    "get-session",
-                    &Args { selector },
-                )
-                .unwrap_or_else(|err| {
-                    Err(SessionQueryError::InvalidSelector {
-                        reason: err.to_string(),
-                    })
-                })
-        })
-    }
-}
-
-// ── Typed commands handle ────────────────────────────────────────────
-
-pub struct SessionsCommandsHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: SessionEvents,
-    states: Arc<PluginStateRegistry>,
-}
-
-impl SessionsCommandsHandle {
-    const fn new(
-        caller: Arc<TypedServiceCaller>,
-        events: SessionEvents,
-        states: Arc<PluginStateRegistry>,
-    ) -> Self {
-        Self {
-            caller,
-            events,
-            states,
-        }
-    }
-}
-
-impl bmux_sessions_plugin_api::sessions_spawn_v1::SessionsSpawnV1Service
-    for SessionsCommandsHandle
-{
-    fn new_session<'a>(
-        &'a self,
-        name: Option<String>,
-        options: bmux_sessions_plugin_api::sessions_spawn_v1::InitialShellOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<SessionAck, NewSessionError>> + Send + 'a>> {
-        Box::pin(async move {
-            new_session_with_options(&self.events, self.caller.as_ref(), name, options)
-        })
-    }
-}
-
-impl SessionsCommandsService for SessionsCommandsHandle {
-    fn new_session<'a>(
-        &'a self,
-        name: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<SessionAck, NewSessionError>> + Send + 'a>>
-    {
-        Box::pin(async move { new_session_via_ipc(&self.events, self.caller.as_ref(), name) })
-    }
-
-    fn kill_session<'a>(
-        &'a self,
-        selector: StateSessionSelector,
-        force_local: bool,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<SessionAck, KillSessionError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            kill_session_via_ipc(
-                &self.events,
-                &self.states,
-                self.caller.as_ref(),
-                &wire,
-                force_local,
-            )
-        })
-    }
-
-    fn select_session<'a>(
-        &'a self,
-        selector: StateSessionSelector,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<SessionAck, SelectSessionError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            select_session_via_ipc(&self.events, self.caller.as_ref(), &wire)
-        })
-    }
-
-    fn rename_session<'a>(
-        &'a self,
-        selector: StateSessionSelector,
-        name: String,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<SessionAck, RenameSessionError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            rename_session_local(&self.events, &self.states, &wire, &name)
-        })
-    }
-
-    fn reconcile_client_membership<'a>(
-        &'a self,
-        client_id: ::uuid::Uuid,
-        previous: Option<::uuid::Uuid>,
-        next: Option<::uuid::Uuid>,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<SessionAck, ReconcileError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            reconcile_client_membership_local(
-                &self.states,
-                &ReconcileArgs {
-                    client_id,
-                    previous,
-                    next,
-                },
-            )
-        })
     }
 }
 
@@ -1179,6 +1015,7 @@ bmux_plugin_sdk::plugin!(SessionsPlugin);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Activate one instance with a view of `host` scoped to a fresh
     /// activation, as the host binder does.
@@ -1201,7 +1038,7 @@ mod tests {
             .expect("bind state registry");
         context.capabilities = capabilities;
         let plugin = SessionsPlugin::default();
-        plugin.activate(&context, None).expect("activate");
+        plugin.activate_with(&context).expect("activate");
         plugin
     }
 
@@ -1246,97 +1083,217 @@ mod tests {
         );
     }
 
-    struct ContextCreationCaller {
+    #[tokio::test]
+    async fn provided_state_round_trips_through_the_generated_providers() {
+        use sessions_commands::v1::SessionsCommands;
+        use sessions_state::v1::SessionsState;
+        let plugin = activated_instance(&Arc::new(PluginStateRegistry::new()));
+        let created = plugin
+            .states()
+            .get::<SessionManager>()
+            .unwrap()
+            .write()
+            .unwrap()
+            .create_session(Some("before".into()))
+            .unwrap();
+        let cx = Call::detached();
+        let by_name = |name: &str| StateSessionSelector {
+            id: None,
+            name: Some(name.to_string()),
+        };
+        let ack = plugin
+            .rename_session(&cx, by_name("before"), " after ".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.id, created.0);
+        let summary = plugin
+            .get_session(&cx, by_name("after"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((summary.id, summary.client_count), (created.0, 0));
+
+        let client = ::uuid::Uuid::new_v4();
+        let ack = plugin
+            .reconcile_client_membership(&cx, client, None, Some(created.0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.id, created.0);
+        let listed = SessionsState::list_sessions(&plugin, &cx).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].client_count, 1);
+
+        assert!(matches!(
+            plugin
+                .rename_session(&cx, by_name("missing"), "x".into())
+                .await
+                .unwrap(),
+            Err(RenameSessionError::NotFound)
+        ));
+        assert!(matches!(
+            plugin
+                .get_session(
+                    &cx,
+                    StateSessionSelector {
+                        id: None,
+                        name: None
+                    }
+                )
+                .await
+                .unwrap(),
+            Err(SessionQueryError::InvalidSelector { .. })
+        ));
+        // Name selection resolves locally; an unknown name never reaches
+        // the pane runtime (this call has no host services).
+        assert!(matches!(
+            plugin
+                .kill_session(&cx, by_name("missing"), false)
+                .await
+                .unwrap(),
+            Err(KillSessionError::NotFound)
+        ));
+    }
+
+    /// Answers one plugin's onward host calls in a test.
+    type Route = Arc<
+        dyn Fn(&str, ServiceKind, &str, &str, Vec<u8>) -> bmux_plugin_sdk::Result<Vec<u8>>
+            + Send
+            + Sync,
+    >;
+
+    struct RouteDispatch(Route);
+
+    impl bmux_plugin_sdk::HostServiceDispatch for RouteDispatch {
+        // The host dispatch contract requires the SDK's rich error type.
+        #[allow(clippy::result_large_err)]
+        fn invoke(
+            &self,
+            _: &bmux_plugin_runtime::InvocationScope,
+            request: bmux_plugin_sdk::HostServiceRequest<'_>,
+        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+            (self.0)(
+                request.capability,
+                request.kind,
+                request.interface,
+                request.operation,
+                request.payload.to_vec(),
+            )
+        }
+
+        fn invoke_async(
+            &self,
+            _: &bmux_plugin_runtime::InvocationScope,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            let route = Arc::clone(&self.0);
+            Box::pin(async move {
+                route(
+                    &request.capability,
+                    request.kind,
+                    &request.interface,
+                    &request.operation,
+                    request.payload,
+                )
+            })
+        }
+    }
+
+    /// A call whose onward host calls are answered by `route`.
+    fn routed_call(route: Route) -> Call {
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::uuid::Uuid::new_v4()),
+        );
+        let activation = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        Call::detached().with_bound_host(Some(PluginHostServices::from_bound(
+            bmux_plugin_sdk::BoundHostServicePort::new(invocation, Arc::new(RouteDispatch(route))),
+        )))
+    }
+
+    fn context_creation_route(
         expected_name: Option<String>,
         result: Result<
             bmux_contexts_plugin_api::contexts_commands::ContextAck,
             bmux_contexts_plugin_api::contexts_commands::CreateContextError,
         >,
         transport_failure: bool,
-        calls: std::sync::atomic::AtomicUsize,
-    }
-
-    impl ServiceCaller for ContextCreationCaller {
-        fn call_service_raw(
-            &self,
-            capability: &str,
-            kind: bmux_plugin_sdk::ServiceKind,
-            interface: &str,
-            operation: &str,
-            payload: Vec<u8>,
-        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-            let payload = bmux_plugin_sdk::service_contract::decode_for(interface, <bmux_contexts_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface).expect("generated mock contract"), &payload)?.to_vec();
-            // This mock preserves the ServiceCaller error ABI by value.
+        calls: Arc<AtomicUsize>,
+    ) -> Route {
+        Arc::new(
+            // This mock preserves the host dispatch error ABI by value.
             #[allow(clippy::result_large_err)]
-            let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
+            move |capability, kind, interface, operation, payload| {
                 use bmux_contexts_plugin_api::contexts_commands;
+                let payload = bmux_plugin_sdk::service_contract::decode_for(
+                    interface,
+                    <bmux_contexts_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface)
+                        .expect("generated mock contract"),
+                    &payload,
+                )?
+                .to_vec();
                 // Any preallocation/current-client lookup fails these assertions. The
-                // generated dispatcher must reach just the target's contexts provider.
+                // generated client must reach just the target's contexts provider.
                 assert_eq!(
                     capability,
                     bmux_contexts_plugin_api::capabilities::CONTEXTS_WRITE.as_str()
                 );
-                assert_eq!(kind, bmux_plugin_sdk::ServiceKind::Command);
+                assert_eq!(kind, ServiceKind::Command);
                 assert_eq!(interface, contexts_commands::INTERFACE_ID.as_str());
                 assert_eq!(operation, contexts_commands::OP_CREATE_CONTEXT.as_str());
                 let request: contexts_commands::client::CreateContextRequest =
                     bmux_plugin_sdk::decode_service_message(&payload)?;
-                assert_eq!(request.name, self.expected_name);
+                assert_eq!(request.name, expected_name);
                 assert_eq!(
                     request.attributes,
                     BTreeMap::from([("workspace".to_string(), "default".to_string())])
                 );
-                self.calls
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if self.transport_failure {
+                calls.fetch_add(1, Ordering::Relaxed);
+                if transport_failure {
                     return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
                         details: "target contexts unavailable".into(),
                     });
                 }
-                bmux_plugin_sdk::encode_service_message(&self.result)
-            };
-            let response = mock_response()?;
-            Ok(bmux_plugin_sdk::service_contract::encode_response(
-                &response,
-            ))
-        }
-
-        fn execute_kernel_request(
-            &self,
-            _request: bmux_ipc::Request,
-        ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
-            panic!("CLI context creation must not allocate through a kernel fallback")
-        }
+                let response = bmux_plugin_sdk::encode_service_message(&result)?;
+                Ok(bmux_plugin_sdk::service_contract::encode_response(
+                    &response,
+                ))
+            },
+        )
     }
 
-    #[test]
-    fn cli_new_session_dispatches_context_creation_without_local_state_or_preallocation() {
+    #[tokio::test]
+    async fn cli_new_session_dispatches_context_creation_without_local_state_or_preallocation() {
         use bmux_contexts_plugin_api::contexts_commands::ContextAck;
         let context_id = ::uuid::Uuid::from_u128(123);
         let session_id = ::uuid::Uuid::from_u128(456);
         for name in [None, Some("remote-work".to_string())] {
-            let caller = ContextCreationCaller {
-                expected_name: name.clone(),
-                result: Ok(ContextAck {
+            let calls = Arc::new(AtomicUsize::new(0));
+            // No activation or registry setup: the CLI is a remote caller only.
+            let cx = routed_call(context_creation_route(
+                name.clone(),
+                Ok(ContextAck {
                     id: context_id,
                     session_id: Some(session_id),
                 }),
-                transport_failure: false,
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            };
-            // No activate call or registry setup: the CLI is a remote caller only.
-            let ack = new_session_with_context(&caller, name).unwrap();
+                false,
+                Arc::clone(&calls),
+            ))
+            .with_outcome();
+            let ack = new_session_with_context(&cx, name).await.unwrap();
             assert_eq!(ack.id, context_id);
-            assert_eq!(caller.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
-            // The unchanged CLI outcome path must publish the returned context,
-            // not the different underlying session id.
-            bmux_plugin_sdk::begin_command_outcome_capture();
-            record_selected_context_outcome(ack.id);
-            let outcome = bmux_plugin_sdk::finish_command_outcome_capture();
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            // The CLI outcome path must publish the returned context, not the
+            // different underlying session id.
+            record_selected_context_outcome(&cx, ack.id);
             let expected = context_id.to_string();
             assert_eq!(
-                outcome
-                    .metadata
+                cx.outcome_metadata()
                     .get(COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY)
                     .and_then(serde_json::Value::as_str),
                 Some(expected.as_str())
@@ -1344,30 +1301,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cli_context_creation_failure_has_no_preallocated_session_or_fallback() {
+    #[tokio::test]
+    async fn cli_context_creation_failure_has_no_preallocated_session_or_fallback() {
         use bmux_contexts_plugin_api::contexts_commands::CreateContextError;
         for transport_failure in [false, true] {
-            let caller = ContextCreationCaller {
-                expected_name: Some("unavailable-target".to_string()),
-                result: Err(CreateContextError::Failed {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let name = Some("unavailable-target".to_string());
+            let cx = routed_call(context_creation_route(
+                name.clone(),
+                Err(CreateContextError::Failed {
                     reason: "creation denied".into(),
                 }),
                 transport_failure,
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            };
-            let error =
-                new_session_with_context(&caller, caller.expected_name.clone()).unwrap_err();
+                Arc::clone(&calls),
+            ));
+            let error = new_session_with_context(&cx, name).await.unwrap_err();
             let expected = if transport_failure {
                 "target contexts unavailable"
             } else {
                 "creation denied"
             };
             assert!(
-                matches!(error, NewSessionError::Failed { reason } if reason.contains(expected))
+                matches!(&error, NewSessionError::Failed { reason } if reason.contains(expected)),
+                "{error:?}"
             );
-            assert_eq!(caller.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn context_creation_without_host_services_fails_without_fallback() {
+        let error = new_session_with_context(&Call::detached(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, NewSessionError::Failed { reason } if reason.contains("contexts-commands/create-context")),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1393,74 +1363,59 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn fresh_session_forwards_generated_options_without_legacy_fallback() {
-        struct UnavailableSpawn;
-        impl ServiceCaller for UnavailableSpawn {
-            fn call_service_raw(
-                &self,
-                capability: &str,
-                _kind: bmux_plugin_sdk::ServiceKind,
-                interface: &str,
-                operation: &str,
-                payload: Vec<u8>,
-            ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-                let payload = bmux_plugin_sdk::service_contract::decode_for(interface, <bmux_pane_runtime_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface).expect("generated mock contract"), &payload)?.to_vec();
-                // This mock preserves the ServiceCaller error ABI by value.
-                #[allow(clippy::result_large_err)]
-                let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
-                    assert_eq!(capability, "bmux.pane_runtime.spawn.v1");
-                    assert_eq!(interface, "pane-runtime-spawn-commands-v1");
-                    assert_eq!(operation, "new-session");
-                    let request: bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::NewSessionRequest =
+    #[tokio::test]
+    async fn fresh_session_forwards_generated_options_without_legacy_fallback() {
+        let route: Route = Arc::new(
+            // This mock preserves the host dispatch error ABI by value.
+            #[allow(clippy::result_large_err)]
+            |capability, _kind, interface, operation, payload| {
+                let payload = bmux_plugin_sdk::service_contract::decode_for(
+                    interface,
+                    <bmux_pane_runtime_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface)
+                        .expect("generated mock contract"),
+                    &payload,
+                )?
+                .to_vec();
+                assert_eq!(capability, "bmux.pane_runtime.spawn.v1");
+                assert_eq!(interface, "pane-runtime-spawn-commands-v1");
+                assert_eq!(operation, "new-session");
+                let request: bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::NewSessionRequest =
                     bmux_plugin_sdk::decode_service_message(&payload)?;
-                    assert_eq!(request.name.as_deref(), Some("fresh"));
-                    assert_eq!(
-                        request.options.cwd.as_deref(),
-                        Some("/execution-host/project")
-                    );
-                    Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
-                        details: "spawn capability unavailable".into(),
-                    })
-                };
-                let response = mock_response()?;
-                Ok(bmux_plugin_sdk::service_contract::encode_response(
-                    &response,
-                ))
-            }
-
-            fn execute_kernel_request(
-                &self,
-                _request: bmux_ipc::Request,
-            ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
-                panic!("fresh creation must not bypass generated service transport")
-            }
-        }
+                assert_eq!(request.name.as_deref(), Some("fresh"));
+                assert_eq!(
+                    request.options.cwd.as_deref(),
+                    Some("/execution-host/project")
+                );
+                Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: "spawn capability unavailable".into(),
+                })
+            },
+        );
         let error = new_session_with_options(
             &SessionEvents::default(),
-            &UnavailableSpawn,
+            &routed_call(route),
             Some("fresh".into()),
-            bmux_sessions_plugin_api::sessions_spawn_v1::InitialShellOptions {
+            sessions_spawn_v1::InitialShellOptions {
                 cwd: Some("/execution-host/project".into()),
             },
         )
+        .await
         .unwrap_err();
         assert!(
-            matches!(error, NewSessionError::Failed { reason } if reason.contains("spawn capability unavailable"))
+            matches!(&error, NewSessionError::Failed { reason } if reason.contains("spawn capability unavailable")),
+            "{error:?}"
         );
     }
 
     #[test]
     fn selected_context_outcome_records_new_context_id() {
         let context_id = ::uuid::Uuid::from_u128(42);
-        bmux_plugin_sdk::begin_command_outcome_capture();
-        record_selected_context_outcome(context_id);
+        let cx = Call::detached().with_outcome();
+        record_selected_context_outcome(&cx, context_id);
 
-        let outcome = bmux_plugin_sdk::finish_command_outcome_capture();
         let expected = context_id.to_string();
         assert_eq!(
-            outcome
-                .metadata
+            cx.outcome_metadata()
                 .get(COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY)
                 .and_then(serde_json::Value::as_str),
             Some(expected.as_str())
