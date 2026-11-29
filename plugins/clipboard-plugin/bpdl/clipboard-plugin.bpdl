@@ -1,11 +1,71 @@
 // Contract surface of the `bmux.clipboard` plugin. The manifest's
 // services and capabilities are generated from this world.
+//
+// The wire shapes are those core and remote peers already send (operation
+// names are snake_case, payloads are flat records): `clipboard-write/v1`
+// `copy_text`, `clipboard-remote-sync/v1` and `/v2` `materialize_payload`.
 plugin bmux.clipboard version 1;
+
+capability WRITE = bmux.clipboard.write;
+capability READ = bmux.clipboard.read;
+capability REMOTE_SYNC = bmux.clipboard.remote_sync;
+
+interface clipboard-types {
+    /// A clipboard payload: `text/plain` (with `text`) or `image/png`.
+    record clipboard-payload {
+        mime: string,
+        bytes: list<u8>,
+        text: string?,
+    }
+
+    /// Where a v1 materialization left the payload.
+    record materialized-v1 {
+        mime: string,
+        bytes_len: u64,
+        path: string?,
+    }
+
+    /// Where a v2 materialization left the payload, and whether the OS
+    /// clipboard took it.
+    record materialized {
+        mime: string,
+        bytes_len: u64,
+        path: string?,
+        clipboard_written: bool,
+        backend: string?,
+        warning: string?,
+    }
+}
+
+@capability(WRITE)
+@interface-version(1)
+interface clipboard-write {
+    command copy_text(text: string) -> unit;
+    command copy_image_png(bytes: list<u8>) -> unit;
+}
+
+@capability(READ)
+@interface-version(1)
+interface clipboard-read {
+    query read_payload(prefer_image: bool) -> clipboard-types.clipboard-payload;
+}
+
+@capability(REMOTE_SYNC)
+@interface-version(1)
+interface clipboard-remote-sync {
+    command materialize_payload(mime: string, bytes: list<u8>, text: string?) -> clipboard-types.materialized-v1;
+}
+
+@capability(REMOTE_SYNC)
+@interface-version(2)
+interface clipboard-remote-sync {
+    command materialize_payload(mime: string, bytes: list<u8>, text: string?, source: string, attempts: string) -> clipboard-types.materialized;
+}
 
 /// What `bmux.clipboard` provides to and requires from the host and other plugins.
 world clipboard {
-    provide opaque clipboard-write@1: command capability bmux.clipboard.write;
-    provide opaque clipboard-read@1: query capability bmux.clipboard.read;
-    provide opaque clipboard-remote-sync@1: command capability bmux.clipboard.remote_sync;
-    provide opaque clipboard-remote-sync@2: command capability bmux.clipboard.remote_sync;
+    provide clipboard-write@1;
+    provide clipboard-read@1;
+    provide clipboard-remote-sync@1;
+    provide clipboard-remote-sync@2;
 }

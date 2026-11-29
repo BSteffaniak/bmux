@@ -12,10 +12,17 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_clipboard            = { workspace = true }
+bmux_codec                = { workspace = true }
+bmux_ipc                  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 tracing                   = { workspace = true }
+
+[package.metadata.cargo-machete]
+# The generated BPDL providers reference the IPC crate; cargo-machete
+# cannot trace proc-macro-generated references.
+ignored = ["bmux_ipc"]
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -24,6 +31,8 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_clipboard/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
 ]
