@@ -43,4 +43,38 @@ world feedback {
     require recording.recording-state;
     require recording.recording-commands;
     require tabbar.notifications;
+
+    provide feature bmux.feedback;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Feedback";
+    roles backend frontend;
+    execution native-fast;
+    bundled-only "keeps a Bcode session bridge on Tokio tasks and opens prompts from Tokio tasks";
+}
+
+cli-command give "Give feedback about what is on screen to Bcode" {
+    path feedback give;
+    execution caller-process;
+    hidden;
+}
+
+cli-command submit "Send a feedback draft to Bcode" {
+    path feedback submit;
+    execution caller-process;
+    hidden;
+    option draft: string value-name "DRAFT";
+    option text: string value-name "TEXT";
+}
+
+cli-command discard "Forget a feedback draft" {
+    path feedback discard;
+    execution caller-process;
+    hidden;
+    option draft: string value-name "DRAFT";
+}
+
+keybinding runtime "shift+b" = give;

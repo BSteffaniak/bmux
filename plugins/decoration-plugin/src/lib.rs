@@ -11,14 +11,13 @@
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_decoration_plugin_api::export_schema,
             crate_path: ::bmux_decoration_plugin_api,
         },
-        settings: "plugin.toml",
         imports: {
             scene: {
                 schema: ::bmux_scene_protocol::export_schema,
@@ -4339,7 +4338,7 @@ pub fn sample_event_for_pane(pane_id: Uuid) -> DecorationEvent {
 pub const SCENE_PUBLISHED_SIGNAL: &str = "scene-published";
 
 // Runtime assertion (executed once at the top of the test suite) that
-// the interface ids hardcoded in `plugin.toml` and the typed-service
+// the interface ids in the generated manifest and the typed-service
 // registration match the BPDL-generated constants. A regression in
 // either the BPDL schema or the manifest will surface immediately.
 #[cfg(test)]

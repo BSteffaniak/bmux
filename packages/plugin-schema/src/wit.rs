@@ -387,6 +387,23 @@ fn emit_world(
                 "// requires {}capability `{capability}`",
                 if *optional { "optional " } else { "" }
             ),
+            // Manifest-only world entries have no WIT counterpart.
+            WorldItem::ProvideFeature { feature, .. } => {
+                format!("// provides feature `{feature}`")
+            }
+            WorldItem::ProvideSignal { name, .. } => {
+                format!("// provides ready signal `{name}`")
+            }
+            WorldItem::Publish { kind, .. } => format!("// publishes `{kind}`"),
+            WorldItem::Subscribe { kinds, .. } => {
+                format!("// subscribes to `{}`", kinds.join("`, `"))
+            }
+            WorldItem::RequirePlugin {
+                plugin, optional, ..
+            } => format!(
+                "// requires {}plugin `{plugin}`",
+                if *optional { "optional " } else { "" }
+            ),
         };
         // WIT rejects duplicate imports; one statement per interface.
         if lines.insert(line.clone()) {

@@ -42,6 +42,12 @@ fn production_sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+/// The BPDL package the plugin crate at `dir` implements, if any.
+fn implemented_package(dir: &Path) -> Option<bmux_plugin_schema::ir::Package> {
+    bmux_plugin_schema::workspace::implementation_package(dir)
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+}
+
 /// Crates whose code is linked into plugins (bundled or dynamic).
 fn plugin_side_crates() -> Vec<PathBuf> {
     let root = workspace_root();
@@ -54,7 +60,7 @@ fn plugin_side_crates() -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
-            if entry.path().join("plugin.toml").is_file() {
+            if implemented_package(&entry.path()).is_some() {
                 crates.push(entry.path());
             }
         }
@@ -137,12 +143,13 @@ const RUNTIME_BOUND_TOKIO: [&str; 10] = [
 fn plugins_calling_tokio_runtime_apis_are_bundled_only() {
     let mut undeclared = Vec::new();
     for krate in plugin_side_crates() {
-        let Ok(manifest) = std::fs::read_to_string(krate.join("plugin.toml")) else {
+        let Some(package) = implemented_package(&krate) else {
             continue;
         };
-        let declared = manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with("bundled_only"));
+        let declared = package
+            .surface
+            .component
+            .is_some_and(|component| component.bundled_only.is_some());
         let mut sources = Vec::new();
         production_sources(&krate.join("src"), &mut sources);
         let uses_tokio_runtime = sources.iter().any(|(_, source)| {
@@ -157,7 +164,7 @@ fn plugins_calling_tokio_runtime_apis_are_bundled_only() {
     assert!(
         undeclared.is_empty(),
         "plugins that call Tokio runtime APIs directly cannot load as dynamic libraries; port \
-         them to plug-rt or declare `bundled_only = \"<reason>\"` in plugin.toml: \
+         them to plug-rt or declare `bundled-only \"<reason>\";` in their BPDL `component`: \
          {undeclared:#?}",
     );
 }

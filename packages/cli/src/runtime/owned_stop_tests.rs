@@ -98,7 +98,13 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(120),
-            wait_for_shutdown_progress(&process, None, &path, OWNED_STOP_TIMEOUT, OWNED_STOP_EXIT_BOUND)
+            wait_for_shutdown_progress(
+                &process,
+                None,
+                &path,
+                OWNED_STOP_TIMEOUT,
+                OWNED_STOP_EXIT_BOUND
+            )
         )
         .await
         .is_err()
@@ -111,7 +117,13 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     child.wait().await.unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        wait_for_shutdown_progress(&process, None, &path, OWNED_STOP_TIMEOUT, OWNED_STOP_EXIT_BOUND),
+        wait_for_shutdown_progress(
+            &process,
+            None,
+            &path,
+            OWNED_STOP_TIMEOUT,
+            OWNED_STOP_EXIT_BOUND,
+        ),
     )
     .await
     .unwrap()
@@ -164,17 +176,16 @@ async fn stuck_server_exit_is_bounded_and_unsignalled() {
     let process = ProcessObservation::open(child.id().unwrap()).unwrap();
     let path = root.path().join("shutdown-progress.json");
     let started = std::time::Instant::now();
-    let error =
-        wait_for_shutdown_progress(
-            &process,
-            None,
-            &path,
-            OWNED_STOP_TIMEOUT,
-            std::time::Duration::from_millis(200),
-        )
-            .await
-            .unwrap_err()
-            .to_string();
+    let error = wait_for_shutdown_progress(
+        &process,
+        None,
+        &path,
+        OWNED_STOP_TIMEOUT,
+        std::time::Duration::from_millis(200),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert!(error.contains("did not exit"), "{error}");
     assert!(error.contains("no termination signal was sent"), "{error}");

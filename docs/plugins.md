@@ -98,7 +98,8 @@ plugin's layout requests and its surfaces. Everything on a surface beyond its
 id, revision and target is optional on the wire. At activation the plugin
 registers the channel and publishes through its host services
 (`register_event_channel(kind, true)`, `publish_event(kind, json)`), and
-publishes again whenever its presentation changes. `examples/presentation-plugin`
+publishes again whenever its presentation changes.
+`examples/presentation-plugin`
 is a complete example.
 
 - The server forwards any declared state kind it has no typed specialization
@@ -957,6 +958,29 @@ Minimal shape:
 
 See the windows and decoration plugins for reference.
 
+### Plugin manifests come from BPDL
+
+The package BPDL is the plugin's whole manifest; there is no hand-written
+`plugin.toml` for a Rust plugin. Its `world` declares services, capabilities,
+features (`provide feature`), ready signals (`provide signal`), plugin
+dependencies (`require plugin`), event publications (`publish`) and
+subscriptions (`subscribe`); a `component { ... }` block declares the display
+name, roles, execution class, ABI ranges and the `bundled-only` packaging
+constraint; `cli-command`, `cli-help`, `cli-shared-namespace` and
+`keybinding` declare the CLI surface and default bindings. CLI ownership
+(`owns_namespaces`/`owns_paths`) is derived from the command paths, and the
+version is the implementing crate's Cargo version.
+
+`schema! { ..., manifest: true }` (package in the plugin crate) or
+`plugin_manifest! { package: ... }` (package in the `-api` contract crate)
+generates `PLUGIN_MANIFEST` at compile time. Bundled registration, dynamic
+artifacts (`scripts/package-plugin.py` embeds it and publishes it as the
+installed sidecar `plugin.toml`, with installation-local `entry` and
+`artifact_sha256`), `bmux plugin rebuild` (component roles, selectors) and
+the tests (`bmux_plugin_schema::workspace`) all read that generated
+manifest. Only interpreter (process) plugins without a Rust crate keep a
+hand-written deployment manifest.
+
 ## Guardrails and validation
 
 The `packages/cli/tests/architecture_guardrails.rs` file contains
@@ -985,6 +1009,9 @@ core crates. The current invariants include:
   doesn't re-export `SessionId`/`SessionManager`/`TerminalInstance`/etc.
 - `bmux_umbrella_has_no_domain_reexports` — the top-level `bmux` crate
   re-exports only domain-agnostic building blocks.
+- `plugin_manifests_are_generated_from_bpdl_only` — no Rust plugin crate
+  carries a hand-written `plugin.toml` or reads one; manifest settings live
+  in BPDL.
 - `session_models_is_minimal` — `packages/session/models` carries
   only the minimum types the server still needs (`SessionId`,
   `ClientId`, `Session`, `SessionInfo`). Dead types (`LayoutError`,

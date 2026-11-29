@@ -112,7 +112,9 @@ pub enum Command {
         wait: ActionWait,
     },
     /// Press keys: Enter Esc Tab Up Down PgDn F5 C-c M-x S-Tab q Down*3 ...
-    #[command(after_help = "Example: bmux drive press Down Down Enter\n         bmux drive press C-c")]
+    #[command(
+        after_help = "Example: bmux drive press Down Down Enter\n         bmux drive press C-c"
+    )]
     Press {
         #[arg(required = true, num_args = 1..)]
         keys: Vec<String>,
@@ -179,7 +181,9 @@ pub enum Command {
         history: Option<usize>,
     },
     /// Wait for text to appear or disappear, the program to go idle, or exit
-    #[command(after_help = "Example: bmux drive wait --text 'Build (finished|failed)' --timeout 120")]
+    #[command(
+        after_help = "Example: bmux drive wait --text 'Build (finished|failed)' --timeout 120"
+    )]
     Wait {
         /// Regular expression that must appear on screen
         #[arg(long, value_name = "REGEX", group = "condition")]
@@ -558,15 +562,14 @@ async fn execute_with(
 /// Entry point for `bmux drive ARGS...`. Returns the process exit code:
 /// 0 success, 1 a failed check (`expect`, `wait`, `run`), 2 an error.
 pub async fn run(bmux: PathBuf, arguments: Vec<String>) -> Result<u8> {
-    let cli = match DriveCli::try_parse_from(
-        std::iter::once("bmux drive".to_owned()).chain(arguments),
-    ) {
-        Ok(cli) => cli,
-        Err(error) => {
-            let _ = error.print();
-            return Ok(if error.use_stderr() { 2 } else { 0 });
-        }
-    };
+    let cli =
+        match DriveCli::try_parse_from(std::iter::once("bmux drive".to_owned()).chain(arguments)) {
+            Ok(cli) => cli,
+            Err(error) => {
+                let _ = error.print();
+                return Ok(if error.use_stderr() { 2 } else { 0 });
+            }
+        };
     let driver = Driver::new(bmux);
     let global = &cli.global;
     let session = global.session.as_deref();
@@ -670,7 +673,14 @@ mod tests {
     #[test]
     fn start_takes_the_program_after_double_dash() {
         let cli = DriveCli::try_parse_from([
-            "bmux drive", "start", "--size", "100x30", "--", "htop", "-d", "10",
+            "bmux drive",
+            "start",
+            "--size",
+            "100x30",
+            "--",
+            "htop",
+            "-d",
+            "10",
         ])
         .unwrap();
         let Command::Start(args) = cli.command else {
@@ -683,8 +693,8 @@ mod tests {
 
     #[test]
     fn keys_that_look_like_flags_are_keys() {
-        let cli = DriveCli::try_parse_from(["bmux drive", "press", "-", "Down", "--changes"])
-            .unwrap();
+        let cli =
+            DriveCli::try_parse_from(["bmux drive", "press", "-", "Down", "--changes"]).unwrap();
         assert!(cli.global.changes);
         let Command::Press { keys, .. } = cli.command else {
             panic!("not press");
@@ -695,7 +705,12 @@ mod tests {
     #[test]
     fn sizes_parse_with_clear_errors() {
         assert_eq!(parse_size("80x24").unwrap(), (80, 24));
-        assert!(parse_size("80").unwrap_err().to_string().contains("COLSxROWS"));
+        assert!(
+            parse_size("80")
+                .unwrap_err()
+                .to_string()
+                .contains("COLSxROWS")
+        );
         assert!(parse_size("1x1").is_err());
     }
 

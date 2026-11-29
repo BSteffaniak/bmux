@@ -9,7 +9,7 @@ pub type Result<T> = std::result::Result<T, PluginError>;
 ///
 /// Hints are populated by the dispatcher when enough context is
 /// available to suggest an actionable fix (most commonly: the
-/// caller's `required_capabilities` list in `plugin.toml` is
+/// caller's `required_capabilities` (its BPDL world's `require` entries) is
 /// missing the capability that was denied). The host is free to
 /// surface this to the user in a log message, a developer-mode
 /// toast, or a structured error payload.
@@ -33,7 +33,7 @@ impl CapabilityAccessDeniedHint {
     pub fn declare_required_capability(capability: &str) -> Self {
         Self {
             suggested_fix: format!(
-                "declare '{capability}' in the caller plugin's required_capabilities in plugin.toml"
+                "declare '{capability}' in the caller plugin's BPDL world (`require capability {capability};`)"
             ),
             manifest_field: Some("required_capabilities".to_string()),
         }

@@ -19602,7 +19602,7 @@ pub fn attach_key_event_actions(
 ///
 /// For `RuntimeAction::PluginCommand`, repeat-eligibility is
 /// delegated to the plugin's manifest: commands that declare
-/// `accepts_repeat = true` in `plugin.toml` are repeat-eligible.
+/// `accepts-repeat` in their BPDL `cli-command` are repeat-eligible.
 /// This is the generic mechanism that replaces the historical
 /// exhaustive match over every domain `RuntimeAction` variant; new
 /// repeat-eligible commands are added by plugins, not by core.

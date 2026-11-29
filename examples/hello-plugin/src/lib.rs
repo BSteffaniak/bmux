@@ -1,11 +1,11 @@
 //! The smallest plugin: one BPDL command, one implementation for bundled and
 //! dynamic packaging.
 
-/// Plugin declaration generated from the BPDL package and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/hello-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

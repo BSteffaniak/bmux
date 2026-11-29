@@ -146,4 +146,107 @@ world permissions {
     require capability bmux.pane_runtime.write;
     require capability bmux.sessions.read;
     require capability bmux.storage;
+
+    provide feature bmux.permissions;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Permissions";
+    roles backend;
+    execution native-fast;
+}
+
+cli-command permissions "Permissions provider status" {
+    alias session permissions;
+    option session: string required short "s" value-name "SESSION";
+    option json: boolean short "j";
+}
+
+cli-command hot-path-policy "Inspect effective hot-path policy decision" {
+    alias session hot-path-policy;
+    option plugin: string required value-name "PLUGIN";
+    option capability: string required value-name "CAPABILITY";
+    option execution-class: choice
+        required
+        values("native_fast", "native_standard", "interpreter")
+        value-name "EXECUTION_CLASS";
+    option session: string value-name "SESSION";
+    option context: string value-name "CONTEXT";
+    option watch: boolean;
+    option compact: boolean;
+    option interval-ms: integer value-name "INTERVAL_MS";
+    option iterations: integer value-name "ITERATIONS";
+    option json: boolean short "j";
+}
+
+cli-command permissions-current "Permissions for the currently active session" {
+    alias session permissions-current;
+    option json: boolean short "j";
+}
+
+cli-command grant "Grant command handled by permissions provider" {
+    alias session grant;
+    option session: string required short "s" value-name "SESSION";
+    option client: string required short "c" value-name "CLIENT";
+    option role: choice required short "r" values("owner", "writer", "observer") value-name "ROLE";
+}
+
+cli-command revoke "Revoke command handled by permissions provider" {
+    alias session revoke;
+    option session: string required short "s" value-name "SESSION";
+    option client: string required short "c" value-name "CLIENT";
+}
+
+cli-command grant-hot-path-override "Grant scoped hot-path override" {
+    alias session grant-hot-path-override;
+    option plugin: string required value-name "PLUGIN";
+    option capability: string required value-name "CAPABILITY";
+    option execution-class: choice
+        required
+        values("native_standard", "interpreter")
+        value-name "EXECUTION_CLASS";
+    option scope: choice
+        required
+        values("global", "session", "context", "session_context")
+        value-name "SCOPE";
+    option session: string value-name "SESSION";
+    option context: string value-name "CONTEXT";
+}
+
+cli-command revoke-hot-path-override "Revoke scoped hot-path override" {
+    alias session revoke-hot-path-override;
+    option plugin: string required value-name "PLUGIN";
+    option capability: string required value-name "CAPABILITY";
+    option execution-class: choice
+        required
+        values("native_standard", "interpreter")
+        value-name "EXECUTION_CLASS";
+    option scope: choice
+        required
+        values("global", "session", "context", "session_context")
+        value-name "SCOPE";
+    option session: string value-name "SESSION";
+    option context: string value-name "CONTEXT";
+}
+
+cli-command list-hot-path-overrides "List scoped hot-path overrides" {
+    alias session list-hot-path-overrides;
+    option session: string value-name "SESSION";
+    option context: string value-name "CONTEXT";
+    option json: boolean short "j";
+}
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+cli-help "session grant" { order 12; }
+cli-help "session grant-hot-path-override" { order 14; }
+cli-help "session hot-path-policy" { order 10; }
+cli-help "session list-hot-path-overrides" { order 16; }
+cli-help "session permissions" { order 9; }
+cli-help "session permissions-current" { order 11; }
+cli-help "session revoke" { order 13; }
+cli-help "session revoke-hot-path-override" { order 15; }
+
+keybinding runtime "shift+p" = permissions-current;

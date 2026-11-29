@@ -5,4 +5,15 @@ plugin example.presentation version 1;
 /// Print the presentation this plugin publishes.
 command presentation() title "Print the published presentation";
 
-world presentation {}
+world presentation {
+    // The presentation is retained state forwarded to every attach client, which
+    // draws it. The kind is always `<plugin id>/presentation`.
+    publish "example.presentation/presentation" state forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Presentation Example";
+    roles backend;
+}

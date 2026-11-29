@@ -88,7 +88,7 @@ where
 }
 
 /// A command handler over the raw host command context, for commands a
-/// plugin's `plugin.toml` still declares by hand (not modeled in BPDL).
+/// plugin's BPDL declares as a `cli-command` (raw argv, no typed arguments).
 pub trait NativeCommandHandler<'a, P: 'a>: Send + Sync {
     type Future: Future<Output = Result<i32>> + Send + 'a;
     fn call(&self, plugin: &'a P, cx: &'a Call, context: NativeCommandContext) -> Self::Future;
@@ -335,7 +335,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// handler trait: `commands::<dyn declaration::Commands>()`.
     ///
     /// The trait has one `async fn` per manifest command: typed BPDL
-    /// commands take their generated `*Args`, hand-declared commands take
+    /// commands take their generated `*Args`, BPDL `cli-command`s take
     /// the raw [`NativeCommandContext`]. It does not compile unless `P`
     /// implements every handler. Handlers run on this instance (not a fresh
     /// CLI instance), like `native_command` bodies outside an author callback
@@ -351,7 +351,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
-    /// Handle a command `plugin.toml` declares by hand, with the raw host
+    /// Handle a BPDL `cli-command` (raw argv), with the raw host
     /// context. Prefer the generated handler trait ([`Self::commands`]).
     pub fn native_command<F>(&mut self, name: &'static str, handler: F) -> &mut Self
     where
@@ -455,7 +455,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
-    /// A command `plugin.toml` declares by hand, with a synchronous body run
+    /// A BPDL `cli-command` (raw argv), with a synchronous body run
     /// on the host's blocking pool inside the command's callback entry.
     /// Command-outcome metadata the body records is returned with it.
     pub fn blocking_command(

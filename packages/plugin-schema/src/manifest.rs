@@ -1,41 +1,40 @@
-//! Generate a plugin manifest from a BPDL world.
+//! Generate a plugin manifest from a BPDL package.
 //!
-//! BPDL is the single source of truth for a plugin's contract surface. The
-//! handwritten `plugin.toml` keeps only settings BPDL does not model
-//! (display name, release version, execution class, component roles,
-//! dependencies, keybindings, event publications, owned namespaces, the
-//! `bundled_only` packaging constraint and, until they move to BPDL
-//! declarations, CLI commands). This module merges
-//! those settings with everything derived from the package's single
-//! `world`:
+//! BPDL is the single source of truth for a plugin manifest. Every key is
+//! generated from the package (its single `world`, its manifest-only
+//! [`crate::component`] declarations and its `contribute` statements) or
+//! from the implementing crate's Cargo metadata ([`Release`]):
 //!
 //! | Generated key            | Source                                               |
 //! |--------------------------|------------------------------------------------------|
+//! | `id`                     | the package id (`plugin <id> version N;`)            |
+//! | `version`                | the implementing crate's Cargo version               |
+//! | `name`, `description`, `homepage`, `provider_priority`, `enabled_by_default`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api` | `component { ... }` |
 //! | `services`               | `provide <iface>` (capability, kind, `@reentrant` ops, `@access` classes) and `provide opaque` |
 //! | `contracts`              | every provided service: wire id, major = `@interface-version` or 1 |
 //! | `provided_capabilities`  | provided services' capabilities and `provide capability` |
 //! | `required_capabilities`  | `require <iface>` capabilities and `require capability` |
 //! | `optional_capabilities`  | the `require optional ...` forms                     |
-//! | `commands`               | plugin-level `command` declarations, when present    |
+//! | `provided_features`      | `provide feature <id>`                               |
+//! | `ready_signals`          | `provide signal <name> "description"`                |
+//! | `dependencies`           | `require [optional] plugin <id> "<version-req>"`     |
+//! | `event_publications`     | `publish "<kind>" [state] [forward]`                 |
+//! | `event_subscriptions`    | `subscribe "<kind>", ...`                            |
+//! | `commands`               | plugin-level `command` and `cli-command` declarations |
+//! | `owns_namespaces`, `owns_paths` | derived from command paths and `cli-shared-namespace` |
+//! | `cli_help`               | `cli-help "<path>" { ... }`                          |
+//! | `keybindings`            | `keybinding <keymap> "<key>" = ...`                  |
+//! | `extensions`             | `contribute <point>@N { ... }` (typed-stable payload) |
 //!
-//! Settings that restate a generated key are rejected, so the two sources
-//! can never drift. The result is plain TOML the host reads without running
-//! plugin code.
+//! Installation-local keys (`entry`, `runtime`, `artifact_sha256`) are
+//! written by packaging into the installed sidecar, never here. The result
+//! is plain TOML the host reads without running plugin code.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::ir::{Package, PackageSet, ServiceKind, Type, WorldItem};
-
-/// Manifest keys owned by BPDL. `commands` is owned only when the package
-/// declares plugin commands.
-pub const GENERATED_KEYS: &[&str] = &[
-    "contracts",
-    "provided_capabilities",
-    "services",
-    "required_capabilities",
-    "optional_capabilities",
-];
+use crate::component::{CliArgument, CliCommand, CliExecution, ComponentRole, ExecutionClass};
+use crate::ir::{Literal, Package, PackageSet, ServiceKind, Type, WorldItem};
 
 fn manifest_error(message: impl Into<String>) -> Error {
     Error::Validate {
@@ -268,6 +267,11 @@ pub fn world_declarations(set: &PackageSet, package: &Package) -> Result<WorldDe
                 optional,
                 ..
             } => declarations.require(capability, *optional),
+            WorldItem::ProvideFeature { .. }
+            | WorldItem::ProvideSignal { .. }
+            | WorldItem::Publish { .. }
+            | WorldItem::Subscribe { .. }
+            | WorldItem::RequirePlugin { .. } => {}
         }
     }
     Ok(declarations)
@@ -313,57 +317,33 @@ fn command_argument(param: &crate::ir::Field) -> toml::Table {
     argument
 }
 
-fn commands(package: &Package) -> toml::Value {
-    toml::Value::Array(
-        package
-            .commands
-            .iter()
-            .map(|command| {
-                let mut entry = toml::Table::new();
-                entry.insert("name".into(), command.name.clone().into());
-                entry.insert(
-                    "path".into(),
-                    toml::Value::Array(vec![command.name.clone().into()]),
-                );
-                let summary = command
-                    .title
-                    .clone()
-                    .or_else(|| command.docs.first().cloned())
-                    .unwrap_or_else(|| command.name.clone());
-                entry.insert("summary".into(), summary.into());
-                entry.insert("expose_in_cli".into(), true.into());
-                entry.insert(
-                    "arguments".into(),
-                    toml::Value::Array(
-                        command
-                            .params
-                            .iter()
-                            .map(|param| toml::Value::Table(command_argument(param)))
-                            .collect(),
-                    ),
-                );
-                toml::Value::Table(entry)
-            })
-            .collect(),
-    )
-}
-
-/// BPDL commands are exposed in the CLI, so the plugin owns their paths;
-/// settings may claim further paths, never fewer.
-fn claim_command_paths(table: &mut toml::Table, package: &Package) -> Result<(), Error> {
-    let mut owned = match table.remove("owns_paths") {
-        Some(toml::Value::Array(paths)) => paths,
-        Some(_) => return Err(manifest_error("owns_paths must be an array of paths")),
-        None => Vec::new(),
-    };
-    for command in &package.commands {
-        let path = toml::Value::Array(vec![command.name.clone().into()]);
-        if !owned.contains(&path) {
-            owned.push(path);
-        }
-    }
-    table.insert("owns_paths".into(), toml::Value::Array(owned));
-    Ok(())
+fn typed_commands(package: &Package) -> impl Iterator<Item = toml::Value> + '_ {
+    package.commands.iter().map(|command| {
+        let mut entry = toml::Table::new();
+        entry.insert("name".into(), command.name.clone().into());
+        entry.insert(
+            "path".into(),
+            toml::Value::Array(vec![command.name.clone().into()]),
+        );
+        let summary = command
+            .title
+            .clone()
+            .or_else(|| command.docs.first().cloned())
+            .unwrap_or_else(|| command.name.clone());
+        entry.insert("summary".into(), summary.into());
+        entry.insert("expose_in_cli".into(), true.into());
+        entry.insert(
+            "arguments".into(),
+            toml::Value::Array(
+                command
+                    .params
+                    .iter()
+                    .map(|param| toml::Value::Table(command_argument(param)))
+                    .collect(),
+            ),
+        );
+        toml::Value::Table(entry)
+    })
 }
 
 /// One generated `[[services]]` table.
@@ -408,44 +388,495 @@ fn service_table(service: &ServiceEntry) -> toml::Value {
     )
 }
 
-/// Merge handwritten `settings` TOML with the declarations generated from
-/// the package's world, returning the complete manifest TOML.
+/// Facts the manifest takes from the implementing crate's Cargo metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// The implementation's package version (`CARGO_PKG_VERSION`).
+    pub version: String,
+}
+
+fn string_list<'a>(values: impl IntoIterator<Item = &'a String>) -> toml::Value {
+    toml::Value::Array(
+        values
+            .into_iter()
+            .cloned()
+            .map(toml::Value::String)
+            .collect(),
+    )
+}
+
+/// Insert `value` under `key` when it is present.
+fn put(table: &mut toml::Table, key: &str, value: Option<impl Into<toml::Value>>) {
+    if let Some(value) = value {
+        table.insert(key.to_string(), value.into());
+    }
+}
+
+/// Insert `true` under `key` when `flag` is set.
+fn flag(table: &mut toml::Table, key: &str, flag: bool) {
+    if flag {
+        table.insert(key.to_string(), true.into());
+    }
+}
+
+fn cli_argument(argument: &CliArgument) -> toml::Value {
+    let mut entry = toml::Table::new();
+    entry.insert("name".into(), argument.name.clone().into());
+    entry.insert("kind".into(), argument.kind.as_str().into());
+    if !argument.values.is_empty() {
+        entry.insert("choice_values".into(), string_list(&argument.values));
+    }
+    if !argument.choice_aliases.is_empty() {
+        entry.insert(
+            "choice_aliases".into(),
+            toml::Value::Table(
+                argument
+                    .choice_aliases
+                    .iter()
+                    .map(|(spelling, canonical)| (spelling.clone(), canonical.clone().into()))
+                    .collect(),
+            ),
+        );
+    }
+    put(&mut entry, "default_value", argument.default_value.clone());
+    if !argument.conflicts_with.is_empty() {
+        entry.insert(
+            "conflicts_with".into(),
+            string_list(&argument.conflicts_with),
+        );
+    }
+    put(&mut entry, "position", argument.position.map(i64::from));
+    put(&mut entry, "long", argument.long.clone());
+    put(
+        &mut entry,
+        "short",
+        argument.short.map(|short| short.to_string()),
+    );
+    flag(&mut entry, "required", argument.required);
+    flag(&mut entry, "multiple", argument.multiple);
+    flag(&mut entry, "trailing_var_arg", argument.trailing_var_arg);
+    flag(
+        &mut entry,
+        "allow_hyphen_values",
+        argument.allow_hyphen_values,
+    );
+    put(&mut entry, "summary", argument.summary.clone());
+    put(&mut entry, "value_name", argument.value_name.clone());
+    toml::Value::Table(entry)
+}
+
+fn cli_command(command: &CliCommand) -> toml::Value {
+    let mut entry = toml::Table::new();
+    entry.insert("name".into(), command.name.clone().into());
+    entry.insert("path".into(), string_list(&command.canonical_path()));
+    if !command.aliases.is_empty() {
+        entry.insert(
+            "aliases".into(),
+            toml::Value::Array(command.aliases.iter().map(string_list).collect()),
+        );
+    }
+    entry.insert("summary".into(), command.summary.clone().into());
+    put(&mut entry, "description", command.description.clone());
+    if !command.arguments.is_empty() {
+        entry.insert(
+            "arguments".into(),
+            toml::Value::Array(command.arguments.iter().map(cli_argument).collect()),
+        );
+    }
+    put(
+        &mut entry,
+        "execution",
+        command.execution.map(CliExecution::as_str),
+    );
+    entry.insert("expose_in_cli".into(), (!command.hidden).into());
+    flag(&mut entry, "accepts_repeat", command.accepts_repeat);
+    flag(&mut entry, "forward_help", command.forward_help);
+    put(
+        &mut entry,
+        "access",
+        command.access.map(crate::ast::Access::as_str),
+    );
+    toml::Value::Table(entry)
+}
+
+/// CLI ownership: typed commands own their path; a `cli-command` owns the
+/// first word of each of its paths as a namespace, except under a
+/// `cli-shared-namespace`, where it owns exactly its paths. A hidden command
+/// without an explicit `path` claims nothing.
+fn claim_cli(table: &mut toml::Table, package: &Package) {
+    let surface = &package.surface;
+    let mut namespaces = BTreeSet::new();
+    let mut paths = BTreeSet::new();
+    for command in &package.commands {
+        paths.insert(vec![command.name.clone()]);
+    }
+    // A hidden command without a `path` is reached only through
+    // `bmux plugin run`: it has no CLI path to claim.
+    for command in surface
+        .cli_commands
+        .iter()
+        .filter(|command| !(command.hidden && command.path.is_empty()))
+    {
+        for path in command.paths() {
+            if surface.cli_shared_namespaces.contains(&path[0]) {
+                paths.insert(path);
+            } else {
+                namespaces.insert(path[0].clone());
+            }
+        }
+    }
+    if !namespaces.is_empty() {
+        table.insert("owns_namespaces".into(), string_list(&namespaces));
+    }
+    if !paths.is_empty() {
+        table.insert(
+            "owns_paths".into(),
+            toml::Value::Array(paths.iter().map(string_list).collect()),
+        );
+    }
+    if !surface.cli_help.is_empty() {
+        let help = surface
+            .cli_help
+            .iter()
+            .map(|help| {
+                let mut entry = toml::Table::new();
+                put(&mut entry, "summary", help.summary.clone());
+                put(
+                    &mut entry,
+                    "order",
+                    help.order
+                        .map(|order| i64::try_from(order).unwrap_or(i64::MAX)),
+                );
+                put(&mut entry, "before", help.before.clone());
+                (help.path.clone(), toml::Value::Table(entry))
+            })
+            .collect();
+        table.insert("cli_help".into(), toml::Value::Table(help));
+    }
+}
+
+fn component_settings(
+    table: &mut toml::Table,
+    package: &Package,
+    release: &Release,
+) -> Result<(), Error> {
+    let component = package.surface.component.as_ref().ok_or_else(|| {
+        manifest_error(format!(
+            "package `{}` declares no `component {{ name \"...\"; }}`; a plugin manifest needs one",
+            package.id
+        ))
+    })?;
+    let name = component.name.clone().ok_or_else(|| {
+        manifest_error(format!(
+            "the component of `{}` must declare its display `name`",
+            package.id
+        ))
+    })?;
+    table.insert("id".into(), package.id.clone().into());
+    table.insert("name".into(), name.into());
+    table.insert("version".into(), release.version.clone().into());
+    put(table, "description", component.description.clone());
+    put(table, "homepage", component.homepage.clone());
+    put(
+        table,
+        "provider_priority",
+        component.provider_priority.map(i64::from),
+    );
+    if component.disabled_by_default {
+        table.insert("enabled_by_default".into(), false.into());
+    }
+    put(
+        table,
+        "execution_class",
+        component.execution.map(ExecutionClass::as_str),
+    );
+    let roles = if component.roles.is_empty() {
+        vec![ComponentRole::Backend]
+    } else {
+        component.roles.clone()
+    };
+    table.insert(
+        "component_roles".into(),
+        toml::Value::Array(roles.iter().map(|role| role.as_str().into()).collect()),
+    );
+    put(table, "bundled_only", component.bundled_only.clone());
+    for (key, range) in [
+        ("native_abi", &component.native_abi),
+        ("plugin_api", &component.plugin_api),
+    ] {
+        if let Some(range) = range {
+            let mut entry = toml::Table::new();
+            entry.insert("minimum".into(), range.minimum.clone().into());
+            put(&mut entry, "maximum", range.maximum.clone());
+            table.insert(key.into(), toml::Value::Table(entry));
+        }
+    }
+    Ok(())
+}
+
+/// Features, dependencies, publications, subscriptions and ready signals
+/// declared by the world.
+fn world_settings(table: &mut toml::Table, package: &Package) -> Result<(), Error> {
+    let world = single_world(package)?;
+    let mut features = BTreeSet::new();
+    let mut dependencies = Vec::new();
+    let mut publications = Vec::new();
+    let mut subscriptions = Vec::new();
+    let mut signals = Vec::new();
+    for item in &world.items {
+        match item {
+            WorldItem::ProvideFeature { feature, .. } => {
+                features.insert(feature.clone());
+            }
+            WorldItem::RequirePlugin {
+                plugin,
+                version_req,
+                optional,
+                ..
+            } => {
+                let mut entry = toml::Table::new();
+                entry.insert("plugin_id".into(), plugin.clone().into());
+                put(&mut entry, "version_req", version_req.clone());
+                if *optional {
+                    entry.insert("required".into(), false.into());
+                }
+                dependencies.push(toml::Value::Table(entry));
+            }
+            WorldItem::Publish {
+                kind,
+                state,
+                forward,
+                ..
+            } => {
+                let mut entry = toml::Table::new();
+                entry.insert("kind".into(), kind.clone().into());
+                entry.insert(
+                    "delivery".into(),
+                    if *state { "state" } else { "broadcast" }.into(),
+                );
+                entry.insert("forward_to_streaming_clients".into(), (*forward).into());
+                publications.push(toml::Value::Table(entry));
+            }
+            WorldItem::Subscribe { kinds, .. } => {
+                let mut entry = toml::Table::new();
+                entry.insert("kinds".into(), string_list(kinds));
+                subscriptions.push(toml::Value::Table(entry));
+            }
+            WorldItem::ProvideSignal {
+                name, description, ..
+            } => {
+                let mut entry = toml::Table::new();
+                entry.insert("name".into(), name.clone().into());
+                put(&mut entry, "description", description.clone());
+                signals.push(toml::Value::Table(entry));
+            }
+            _ => {}
+        }
+    }
+    if !features.is_empty() {
+        table.insert("provided_features".into(), string_list(&features));
+    }
+    for (key, values) in [
+        ("dependencies", dependencies),
+        ("event_publications", publications),
+        ("event_subscriptions", subscriptions),
+        ("ready_signals", signals),
+    ] {
+        if !values.is_empty() {
+            table.insert(key.into(), toml::Value::Array(values));
+        }
+    }
+    Ok(())
+}
+
+fn keybindings(table: &mut toml::Table, package: &Package) {
+    let mut maps: BTreeMap<&str, toml::Table> = BTreeMap::new();
+    for binding in &package.surface.keybindings {
+        maps.entry(binding.scope.as_str()).or_default().insert(
+            binding.key.clone(),
+            binding.action_string(&package.id).into(),
+        );
+    }
+    if !maps.is_empty() {
+        table.insert(
+            "keybindings".into(),
+            toml::Value::Table(
+                maps.into_iter()
+                    .map(|(scope, map)| (scope.to_string(), toml::Value::Table(map)))
+                    .collect(),
+            ),
+        );
+    }
+}
+
+/// `[[extensions]]` from `contribute` statements: the extension point id
+/// and the contribution data encoded exactly as the runtime encodes the
+/// generated `Data` value (typed-stable `bmux_codec`).
+fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<toml::Value>, Error> {
+    package
+        .contributions
+        .iter()
+        .map(|contribution| {
+            let reference = &contribution.extension_point;
+            let owner = match &reference.import {
+                None => package,
+                Some(alias) => set.imported(package, alias).ok_or_else(|| {
+                    manifest_error(format!(
+                        "contribution names import `{alias}`, whose schema was not supplied"
+                    ))
+                })?,
+            };
+            let point = owner
+                .extension_points
+                .iter()
+                .find(|point| point.name == reference.name && point.version == reference.version)
+                .ok_or_else(|| {
+                    manifest_error(format!(
+                        "contribution names unknown extension point `{}@{}`",
+                        reference.name, reference.version
+                    ))
+                })?;
+            let payload = contribution_payload(&point.data, &contribution.values)?;
+            let mut entry = toml::Table::new();
+            entry.insert("extension_point".into(), point.id(&owner.id).into());
+            entry.insert(
+                "payload".into(),
+                toml::Value::Array(
+                    payload
+                        .into_iter()
+                        .map(|byte| i64::from(byte).into())
+                        .collect(),
+                ),
+            );
+            Ok(toml::Value::Table(entry))
+        })
+        .collect()
+}
+
+/// Encode contribution literals as the extension point's generated `Data`.
 ///
 /// # Errors
 ///
-/// Returns an error when the settings are not a TOML table, name a
-/// different plugin id, restate a generated key, or when the world cannot
-/// be resolved.
-pub fn generate(set: &PackageSet, package: &Package, settings: &str) -> Result<String, Error> {
-    let mut table: toml::Table = toml::from_str(settings)
-        .map_err(|error| manifest_error(format!("invalid plugin settings TOML: {error}")))?;
-    match table.get("id").and_then(toml::Value::as_str) {
-        Some(id) if id == package.id => {}
-        Some(id) => {
-            return Err(manifest_error(format!(
-                "plugin settings declare id `{id}` but the BPDL package is `{}`",
-                package.id
-            )));
+/// Returns an error when a value does not fit its declared field type or
+/// the type has no compile-time literal encoding.
+pub fn contribution_payload(
+    fields: &[crate::ir::Field],
+    values: &[(String, Literal)],
+) -> Result<Vec<u8>, Error> {
+    bmux_codec::to_typed_vec(&ContributionData { fields, values })
+        .map_err(|error| manifest_error(format!("contribution data does not encode: {error}")))
+}
+
+struct ContributionData<'a> {
+    fields: &'a [crate::ir::Field],
+    values: &'a [(String, Literal)],
+}
+
+impl serde::Serialize for ContributionData<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut data = serializer.serialize_struct("Data", self.fields.len())?;
+        for field in self.fields {
+            // The generated field name, which serde writes as the key. Keys
+            // must be `'static`; this runs once per field at compile time.
+            let key: &'static str = Box::leak(field.name.replace(['-', '.'], "_").into_boxed_str());
+            let literal = self
+                .values
+                .iter()
+                .find(|(name, _)| *name == field.name)
+                .map(|(_, literal)| literal);
+            data.serialize_field(
+                key,
+                &LiteralValue {
+                    ty: &field.ty,
+                    literal,
+                },
+            )?;
         }
-        None => {
-            return Err(manifest_error(format!(
-                "plugin settings must declare `id = \"{}\"`",
-                package.id
-            )));
+        data.end()
+    }
+}
+
+struct LiteralValue<'a> {
+    ty: &'a Type,
+    literal: Option<&'a Literal>,
+}
+
+impl serde::Serialize for LiteralValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use crate::ir::Primitive;
+        use serde::ser::{Error as _, SerializeSeq};
+        fn int<T: TryFrom<u64>, E: serde::ser::Error>(value: u64) -> Result<T, E> {
+            T::try_from(value).map_err(|_| E::custom(format!("{value} is out of range")))
+        }
+        let Some(literal) = self.literal else {
+            return match self.ty {
+                Type::Option(_) => serializer.serialize_none(),
+                _ => Err(S::Error::custom("a required field has no value")),
+            };
+        };
+        match (self.ty, literal) {
+            (Type::Option(inner), _) => serializer.serialize_some(&LiteralValue {
+                ty: inner,
+                literal: Some(literal),
+            }),
+            (Type::List(inner), Literal::List(items)) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(&LiteralValue {
+                        ty: inner,
+                        literal: Some(item),
+                    })?;
+                }
+                seq.end()
+            }
+            (Type::Primitive(Primitive::String), Literal::String(value)) => {
+                serializer.serialize_str(value)
+            }
+            (Type::Primitive(Primitive::Char), Literal::String(value)) => {
+                let mut chars = value.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => serializer.serialize_char(ch),
+                    _ => Err(S::Error::custom("a char literal is one character")),
+                }
+            }
+            (Type::Primitive(Primitive::Bool), Literal::Bool(value)) => {
+                serializer.serialize_bool(*value)
+            }
+            (Type::Primitive(primitive), Literal::Int(value)) => match primitive {
+                Primitive::U8 => serializer.serialize_u8(int(*value)?),
+                Primitive::U16 => serializer.serialize_u16(int(*value)?),
+                Primitive::U32 => serializer.serialize_u32(int(*value)?),
+                Primitive::U64 => serializer.serialize_u64(*value),
+                Primitive::I8 => serializer.serialize_i8(int(*value)?),
+                Primitive::I16 => serializer.serialize_i16(int(*value)?),
+                Primitive::I32 => serializer.serialize_i32(int(*value)?),
+                Primitive::I64 => serializer.serialize_i64(int(*value)?),
+                _ => Err(S::Error::custom(
+                    "an integer literal needs an integer field",
+                )),
+            },
+            _ => Err(S::Error::custom(
+                "the field type has no compile-time literal encoding",
+            )),
         }
     }
-    let owned: Vec<&str> = GENERATED_KEYS
-        .iter()
-        .copied()
-        .chain((!package.commands.is_empty()).then_some("commands"))
-        .filter(|key| table.contains_key(*key))
-        .collect();
-    if !owned.is_empty() {
-        return Err(manifest_error(format!(
-            "plugin settings restate keys generated from BPDL: {}; declare them in the package world instead",
-            owned.join(", ")
-        )));
-    }
+}
+
+/// Generate the complete plugin manifest TOML from the package's BPDL
+/// declarations and the implementing crate's release metadata.
+///
+/// # Errors
+///
+/// Returns an error when the package declares no `component` with a
+/// `name`, has no world or several, or when a world entry or contribution
+/// cannot be resolved through `set`.
+pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Result<String, Error> {
+    let mut table = toml::Table::new();
+    component_settings(&mut table, package, release)?;
+    world_settings(&mut table, package)?;
+    keybindings(&mut table, package);
+    claim_cli(&mut table, package);
     let declarations = world_declarations(set, package)?;
     let mut insert = |key: &str, values: &[String]| {
         if !values.is_empty() {
@@ -473,14 +904,20 @@ pub fn generate(set: &PackageSet, package: &Package, settings: &str) -> Result<S
             .collect();
         table.insert("contracts".into(), toml::Value::Array(contracts));
     }
-    if !package.commands.is_empty() {
-        table.insert("commands".into(), commands(package));
-        claim_command_paths(&mut table, package)?;
+    let commands: Vec<toml::Value> = typed_commands(package)
+        .chain(package.surface.cli_commands.iter().map(cli_command))
+        .collect();
+    if !commands.is_empty() {
+        table.insert("commands".into(), toml::Value::Array(commands));
+    }
+    let extensions = extensions(set, package)?;
+    if !extensions.is_empty() {
+        table.insert("extensions".into(), toml::Value::Array(extensions));
     }
     let body = toml::to_string(&table)
         .map_err(|error| manifest_error(format!("failed to render manifest TOML: {error}")))?;
     Ok(format!(
-        "# Generated from BPDL package `{}` and its plugin settings. Do not edit.\n{body}",
+        "# Generated from BPDL package `{}`. Do not edit.\n{body}",
         package.id
     ))
 }
@@ -491,6 +928,17 @@ mod tests {
 
     fn package(source: &str) -> Package {
         crate::ir::lower(&crate::compile(source).expect("schema"))
+    }
+
+    fn release() -> Release {
+        Release {
+            version: "1.2.3".into(),
+        }
+    }
+
+    fn manifest(source: &str) -> toml::Table {
+        let text = generate(&PackageSet::new(), &package(source), &release()).expect("manifest");
+        toml::from_str(&text).expect("valid TOML")
     }
 
     const API: &str = "plugin acme.files version 1;
@@ -507,21 +955,23 @@ mod tests {
             provide capability acme.files.admin;
             require capability acme.storage;
             require optional capability acme.spawn;
-        }";
+        }
+        component { name \"Files\"; bundled-only \"opens sockets\"; }
+        keybinding runtime \"f\" = \"open\";";
 
     #[test]
     fn services_carry_access_classes() {
-        let source = "plugin acme.files version 1;
+        let value = manifest(
+            "plugin acme.files version 1;
             capability READ = acme.files.read;
             @capability(READ) @access(observe) interface state {
                 query get() -> u32;
                 @access(owner-local) query keys() -> u32;
             }
             @capability(READ) interface bare { query get() -> u32; }
-            world files { provide state; provide bare; }";
-        let manifest = generate(&PackageSet::new(), &package(source), "id = 'acme.files'\n")
-            .expect("manifest");
-        let value: toml::Table = toml::from_str(&manifest).expect("valid TOML");
+            world files { provide state; provide bare; }
+            component { name \"Files\"; }",
+        );
         let services = value["services"].as_array().expect("services");
         assert_eq!(services[0]["access"].as_str(), Some("observe"));
         assert_eq!(
@@ -534,15 +984,12 @@ mod tests {
 
     #[test]
     fn generates_every_contract_key_from_the_world() {
-        let manifest = generate(
-            &PackageSet::new(),
-            &package(API),
-            "id = 'acme.files'\nname = 'Files'\nversion = '0.1.0'\nbundled_only = 'opens sockets'\n[keybindings.runtime]\nf = 'open'\n",
-        )
-        .expect("manifest");
-        let value: toml::Table = toml::from_str(&manifest).expect("valid TOML");
+        let value = manifest(API);
+        assert_eq!(value["id"].as_str(), Some("acme.files"));
         assert_eq!(value["name"].as_str(), Some("Files"));
-        // Packaging constraints are settings, carried through verbatim.
+        // The release version comes from the implementing crate.
+        assert_eq!(value["version"].as_str(), Some("1.2.3"));
+        assert_eq!(value["component_roles"], strings(&["backend".into()]));
         assert_eq!(value["bundled_only"].as_str(), Some("opens sockets"));
         assert_eq!(
             value["provided_capabilities"],
@@ -578,22 +1025,17 @@ mod tests {
     }
 
     #[test]
-    fn handwritten_contract_keys_and_identity_drift_are_rejected() {
-        let api = package(API);
-        for settings in [
-            "id = 'acme.files'\nprovided_capabilities = []\n",
-            "id = 'acme.files'\n[[services]]\ncapability = 'x'\ninterface_id = 'y'\nkind = 'query'\n",
-            "id = 'acme.files'\nrequired_capabilities = ['acme.storage']\n",
-            "id = 'acme.other'\n",
-            "name = 'missing id'\n",
+    fn a_manifest_needs_a_named_component_and_one_world() {
+        for source in [
+            "plugin acme.files version 1; world files {}",
+            "plugin acme.files version 1; world files {} component { roles backend; }",
+            "plugin acme.files version 1; component { name \"Files\"; }",
         ] {
             assert!(
-                generate(&PackageSet::new(), &api, settings).is_err(),
-                "accepted {settings}"
+                generate(&PackageSet::new(), &package(source), &release()).is_err(),
+                "accepted {source}"
             );
         }
-        let worldless = package("plugin acme.files version 1;");
-        assert!(generate(&PackageSet::new(), &worldless, "id = 'acme.files'\n").is_err());
     }
 
     #[test]
@@ -613,25 +1055,17 @@ mod tests {
 
     #[test]
     fn plugin_commands_generate_command_declarations() {
-        let manifest = generate(
-            &PackageSet::new(),
-            &package(
-                "plugin example.hello version 1; world hello {}
-                 /// Greets someone.
-                 command hello(/// Who to greet.
-                 name: string?, count: u32, loud: bool, tags: list<string>) title \"Say hello\";",
-            ),
-            "id = 'example.hello'\nowns_paths = [['greet', 'more'], ['hello']]\n",
-        )
-        .expect("manifest");
-        let value: toml::Table = toml::from_str(&manifest).unwrap();
-        // The CLI path of every BPDL command is owned; settings add, never remove.
+        let value = manifest(
+            "plugin example.hello version 1; world hello {}
+             component { name \"Hello\"; }
+             /// Greets someone.
+             command hello(/// Who to greet.
+             name: string?, count: u32, loud: bool, tags: list<string>) title \"Say hello\";",
+        );
+        // The CLI path of every typed command is owned.
         assert_eq!(
             value["owns_paths"],
-            toml::Value::Array(vec![
-                toml::Value::Array(vec!["greet".into(), "more".into()]),
-                toml::Value::Array(vec!["hello".into()]),
-            ])
+            toml::Value::Array(vec![toml::Value::Array(vec!["hello".into()])])
         );
         let command = &value["commands"].as_array().unwrap()[0];
         assert_eq!(command["summary"].as_str(), Some("Say hello"));
@@ -642,13 +1076,155 @@ mod tests {
         assert_eq!(arguments[1]["required"].as_bool(), Some(true));
         assert_eq!(arguments[2]["kind"].as_str(), Some("boolean"));
         assert_eq!(arguments[3]["multiple"].as_bool(), Some(true));
-        assert!(
-            generate(
-                &PackageSet::new(),
-                &package("plugin example.hello version 1; world hello {} command hello();"),
-                "id = 'example.hello'\n[[commands]]\nname = 'hello'\npath = ['hello']\nsummary = 's'\n",
-            )
-            .is_err()
+    }
+
+    const SURFACE: &str = "plugin acme.files version 1;
+        world files {
+            provide feature acme.files;
+            provide signal indexed \"The index is built.\";
+            require plugin acme.storage \">=1.0\";
+            require optional plugin acme.spawn;
+            publish \"acme.files/changes\" state forward;
+            publish \"acme.files/internal\";
+            subscribe \"acme.core/started\", \"acme.core/stopped\";
+        }
+        component {
+            name \"Files\";
+            roles backend frontend;
+            execution native-fast;
+            native-abi \"1.1\";
+            disabled-by-default;
+        }
+        cli-shared-namespace server;
+        @access(input)
+        cli-command open-file \"Open a file\" {
+            alias file open;
+            accepts-repeat;
+            option mode: choice values(\"read\", \"write\") default \"read\" short \"m\";
+            positional 0 path: path required value-name \"PATH\";
+            arg rest: string multiple trailing-var-arg allow-hyphen-values;
+        }
+        cli-command server-files \"Serve files\" {
+            path server files;
+            execution caller-process;
+            hidden;
+        }
+        cli-help \"file\" { summary \"File commands\"; order 2; }
+        keybinding runtime \"o\" = open-file \"--mode write\";
+        keybinding global \"ctrl+o\" = open-file;";
+
+    #[test]
+    fn component_world_and_cli_declarations_generate_their_keys() {
+        let value = manifest(SURFACE);
+        assert_eq!(
+            value["component_roles"],
+            strings(&["backend".into(), "frontend".into()])
         );
+        assert_eq!(value["execution_class"].as_str(), Some("native_fast"));
+        assert_eq!(value["native_abi"]["minimum"].as_str(), Some("1.1"));
+        assert_eq!(value["enabled_by_default"].as_bool(), Some(false));
+        assert_eq!(value["provided_features"], strings(&["acme.files".into()]));
+        assert_eq!(
+            value["ready_signals"][0]["description"].as_str(),
+            Some("The index is built.")
+        );
+        let dependencies = value["dependencies"].as_array().unwrap();
+        assert_eq!(dependencies[0]["version_req"].as_str(), Some(">=1.0"));
+        assert!(dependencies[0].get("required").is_none());
+        assert_eq!(dependencies[1]["required"].as_bool(), Some(false));
+        let publications = value["event_publications"].as_array().unwrap();
+        assert_eq!(publications[0]["delivery"].as_str(), Some("state"));
+        assert_eq!(
+            publications[0]["forward_to_streaming_clients"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(publications[1]["delivery"].as_str(), Some("broadcast"));
+        assert_eq!(
+            value["event_subscriptions"][0]["kinds"],
+            strings(&["acme.core/started".into(), "acme.core/stopped".into()])
+        );
+        // Ownership: namespaces of every path, exact paths under shared ones.
+        assert_eq!(
+            value["owns_namespaces"],
+            strings(&["file".into(), "open-file".into()])
+        );
+        assert_eq!(
+            value["owns_paths"],
+            toml::Value::Array(vec![strings(&["server".into(), "files".into()])])
+        );
+        assert_eq!(value["cli_help"]["file"]["order"].as_integer(), Some(2));
+        assert_eq!(
+            value["keybindings"]["runtime"]["o"].as_str(),
+            Some("plugin:acme.files:open-file --mode write")
+        );
+        assert_eq!(
+            value["keybindings"]["global"]["ctrl+o"].as_str(),
+            Some("plugin:acme.files:open-file")
+        );
+        let commands = value["commands"].as_array().unwrap();
+        assert_eq!(commands[0]["access"].as_str(), Some("input"));
+        assert_eq!(commands[0]["accepts_repeat"].as_bool(), Some(true));
+        assert_eq!(commands[0]["expose_in_cli"].as_bool(), Some(true));
+        let arguments = commands[0]["arguments"].as_array().unwrap();
+        assert_eq!(arguments[0]["long"].as_str(), Some("mode"));
+        assert_eq!(arguments[0]["short"].as_str(), Some("m"));
+        assert_eq!(arguments[0]["default_value"].as_str(), Some("read"));
+        assert_eq!(arguments[1]["position"].as_integer(), Some(0));
+        assert!(arguments[1].get("long").is_none());
+        assert!(arguments[2].get("long").is_none() && arguments[2].get("position").is_none());
+        assert_eq!(arguments[2]["trailing_var_arg"].as_bool(), Some(true));
+        assert_eq!(
+            commands[1]["path"],
+            strings(&["server".into(), "files".into()])
+        );
+        assert_eq!(commands[1]["execution"].as_str(), Some("caller_process"));
+        assert_eq!(commands[1]["expose_in_cli"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn contributions_encode_like_the_generated_data_type() {
+        #[derive(serde::Serialize)]
+        struct Data {
+            id: String,
+            order: Option<u32>,
+            tags: Vec<String>,
+            enabled: bool,
+        }
+        let mut set = PackageSet::new();
+        set.insert(package(
+            "plugin acme.host version 1;
+             extension-point panel version 1 {
+                 data { id: string, order: u32?, tags: list<string>, enabled: bool }
+             }",
+        ));
+        let plugin = package(
+            "plugin acme.files version 1; import host = acme.host;
+             world files {}
+             component { name \"Files\"; }
+             contribute host.panel@1 { id: \"files\", tags: [\"a\", \"b\"], enabled: true }",
+        );
+        let text = generate(&set, &plugin, &release()).expect("manifest");
+        let value: toml::Table = toml::from_str(&text).unwrap();
+        let extension = &value["extensions"].as_array().unwrap()[0];
+        assert_eq!(
+            extension["extension_point"].as_str(),
+            Some("acme.host.panel/v1")
+        );
+        let payload: Vec<u8> = extension["payload"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|byte| u8::try_from(byte.as_integer().unwrap()).unwrap())
+            .collect();
+        let expected = bmux_codec::to_typed_vec(&Data {
+            id: "files".into(),
+            order: None,
+            tags: vec!["a".into(), "b".into()],
+            enabled: true,
+        })
+        .unwrap();
+        assert_eq!(payload, expected);
+        // An imported point whose schema was not supplied cannot be encoded.
+        assert!(generate(&PackageSet::new(), &plugin, &release()).is_err());
     }
 }

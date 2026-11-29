@@ -79,4 +79,21 @@ interface control-catalog-events {
 world control-catalog {
     provide control-catalog-state;
     provide control-catalog-events capability bmux.control_catalog.read;
+
+    provide feature bmux.control_catalog;
+    // control-catalog subscribes to typed events from these foundational
+    // plugins, so they must activate first so their event channels are
+    // registered on the event bus.
+    require plugin bmux.sessions ">=0.0.1-alpha.0";
+    require plugin bmux.contexts ">=0.0.1-alpha.0";
+    require plugin bmux.clients ">=0.0.1-alpha.0";
+    publish "bmux.control_catalog/control-catalog-events" forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Control Catalog";
+    roles backend;
+    execution native-fast;
 }

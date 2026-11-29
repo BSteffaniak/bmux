@@ -6,14 +6,13 @@
 //! over Iroh (QUIC), and `bmux connect <host>` attaches through a saved-host
 //! transport connector. See `docs/remote-pairing.md`.
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_connections_plugin_api::export_schema,
             crate_path: ::bmux_connections_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 

@@ -11,3 +11,30 @@ world finder {
     require capability bmux.workspaces.read;
     require capability bmux.contexts.read;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Finder";
+    roles frontend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command show "Search tabs across workspaces" {
+    path finder show;
+    execution caller-process;
+}
+
+cli-command add-to-view "Add a tab from any workspace to this attachment's tab view" {
+    path finder add-to-view;
+    execution caller-process;
+}
+
+cli-command views "Switch this attachment to another of your tab views, or create one" {
+    path finder views;
+    execution caller-process;
+}
+
+keybinding runtime "shift+f" = show;
+keybinding runtime "shift+v" = views;

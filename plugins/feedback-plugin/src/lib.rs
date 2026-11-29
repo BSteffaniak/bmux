@@ -21,11 +21,11 @@
 //! inside the bmux server unless an installed one is named (`BCODE_BIN` or the `bcode`
 //! setting) or selected (`runtime = "installed"`).
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/feedback-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
         imports: {
             clients: {
                 schema: ::bmux_clients_plugin_api::export_schema,

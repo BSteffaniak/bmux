@@ -14,6 +14,7 @@ version     = { workspace = true }
 anyhow = { workspace = true, features = ["std"] }
 bmux_config = { workspace = true }
 bmux_plugin = { workspace = true }
+bmux_plugin_schema = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 clap = { workspace = true, features = ["derive", "help", "std", "usage"] }
@@ -32,6 +33,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_schema/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
 ]

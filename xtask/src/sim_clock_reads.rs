@@ -21,7 +21,12 @@ use crate::artifacts::{Result, error};
 const ALLOWED: &[&str] = &["/foldhash-"];
 
 /// Run the check for simulation `name` in the simulation workspace at `simulation`.
-pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[String]) -> Result<()> {
+pub fn check(
+    cargo: &std::ffi::OsStr,
+    simulation: &Path,
+    name: &str,
+    args: &[String],
+) -> Result<()> {
     let (preload, extension) = if cfg!(target_os = "linux") {
         ("LD_PRELOAD", "so")
     } else if cfg!(target_os = "macos") {
@@ -44,7 +49,13 @@ pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[Str
     let probe = probe_manifest(cargo, simulation)?;
     let mut build = Command::new(cargo);
     build
-        .args(["build", "--release", "--package", "switchy_clock_probe", "--manifest-path"])
+        .args([
+            "build",
+            "--release",
+            "--package",
+            "switchy_clock_probe",
+            "--manifest-path",
+        ])
         .arg(&probe);
     with_symbols(&mut build);
     if !build.status()?.success() {
@@ -65,7 +76,9 @@ pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[Str
         .join("release")
         .join(format!("libswitchy_clock_probe.{extension}"));
     let mut run = Command::new(target.join("release").join(name));
-    run.current_dir(simulation).args(args).env(preload, &library);
+    run.current_dir(simulation)
+        .args(args)
+        .env(preload, &library);
     if std::env::var_os("SIMULATOR_CLOCK_READS").is_none() {
         run.env("SIMULATOR_CLOCK_READS", "report");
     }

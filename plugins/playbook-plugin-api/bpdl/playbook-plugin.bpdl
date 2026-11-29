@@ -67,4 +67,127 @@ interface playbook-commands {
 world playbook {
     provide playbook-state;
     provide playbook-commands;
+
+    provide feature bmux.playbook;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Playbook";
+    roles backend frontend;
+    execution native-fast;
+}
+
+cli-shared-namespace playbook;
+
+cli-command validate "Validate a playbook without executing it" {
+    path playbook validate;
+    execution caller-process;
+    positional 0 source: string
+        required
+        value-name "SOURCE"
+        summary "Path to playbook file, or `-` for stdin";
+    option json: boolean summary "Output results as JSON";
+}
+
+cli-command dry-run "Dry-run: parse, validate, and print the execution plan without running" {
+    path playbook dry-run;
+    execution caller-process;
+    positional 0 source: string
+        required
+        value-name "SOURCE"
+        summary "Path to playbook file, or `-` for stdin";
+    option json: boolean summary "Output as JSON";
+}
+
+cli-command diff "Compare results from two playbook runs" {
+    path playbook diff;
+    execution caller-process;
+    positional 0 left: string
+        required
+        value-name "LEFT"
+        summary "Path to first (baseline/left) playbook result JSON";
+    positional 1 right: string
+        required
+        value-name "RIGHT"
+        summary "Path to second (new/right) playbook result JSON";
+    option json: boolean summary "Output diff as JSON";
+    option timing-threshold: string
+        default "50"
+        value-name "TIMING_THRESHOLD"
+        summary "Timing regression threshold in percent (default: 50)";
+}
+
+cli-command interactive "Start an interactive playbook session with a socket for agent control" {
+    path playbook interactive;
+    execution caller-process;
+    option socket: string
+        value-name "SOCKET"
+        summary "Socket path override (default: auto-generated in sandbox temp dir)";
+    option record: boolean summary "Record the session";
+    option viewport: string
+        default "80x24"
+        value-name "VIEWPORT"
+        summary "Viewport dimensions as COLSxROWS (default: 80x24)";
+    option shell: string value-name "SHELL" summary "Shell override";
+    option timeout: string
+        value-name "TIMEOUT"
+        summary "Max session lifetime in seconds (default: no limit)";
+}
+
+cli-command run "Run a playbook from a file or stdin" {
+    path playbook run;
+    execution caller-process;
+    positional 0 source: string
+        required
+        value-name "SOURCE"
+        summary "Path to playbook file, or `-` for stdin";
+    option json: boolean summary "Output results as JSON";
+    option interactive: boolean
+        summary "Run visual interactive live tour (TTY; non-TTY falls back to prompt controls)";
+    option playback-speed: choice
+        values("instant", "half", "normal", "double")
+        default "instant"
+        value-name "PLAYBACK_SPEED"
+        summary "Deterministic presentation pacing; automation defaults to instant";
+    option target-server: boolean
+        summary "Run against the live server instead of an ephemeral sandbox";
+    option record: boolean summary "Record the playbook execution (overrides playbook config)";
+    option export-gif: string
+        value-name "EXPORT_GIF"
+        summary "Export the recording as a GIF to the given path (implies --record)";
+    option viewport: string
+        value-name "VIEWPORT"
+        summary "Override viewport dimensions as COLSxROWS (e.g. 120x40)";
+    option timeout: string value-name "TIMEOUT" summary "Override max playbook timeout in seconds";
+    option shell: string value-name "SHELL" summary "Override shell";
+    option var: string
+        multiple
+        value-name "VARS"
+        summary "Define a variable (repeatable). Format: KEY=VALUE";
+    option verbose: boolean short "v" summary "Print step-by-step progress to stderr";
+}
+
+cli-command cleanup "Clean up sandbox temp directories from previous playbook runs" {
+    path playbook cleanup;
+    execution caller-process;
+    option dry-run: boolean summary "Only list orphaned dirs without deleting";
+    option json: boolean summary "Output as JSON";
+}
+
+cli-command drive "Drive a terminal program with feedback after every action (for agents)" {
+    description "Run a terminal program (TUI or CLI) in a private terminal and drive it with keys, text, mouse and resizes; every action waits until the program settles and reports the screen, styled cells, modes, exit status and terminal protocol problems. Run `bmux drive --help` or `bmux drive guide`.";
+    execution caller-process;
+    forward-help;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
+}
+
+cli-help "drive" { summary "Drive a terminal program with feedback after every action (for agents)"; order 29; }
+cli-help "playbook" { summary "Headless playbook execution and testing"; order 28; }
+cli-help "playbook cleanup" { order 1; }
+cli-help "playbook diff" { order 2; }
+cli-help "playbook dry-run" { order 3; }
+cli-help "playbook interactive" { order 1000; }
+cli-help "playbook run" { order 1001; }
+cli-help "playbook validate" { order 1002; }

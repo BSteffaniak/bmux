@@ -372,4 +372,173 @@ world recording {
     require optional capability bmux.pane_runtime.presentation.v1;
     require optional capability bmux.pane_runtime.presentation.wait.v1;
     require optional capability bmux.pane_runtime.pointer_grid.v1;
+
+    provide feature bmux.recording;
+    provide feature bmux.recording.process.v4;
+    publish "bmux.recording/recording-events" forward;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Recording";
+    roles backend frontend;
+    execution native-fast;
+    bundled-only "uses a private executor, block_in_place, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-shared-namespace playbook;
+cli-shared-namespace server;
+
+cli-command record "Run an interactive program with durable recording" {
+    description "bmux record [--output NEW_DIR] [--export text|raw|events|gif]... [--gif NEW_PATH] [--json] -- PROGRAM ARGS\nRequires stdin and stdout TTY. Resolves caller PATH and inherits caller cwd/environment except BMUX routing and runtime-owned terminal identity. Uses actual viewport and full recording profile. Literal argv, no implicit shell. Canonical recording is retained at a unique dedicated root; GIF is opt-in. Detachment never terminates work. Final JSON is emitted after terminal restoration: schema_version=4, ok, status, artifacts, optional error. Success propagates child exit; recording, restoration, export or cleanup failure exits nonzero with recovery identity retained. Artifact destinations must not exist; no overwrite. Automatic owned-server cleanup occurs only after durable finalization.\n";
+    option output: path
+        value-name "NEW_DIR"
+        summary "Export artifacts to a new directory (must not exist)";
+    option export: choice
+        multiple
+        values("text", "raw", "events", "gif")
+        summary "Export a format; repeat for multiple formats (requires --output)";
+    option gif: path value-name "NEW_PATH" summary "Publish a GIF at a new path (must not exist)";
+    option json: boolean summary "Emit final JSON after restoring the terminal";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+// User-facing recording CLI commands. The recording plugin owns this namespace;
+// command bodies can continue migrating behind this stable plugin-owned surface.
+cli-command server-recording "Control hidden rolling recording" {
+    path server recording;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command playbook-from-recording "Generate a playbook from a recording" {
+    path playbook from-recording;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-start "Start explicit recording" {
+    path recording start;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-stop "Stop active recording" {
+    path recording stop;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-status "Show recording status" {
+    path recording status;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-path "Print recordings storage path" {
+    path recording path;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-list "List available recordings" {
+    path recording list;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-delete "Delete one recording" {
+    path recording delete;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-delete-all "Delete all recordings" {
+    path recording delete-all;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-cut "Snapshot active rolling recording" {
+    path recording cut;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-inspect "Inspect recording timeline" {
+    path recording inspect;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-analyze "Analyze recording diagnostics" {
+    path recording analyze;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-replay "Replay recording timeline" {
+    path recording replay;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-verify-smoke "Emit recording verify smoke report" {
+    path recording verify-smoke;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-export "Export recording media" {
+    path recording export;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-prune "Delete completed recordings older than retention" {
+    path recording prune;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-start "Isolated recorded program start; use --help for flags, examples and security" {
+    path recording process start;
+    description "Isolated recorded program start.\n\nFlags and direct argv syntax:\n  bmux recording process start [--profile functional|full|visual] [--viewport WxH] [--cwd DIR] [--env KEY=VALUE]... [--idempotency-key UUID] [--json] -- PROGRAM ARGS\n\nAgent example:\n  bmux recording process start --json --profile functional --viewport 80x24 -- /bin/echo hello\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-run "Isolated recorded program run; use --help for flags, examples and security" {
+    path recording process run;
+    description "Isolated recorded program run.\n\nFlags and direct argv syntax:\n  bmux recording process run [--profile functional|full|visual] [--viewport WxH] [--cwd DIR] [--env KEY=VALUE]... [--idempotency-key UUID] [--json] -- PROGRAM ARGS\n\nAgent example:\n  bmux recording process run --json -- /bin/sh -c 'printf hello; exit 7'\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-status "Isolated recorded program status; use --help for flags, examples and security" {
+    path recording process status;
+    description "Isolated recorded program status.\n\nFlags and direct argv syntax:\n  bmux recording process status RUN_ID [--json]\n\nAgent example:\n  bmux recording process status RUN_ID --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-read "Isolated recorded program read; use --help for flags, examples and security" {
+    path recording process read;
+    description "Isolated recorded program read.\n\nFlags and direct argv syntax:\n  bmux recording process read RUN_ID [--since BYTE_CURSOR] [--max-bytes 1..1048576] [--json]\n\nAgent example:\n  bmux recording process read RUN_ID --since 0 --max-bytes 65536 --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-screen "Isolated recorded program screen; use --help for flags, examples and security" {
+    path recording process screen;
+    description "Isolated recorded program screen.\n\nFlags and direct argv syntax:\n  bmux recording process screen RUN_ID [--json]\n\nAgent example:\n  bmux recording process screen RUN_ID --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-send "Isolated recorded program send; use --help for flags, examples and security" {
+    path recording process send;
+    description "Isolated recorded program send.\n\nFlags and direct argv syntax:\n  bmux recording process send RUN_ID (--text TEXT | --key Enter|Tab|Escape|Ctrl-C|Ctrl-D|Backspace|Up|Down|Left|Right | --stdin) [--idempotency-key UUID] [--json]\n\nAgent example:\n  bmux recording process send RUN_ID --text hello --idempotency-key 00000000-0000-0000-0000-000000000001 --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-wait "Isolated recorded program wait; use --help for flags, examples and security" {
+    path recording process wait;
+    description "Isolated recorded program wait.\n\nFlags and direct argv syntax:\n  bmux recording process wait RUN_ID [--exit | --screen-contains TEXT] [--timeout DURATION] [--json]\n\nAgent example:\n  bmux recording process wait RUN_ID --screen-contains Ready --timeout 10s --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-terminate "Isolated recorded program terminate; use --help for flags, examples and security" {
+    path recording process terminate;
+    description "Isolated recorded program terminate.\n\nFlags and direct argv syntax:\n  bmux recording process terminate RUN_ID [--grace-period DURATION] [--json]\n\nAgent example:\n  bmux recording process terminate RUN_ID --grace-period 1s --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command recording-process-finish "Isolated recorded program finish; use --help for flags, examples and security" {
+    path recording process finish;
+    description "Isolated recorded program finish.\n\nFlags and direct argv syntax:\n  bmux recording process finish RUN_ID [--terminate] [--cleanup-server] [--expected-revision N] [--export text|raw|events|gif]... [--output NEW_DIR] [--json]\n\nAgent example:\n  bmux recording process finish RUN_ID --cleanup-server --export raw --export gif --output ./evidence --json\n\nSecurity: the plugin creates a private dedicated server; never targets live BMUX. Input, environment and artifacts may contain secrets. Direct argv after -- is preserved literally; no implicit shell evaluation. Disconnect does not terminate work. Finish refuses running work without --terminate. --cleanup-server requires finalized capture; offline evidence remains readable. Reuse the same --idempotency-key to retry start/send; ambiguous outcomes refuse duplicate effects.\n\nJSON: structured stdout only; diagnostics stderr. Exit 0 success, 1 failure, 124 wait timeout; run returns the child exit code (capped at 255). Durations accept milliseconds, 100ms or 10s. Read cursor is a raw-output byte offset; complete requires process output drain and capture queue visibility. Artifacts require a fresh output directory. GIF is canonical raw-event terminal-parser reconstruction, not polling or exact image protocol fidelity.\n";
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-help "playbook from-recording" { order 0; }
+cli-help "server recording" { order 8; }

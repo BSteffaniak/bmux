@@ -37,7 +37,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-add",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access add",
           "exposed": true
         }
@@ -52,7 +52,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-disable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access disable",
           "exposed": true
         }
@@ -67,7 +67,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-enable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access enable",
           "exposed": true
         }
@@ -82,7 +82,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-init",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access init",
           "exposed": true
         }
@@ -97,7 +97,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-list",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access list",
           "exposed": true
         }
@@ -112,7 +112,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-remove",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access remove",
           "exposed": true
         }
@@ -127,7 +127,7 @@
         {
           "owner": "bmux.connections",
           "command": "access-status",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "access status",
           "exposed": true
         }
@@ -150,7 +150,7 @@
         {
           "owner": "bmux.agents",
           "command": "install",
-          "manifest": "plugins/agents-plugin/plugin.toml",
+          "manifest": "plugins/agents-plugin-api/bpdl/agents-plugin.bpdl",
           "canonical": "agents install",
           "exposed": true
         }
@@ -165,7 +165,7 @@
         {
           "owner": "bmux.agents",
           "command": "report",
-          "manifest": "plugins/agents-plugin/plugin.toml",
+          "manifest": "plugins/agents-plugin-api/bpdl/agents-plugin.bpdl",
           "canonical": "agents report",
           "exposed": true
         }
@@ -180,7 +180,7 @@
         {
           "owner": "bmux.agents",
           "command": "status",
-          "manifest": "plugins/agents-plugin/plugin.toml",
+          "manifest": "plugins/agents-plugin-api/bpdl/agents-plugin.bpdl",
           "canonical": "agents status",
           "exposed": true
         }
@@ -195,7 +195,7 @@
         {
           "owner": "bmux.agents",
           "command": "uninstall",
-          "manifest": "plugins/agents-plugin/plugin.toml",
+          "manifest": "plugins/agents-plugin-api/bpdl/agents-plugin.bpdl",
           "canonical": "agents uninstall",
           "exposed": true
         }
@@ -229,7 +229,7 @@
         {
           "owner": "bmux.connections",
           "command": "auth-login",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "auth login",
           "exposed": true
         }
@@ -244,7 +244,7 @@
         {
           "owner": "bmux.connections",
           "command": "auth-logout",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "auth logout",
           "exposed": true
         }
@@ -259,7 +259,7 @@
         {
           "owner": "bmux.connections",
           "command": "auth-status",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "auth status",
           "exposed": true
         }
@@ -274,7 +274,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast",
           "exposed": true
         }
@@ -289,7 +289,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-doctor",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast doctor",
           "exposed": false
         }
@@ -304,7 +304,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-pause",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast pause",
           "exposed": false
         }
@@ -319,7 +319,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-resume",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast resume",
           "exposed": false
         }
@@ -334,7 +334,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-setup",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast setup",
           "exposed": false
         }
@@ -349,7 +349,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-start",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast start",
           "exposed": false
         }
@@ -364,7 +364,7 @@
         {
           "owner": "bmux.broadcast",
           "command": "broadcast-stop",
-          "manifest": "plugins/broadcast-plugin/plugin.toml",
+          "manifest": "plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl",
           "canonical": "broadcast stop",
           "exposed": false
         }
@@ -379,7 +379,7 @@
         {
           "owner": "bmux.tabs",
           "command": "close-active-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "close-active-floating-pane",
           "exposed": true
         }
@@ -394,7 +394,7 @@
         {
           "owner": "bmux.tabs",
           "command": "close-active-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "close-active-pane",
           "exposed": true
         }
@@ -409,7 +409,7 @@
         {
           "owner": "bmux.tabs",
           "command": "close-current-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "close-current-tab",
           "exposed": true
         }
@@ -424,7 +424,7 @@
         {
           "owner": "bmux.tabs",
           "command": "close-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "close-floating-pane",
           "exposed": true
         }
@@ -455,7 +455,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-credential-rotate",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-credential-rotate",
           "exposed": true
         }
@@ -470,7 +470,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-doctor",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-doctor",
           "exposed": true
         }
@@ -493,7 +493,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-list",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-list",
           "exposed": true
         }
@@ -508,7 +508,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-revoke",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-revoke",
           "exposed": true
         }
@@ -531,7 +531,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-token-create",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-token-create",
           "exposed": true
         }
@@ -546,7 +546,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-events",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-events",
           "exposed": true
         }
@@ -569,7 +569,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-doctor",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-doctor",
           "exposed": true
         }
@@ -584,7 +584,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-explain",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-explain",
           "exposed": true
         }
@@ -599,7 +599,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history",
           "exposed": true
         }
@@ -614,7 +614,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history-clear",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history-clear",
           "exposed": true
         }
@@ -629,7 +629,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history-export",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history-export",
           "exposed": true
         }
@@ -644,7 +644,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-reset",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-reset",
           "exposed": true
         }
@@ -659,7 +659,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-status",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-status",
           "exposed": true
         }
@@ -674,7 +674,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-why",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-why",
           "exposed": true
         }
@@ -689,7 +689,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-hosts",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-hosts",
           "exposed": true
         }
@@ -704,7 +704,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-init",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-init",
           "exposed": true
         }
@@ -719,7 +719,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-join",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-join",
           "exposed": true
         }
@@ -734,7 +734,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-leave",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-leave",
           "exposed": true
         }
@@ -757,7 +757,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-member-revoke",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-member-revoke",
           "exposed": true
         }
@@ -772,7 +772,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-members",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-members",
           "exposed": true
         }
@@ -795,7 +795,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-move",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-move",
           "exposed": true
         }
@@ -810,7 +810,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-new",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-new",
           "exposed": true
         }
@@ -825,7 +825,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-retry",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-retry",
           "exposed": true
         }
@@ -840,7 +840,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-status",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-status",
           "exposed": true
         }
@@ -855,7 +855,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-up",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-up",
           "exposed": true
         }
@@ -870,7 +870,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-credential-rotate",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-credential-rotate",
           "exposed": true
         }
@@ -885,7 +885,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-doctor",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-doctor",
           "exposed": true
         }
@@ -900,7 +900,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-list",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-list",
           "exposed": true
         }
@@ -915,7 +915,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-revoke",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-revoke",
           "exposed": true
         }
@@ -930,7 +930,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-enrollment-token-create",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-enrollment-token-create",
           "exposed": true
         }
@@ -945,7 +945,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-events",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-events",
           "exposed": true
         }
@@ -960,7 +960,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-doctor",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-doctor",
           "exposed": true
         }
@@ -975,7 +975,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-explain",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-explain",
           "exposed": true
         }
@@ -990,7 +990,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history",
           "exposed": true
         }
@@ -1005,7 +1005,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history-clear",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history-clear",
           "exposed": true
         }
@@ -1020,7 +1020,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-history-export",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-history-export",
           "exposed": true
         }
@@ -1035,7 +1035,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-reset",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-reset",
           "exposed": true
         }
@@ -1050,7 +1050,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-status",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-status",
           "exposed": true
         }
@@ -1065,7 +1065,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-gateway-why",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-gateway-why",
           "exposed": true
         }
@@ -1080,7 +1080,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-hosts",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-hosts",
           "exposed": true
         }
@@ -1095,7 +1095,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-init",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-init",
           "exposed": true
         }
@@ -1110,7 +1110,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-join",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-join",
           "exposed": true
         }
@@ -1125,7 +1125,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-leave",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-leave",
           "exposed": true
         }
@@ -1140,7 +1140,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-member-revoke",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-member-revoke",
           "exposed": true
         }
@@ -1155,7 +1155,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-members",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-members",
           "exposed": true
         }
@@ -1170,7 +1170,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-move",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-move",
           "exposed": true
         }
@@ -1185,7 +1185,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-new",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-new",
           "exposed": true
         }
@@ -1200,7 +1200,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-pane-retry",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-pane-retry",
           "exposed": true
         }
@@ -1215,7 +1215,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-status",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-status",
           "exposed": true
         }
@@ -1230,7 +1230,7 @@
         {
           "owner": "bmux.cluster",
           "command": "cluster-up",
-          "manifest": "plugins/cluster-plugin/plugin.toml",
+          "manifest": "plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl",
           "canonical": "cluster-up",
           "exposed": true
         }
@@ -1253,7 +1253,7 @@
         {
           "owner": "bmux.command_palette",
           "command": "show",
-          "manifest": "plugins/command-palette-plugin/plugin.toml",
+          "manifest": "plugins/command-palette-plugin/bpdl/command-palette-plugin.bpdl",
           "canonical": "command-palette show",
           "exposed": true
         }
@@ -1394,7 +1394,7 @@
         {
           "owner": "bmux.connections",
           "command": "connect",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "connect",
           "exposed": true
         }
@@ -1409,7 +1409,7 @@
         {
           "owner": "bmux.tabs",
           "command": "create-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "create-floating-pane",
           "exposed": true
         }
@@ -1424,7 +1424,7 @@
         {
           "owner": "bmux.sessions",
           "command": "detach",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "detach",
           "exposed": true
         }
@@ -1455,7 +1455,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "diagnostics-watch",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "diagnostics watch",
           "exposed": true
         }
@@ -1470,7 +1470,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "diagnostics-watch",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "diagnostics watch",
           "exposed": true
         }
@@ -1572,7 +1572,7 @@
         {
           "owner": "bmux.tabs",
           "command": "explain-spawn-directory",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "explain-spawn-directory",
           "exposed": true
         }
@@ -1593,7 +1593,7 @@
         {
           "owner": "bmux.feedback",
           "command": "discard",
-          "manifest": "plugins/feedback-plugin/plugin.toml",
+          "manifest": "plugins/feedback-plugin/bpdl/feedback-plugin.bpdl",
           "canonical": "feedback discard",
           "exposed": false
         }
@@ -1608,7 +1608,7 @@
         {
           "owner": "bmux.feedback",
           "command": "give",
-          "manifest": "plugins/feedback-plugin/plugin.toml",
+          "manifest": "plugins/feedback-plugin/bpdl/feedback-plugin.bpdl",
           "canonical": "feedback give",
           "exposed": false
         }
@@ -1623,7 +1623,7 @@
         {
           "owner": "bmux.feedback",
           "command": "submit",
-          "manifest": "plugins/feedback-plugin/plugin.toml",
+          "manifest": "plugins/feedback-plugin/bpdl/feedback-plugin.bpdl",
           "canonical": "feedback submit",
           "exposed": false
         }
@@ -1646,7 +1646,7 @@
         {
           "owner": "bmux.finder",
           "command": "show",
-          "manifest": "plugins/finder-plugin/plugin.toml",
+          "manifest": "plugins/finder-plugin/bpdl/finder-plugin.bpdl",
           "canonical": "finder show",
           "exposed": true
         }
@@ -1661,7 +1661,7 @@
         {
           "owner": "bmux.tabs",
           "command": "focus-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "focus-floating-pane",
           "exposed": true
         }
@@ -1676,7 +1676,7 @@
         {
           "owner": "bmux.tabs",
           "command": "focus-next-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "focus-next-floating-pane",
           "exposed": true
         }
@@ -1691,7 +1691,7 @@
         {
           "owner": "bmux.tabs",
           "command": "focus-pane-in-direction",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "focus-pane-in-direction",
           "exposed": true
         }
@@ -1706,7 +1706,7 @@
         {
           "owner": "bmux.clients",
           "command": "follow",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "follow",
           "exposed": true
         }
@@ -1721,7 +1721,7 @@
         {
           "owner": "bmux.tabs",
           "command": "goto-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "goto-tab",
           "exposed": true
         }
@@ -1736,7 +1736,7 @@
         {
           "owner": "bmux.permissions",
           "command": "grant",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "grant",
           "exposed": true
         }
@@ -1751,7 +1751,7 @@
         {
           "owner": "bmux.permissions",
           "command": "grant-hot-path-override",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "grant-hot-path-override",
           "exposed": true
         }
@@ -1766,7 +1766,7 @@
         {
           "owner": "bmux.connections",
           "command": "host",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "host",
           "exposed": true
         }
@@ -1781,7 +1781,7 @@
         {
           "owner": "bmux.connections",
           "command": "hosts",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "hosts",
           "exposed": true
         }
@@ -1796,7 +1796,7 @@
         {
           "owner": "bmux.permissions",
           "command": "hot-path-policy",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "hot-path-policy",
           "exposed": true
         }
@@ -1811,7 +1811,7 @@
         {
           "owner": "bmux.connections",
           "command": "join",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "join",
           "exposed": true
         }
@@ -1836,7 +1836,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "keymap-doctor",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "keymap doctor",
           "exposed": true
         }
@@ -1862,7 +1862,7 @@
         {
           "owner": "bmux.sessions",
           "command": "kill-all-sessions",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "kill-all-sessions",
           "exposed": true
         }
@@ -1877,7 +1877,7 @@
         {
           "owner": "bmux.tabs",
           "command": "kill-all-tabs",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "kill-all-tabs",
           "exposed": true
         }
@@ -1892,7 +1892,7 @@
         {
           "owner": "bmux.sessions",
           "command": "kill-session",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "kill-session",
           "exposed": true
         }
@@ -1907,7 +1907,7 @@
         {
           "owner": "bmux.tabs",
           "command": "kill-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "kill-tab",
           "exposed": true
         }
@@ -1930,7 +1930,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-attach",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk attach",
           "exposed": true
         }
@@ -1945,7 +1945,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-init",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk init",
           "exposed": true
         }
@@ -1960,7 +1960,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-issue-token",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk issue-token",
           "exposed": true
         }
@@ -1975,7 +1975,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-revoke-token",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk revoke-token",
           "exposed": true
         }
@@ -1990,7 +1990,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-ssh-print-config",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk ssh-print-config",
           "exposed": true
         }
@@ -2005,7 +2005,7 @@
         {
           "owner": "bmux.connections",
           "command": "kiosk-status",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "kiosk status",
           "exposed": true
         }
@@ -2020,7 +2020,7 @@
         {
           "owner": "bmux.tabs",
           "command": "last-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "last-tab",
           "exposed": true
         }
@@ -2035,7 +2035,7 @@
         {
           "owner": "bmux.clients",
           "command": "list-clients",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "list-clients",
           "exposed": true
         }
@@ -2050,7 +2050,7 @@
         {
           "owner": "bmux.tabs",
           "command": "list-floating-panes",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "list-floating-panes",
           "exposed": true
         }
@@ -2065,7 +2065,7 @@
         {
           "owner": "bmux.permissions",
           "command": "list-hot-path-overrides",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "list-hot-path-overrides",
           "exposed": true
         }
@@ -2080,7 +2080,7 @@
         {
           "owner": "bmux.sessions",
           "command": "list-sessions",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "list-sessions",
           "exposed": true
         }
@@ -2095,7 +2095,7 @@
         {
           "owner": "bmux.tabs",
           "command": "list-tabs",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "list-tabs",
           "exposed": true
         }
@@ -2120,7 +2120,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-level",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs level",
           "exposed": true
         }
@@ -2140,7 +2140,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-path",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs path",
           "exposed": true
         }
@@ -2163,7 +2163,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-profiles-delete",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs profiles delete",
           "exposed": true
         }
@@ -2178,7 +2178,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-profiles-list",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs profiles list",
           "exposed": true
         }
@@ -2193,7 +2193,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-profiles-rename",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs profiles rename",
           "exposed": true
         }
@@ -2208,7 +2208,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-profiles-show",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs profiles show",
           "exposed": true
         }
@@ -2223,7 +2223,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-tail",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs tail",
           "exposed": true
         }
@@ -2238,7 +2238,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "logs-watch",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "logs watch",
           "exposed": true
         }
@@ -2253,7 +2253,7 @@
         {
           "owner": "bmux.tabs",
           "command": "lower-active-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "lower-active-floating-pane",
           "exposed": true
         }
@@ -2268,7 +2268,7 @@
         {
           "owner": "bmux.tabs",
           "command": "lower-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "lower-floating-pane",
           "exposed": true
         }
@@ -2283,7 +2283,7 @@
         {
           "owner": "bmux.tabs",
           "command": "move-active-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "move-active-floating-pane",
           "exposed": true
         }
@@ -2298,7 +2298,7 @@
         {
           "owner": "bmux.tabs",
           "command": "move-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "move-floating-pane",
           "exposed": true
         }
@@ -2313,7 +2313,7 @@
         {
           "owner": "bmux.tabs",
           "command": "move-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "move-tab",
           "exposed": true
         }
@@ -2328,7 +2328,7 @@
         {
           "owner": "bmux.sessions",
           "command": "new-session",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "new-session",
           "exposed": true
         }
@@ -2343,7 +2343,7 @@
         {
           "owner": "bmux.tabs",
           "command": "new-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "new-tab",
           "exposed": true
         }
@@ -2358,7 +2358,7 @@
         {
           "owner": "bmux.tabs",
           "command": "next-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "next-tab",
           "exposed": true
         }
@@ -2381,7 +2381,7 @@
         {
           "owner": "bmux.pane_runtime",
           "command": "pane-padding-configure",
-          "manifest": "plugins/pane-runtime-plugin/plugin.toml",
+          "manifest": "plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl",
           "canonical": "pane-padding configure",
           "exposed": true
         }
@@ -2396,7 +2396,7 @@
         {
           "owner": "bmux.pane_runtime",
           "command": "pane-padding-reset",
-          "manifest": "plugins/pane-runtime-plugin/plugin.toml",
+          "manifest": "plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl",
           "canonical": "pane-padding reset",
           "exposed": true
         }
@@ -2411,7 +2411,7 @@
         {
           "owner": "bmux.pane_runtime",
           "command": "pane-padding-set",
-          "manifest": "plugins/pane-runtime-plugin/plugin.toml",
+          "manifest": "plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl",
           "canonical": "pane-padding set",
           "exposed": true
         }
@@ -2426,7 +2426,7 @@
         {
           "owner": "bmux.pane_runtime",
           "command": "pane-padding-show",
-          "manifest": "plugins/pane-runtime-plugin/plugin.toml",
+          "manifest": "plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl",
           "canonical": "pane-padding show",
           "exposed": true
         }
@@ -2449,7 +2449,7 @@
         {
           "owner": "bmux.performance",
           "command": "perf-off",
-          "manifest": "plugins/performance-plugin/plugin.toml",
+          "manifest": "plugins/performance-plugin-api/bpdl/performance-plugin.bpdl",
           "canonical": "perf off",
           "exposed": true
         }
@@ -2464,7 +2464,7 @@
         {
           "owner": "bmux.performance",
           "command": "perf-on",
-          "manifest": "plugins/performance-plugin/plugin.toml",
+          "manifest": "plugins/performance-plugin-api/bpdl/performance-plugin.bpdl",
           "canonical": "perf on",
           "exposed": true
         }
@@ -2479,7 +2479,7 @@
         {
           "owner": "bmux.performance",
           "command": "perf-status",
-          "manifest": "plugins/performance-plugin/plugin.toml",
+          "manifest": "plugins/performance-plugin-api/bpdl/performance-plugin.bpdl",
           "canonical": "perf status",
           "exposed": true
         }
@@ -2494,7 +2494,7 @@
         {
           "owner": "bmux.permissions",
           "command": "permissions",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "permissions",
           "exposed": true
         }
@@ -2509,7 +2509,7 @@
         {
           "owner": "bmux.permissions",
           "command": "permissions-current",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "permissions-current",
           "exposed": true
         }
@@ -2533,7 +2533,7 @@
         {
           "owner": "bmux.playbook",
           "command": "cleanup",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook cleanup",
           "exposed": true
         }
@@ -2548,7 +2548,7 @@
         {
           "owner": "bmux.playbook",
           "command": "diff",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook diff",
           "exposed": true
         }
@@ -2563,7 +2563,7 @@
         {
           "owner": "bmux.playbook",
           "command": "dry-run",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook dry-run",
           "exposed": true
         }
@@ -2578,7 +2578,7 @@
         {
           "owner": "bmux.recording",
           "command": "playbook-from-recording",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "playbook from-recording",
           "exposed": true
         }
@@ -2593,7 +2593,7 @@
         {
           "owner": "bmux.playbook",
           "command": "interactive",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook interactive",
           "exposed": true
         }
@@ -2608,7 +2608,7 @@
         {
           "owner": "bmux.playbook",
           "command": "run",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook run",
           "exposed": true
         }
@@ -2623,7 +2623,7 @@
         {
           "owner": "bmux.playbook",
           "command": "validate",
-          "manifest": "plugins/playbook-plugin/plugin.toml",
+          "manifest": "plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl",
           "canonical": "playbook validate",
           "exposed": true
         }
@@ -2646,7 +2646,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "doctor",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "plugin doctor",
           "exposed": true
         }
@@ -2661,7 +2661,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "list",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "plugin list",
           "exposed": true
         }
@@ -2676,7 +2676,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "rebuild",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "plugin rebuild",
           "exposed": true
         }
@@ -2691,7 +2691,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "run",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "plugin run",
           "exposed": true
         }
@@ -2714,7 +2714,7 @@
         {
           "owner": "bmux.presenter",
           "command": "present-check",
-          "manifest": "plugins/presenter-plugin/plugin.toml",
+          "manifest": "plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl",
           "canonical": "present check",
           "exposed": true
         }
@@ -2729,7 +2729,7 @@
         {
           "owner": "bmux.presenter",
           "command": "present-host",
-          "manifest": "plugins/presenter-plugin/plugin.toml",
+          "manifest": "plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl",
           "canonical": "present host",
           "exposed": true
         }
@@ -2744,7 +2744,7 @@
         {
           "owner": "bmux.presenter",
           "command": "present-join",
-          "manifest": "plugins/presenter-plugin/plugin.toml",
+          "manifest": "plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl",
           "canonical": "present join",
           "exposed": true
         }
@@ -2759,7 +2759,7 @@
         {
           "owner": "bmux.presenter",
           "command": "present-play",
-          "manifest": "plugins/presenter-plugin/plugin.toml",
+          "manifest": "plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl",
           "canonical": "present play",
           "exposed": true
         }
@@ -2774,7 +2774,7 @@
         {
           "owner": "bmux.tabs",
           "command": "prev-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "prev-tab",
           "exposed": true
         }
@@ -2797,7 +2797,7 @@
         {
           "owner": "bmux.prompted_actions",
           "command": "run",
-          "manifest": "plugins/prompted-actions-plugin/plugin.toml",
+          "manifest": "plugins/prompted-actions-plugin/bpdl/prompted-actions-plugin.bpdl",
           "canonical": "prompted-action run",
           "exposed": true
         }
@@ -2812,7 +2812,7 @@
         {
           "owner": "bmux.tabs",
           "command": "raise-active-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "raise-active-floating-pane",
           "exposed": true
         }
@@ -2827,7 +2827,7 @@
         {
           "owner": "bmux.tabs",
           "command": "raise-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "raise-floating-pane",
           "exposed": true
         }
@@ -2842,7 +2842,7 @@
         {
           "owner": "bmux.recording",
           "command": "record",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "record",
           "exposed": true
         }
@@ -2865,7 +2865,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-analyze",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording analyze",
           "exposed": true
         }
@@ -2880,7 +2880,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-cut",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording cut",
           "exposed": true
         }
@@ -2895,7 +2895,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-delete",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording delete",
           "exposed": true
         }
@@ -2910,7 +2910,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-delete-all",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording delete-all",
           "exposed": true
         }
@@ -2925,7 +2925,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-export",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording export",
           "exposed": true
         }
@@ -2940,7 +2940,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-inspect",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording inspect",
           "exposed": true
         }
@@ -2955,7 +2955,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-list",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording list",
           "exposed": true
         }
@@ -2970,7 +2970,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-path",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording path",
           "exposed": true
         }
@@ -2993,7 +2993,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-finish",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process finish",
           "exposed": true
         }
@@ -3008,7 +3008,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-read",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process read",
           "exposed": true
         }
@@ -3023,7 +3023,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-run",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process run",
           "exposed": true
         }
@@ -3038,7 +3038,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-screen",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process screen",
           "exposed": true
         }
@@ -3053,7 +3053,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-send",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process send",
           "exposed": true
         }
@@ -3068,7 +3068,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-start",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process start",
           "exposed": true
         }
@@ -3083,7 +3083,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-status",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process status",
           "exposed": true
         }
@@ -3098,7 +3098,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-terminate",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process terminate",
           "exposed": true
         }
@@ -3113,7 +3113,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-process-wait",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording process wait",
           "exposed": true
         }
@@ -3128,7 +3128,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-prune",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording prune",
           "exposed": true
         }
@@ -3143,7 +3143,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-replay",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording replay",
           "exposed": true
         }
@@ -3158,7 +3158,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-start",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording start",
           "exposed": true
         }
@@ -3173,7 +3173,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-status",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording status",
           "exposed": true
         }
@@ -3188,7 +3188,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-stop",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording stop",
           "exposed": true
         }
@@ -3203,7 +3203,7 @@
         {
           "owner": "bmux.recording",
           "command": "recording-verify-smoke",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "recording verify-smoke",
           "exposed": true
         }
@@ -3226,7 +3226,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-approve",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-approve",
           "exposed": true
         }
@@ -3249,7 +3249,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-complete-sessions",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote complete sessions",
           "exposed": true
         }
@@ -3264,7 +3264,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-complete-targets",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote complete targets",
           "exposed": true
         }
@@ -3279,7 +3279,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-disable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-disable",
           "exposed": true
         }
@@ -3294,7 +3294,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-doctor",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote doctor",
           "exposed": true
         }
@@ -3309,7 +3309,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-enable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-enable",
           "exposed": true
         }
@@ -3324,7 +3324,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-forget",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-forget",
           "exposed": true
         }
@@ -3339,7 +3339,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-init",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote init",
           "exposed": true
         }
@@ -3354,7 +3354,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-install-server",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote install-server",
           "exposed": true
         }
@@ -3369,7 +3369,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-targets",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote list",
           "exposed": true
         }
@@ -3384,7 +3384,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-pair",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-pair",
           "exposed": true
         }
@@ -3399,7 +3399,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-pair-request",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-pair-request",
           "exposed": true
         }
@@ -3414,7 +3414,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-rename",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-rename",
           "exposed": true
         }
@@ -3429,7 +3429,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-revoke",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-revoke",
           "exposed": true
         }
@@ -3444,7 +3444,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-status",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-status",
           "exposed": true
         }
@@ -3459,7 +3459,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-targets",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote list",
           "exposed": true
         }
@@ -3474,7 +3474,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-test",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote test",
           "exposed": true
         }
@@ -3497,7 +3497,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-trust-add",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote trust add",
           "exposed": true
         }
@@ -3512,7 +3512,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-trust-list",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote trust list",
           "exposed": true
         }
@@ -3527,7 +3527,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-trust-remove",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote trust remove",
           "exposed": true
         }
@@ -3542,7 +3542,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-upgrade",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote upgrade",
           "exposed": true
         }
@@ -3557,7 +3557,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-approve",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-approve",
           "exposed": true
         }
@@ -3572,7 +3572,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-disable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-disable",
           "exposed": true
         }
@@ -3587,7 +3587,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-enable",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-enable",
           "exposed": true
         }
@@ -3602,7 +3602,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-forget",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-forget",
           "exposed": true
         }
@@ -3617,7 +3617,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-list",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-list",
           "exposed": true
         }
@@ -3632,7 +3632,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-pair",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-pair",
           "exposed": true
         }
@@ -3647,7 +3647,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-pair-request",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-pair-request",
           "exposed": true
         }
@@ -3662,7 +3662,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-rename",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-rename",
           "exposed": true
         }
@@ -3677,7 +3677,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-revoke",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-revoke",
           "exposed": true
         }
@@ -3692,7 +3692,7 @@
         {
           "owner": "bmux.connections",
           "command": "remote-status",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "remote-status",
           "exposed": true
         }
@@ -3707,7 +3707,7 @@
         {
           "owner": "bmux.tabs",
           "command": "rename-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "rename-tab",
           "exposed": true
         }
@@ -3722,7 +3722,7 @@
         {
           "owner": "bmux.tabs",
           "command": "rename-tab-by-id",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "rename-tab-by-id",
           "exposed": true
         }
@@ -3737,7 +3737,7 @@
         {
           "owner": "bmux.tabs",
           "command": "reset-order",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "reset-order",
           "exposed": true
         }
@@ -3752,7 +3752,7 @@
         {
           "owner": "bmux.tabs",
           "command": "resize-active-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "resize-active-floating-pane",
           "exposed": true
         }
@@ -3767,7 +3767,7 @@
         {
           "owner": "bmux.tabs",
           "command": "resize-floating-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "resize-floating-pane",
           "exposed": true
         }
@@ -3782,7 +3782,7 @@
         {
           "owner": "bmux.tabs",
           "command": "resize-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "resize-pane",
           "exposed": true
         }
@@ -3797,7 +3797,7 @@
         {
           "owner": "bmux.tabs",
           "command": "restart-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "restart-pane",
           "exposed": true
         }
@@ -3812,7 +3812,7 @@
         {
           "owner": "bmux.permissions",
           "command": "revoke",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "revoke",
           "exposed": true
         }
@@ -3827,7 +3827,7 @@
         {
           "owner": "bmux.permissions",
           "command": "revoke-hot-path-override",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "revoke-hot-path-override",
           "exposed": true
         }
@@ -4049,7 +4049,7 @@
         {
           "owner": "bmux.recording",
           "command": "server-recording",
-          "manifest": "plugins/recording-plugin/plugin.toml",
+          "manifest": "plugins/recording-plugin-api/bpdl/recording-plugin.bpdl",
           "canonical": "server recording",
           "exposed": true
         }
@@ -4064,7 +4064,7 @@
         {
           "owner": "bmux.snapshot",
           "command": "restore",
-          "manifest": "plugins/snapshot-plugin/plugin.toml",
+          "manifest": "plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl",
           "canonical": "server restore",
           "exposed": true
         }
@@ -4079,7 +4079,7 @@
         {
           "owner": "bmux.snapshot",
           "command": "save",
-          "manifest": "plugins/snapshot-plugin/plugin.toml",
+          "manifest": "plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl",
           "canonical": "server save",
           "exposed": true
         }
@@ -4136,7 +4136,7 @@
         {
           "owner": "bmux.sessions",
           "command": "session-attach",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "session attach",
           "exposed": true
         }
@@ -4151,7 +4151,7 @@
         {
           "owner": "bmux.clients",
           "command": "list-clients",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "list-clients",
           "exposed": true
         }
@@ -4166,7 +4166,7 @@
         {
           "owner": "bmux.sessions",
           "command": "detach",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "detach",
           "exposed": true
         }
@@ -4181,7 +4181,7 @@
         {
           "owner": "bmux.clients",
           "command": "follow",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "follow",
           "exposed": true
         }
@@ -4196,7 +4196,7 @@
         {
           "owner": "bmux.permissions",
           "command": "grant",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "grant",
           "exposed": true
         }
@@ -4211,7 +4211,7 @@
         {
           "owner": "bmux.permissions",
           "command": "grant-hot-path-override",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "grant-hot-path-override",
           "exposed": true
         }
@@ -4226,7 +4226,7 @@
         {
           "owner": "bmux.permissions",
           "command": "hot-path-policy",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "hot-path-policy",
           "exposed": true
         }
@@ -4241,7 +4241,7 @@
         {
           "owner": "bmux.sessions",
           "command": "kill-session",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "kill-session",
           "exposed": true
         }
@@ -4256,7 +4256,7 @@
         {
           "owner": "bmux.sessions",
           "command": "kill-all-sessions",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "kill-all-sessions",
           "exposed": true
         }
@@ -4271,7 +4271,7 @@
         {
           "owner": "bmux.sessions",
           "command": "list-sessions",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "list-sessions",
           "exposed": true
         }
@@ -4286,7 +4286,7 @@
         {
           "owner": "bmux.permissions",
           "command": "list-hot-path-overrides",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "list-hot-path-overrides",
           "exposed": true
         }
@@ -4301,7 +4301,7 @@
         {
           "owner": "bmux.sessions",
           "command": "session-new",
-          "manifest": "plugins/sessions-plugin/plugin.toml",
+          "manifest": "plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl",
           "canonical": "session new",
           "exposed": true
         }
@@ -4316,7 +4316,7 @@
         {
           "owner": "bmux.permissions",
           "command": "permissions",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "permissions",
           "exposed": true
         }
@@ -4331,7 +4331,7 @@
         {
           "owner": "bmux.permissions",
           "command": "permissions-current",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "permissions-current",
           "exposed": true
         }
@@ -4346,7 +4346,7 @@
         {
           "owner": "bmux.permissions",
           "command": "revoke",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "revoke",
           "exposed": true
         }
@@ -4361,7 +4361,7 @@
         {
           "owner": "bmux.permissions",
           "command": "revoke-hot-path-override",
-          "manifest": "plugins/permissions-plugin/plugin.toml",
+          "manifest": "plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl",
           "canonical": "revoke-hot-path-override",
           "exposed": true
         }
@@ -4376,7 +4376,7 @@
         {
           "owner": "bmux.clients",
           "command": "unfollow",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "unfollow",
           "exposed": true
         }
@@ -4391,7 +4391,7 @@
         {
           "owner": "bmux.tabs",
           "command": "set-floating-pane-layer",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "set-floating-pane-layer",
           "exposed": true
         }
@@ -4406,7 +4406,7 @@
         {
           "owner": "bmux.tabs",
           "command": "set-floating-pane-z",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "set-floating-pane-z",
           "exposed": true
         }
@@ -4421,7 +4421,7 @@
         {
           "owner": "bmux.connections",
           "command": "setup",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "setup",
           "exposed": true
         }
@@ -4436,7 +4436,7 @@
         {
           "owner": "bmux.connections",
           "command": "share",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "share",
           "exposed": true
         }
@@ -4457,7 +4457,7 @@
         {
           "owner": "bmux.sidebar",
           "command": "hide",
-          "manifest": "plugins/sidebar-plugin/plugin.toml",
+          "manifest": "plugins/sidebar-plugin/bpdl/sidebar-plugin.bpdl",
           "canonical": "sidebar hide",
           "exposed": false
         }
@@ -4472,7 +4472,7 @@
         {
           "owner": "bmux.sidebar",
           "command": "show",
-          "manifest": "plugins/sidebar-plugin/plugin.toml",
+          "manifest": "plugins/sidebar-plugin/bpdl/sidebar-plugin.bpdl",
           "canonical": "sidebar show",
           "exposed": false
         }
@@ -4487,7 +4487,7 @@
         {
           "owner": "bmux.sidebar",
           "command": "toggle",
-          "manifest": "plugins/sidebar-plugin/plugin.toml",
+          "manifest": "plugins/sidebar-plugin/bpdl/sidebar-plugin.bpdl",
           "canonical": "sidebar toggle",
           "exposed": false
         }
@@ -4581,7 +4581,7 @@
         {
           "owner": "bmux.tabs",
           "command": "split-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "split-pane",
           "exposed": true
         }
@@ -4596,7 +4596,7 @@
         {
           "owner": "bmux.tabs",
           "command": "switch-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "switch-tab",
           "exposed": true
         }
@@ -4619,7 +4619,7 @@
         {
           "owner": "bmux.tabs",
           "command": "close-current-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "close-current-tab",
           "exposed": true
         }
@@ -4634,7 +4634,7 @@
         {
           "owner": "bmux.tabs",
           "command": "goto-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "goto-tab",
           "exposed": true
         }
@@ -4649,7 +4649,7 @@
         {
           "owner": "bmux.tabs",
           "command": "kill-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "kill-tab",
           "exposed": true
         }
@@ -4664,7 +4664,7 @@
         {
           "owner": "bmux.tabs",
           "command": "kill-all-tabs",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "kill-all-tabs",
           "exposed": true
         }
@@ -4679,7 +4679,7 @@
         {
           "owner": "bmux.tabs",
           "command": "last-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "last-tab",
           "exposed": true
         }
@@ -4694,7 +4694,7 @@
         {
           "owner": "bmux.tabs",
           "command": "list-tabs",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "list-tabs",
           "exposed": true
         }
@@ -4709,7 +4709,7 @@
         {
           "owner": "bmux.tabs",
           "command": "move-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "move-tab",
           "exposed": true
         }
@@ -4724,7 +4724,7 @@
         {
           "owner": "bmux.tabs",
           "command": "new-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "new-tab",
           "exposed": true
         }
@@ -4739,7 +4739,7 @@
         {
           "owner": "bmux.tabs",
           "command": "next-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "next-tab",
           "exposed": true
         }
@@ -4754,7 +4754,7 @@
         {
           "owner": "bmux.tabs",
           "command": "prev-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "prev-tab",
           "exposed": true
         }
@@ -4769,7 +4769,7 @@
         {
           "owner": "bmux.tabs",
           "command": "rename-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "rename-tab",
           "exposed": true
         }
@@ -4784,7 +4784,7 @@
         {
           "owner": "bmux.tabs",
           "command": "reset-order",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "reset-order",
           "exposed": true
         }
@@ -4799,7 +4799,7 @@
         {
           "owner": "bmux.tabs",
           "command": "switch-tab",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "switch-tab",
           "exposed": true
         }
@@ -4820,7 +4820,7 @@
         {
           "owner": "bmux.tab_bar",
           "command": "hide",
-          "manifest": "plugins/tab-bar-plugin/plugin.toml",
+          "manifest": "plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl",
           "canonical": "tab-bar hide",
           "exposed": false
         }
@@ -4835,7 +4835,7 @@
         {
           "owner": "bmux.tab_bar",
           "command": "show",
-          "manifest": "plugins/tab-bar-plugin/plugin.toml",
+          "manifest": "plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl",
           "canonical": "tab-bar show",
           "exposed": false
         }
@@ -4850,7 +4850,7 @@
         {
           "owner": "bmux.tab_bar",
           "command": "toggle",
-          "manifest": "plugins/tab-bar-plugin/plugin.toml",
+          "manifest": "plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl",
           "canonical": "tab-bar toggle",
           "exposed": false
         }
@@ -4875,7 +4875,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "terminal-doctor",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "terminal doctor",
           "exposed": true
         }
@@ -4895,7 +4895,7 @@
         {
           "owner": "bmux.plugin_cli",
           "command": "terminal-install-terminfo",
-          "manifest": "plugins/plugin-cli-plugin/plugin.toml",
+          "manifest": "plugins/plugin-cli-plugin/bpdl/plugin-cli-plugin.bpdl",
           "canonical": "terminal install-terminfo",
           "exposed": true
         }
@@ -4921,7 +4921,7 @@
         {
           "owner": "bmux.theme",
           "command": "pick-theme",
-          "manifest": "plugins/theme-plugin/plugin.toml",
+          "manifest": "plugins/theme-plugin/bpdl/theme-plugin.bpdl",
           "canonical": "theme pick",
           "exposed": false
         }
@@ -4936,7 +4936,7 @@
         {
           "owner": "bmux.theme",
           "command": "refresh-theme",
-          "manifest": "plugins/theme-plugin/plugin.toml",
+          "manifest": "plugins/theme-plugin/bpdl/theme-plugin.bpdl",
           "canonical": "theme refresh",
           "exposed": true
         }
@@ -4951,7 +4951,7 @@
         {
           "owner": "bmux.theme",
           "command": "show-theme",
-          "manifest": "plugins/theme-plugin/plugin.toml",
+          "manifest": "plugins/theme-plugin/bpdl/theme-plugin.bpdl",
           "canonical": "theme show",
           "exposed": true
         }
@@ -4966,7 +4966,7 @@
         {
           "owner": "bmux.clients",
           "command": "unfollow",
-          "manifest": "plugins/clients-plugin/plugin.toml",
+          "manifest": "plugins/clients-plugin-api/bpdl/clients-plugin.bpdl",
           "canonical": "unfollow",
           "exposed": true
         }
@@ -4981,7 +4981,7 @@
         {
           "owner": "bmux.connections",
           "command": "unshare",
-          "manifest": "plugins/connections-plugin/plugin.toml",
+          "manifest": "plugins/connections-plugin-api/bpdl/connections-plugin.bpdl",
           "canonical": "unshare",
           "exposed": true
         }
@@ -5004,7 +5004,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "activate-tab",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace activate-tab",
           "exposed": true
         }
@@ -5019,7 +5019,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "kill-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace kill",
           "exposed": true
         }
@@ -5034,7 +5034,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "last-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace last",
           "exposed": true
         }
@@ -5049,7 +5049,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "list-workspaces",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace list",
           "exposed": true
         }
@@ -5064,7 +5064,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "move-tab-to-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace move-tab",
           "exposed": true
         }
@@ -5079,7 +5079,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "new-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace new",
           "exposed": true
         }
@@ -5094,7 +5094,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "next-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace next",
           "exposed": true
         }
@@ -5109,7 +5109,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "prev-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace previous",
           "exposed": true
         }
@@ -5124,7 +5124,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "rename-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace rename",
           "exposed": true
         }
@@ -5139,7 +5139,7 @@
         {
           "owner": "bmux.workspaces",
           "command": "switch-workspace",
-          "manifest": "plugins/workspaces-plugin/plugin.toml",
+          "manifest": "plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl",
           "canonical": "workspace switch",
           "exposed": true
         }
@@ -5154,7 +5154,7 @@
         {
           "owner": "bmux.tabs",
           "command": "zoom-pane",
-          "manifest": "plugins/tabs-plugin/plugin.toml",
+          "manifest": "plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl",
           "canonical": "zoom-pane",
           "exposed": true
         }

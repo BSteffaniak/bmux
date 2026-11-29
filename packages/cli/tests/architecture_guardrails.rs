@@ -2363,9 +2363,9 @@ fn pane_runtime_resize_contract_uses_direction_and_cells() {
 // the caller plugin's `required_capabilities` (see
 // `packages/plugin/src/loader.rs::call_service_raw`). When a plugin
 // acquires a new cross-plugin call site without updating its
-// `plugin.toml`, the error materializes only at runtime as
+// BPDL world, the error materializes only at runtime as
 // `CapabilityAccessDenied`. Before this guardrail landed, that drift
-// shipped undetected (see plugin.toml fixes in this branch).
+// shipped undetected.
 //
 // The test walks every plugin's `src/**/*.rs`, extracts the first
 // argument of each `call_service` / `call_service_raw` call (both
@@ -2464,14 +2464,18 @@ fn iter_plugin_dirs() -> Vec<std::path::PathBuf> {
         .expect("plugins dir should be readable")
         .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir() && path.join("plugin.toml").exists())
+        .filter(|path| {
+            path.is_dir()
+                && bmux_plugin_schema::workspace::implementation_package(path)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+                    .is_some()
+        })
         .collect();
     dirs.sort();
     dirs
 }
 
-/// All crates under `plugins/`, including `*-plugin-api` ones that
-/// don't carry a `plugin.toml`. Used for harvesting capability
+/// All crates under `plugins/`, including `*-plugin-api` contract crates. Used for harvesting capability
 /// constants that both host plugins and peer plugins reference.
 fn iter_plugin_crate_dirs() -> Vec<std::path::PathBuf> {
     let plugins_dir = repo_root().join("plugins");
@@ -2934,11 +2938,7 @@ fn resolve_const_reference(
     const_map.get(last_segment).cloned()
 }
 
-/// Parse `required_capabilities` + `provided_capabilities` from a
-/// plugin.toml. Returns a set of capability strings declared in the
-/// manifest.
-/// Capabilities in the plugin's generated manifest (its BPDL world plus
-/// `plugin.toml` settings).
+/// Required and provided capabilities in the plugin's generated manifest.
 fn declared_capabilities(plugin_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
     let source = generated_manifest::generated_manifest(plugin_dir);
     let parsed: toml::Value = toml::from_str(&source).unwrap_or_else(|err| {
@@ -3936,31 +3936,35 @@ fn core_crates_have_no_personal_tab_view_types() {
 #[test]
 fn personal_view_projections_are_never_broadcast() {
     let root = repo_root();
-    let manifest = std::fs::read_to_string(root.join("plugins/tabs-plugin/plugin.toml"))
-        .expect("tabs plugin manifest");
-    let publication = manifest
-        .split("[[event_publications]]")
-        .find(|block| block.contains("kind                         = \"bmux.tabs/personal-view\""))
+    let publications = |dir: &std::path::Path| -> Vec<toml::Value> {
+        let manifest: toml::Table =
+            toml::from_str(&generated_manifest::generated_manifest(dir)).expect("manifest TOML");
+        manifest
+            .get("event_publications")
+            .and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let tabs = publications(&root.join("plugins/tabs-plugin"));
+    let publication = tabs
+        .iter()
+        .find(|publication| publication["kind"].as_str() == Some("bmux.tabs/personal-view"))
         .expect("tabs plugin declares the personal-view publication");
-    let publication = publication.split("\n[[").next().unwrap_or(publication);
-    assert!(
-        publication
-            .lines()
-            .any(|line| line.split_whitespace().collect::<String>()
-                == "forward_to_streaming_clients=false"),
-        "bmux.tabs/personal-view must not be forwarded to every streaming client:\n{publication}"
+    assert_eq!(
+        publication["forward_to_streaming_clients"].as_bool(),
+        Some(false),
+        "bmux.tabs/personal-view must not be forwarded to every streaming client"
     );
-    for manifest in iter_plugin_dirs()
+    for dir in iter_plugin_dirs()
         .into_iter()
         .filter(|dir| !dir.ends_with("tabs-plugin"))
-        .filter_map(|dir| std::fs::read_to_string(dir.join("plugin.toml")).ok())
     {
-        for block in manifest.split("[[event_publications]]").skip(1) {
-            assert!(
-                !block.contains("bmux.tabs/personal-view"),
-                "only the tabs plugin publishes personal view projections"
-            );
-        }
+        assert!(
+            publications(&dir)
+                .iter()
+                .all(|publication| publication["kind"].as_str() != Some("bmux.tabs/personal-view")),
+            "only the tabs plugin publishes personal view projections"
+        );
     }
 
     let mut failures = Vec::new();

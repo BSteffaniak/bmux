@@ -2,11 +2,11 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/native-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
         imports: {
             permissions: {
                 schema: ::bmux_permissions_plugin_api::export_schema,
@@ -75,9 +75,10 @@ macro_rules! sync_command {
     };
 }
 
-// The generated handler trait has one method per command `plugin.toml`
-// declares; a missing handler does not compile. These commands are declared
-// by hand (raw argv), so each takes the raw context and returns an exit code.
+// The generated handler trait has one method per command the manifest
+// declares; a missing handler does not compile. These commands are BPDL
+// `cli-command`s (raw argv), so each takes the raw context and returns an
+// exit code.
 impl declaration::Commands for ExamplePlugin {
     sync_command!(permissions_list, run_permissions_list);
     sync_command!(permissions_grant, run_permissions_grant);
@@ -123,9 +124,9 @@ impl ExamplePlugin {
     }
 }
 
-// Commands here are declared by hand in `plugin.toml` (raw argv); the
-// generated `declaration::Commands` trait still makes their handlers typed
-// and exhaustive. BPDL commands would take typed arguments instead.
+// Commands here are BPDL `cli-command`s (raw argv); the generated
+// `declaration::Commands` trait still makes their handlers typed and
+// exhaustive. BPDL `command`s would take typed arguments instead.
 impl Plugin for ExamplePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.commands::<dyn declaration::Commands>()

@@ -1768,4 +1768,63 @@ world pane-runtime {
     require optional capability bmux.application_resurrection.host;
     require optional capability bmux.sessions.policy;
     require optional capability bmux.tabs.read;
+
+    provide feature bmux.pane_runtime;
+    require optional plugin bmux.application_resurrection ">=0.0.1-alpha.1";
+    require optional plugin bmux.tabs ">=0.0.1-alpha.0";
+    require plugin bmux.sessions ">=0.0.1-alpha.0";
+    publish "bmux.pane_runtime/pane-runtime-events" forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Policy is enforced when permissions is selected; absence preserves local
+// single-user operation and must not prevent this provider from loading.
+// pane-runtime-spawn-commands-v1 is modeled but deliberately not advertised:
+// directory-aware creation must fail explicitly until the runtime declares
+// safe spawn support (see PaneRuntimePlugin::declared_services).
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+component {
+    name "bmux Pane Runtime";
+    roles backend;
+    execution native-fast;
+    native-abi "1.1";
+    bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command pane-padding-show "Show effective padding for a pane" {
+    path pane-padding show;
+    option session: string short "s" value-name "SESSION";
+    option pane-id: string value-name "UUID";
+}
+
+cli-command pane-padding-set "Set a runtime padding override for a pane" {
+    path pane-padding set;
+    option session: string short "s" value-name "SESSION";
+    option pane-id: string value-name "UUID";
+    option left: integer;
+    option right: integer;
+    option top: integer;
+    option bottom: integer;
+    option horizontal: integer;
+    option vertical: integer;
+    option all: integer;
+    option max-content-width: string value-name "CELLS|none";
+    option max-content-height: string value-name "CELLS|none";
+    option horizontal-alignment: choice values("left", "center", "right");
+    option vertical-alignment: choice values("top", "center", "bottom");
+}
+
+cli-command pane-padding-configure "Open the live pane padding configurator" {
+    path pane-padding configure;
+    execution caller-process;
+    option session: string short "s" value-name "SESSION";
+    option pane-id: string value-name "UUID";
+}
+
+cli-command pane-padding-reset "Reset a pane to declarative padding" {
+    path pane-padding reset;
+    option session: string short "s" value-name "SESSION";
+    option pane-id: string value-name "UUID";
 }

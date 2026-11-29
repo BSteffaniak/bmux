@@ -1,4 +1,4 @@
-use bmux_plugin::{PluginManifest, discover_plugin_manifests};
+use bmux_plugin::PluginManifest;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -13,34 +13,33 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn bundled_manifest(plugin_id: &str) -> PluginManifest {
-    let plugins_root = workspace_root().join("plugins");
-    let report = discover_plugin_manifests(&plugins_root).expect("manifest discovery should work");
-    report
-        .manifest_paths
-        .iter()
-        .map(|path| {
-            let dir = path.parent().expect("manifest has a plugin directory");
-            PluginManifest::from_toml_str(&generated_manifest::generated_manifest(dir))
-                .expect("generated manifest should parse")
+/// The generated manifest of every workspace plugin crate.
+fn bundled_manifests() -> Vec<PluginManifest> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(workspace_root().join("plugins"))
+        .expect("plugins dir should be readable")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    dirs.iter()
+        .map(PathBuf::as_path)
+        .filter_map(generated_manifest::try_generated_manifest)
+        .map(|source| {
+            PluginManifest::from_toml_str(&source).expect("generated manifest should parse")
         })
+        .collect()
+}
+
+fn bundled_manifest(plugin_id: &str) -> PluginManifest {
+    bundled_manifests()
+        .into_iter()
         .find(|manifest| manifest.id.as_str() == plugin_id)
         .unwrap_or_else(|| panic!("{plugin_id} bundled manifest should exist"))
 }
 
 #[test]
 fn bundled_plugin_manifests_include_core_shipped_plugins() {
-    let plugins_root = workspace_root().join("plugins");
-    let report = discover_plugin_manifests(&plugins_root).expect("manifest discovery should work");
-    let manifests = report
-        .manifest_paths
-        .iter()
-        .map(|path| {
-            let dir = path.parent().expect("manifest has a plugin directory");
-            PluginManifest::from_toml_str(&generated_manifest::generated_manifest(dir))
-                .expect("generated manifest should parse")
-        })
-        .collect::<Vec<_>>();
+    let manifests = bundled_manifests();
 
     assert!(
         manifests

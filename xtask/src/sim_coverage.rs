@@ -19,7 +19,12 @@ use std::{
 use crate::artifacts::{Result, error};
 
 /// Run the check for simulation `name` in the simulation workspace at `simulation`.
-pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[String]) -> Result<()> {
+pub fn check(
+    cargo: &std::ffi::OsStr,
+    simulation: &Path,
+    name: &str,
+    args: &[String],
+) -> Result<()> {
     let target = simulation
         .parent()
         .unwrap_or(simulation)
@@ -35,9 +40,17 @@ pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[Str
         .current_dir(simulation)
         .env("CARGO_TARGET_DIR", &target)
         // Instrumented build scripts write profiles too: here, not in the packages' directories.
-        .env("LLVM_PROFILE_FILE", target.join("build-profiles").join("%p-%m.profraw"))
+        .env(
+            "LLVM_PROFILE_FILE",
+            target.join("build-profiles").join("%p-%m.profraw"),
+        )
         // Joined with simulation/.cargo/config.toml's flags.
-        .args(["build", "--release", "--config", r#"build.rustflags=["-C", "instrument-coverage"]"#])
+        .args([
+            "build",
+            "--release",
+            "--config",
+            r#"build.rustflags=["-C", "instrument-coverage"]"#,
+        ])
         .args(["--package", name])
         .status()?;
     if !status.success() {
@@ -79,7 +92,15 @@ pub fn check(cargo: &std::ffi::OsStr, simulation: &Path, name: &str, args: &[Str
 
     let status = Command::new(cargo)
         .current_dir(simulation)
-        .args(["run", "--release", "--package", "sim-check", "--", name, "--coverage"])
+        .args([
+            "run",
+            "--release",
+            "--package",
+            "sim-check",
+            "--",
+            name,
+            "--coverage",
+        ])
         .arg(&summary)
         .status()?;
     if status.success() && ran.success() {

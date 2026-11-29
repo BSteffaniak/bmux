@@ -216,25 +216,34 @@ fn fixture_is_current() {
     );
 }
 
-/// Exact parse outcomes, error text and match decisions, including real plugin manifests.
+/// Exact parse outcomes, error text and match decisions, including real plugin versions and
+/// BPDL plugin requirements.
 #[test]
 fn candidate_matches_semver() {
     use std::{fs, path::Path};
     let (mut versions, mut requirements) = corpus();
-    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    for item in fs::read_dir(plugins).unwrap() {
-        let manifest = item.unwrap().path().join("plugin.toml");
-        if !manifest.exists() {
+    // Plugin versions are their crates' (workspace) version; requirements
+    // are the `require [optional] plugin <id> "<req>";` world entries.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let workspace_package = cargo.split("[workspace.package]").nth(1).unwrap();
+    let version = workspace_package
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "version")
+        .map(|(_, value)| value.trim().trim_matches('"').to_owned())
+        .unwrap();
+    versions.insert(version);
+    for item in fs::read_dir(root.join("plugins")).unwrap() {
+        let Ok(schemas) = fs::read_dir(item.unwrap().path().join("bpdl")) else {
             continue;
-        }
-        for line in fs::read_to_string(manifest).unwrap().lines() {
-            if let Some((key, value)) = line.split_once('=') {
-                let dest = match key.trim() {
-                    "version" => &mut versions,
-                    "version_req" => &mut requirements,
-                    _ => continue,
-                };
-                dest.insert(value.trim().trim_matches('"').to_owned());
+        };
+        for schema in schemas {
+            for line in fs::read_to_string(schema.unwrap().path()).unwrap().lines() {
+                let line = line.trim();
+                if line.starts_with("require ") && line.contains(" plugin ") {
+                    requirements.extend(line.split('"').nth(1).map(str::to_owned));
+                }
             }
         }
     }

@@ -66,4 +66,47 @@ interface agents-state {
 world agents {
     provide agents-state;
     require capability bmux.pane_runtime.read;
+
+    provide feature bmux.agents;
+    require plugin bmux.pane_runtime ">=0.0.1-alpha.0";
+    // Every pane's agent and what it is doing. Consumed on the server (the tabs
+    // plugin folds it into each tab's status), so it is not forwarded.
+    publish "bmux.agents/agent-states" state;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Agents";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command status "List the panes running coding agents and what each is doing" {
+    path agents status;
+    option json: boolean summary "Print JSON";
+}
+
+cli-command report "Report what the agent running in this pane is doing" {
+    path agents report;
+    execution caller-process;
+    positional 0 state: string
+        required
+        value-name "STATE"
+        summary "working, blocked, idle, or release (the agent is leaving)";
+    option agent: string value-name "NAME" summary "The agent's name";
+    option message: string value-name "TEXT" summary "What the agent needs or did";
+}
+
+cli-command install "Install hooks so an agent reports its own state (claude)" {
+    path agents install;
+    execution caller-process;
+    positional 0 agent: string required value-name "AGENT" summary "The agent to install hooks for";
+}
+
+cli-command uninstall "Remove the hooks `bmux agents install` added" {
+    path agents uninstall;
+    execution caller-process;
+    positional 0 agent: string required value-name "AGENT" summary "The agent to remove hooks for";
 }

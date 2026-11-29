@@ -3,14 +3,13 @@
 #![allow(clippy::multiple_crate_versions)]
 #![allow(clippy::wildcard_imports)] // Focused private modules expose a crate-internal domain facade.
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_cluster_plugin_api::export_schema,
             crate_path: ::bmux_cluster_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 

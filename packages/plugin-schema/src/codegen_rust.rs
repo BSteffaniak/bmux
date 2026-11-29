@@ -2371,7 +2371,7 @@ mod tests {
             [[commands]]\nname = 'move'\n";
         let rust = emit_command_handlers(&package, manifest, "::acme_api").expect("handlers");
         assert!(rust.contains("pub trait Commands: Send + Sync + 'static {"));
-        // BPDL commands are typed; hand-declared ones take the raw context.
+        // BPDL commands are typed; `cli-command`s take the raw context.
         assert!(rust.contains(
             "fn bump(&self, cx: &::bmux_plugin_sdk::author::Call, args: ::acme_api::commands::BumpArgs) -> impl ::std::future::Future<Output = ::bmux_plugin_sdk::author::Result<()>>"
         ));

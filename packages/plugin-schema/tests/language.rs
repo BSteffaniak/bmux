@@ -319,3 +319,112 @@ fn contextual_keywords_remain_usable_as_names() {
     .expect("contextual words are names without `<`");
     assert_eq!(schema.interfaces[0].name, "world");
 }
+
+#[test]
+fn invalid_manifest_declarations_are_rejected() {
+    let header = "plugin p.q version 1;";
+    for (body, needle) in [
+        (
+            "component { name \"A\"; name \"B\"; }",
+            "duplicate component setting",
+        ),
+        ("component { roles backend backend; }", "more than once"),
+        ("component { roles sideways; }", "unknown role"),
+        ("component { execution warp; }", "unknown execution class"),
+        ("component { } component { }", "duplicate `component`"),
+        (
+            "cli-command a \"A\"; cli-command a \"B\";",
+            "duplicate command",
+        ),
+        (
+            "cli-command a \"A\" { path x y; } cli-command b \"B\" { alias x y; }",
+            "claimed by more than one command",
+        ),
+        (
+            "cli-command a \"A\" { option x: string; option x: string; }",
+            "declared twice",
+        ),
+        (
+            "cli-command a \"A\" { positional 0 x: string; positional 0 y: string; }",
+            "repeats a position",
+        ),
+        (
+            "cli-command a \"A\" { option x: choice; }",
+            "without `values",
+        ),
+        (
+            "cli-command a \"A\" { option x: boolean conflicts-with(y); }",
+            "unknown sibling",
+        ),
+        (
+            "cli-command a \"A\" { option x: string short \"xy\"; }",
+            "exactly one character",
+        ),
+        ("cli-shared-namespace s;", "holds no cli-command path"),
+        (
+            "cli-command a \"A\"; cli-help \"b\" { order 1; }",
+            "names no command path",
+        ),
+        ("keybinding runtime \"k\" = missing;", "unknown command"),
+        (
+            "cli-command a \"A\"; keybinding runtime \"k\" = a; keybinding runtime \"k\" = a;",
+            "bound twice",
+        ),
+        ("keybinding elsewhere \"k\" = \"x\";", "unknown keymap"),
+        ("world w { publish \"no-slash\"; }", "<namespace>/<name>"),
+        (
+            "world w { provide feature a.b; provide feature a.b; }",
+            "more than once",
+        ),
+        ("world w { require plugin p.q; }", "its own plugin"),
+    ] {
+        let error = bmux_plugin_schema::compile(&format!("{header} {body}"))
+            .expect_err(body)
+            .to_string();
+        assert!(error.contains(needle), "{body}: {error}");
+    }
+}
+
+#[test]
+fn manifest_declarations_lower_into_the_ir_without_changing_identity() {
+    let plain = "plugin p.q version 1; capability R = p.read;
+        @capability(R) interface i { query get() -> u32; }
+        world w { provide i; }";
+    let declared = format!(
+        "{plain} component {{ name \"P\"; bundled-only \"why\"; }}
+         cli-command list \"List\" {{ option json: boolean; }}
+         keybinding runtime \"l\" = list;"
+    )
+    .replace(
+        "world w { provide i; }",
+        "world w { provide i; provide feature p.q; publish \"p.q/e\" state; }",
+    );
+    let lower = |source: &str| ir::lower(&bmux_plugin_schema::compile(source).unwrap());
+    let (before, after) = (lower(plain), lower(&declared));
+    assert_eq!(
+        after
+            .surface
+            .component
+            .as_ref()
+            .unwrap()
+            .bundled_only
+            .as_deref(),
+        Some("why")
+    );
+    assert_eq!(
+        after.surface.cli_commands[0].arguments[0].long.as_deref(),
+        Some("json")
+    );
+    assert!(matches!(
+        after.worlds[0].items[1],
+        WorldItem::ProvideFeature { .. }
+    ));
+    let identity = |package: &ir::Package| {
+        bmux_plugin_schema::canonical::interface_identity(
+            &PackageSet::new(),
+            package,
+            &package.interfaces[0],
+        )
+    };
+    assert_eq!(identity(&before), identity(&after));
+}

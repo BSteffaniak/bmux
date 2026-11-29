@@ -1,10 +1,10 @@
 use crate::connection::{TerminalMouseButton, TerminalMouseEvent, TerminalMouseEventKind};
 use crate::error::{MobileCoreError, Result};
+use crate::paired_host::{PairedHostStore, runtime};
 use crate::pane_runtime_client::{
     PaneRuntimeClientExt, attach_pane_frames_streaming, attach_pane_grid_snapshot_state_streaming,
     reset_attach_pane_frames_streaming,
 };
-use crate::paired_host::{PairedHostStore, runtime};
 use bmux_attach_layout_protocol::AttachRect;
 use bmux_attach_pipeline::mouse as attach_mouse;
 use bmux_attach_pipeline::render::visible_scene_pane_ids;
@@ -344,8 +344,8 @@ impl TerminalBackend for RemoteTerminalBackend {
             .clone()
             .or_else(|| Self::normalize_session_value(remembered_session.as_deref()));
 
-        let (handle_id, session_id, can_write, initial_snapshot, streaming_client) =
-            runtime().block_on(async {
+        let (handle_id, session_id, can_write, initial_snapshot, streaming_client) = runtime()
+            .block_on(async {
                 let mut client = self.hosts.open_client(host).await?;
                 let attach_info = if let Some(preferred) = preferred_session {
                     let selector = Self::session_selector_from_value(&preferred);

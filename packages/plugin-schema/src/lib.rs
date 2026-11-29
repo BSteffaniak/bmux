@@ -23,7 +23,8 @@
 //! - The [`ir`] module: the language-neutral canonical contract IR every
 //!   backend consumes. [`canonical`] hashes contract identity from it and
 //!   [`wit`] lowers it to WIT; [`manifest`] generates plugin manifests from
-//!   its worlds.
+//!   its worlds and manifest-only [`component`] declarations; [`workspace`]
+//!   does the same from a source tree, for tools and tests.
 //!
 //! # Example schema
 //!
@@ -54,6 +55,7 @@
 pub mod ast;
 pub mod canonical;
 pub mod codegen_rust;
+pub mod component;
 pub mod ir;
 pub mod lexer;
 pub mod manifest;
@@ -61,6 +63,7 @@ pub mod parser;
 pub mod registry;
 pub mod validator;
 pub mod wit;
+pub mod workspace;
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -474,7 +474,7 @@ pub trait CommandSet {
 /// plugin that does not implement it fails to compile.
 pub trait HandlesCommands<P>: CommandSet {
     /// Run command `name` through `plugin`: typed BPDL commands parse their
-    /// arguments first; hand-declared commands receive the raw context.
+    /// arguments first; BPDL `cli-command`s receive the raw context.
     /// `None` when `name` is not one of [`CommandSet::NAMES`].
     fn dispatch<'a>(
         plugin: &'a P,

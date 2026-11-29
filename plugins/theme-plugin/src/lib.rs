@@ -25,11 +25,11 @@ mod views;
 pub use views::ThemePlugin;
 
 /// Theme contract bindings and the plugin declaration generated from its
-/// BPDL world and `plugin.toml`.
+/// BPDL package.
 pub mod control_contract {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/theme-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

@@ -6,14 +6,13 @@
 //! See `docs/plugin-author-api.md`.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
-/// Manifest generated from the counter package's world and `plugin.toml`.
+/// Manifest generated from the counter package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_example_counter_plugin_api::export_schema,
             crate_path: ::bmux_example_counter_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 

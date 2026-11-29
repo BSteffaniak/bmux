@@ -100,4 +100,34 @@ world theme {
     require capability bmux.storage;
     require capability bmux.decoration.write;
     require optional capability bmux.performance.write;
+
+    provide feature bmux.theme;
+    require plugin bmux.decoration ">=0.0.1-alpha.0";
+    publish "bmux.runtime/appearance" state;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Theme";
+    roles backend frontend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command pick-theme "Open the runtime theme picker" {
+    path theme pick;
+    execution caller-process;
+    hidden;
+}
+
+cli-command show-theme "Show the theme in effect" {
+    path theme show;
+    execution caller-process;
+    option note: string value-name "TEXT";
+}
+
+cli-command refresh-theme "Refresh the selected theme from configuration and files" {
+    path theme refresh;
+    execution caller-process;
 }

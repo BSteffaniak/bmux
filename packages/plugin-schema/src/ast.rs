@@ -27,6 +27,9 @@ pub struct Schema {
     pub contributions: Vec<Contribution>,
     /// Host- or plugin-declared `extension-point <name> version <n> { ... }`.
     pub extension_points: Vec<ExtensionPoint>,
+    /// Manifest-only declarations: `component`, `cli-command`, `cli-help`,
+    /// `cli-shared-namespace` and `keybinding`.
+    pub surface: crate::component::PluginSurface,
 }
 
 /// `///` documentation lines attached to the following declaration.
@@ -557,6 +560,45 @@ pub enum WorldItem {
         docs: Docs,
         optional: bool,
         capability: String,
+        span: Span,
+    },
+    /// `provide feature <id>;` — a feature id other plugins may depend on.
+    ProvideFeature {
+        docs: Docs,
+        feature: String,
+        span: Span,
+    },
+    /// `provide signal <name> ["description"];` — a named readiness signal
+    /// the plugin marks ready during activation.
+    ProvideSignal {
+        docs: Docs,
+        name: String,
+        description: Option<String>,
+        span: Span,
+    },
+    /// `publish "<kind>" [state] [forward];` — an event kind the plugin
+    /// publishes: retained state or broadcast, optionally forwarded to
+    /// every streaming client.
+    Publish {
+        docs: Docs,
+        kind: String,
+        state: bool,
+        forward: bool,
+        span: Span,
+    },
+    /// `subscribe "<kind>", ...;` — event kinds delivered to the plugin.
+    Subscribe {
+        docs: Docs,
+        kinds: Vec<String>,
+        span: Span,
+    },
+    /// `require [optional] plugin <id> ["<version-req>"];` — a plugin that
+    /// must be activated first (or, when optional, if present).
+    RequirePlugin {
+        docs: Docs,
+        optional: bool,
+        plugin: String,
+        version_req: Option<String>,
         span: Span,
     },
 }

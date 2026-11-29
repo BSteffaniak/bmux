@@ -28,3 +28,10 @@ world watcher {
     require counter.counter-state;
     require counter.counter-events;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Example Watcher";
+    roles backend;
+}

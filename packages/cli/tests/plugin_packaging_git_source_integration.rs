@@ -106,19 +106,14 @@ dynamic-frontend = []
     )
     .expect("write consumer manifest");
     std::fs::write(
-        consumer.join("plugin.toml"),
-        "component_roles = [\"backend\"]\nid = \"example.git-sourced\"\nname = \"Git sourced\"\nversion = \"0.1.0\"\n",
-    )
-    .expect("write settings");
-    std::fs::write(
         consumer.join("bpdl/git-sourced.bpdl"),
-        "plugin example.git-sourced version 1;\ncommand ping() title \"Ping\";\nworld git-sourced {}\n",
+        "plugin example.git-sourced version 1;\ncommand ping() title \"Ping\";\nworld git-sourced {}\ncomponent { name \"Git sourced\"; roles backend; }\n",
     )
     .expect("write bpdl");
     std::fs::write(
         consumer.join("src/lib.rs"),
         r#"pub mod declaration {
-    bmux_plugin_schema_macros::schema! { source: "bpdl/git-sourced.bpdl", manifest: "plugin.toml" }
+    bmux_plugin_schema_macros::schema! { source: "bpdl/git-sourced.bpdl", manifest: true }
 }
 
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};

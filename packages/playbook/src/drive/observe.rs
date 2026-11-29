@@ -455,7 +455,11 @@ pub fn render(observation: &Observation, detail: ScreenDetail, all_spans: bool) 
         observation.rows,
         observation.cursor_row,
         observation.cursor_col,
-        if observation.cursor_visible { "" } else { " (hidden)" }
+        if observation.cursor_visible {
+            ""
+        } else {
+            " (hidden)"
+        }
     );
     if observation.alternate_screen {
         out.push_str(" | alternate screen");
@@ -558,7 +562,13 @@ fn render_rows(out: &mut String, observation: &Observation, include: impl Fn(u16
     let flush = |out: &mut String, start: usize, end: usize, changed: bool| {
         let marker = if changed { '*' } else { ' ' };
         if end - start >= 2 {
-            let _ = writeln!(out, "{marker}{:>digits$}| (rows {}-{} blank)", "", start + 1, end);
+            let _ = writeln!(
+                out,
+                "{marker}{:>digits$}| (rows {}-{} blank)",
+                "",
+                start + 1,
+                end
+            );
         } else {
             let _ = writeln!(out, "{marker}{:>digits$}|", start + 1);
         }
@@ -607,7 +617,10 @@ mod tests {
 
     #[test]
     fn borders_repeated_down_rows_merge_into_one_span() {
-        let obs = observe(b"\x1b[1m|\x1b[0m a\r\n\x1b[1m|\x1b[0m b\r\n\x1b[1m|\x1b[0m c", &[]);
+        let obs = observe(
+            b"\x1b[1m|\x1b[0m a\r\n\x1b[1m|\x1b[0m b\r\n\x1b[1m|\x1b[0m c",
+            &[],
+        );
         assert_eq!(obs.spans.len(), 1);
         assert_eq!((obs.spans[0].row, obs.spans[0].last_row), (1, 3));
         assert!(render(&obs, ScreenDetail::Full, false).contains("rows 1-3 col 1-1: \"|\" [bold]"));
@@ -657,10 +670,7 @@ mod tests {
 
     #[test]
     fn themed_background_is_not_reported_everywhere() {
-        let obs = observe(
-            b"\x1b[44m\x1b[2J\x1b[Hmenu\r\n\x1b[41mERR\x1b[44m",
-            &[],
-        );
+        let obs = observe(b"\x1b[44m\x1b[2J\x1b[Hmenu\r\n\x1b[41mERR\x1b[44m", &[]);
         assert_eq!(obs.base_style, "bg=blue");
         assert_eq!(obs.spans.len(), 1);
         assert_eq!(obs.spans[0].text, "ERR");
@@ -677,7 +687,10 @@ mod tests {
 
     #[test]
     fn modes_follow_the_program() {
-        let obs = observe(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?25l", &[]);
+        let obs = observe(
+            b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?25l",
+            &[],
+        );
         assert!(obs.alternate_screen);
         assert_eq!(obs.modes.mouse, "press-release");
         assert!(obs.modes.bracketed_paste);

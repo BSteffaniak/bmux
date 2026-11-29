@@ -223,4 +223,26 @@ world contexts {
     require capability bmux.clients.read;
     require capability bmux.sessions.write;
     require optional capability bmux.sessions.spawn.v1;
+
+    provide feature bmux.contexts;
+    // The contexts-events stream needs to reach streaming clients so the
+    // attach pipeline can retarget on `Selected` /
+    // `SessionActiveContextChanged` without polling. The server forwards
+    // every emission on this kind as `ServerEvent::PluginBusEvent` over the
+    // per-client event channel (see `spawn_plugin_bus_forwarder` in server).
+    publish "bmux.contexts/contexts-events" forward;
+    // Per-client selection changes `contexts-events` does not carry (a client
+    // left with no selection), forwarded the same way so that client's attach
+    // suspends its input target.
+    publish "bmux.contexts/contexts-selection-events" forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+component {
+    name "bmux Contexts";
+    roles backend;
+    execution native-fast;
 }

@@ -1,5 +1,5 @@
 //! Generated command handler sets (`commands::<dyn Commands>()`): typed and
-//! hand-declared commands and outcome metadata.
+//! `cli-command`s and outcome metadata.
 use super::{
     BoxFuture, Call, CommandArgParser, CommandArgs, CommandSet, Declarations, DeclaredInstance,
     HandlesCommands, Plugin, Result,

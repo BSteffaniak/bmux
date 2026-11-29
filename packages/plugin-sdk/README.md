@@ -241,7 +241,8 @@ for running blocking jobs, and reports stragglers by name.
 
 Net and process IO are not proxied into dynamic libraries yet. A plugin that
 needs them, or still calls Tokio's runtime APIs directly, declares
-`bundled_only = "<reason>"` in `plugin.toml`; the dynamic loader refuses it with
+`bundled-only "<reason>";` in its BPDL `component`; the dynamic loader refuses
+it with
 `PluginError::BundledOnlyPlugin`. A library not built in dynamic mode is refused
 with `PluginError::DynamicRuntimeUnavailable`.
 
@@ -412,8 +413,8 @@ implemented adapter mechanisms, not evidence of tested production parity.
 
 ## Plugin crate layout
 
-A bmux plugin is a Rust crate with a BPDL package (or `schema!` source), a
-`plugin.toml` with the remaining settings, a library defining the plugin with
+A bmux plugin is a Rust crate with a BPDL package (or `schema!` source) that
+declares its whole manifest, a library defining the plugin with
 `plugin!`, and a `Cargo.toml` that declares the packaging role features:
 
 ```toml
@@ -554,8 +555,8 @@ Err(PluginCommandError::unavailable("feature not supported on this platform"))
 ### Arguments
 
 Commands receive arguments as `ctx.arguments: Vec<String>`. The host CLI layer
-handles parsing and validation based on the argument declarations in
-`plugin.toml` -- the plugin receives the parsed values as strings.
+handles parsing and validation based on the `cli-command` argument
+declarations in BPDL -- the plugin receives the parsed values as strings.
 
 ## Writing Service Plugins
 
@@ -644,112 +645,68 @@ use bmux_plugin::{HostRuntimeApi, ServiceCaller};
 Simple plugins that only handle commands or receive service calls do **not**
 need `bmux_plugin`.
 
-## Manifest Reference (`plugin.toml`)
+## Manifest Reference (BPDL)
 
-### Top-Level Fields
+A plugin's manifest is generated from its BPDL package by
+`schema! { source: ..., manifest: true }` or `plugin_manifest!` (the
+`PLUGIN_MANIFEST` constant), and embedded in dynamic artifacts; there is no
+hand-written `plugin.toml` for a Rust plugin. The installed sidecar
+`plugin.toml` is written by packaging from the embedded manifest, plus the
+installation-local `entry` and optional `artifact_sha256` pin. See
+`docs/bpdl-spec.md` ("Manifest generation") for the grammar.
 
-| Field                   | Type    | Required  | Default    | Description                                                |
-| ----------------------- | ------- | --------- | ---------- | ---------------------------------------------------------- |
-| `id`                    | string  | **Yes**   | --         | Unique plugin identifier (e.g. `"bmux.clipboard"`)         |
-| `name`                  | string  | **Yes**   | --         | Human-readable display name                                |
-| `version`               | string  | **Yes**   | --         | Plugin version (semver)                                    |
-| `description`           | string  | No        | --         | Optional description                                       |
-| `homepage`              | string  | No        | --         | Optional URL                                               |
-| `runtime`               | string  | No        | `"native"` | Runtime type (only `"native"` supported)                   |
-| `bundled_only`          | string  | No        | --         | Why the plugin cannot load as a dynamic library            |
-| `entry`                 | path    | No        | --         | Path to `.dylib`/`.so` (only for external plugins)         |
-| `provider_priority`     | integer | No        | `0`        | Ordering when multiple plugins provide the same capability |
-| `required_capabilities` | list    | Generated | `[]`       | From `require` entries of the BPDL world                   |
-| `provided_capabilities` | list    | Generated | `[]`       | From `provide` entries of the BPDL world                   |
-| `provided_features`     | list    | No        | `[]`       | Feature flags this plugin provides                         |
-
-### Compatibility (optional)
-
-```toml
-[plugin_api]
-minimum = "1.0"    # default; omit entire section if 1.0 is fine
-maximum = "2.0"    # optional upper bound
-
-[native_abi]
-minimum = "1.0"    # default; omit entire section if 1.0 is fine
-```
-
-### Commands
-
-```toml
-[[commands]]
-name          = "hello"             # required -- dispatch name (matches ctx.command)
-summary       = "Print a greeting"  # required -- short description for help text
-expose_in_cli = true                # default: false -- set true to show as CLI subcommand
-path          = ["greet"]           # optional -- CLI subcommand path
-aliases       = [["say", "hi"]]    # optional -- alternative CLI paths
-execution     = "provider_exec"     # default: "provider_exec"
-description   = "Longer help"       # optional
-```
-
-`execution = "provider_exec"` runs the command in the plugin provider process.
-Use `execution = "caller_process"` for commands that need caller-local runtime
-facilities, such as an attach client's prompt/modal host.
-
-#### Command Arguments
-
-```toml
-[[commands.arguments]]
-name          = "target"       # required
-kind          = "string"       # required: string | integer | boolean | path | choice
-required      = true           # default: false
-position      = 0              # optional: positional index (omit for flags/options)
-long          = "target"       # optional: --target
-short         = "t"            # optional: -t
-multiple      = true           # default: false
-value_name    = "TARGET"       # optional: displayed in help
-choice_values = ["a", "b"]    # for kind = "choice"
-```
-
-### Services, contracts and capabilities
-
-`services`, `contracts`, `provided_capabilities`, `required_capabilities`
-and `optional_capabilities` are generated from the plugin package's BPDL
-`world` and must not appear in a handwritten `plugin.toml`:
+| Manifest key                              | BPDL declaration                                               |
+| ----------------------------------------- | -------------------------------------------------------------- |
+| `id`                                      | `plugin <id> version N;`                                       |
+| `version`                                 | the implementing crate's Cargo version                         |
+| `name`, `description`, `homepage`         | `component { name "..."; description "..."; homepage "..."; }` |
+| `component_roles`                         | `component { roles backend frontend; }` (default `backend`)    |
+| `execution_class`                         | `component { execution native-fast; }`                         |
+| `bundled_only`                            | `component { bundled-only "<reason>"; }`                       |
+| `native_abi`, `plugin_api`                | `component { native-abi "1.1"; plugin-api "1.0" "2.0"; }`      |
+| `provider_priority`, `enabled_by_default` | `component { provider-priority 5; disabled-by-default; }`      |
+| `services`, `contracts`, `*_capabilities` | `provide` / `require` world entries                            |
+| `provided_features`                       | `provide feature <id>;`                                        |
+| `ready_signals`                           | `provide signal <name> "description";`                         |
+| `dependencies`                            | `require [optional] plugin <id> "<version-req>";`              |
+| `event_publications`                      | `publish "<kind>" [state] [forward];`                          |
+| `event_subscriptions`                     | `subscribe "<kind>", ...;`                                     |
+| `commands`                                | `command` (typed) and `cli-command` (raw argv)                 |
+| `owns_namespaces`, `owns_paths`           | derived from command paths and `cli-shared-namespace`          |
+| `cli_help`                                | `cli-help "<path>" { summary "..."; order N; }`                |
+| `keybindings`                             | `keybinding runtime "<key>" = <command> ["<args>"];`           |
+| `extensions`                              | `contribute <point>@N { ... }`                                 |
 
 ```bpdl
-world clipboard {
-    provide opaque clipboard-write@1: command capability bmux.clipboard.write;
+plugin example.greeter version 1;
+
+world greeter {
     require capability bmux.storage;
+    provide feature example.greeter;
+    publish "example.greeter/greeted" forward;
 }
+
+component {
+    name "Greeter";
+    roles backend;
+    execution native-fast;
+}
+
+@access(input)
+cli-command greet "Print a greeting" {
+    alias say hi;
+    execution caller-process;
+    positional 0 target: string required value-name "TARGET";
+    option loud: boolean short "l";
+    option style: choice values("plain", "fancy") default "plain";
+}
+
+cli-help "greet" { order 3; }
+keybinding runtime "g" = greet "--loud";
 ```
 
-`schema! { source: ..., manifest: "plugin.toml" }` or `plugin_manifest!`
-emits the merged `PLUGIN_MANIFEST`; see `docs/bpdl-spec.md`
-("Manifest generation").
-
-### Event Subscriptions
-
-```toml
-[[event_subscriptions]]
-kinds = ["system", "window"]
-names = ["server_started", "window_created"]
-```
-
-### Dependencies
-
-```toml
-[[dependencies]]
-plugin_id   = "bmux.permissions"
-version_req = "=0.0.1-alpha.0"
-required    = true                # default: true
-```
-
-### Keybindings
-
-```toml
-[keybindings.runtime]
-c = "plugin:bmux.tabs:new-tab"
-"alt+w" = "plugin:bmux.tabs:switch-tab"
-
-[keybindings.scroll]
-y = "copy_scrollback"
-
-[keybindings.global]
-# global keybindings (active outside runtime mode)
-```
+`execution caller-process` runs a command in the process that invoked it,
+for caller-local facilities such as an attach client's prompt/modal host.
+Interpreter (process) plugins have no Rust crate or BPDL package; their
+hand-written `plugin.toml` (`runtime = "process"`, `entry`, `entry_args`) is
+their deployment manifest.

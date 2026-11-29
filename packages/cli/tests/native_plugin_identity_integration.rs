@@ -66,18 +66,17 @@ impl Sandbox {
             .output()
             .expect("read the artifact's embedded declaration");
         support::assert_success(&declaration, "read embedded declaration");
-        let manifest = String::from_utf8(declaration.stdout)
-            .expect("declaration is UTF-8")
-            .lines()
-            .map(|line| {
-                if line.starts_with("entry ") {
-                    format!("entry = {:?}", library.display().to_string())
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // The entry is installation-local: point it at the built library.
+        let manifest = format!(
+            "entry = {:?}\n{}",
+            library.display().to_string(),
+            String::from_utf8(declaration.stdout)
+                .expect("declaration is UTF-8")
+                .lines()
+                .filter(|line| !line.starts_with("entry "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         std::fs::write(
             env.root().join("plugins/example-native/plugin.toml"),
             manifest,

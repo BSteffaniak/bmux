@@ -135,7 +135,8 @@ pub enum PluginEventDelivery {
 /// A declaration that a plugin publishes events of a given kind, with
 /// hints about how the host should route them.
 ///
-/// Plugins list publications in their `plugin.toml` so the host runtime
+/// Plugins declare publications in their BPDL world (`publish "<kind>"`)
+/// so the host runtime
 /// can wire up routing without scanning BPDL schemas at runtime. The
 /// primary consumer today is the server's plugin-bus forwarder, which
 /// propagates emissions over the wire to streaming clients when

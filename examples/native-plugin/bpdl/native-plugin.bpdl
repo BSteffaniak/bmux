@@ -1,6 +1,5 @@
-// Contract surface of the native example plugin. Its manifest's required
-// capabilities are generated from this world; `plugin.toml` keeps only the
-// remaining settings.
+// Contract surface and manifest of the native example plugin: its world,
+// component and raw-argv CLI commands.
 plugin example.native version 1;
 
 import permissions = bmux.permissions;
@@ -21,4 +20,124 @@ world native {
     require tabbar.notifications;
     require tabbar.status-items-state;
     require tabbar.status-items;
+
+    provide feature example.native;
+    require plugin bmux.permissions ">=0.0.1-alpha.0";
+    require plugin bmux.tabs ">=0.0.1-alpha.0";
+    require plugin bmux.tab_bar ">=0.0.1-alpha.0";
+    subscribe "bmux.core/server-started", "bmux.tabs/pane-event";
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Example Native Plugin";
+    roles backend;
+}
+
+// Commands are reached through `bmux plugin run example.native <command>`.
+// They are not exposed as top-level CLI paths: that would require claiming
+// them with `owns_paths`/`owns_namespaces`.
+cli-command hello "Print a hello message" {
+    hidden;
+    positional 0 message: string
+        multiple
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "MESSAGE"
+        summary "Optional greeting target";
+}
+
+cli-command prompt-showcase "Queue plugin-provided attach prompts (requires active attach host)" {
+    hidden;
+}
+
+cli-command permissions-list "List session permissions through bmux provider service" {
+    hidden;
+    positional 0 session: string required value-name "SESSION" summary "Session name or UUID";
+}
+
+cli-command permissions-grant "Grant a role through bmux provider service" {
+    hidden;
+    positional 0 session: string required value-name "SESSION" summary "Session name or UUID";
+    option client: string required short "c" value-name "CLIENT" summary "Client UUID";
+    option role: choice
+        required
+        short "r"
+        values("owner", "writer", "observer")
+        value-name "ROLE"
+        summary "Role to grant";
+}
+
+cli-command permissions-revoke "Revoke a role through bmux provider service" {
+    hidden;
+    positional 0 session: string required value-name "SESSION" summary "Session name or UUID";
+    option client: string required short "c" value-name "CLIENT" summary "Client UUID";
+}
+
+cli-command tabs-list "List session windows through bmux provider service" {
+    hidden;
+    positional 0 session: string required value-name "SESSION" summary "Session name or UUID";
+}
+
+cli-command windows-new "Create a session window through bmux provider service" {
+    hidden;
+    positional 0 session: string required value-name "SESSION" summary "Session name or UUID";
+    option name: string short "n" value-name "NAME" summary "Optional window name";
+}
+
+cli-command settings-show "Show plugin settings through bmux config service" {
+    hidden;
+}
+
+cli-command storage-put "Store a key/value through bmux storage service" {
+    hidden;
+    positional 0 key: string required value-name "KEY" summary "Storage key";
+    positional 1 value: string
+        required
+        multiple
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "VALUE"
+        summary "Storage value";
+}
+
+cli-command storage-get "Read a key through bmux storage service" {
+    hidden;
+    positional 0 key: string required value-name "KEY" summary "Storage key";
+}
+
+cli-command status-set "Show a status item in the tab bar through the bmux.tab_bar service" {
+    hidden;
+    positional 0 id: string required value-name "ID" summary "Item id (namespaced to this plugin)";
+    positional 1 text: string
+        required
+        multiple
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "TEXT"
+        summary "Item text plus optional --severity/--priority flags";
+}
+
+cli-command status-clear "Clear one (or every) status item this plugin owns" {
+    hidden;
+    positional 0 id: string
+        value-name "ID"
+        summary "Item id; omit to clear all of this plugin's items";
+}
+
+cli-command status-list "List every plugin's tab-bar status items as owner/id: text" {
+    hidden;
+    positional 0 owner: string value-name "OWNER" summary "Only list items owned by this plugin id";
+}
+
+cli-command notify "Raise an attach toast through the bmux.tab_bar service" {
+    hidden;
+    positional 0 title: string
+        required
+        multiple
+        trailing-var-arg
+        allow-hyphen-values
+        value-name "TITLE"
+        summary "Toast title plus optional --body/--severity/--ttl-ms flags";
 }

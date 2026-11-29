@@ -155,4 +155,45 @@ world tab-bar {
     require capability bmux.tabs.write;
     require capability bmux.workspaces.read;
     require capability bmux.workspaces.write;
+
+    provide feature bmux.tab_bar;
+    require plugin bmux.tabs ">=0.0.1-alpha.0";
+    require plugin bmux.workspaces ">=0.0.1-alpha.0";
+    // Retained snapshots of contributed status items and queued toasts. The
+    // server forwards each replacement to streaming attach clients, where the
+    // tab-bar companion renders them.
+    publish "bmux.tab_bar/status-items-list" state forward;
+    publish "bmux.tab_bar/notifications-list" state forward;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Global so it works in the default modal keymap's INSERT mode.
+component {
+    name "bmux Tab Strip";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+// Visibility commands are answered by the tab-bar presentation inside each
+// attach client, so they change only what that client shows.
+cli-command toggle "Toggle the tab bar in this client" {
+    path tab-bar toggle;
+    execution caller-process;
+    hidden;
+}
+
+cli-command show "Show the tab bar in this client" {
+    path tab-bar show;
+    execution caller-process;
+    hidden;
+}
+
+cli-command hide "Hide the tab bar in this client" {
+    path tab-bar hide;
+    execution caller-process;
+    hidden;
+}
+
+keybinding global "ctrl+alt+b" = toggle;

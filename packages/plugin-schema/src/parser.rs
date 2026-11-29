@@ -7,7 +7,9 @@
 //! header      := 'plugin' dotted 'version' INT ';'
 //! import      := 'import' NAME '=' dotted ';'
 //! capability  := 'capability' NAME '=' dotted ';'
-//! top-item    := annotation* ( interface | world | command | contribute | extension-point )
+//! top-item    := annotation* ( interface | world | command | contribute | extension-point
+//!                            | component | cli-command | cli-help | cli-shared-namespace
+//!                            | keybinding )
 //! interface   := 'interface' NAME '{' (annotation* iface-item)* '}'
 //! iface-item  := record | variant | enum | flags | resource | query | command | events
 //! world       := 'world' NAME '{' world-item* '}'
@@ -15,12 +17,25 @@
 //!              | 'provide' 'opaque' NAME ['@' INT] ':' kind 'capability' dotted ';'
 //!              | 'provide' 'capability' dotted ';'
 //!              | 'require' ['optional'] (iface-ref | 'capability' dotted) ';'
+//!              | 'provide' 'feature' dotted ';'
+//!              | 'provide' 'signal' NAME [STRING] ';'
+//!              | 'require' ['optional'] 'plugin' dotted [STRING] ';'
+//!              | 'publish' STRING ['state'] ['forward'] ';'
+//!              | 'subscribe' STRING (',' STRING)* ';'
 //! command     := 'command' NAME '(' params ')' ['title' STRING] ';'
 //! contribute  := 'contribute' [NAME '.'] NAME '@' INT '{' (NAME ':' literal),* '}'
 //! extension-point := 'extension-point' NAME 'version' INT
 //!                    '{' 'data' '{' fields '}' ['interface' '{' operation* '}'] '}'
+//! component   := 'component' '{' component-item* '}'
+//! cli-command := 'cli-command' WORD STRING ( ';' | '{' cli-item* '}' )
+//! cli-help    := 'cli-help' STRING '{' ('summary' STRING | 'order' INT | 'before' STRING) ';' ... '}'
+//! cli-shared-namespace := 'cli-shared-namespace' WORD ';'
+//! keybinding  := 'keybinding' NAME STRING '=' ( STRING | WORD [STRING] ) ';'
 //! annotation  := '@' NAME ['(' (NAME | INT) ')']
 //! ```
+//!
+//! `WORD` is an identifier or any keyword spelling; see `docs/bpdl-spec.md`
+//! for the component and CLI statements.
 
 use crate::{
     Error, Span,
@@ -30,6 +45,10 @@ use crate::{
         Interface, InterfaceItem, InterfaceRef, Literal, Operation, PluginCommand, PluginHeader,
         Primitive, RecordDef, ResourceDef, ResourceMethod, ResourceMethodKind, Schema,
         ServiceKindDecl, Stability, TypeRef, VariantCase, VariantDef, World, WorldItem,
+    },
+    component::{
+        ApiRange, CliArgument, CliArgumentKind, CliCommand, CliExecution, CliHelp, Component,
+        ComponentRole, ExecutionClass, KeyAction, KeyScope, Keybinding, PluginSurface,
     },
     lexer::{Token, TokenKind},
 };
@@ -189,6 +208,7 @@ impl Parser<'_> {
             commands: Vec::new(),
             contributions: Vec::new(),
             extension_points: Vec::new(),
+            surface: PluginSurface::default(),
         };
         while self.peek().is_some() {
             self.parse_top_item(&mut schema)?;
@@ -232,11 +252,41 @@ impl Parser<'_> {
                 reject_annotations(&annotations, "a contribution")?;
                 schema.contributions.push(self.parse_contribution(docs)?);
             }
+            TokenKind::Identifier(name) if name == "component" => {
+                reject_annotations(&annotations, "a component")?;
+                if schema.surface.component.is_some() {
+                    return Err(parse_error(token.span, "duplicate `component` declaration"));
+                }
+                schema.surface.component = Some(self.parse_component()?);
+            }
+            TokenKind::Identifier(name) if name == "cli-command" => {
+                let access = Annotation::single_access(&annotations)?;
+                annotations.retain(|annotation| annotation.name != "access");
+                reject_annotations(&annotations, "a CLI command")?;
+                let mut command = self.parse_cli_command(docs)?;
+                command.access = access;
+                schema.surface.cli_commands.push(command);
+            }
+            TokenKind::Identifier(name) if name == "cli-help" => {
+                reject_annotations(&annotations, "CLI help")?;
+                schema.surface.cli_help.push(self.parse_cli_help()?);
+            }
+            TokenKind::Identifier(name) if name == "cli-shared-namespace" => {
+                reject_annotations(&annotations, "a CLI namespace")?;
+                self.advance();
+                let word = self.expect_word("expected a namespace word")?;
+                self.expect(&TokenKind::Semicolon, "expected `;` after the namespace")?;
+                schema.surface.cli_shared_namespaces.push(word);
+            }
+            TokenKind::Identifier(name) if name == "keybinding" => {
+                reject_annotations(&annotations, "a keybinding")?;
+                schema.surface.keybindings.push(self.parse_keybinding()?);
+            }
             other => {
                 return Err(parse_error(
                     token.span,
                     format!(
-                        "expected `interface`, `world`, `command`, `contribute`, or `extension-point` (got {other:?})"
+                        "expected `interface`, `world`, `command`, `contribute`, `extension-point`, `component`, `cli-command`, `cli-help`, `cli-shared-namespace`, or `keybinding` (got {other:?})"
                     ),
                 ));
             }
@@ -849,41 +899,31 @@ impl Parser<'_> {
             self.advance();
             if self.check_identifier("opaque") && self.next_is_identifier() {
                 self.advance();
-                let name = self.expect_identifier("expected opaque service interface name")?;
-                let version = self.parse_optional_version()?;
-                self.expect(&TokenKind::Colon, "expected `:` before opaque service kind")?;
-                let kind = match self.advance().map(|token| token.kind.clone()) {
-                    Some(TokenKind::Query) => ServiceKindDecl::Query,
-                    Some(TokenKind::Command) => ServiceKindDecl::Command,
-                    Some(TokenKind::Events) => ServiceKindDecl::Events,
-                    other => {
-                        return Err(parse_error(
-                            span,
-                            format!(
-                                "expected `query`, `command`, or `events` service kind (got {other:?})"
-                            ),
-                        ));
-                    }
-                };
-                self.expect_contextual_keyword(
-                    "capability",
-                    "opaque services must name their `capability <id>`",
-                )?;
-                let capability = self.parse_dotted_ident("expected capability id")?;
-                WorldItem::ProvideOpaque {
-                    docs,
-                    name,
-                    version,
-                    kind,
-                    capability,
-                    span,
-                }
+                self.parse_provide_opaque(docs, span)?
             } else if self.check_identifier("capability") && self.next_is_identifier() {
                 self.advance();
                 let capability = self.parse_dotted_ident("expected capability id")?;
                 WorldItem::ProvideCapability {
                     docs,
                     capability,
+                    span,
+                }
+            } else if self.check_identifier("feature") && self.next_is_identifier() {
+                self.advance();
+                let feature = self.parse_dotted_ident("expected feature id")?;
+                WorldItem::ProvideFeature {
+                    docs,
+                    feature,
+                    span,
+                }
+            } else if self.check_identifier("signal") && self.next_is_identifier() {
+                self.advance();
+                let name = self.expect_identifier("expected ready signal name")?;
+                let description = self.optional_string();
+                WorldItem::ProvideSignal {
+                    docs,
+                    name,
+                    description,
                     span,
                 }
             } else {
@@ -903,7 +943,12 @@ impl Parser<'_> {
             }
         } else if self.check_identifier("require") {
             self.advance();
-            let optional = self.check_identifier("optional") && self.next_is_identifier();
+            let optional = self.check_identifier("optional")
+                && (self.next_is_identifier()
+                    || matches!(
+                        self.tokens.get(self.index + 1).map(|token| &token.kind),
+                        Some(TokenKind::Plugin)
+                    ));
             if optional {
                 self.advance();
             }
@@ -916,6 +961,17 @@ impl Parser<'_> {
                     capability,
                     span,
                 }
+            } else if self.check(&TokenKind::Plugin) && self.next_is_identifier() {
+                self.advance();
+                let plugin = self.parse_dotted_ident("expected plugin id")?;
+                let version_req = self.optional_string();
+                WorldItem::RequirePlugin {
+                    docs,
+                    optional,
+                    plugin,
+                    version_req,
+                    span,
+                }
             } else {
                 WorldItem::Require {
                     docs,
@@ -924,17 +980,82 @@ impl Parser<'_> {
                     span,
                 }
             }
+        } else if self.check_identifier("publish") || self.check_identifier("subscribe") {
+            self.parse_event_world_item(docs, span)?
         } else {
             return Err(parse_error(
                 span,
                 format!(
-                    "expected `provide` or `require` in world body (got {:?})",
+                    "expected `provide`, `require`, `publish`, or `subscribe` in world body (got {:?})",
                     self.peek().map(|token| &token.kind)
                 ),
             ));
         };
         self.expect(&TokenKind::Semicolon, "expected `;` ending world item")?;
         Ok(item)
+    }
+
+    /// `opaque <name>[@N]: <kind> capability <id>` after `provide`.
+    fn parse_provide_opaque(&mut self, docs: Docs, span: Span) -> Result<WorldItem, Error> {
+        let name = self.expect_identifier("expected opaque service interface name")?;
+        let version = self.parse_optional_version()?;
+        self.expect(&TokenKind::Colon, "expected `:` before opaque service kind")?;
+        let kind = match self.advance().map(|token| token.kind.clone()) {
+            Some(TokenKind::Query) => ServiceKindDecl::Query,
+            Some(TokenKind::Command) => ServiceKindDecl::Command,
+            Some(TokenKind::Events) => ServiceKindDecl::Events,
+            other => {
+                return Err(parse_error(
+                    span,
+                    format!(
+                        "expected `query`, `command`, or `events` service kind (got {other:?})"
+                    ),
+                ));
+            }
+        };
+        self.expect_contextual_keyword(
+            "capability",
+            "opaque services must name their `capability <id>`",
+        )?;
+        let capability = self.parse_dotted_ident("expected capability id")?;
+        Ok(WorldItem::ProvideOpaque {
+            docs,
+            name,
+            version,
+            kind,
+            capability,
+            span,
+        })
+    }
+
+    /// `publish "<kind>" [state] [forward]` or `subscribe "<kind>", ...`.
+    fn parse_event_world_item(&mut self, docs: Docs, span: Span) -> Result<WorldItem, Error> {
+        if self.check_identifier("subscribe") {
+            self.advance();
+            let mut kinds = vec![self.expect_string("expected a subscribed event kind string")?];
+            while self.check(&TokenKind::Comma) {
+                self.advance();
+                kinds.push(self.expect_string("expected a subscribed event kind string")?);
+            }
+            return Ok(WorldItem::Subscribe { docs, kinds, span });
+        }
+        self.advance();
+        let kind = self.expect_string("expected the published event kind string")?;
+        let state = self.check_identifier("state");
+        if state {
+            self.advance();
+        }
+        let forward = self.check_identifier("forward");
+        if forward {
+            self.advance();
+        }
+        Ok(WorldItem::Publish {
+            docs,
+            kind,
+            state,
+            forward,
+            span,
+        })
     }
 
     /// `name`, `alias.name`, either with an optional `@N` wire version.
@@ -995,6 +1116,429 @@ impl Parser<'_> {
             title,
             span,
         })
+    }
+
+    /// The next string literal, if there is one.
+    fn optional_string(&mut self) -> Option<String> {
+        match self.peek().map(|token| &token.kind) {
+            Some(TokenKind::StringLiteral(value)) => {
+                let value = value.clone();
+                self.advance();
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    /// An identifier or any keyword spelling: CLI words and argument
+    /// names are free-form (`list`, `version`, `import`, ...).
+    fn expect_word(&mut self, message: &str) -> Result<String, Error> {
+        let tok = self.peek().cloned().ok_or_else(|| {
+            parse_error(
+                Span::new(0, 0),
+                format!("{message} (unexpected end of input)"),
+            )
+        })?;
+        let word = match &tok.kind {
+            TokenKind::Identifier(name) => name.clone(),
+            other => other
+                .keyword()
+                .ok_or_else(|| parse_error(tok.span, format!("{message} (got {other:?})")))?
+                .to_string(),
+        };
+        self.advance();
+        Ok(word)
+    }
+
+    fn is_word(&self) -> bool {
+        self.peek().is_some_and(|token| {
+            matches!(token.kind, TokenKind::Identifier(_)) || token.kind.keyword().is_some()
+        })
+    }
+
+    /// One or more words up to the next `;`.
+    fn parse_words(&mut self, message: &str) -> Result<Vec<String>, Error> {
+        let mut words = vec![self.expect_word(message)?];
+        while self.is_word() {
+            words.push(self.expect_word(message)?);
+        }
+        Ok(words)
+    }
+
+    /// `"MIN" ["MAX"]`.
+    fn parse_api_range(&mut self) -> Result<ApiRange, Error> {
+        let minimum = self.expect_string("expected the minimum version string")?;
+        Ok(ApiRange {
+            minimum,
+            maximum: self.optional_string(),
+        })
+    }
+
+    fn statement_end(&mut self, what: &str) -> Result<(), Error> {
+        self.expect(
+            &TokenKind::Semicolon,
+            &format!("expected `;` ending `{what}`"),
+        )
+        .map(|_| ())
+    }
+
+    /// `component { name "..."; roles backend; execution native-fast; ... }`.
+    fn parse_component(&mut self) -> Result<Component, Error> {
+        self.expect_contextual_keyword("component", "expected `component`")?;
+        self.expect(&TokenKind::LBrace, "expected `{` opening the component")?;
+        let mut component = Component::default();
+        let mut seen = std::collections::BTreeSet::new();
+        while !self.check(&TokenKind::RBrace) {
+            let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
+            let key = self.expect_word("expected a component setting")?;
+            if !seen.insert(key.clone()) {
+                return Err(parse_error(
+                    span,
+                    format!("duplicate component setting `{key}`"),
+                ));
+            }
+            self.parse_component_setting(&mut component, &key, span)?;
+            self.statement_end(&key)?;
+        }
+        self.expect(&TokenKind::RBrace, "expected `}` closing the component")?;
+        Ok(component)
+    }
+
+    fn parse_component_setting(
+        &mut self,
+        component: &mut Component,
+        key: &str,
+        span: Span,
+    ) -> Result<(), Error> {
+        match key {
+            "name" => component.name = Some(self.expect_string("expected the display name")?),
+            "description" => {
+                component.description = Some(self.expect_string("expected a description")?);
+            }
+            "homepage" => component.homepage = Some(self.expect_string("expected a URL")?),
+            "roles" => {
+                for role in self.parse_words("expected `backend` or `frontend`")? {
+                    component
+                        .roles
+                        .push(ComponentRole::parse(&role).ok_or_else(|| {
+                            parse_error(
+                                span,
+                                format!("unknown role `{role}`; expected `backend` or `frontend`"),
+                            )
+                        })?);
+                }
+            }
+            "execution" => {
+                let class = self.expect_word("expected an execution class")?;
+                component.execution = Some(ExecutionClass::parse(&class).ok_or_else(|| {
+                    parse_error(
+                        span,
+                        format!(
+                            "unknown execution class `{class}`; expected `native-fast`, `native-standard`, or `interpreter`"
+                        ),
+                    )
+                })?);
+            }
+            "native-abi" => component.native_abi = Some(self.parse_api_range()?),
+            "plugin-api" => component.plugin_api = Some(self.parse_api_range()?),
+            "provider-priority" => {
+                let value = self.expect_int("expected an integer priority")?;
+                component.provider_priority = Some(
+                    u32::try_from(value)
+                        .map_err(|_| parse_error(span, "provider priority must fit in u32"))?,
+                );
+            }
+            "disabled-by-default" => component.disabled_by_default = true,
+            "bundled-only" => {
+                component.bundled_only =
+                    Some(self.expect_string("expected the reason the plugin is bundled-only")?);
+            }
+            other => {
+                return Err(parse_error(
+                    span,
+                    format!("unknown component setting `{other}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `cli-command NAME "summary" ( ';' | '{' item* '}' )`.
+    fn parse_cli_command(&mut self, docs: Docs) -> Result<CliCommand, Error> {
+        self.expect_contextual_keyword("cli-command", "expected `cli-command`")?;
+        let name = self.expect_word("expected the command name")?;
+        let summary = self.expect_string("expected the command summary string")?;
+        let mut command = CliCommand {
+            name,
+            summary,
+            path: Vec::new(),
+            aliases: Vec::new(),
+            description: None,
+            access: None,
+            execution: None,
+            accepts_repeat: false,
+            forward_help: false,
+            hidden: false,
+            arguments: Vec::new(),
+            docs,
+        };
+        if self.check(&TokenKind::Semicolon) {
+            self.advance();
+            return Ok(command);
+        }
+        self.expect(
+            &TokenKind::LBrace,
+            "expected `;` or `{` after the command summary",
+        )?;
+        while !self.check(&TokenKind::RBrace) {
+            let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
+            let key = self.expect_word("expected a command setting or argument")?;
+            if matches!(key.as_str(), "option" | "positional" | "arg") {
+                let argument = self.parse_cli_argument(&key, span)?;
+                command.arguments.push(argument);
+                continue;
+            }
+            self.parse_cli_command_setting(&mut command, &key, span)?;
+            self.statement_end(&key)?;
+        }
+        self.expect(&TokenKind::RBrace, "expected `}` closing the command")?;
+        Ok(command)
+    }
+
+    fn parse_cli_command_setting(
+        &mut self,
+        command: &mut CliCommand,
+        key: &str,
+        span: Span,
+    ) -> Result<(), Error> {
+        match key {
+            "path" if command.path.is_empty() => {
+                command.path = self.parse_words("expected a path word")?;
+            }
+            "alias" => command
+                .aliases
+                .push(self.parse_words("expected an alias path word")?),
+            "description" if command.description.is_none() => {
+                command.description = Some(self.expect_string("expected a description")?);
+            }
+            "execution" if command.execution.is_none() => {
+                let value = self.expect_word("expected an execution kind")?;
+                command.execution = Some(CliExecution::parse(&value).ok_or_else(|| {
+                    parse_error(
+                        span,
+                        format!(
+                            "unknown execution `{value}`; expected `provider-exec`, `background-task`, `caller-process`, or `runtime-hook`"
+                        ),
+                    )
+                })?);
+            }
+            "accepts-repeat" if !command.accepts_repeat => command.accepts_repeat = true,
+            "forward-help" if !command.forward_help => command.forward_help = true,
+            "hidden" if !command.hidden => command.hidden = true,
+            other => {
+                return Err(parse_error(
+                    span,
+                    format!("unknown or repeated command setting `{other}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `option NAME: KIND modifier* ;`, `positional N NAME: KIND ...;` or
+    /// `arg NAME: KIND ...;` — the placement word is already consumed.
+    fn parse_cli_argument(&mut self, placement: &str, span: Span) -> Result<CliArgument, Error> {
+        let position = if placement == "positional" {
+            let value = self.expect_int("expected the argument position")?;
+            Some(
+                u32::try_from(value)
+                    .map_err(|_| parse_error(span, "argument position must fit in u32"))?,
+            )
+        } else {
+            None
+        };
+        let name = self.expect_word("expected the argument name")?;
+        self.expect(&TokenKind::Colon, "expected `:` before the argument kind")?;
+        let kind = self.expect_word("expected the argument kind")?;
+        let kind = CliArgumentKind::parse(&kind).ok_or_else(|| {
+            parse_error(
+                span,
+                format!(
+                    "unknown argument kind `{kind}`; expected `string`, `integer`, `boolean`, `path`, or `choice`"
+                ),
+            )
+        })?;
+        let mut argument = CliArgument {
+            long: (placement == "option").then(|| name.clone()),
+            name,
+            kind,
+            position,
+            short: None,
+            required: false,
+            multiple: false,
+            trailing_var_arg: false,
+            allow_hyphen_values: false,
+            summary: None,
+            value_name: None,
+            default_value: None,
+            values: Vec::new(),
+            choice_aliases: std::collections::BTreeMap::new(),
+            conflicts_with: Vec::new(),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        while !self.check(&TokenKind::Semicolon) {
+            let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
+            let modifier = self.expect_word("expected an argument modifier or `;`")?;
+            if modifier != "choice-alias" && !seen.insert(modifier.clone()) {
+                return Err(parse_error(
+                    span,
+                    format!("repeated argument modifier `{modifier}`"),
+                ));
+            }
+            self.parse_cli_argument_modifier(&mut argument, placement, &modifier, span)?;
+        }
+        self.statement_end("argument")?;
+        Ok(argument)
+    }
+
+    fn parse_cli_argument_modifier(
+        &mut self,
+        argument: &mut CliArgument,
+        placement: &str,
+        modifier: &str,
+        span: Span,
+    ) -> Result<(), Error> {
+        match modifier {
+            "required" => argument.required = true,
+            "multiple" => argument.multiple = true,
+            "trailing-var-arg" => argument.trailing_var_arg = true,
+            "allow-hyphen-values" => argument.allow_hyphen_values = true,
+            "long" if placement == "option" => {
+                argument.long = Some(self.expect_string("expected the long flag name")?);
+            }
+            "short" => {
+                let value = self.expect_string("expected a one-character short flag")?;
+                let mut chars = value.chars();
+                argument.short = match (chars.next(), chars.next()) {
+                    (Some(short), None) => Some(short),
+                    _ => return Err(parse_error(span, "a short flag is exactly one character")),
+                };
+            }
+            "summary" => argument.summary = Some(self.expect_string("expected a summary")?),
+            "value-name" => {
+                argument.value_name = Some(self.expect_string("expected a value name")?);
+            }
+            "default" => {
+                argument.default_value = Some(self.expect_string("expected a default value")?);
+            }
+            "values" => {
+                self.expect(&TokenKind::LParen, "expected `(` opening the values")?;
+                loop {
+                    argument
+                        .values
+                        .push(self.expect_string("expected a value string")?);
+                    if !self.check(&TokenKind::Comma) {
+                        break;
+                    }
+                    self.advance();
+                }
+                self.expect(&TokenKind::RParen, "expected `)` closing the values")?;
+            }
+            "choice-alias" => {
+                let spelling = self.expect_string("expected the alias spelling")?;
+                let canonical = self.expect_string("expected the canonical value")?;
+                if argument
+                    .choice_aliases
+                    .insert(spelling.clone(), canonical)
+                    .is_some()
+                {
+                    return Err(parse_error(
+                        span,
+                        format!("repeated choice alias `{spelling}`"),
+                    ));
+                }
+            }
+            "conflicts-with" => {
+                self.expect(&TokenKind::LParen, "expected `(` opening the conflicts")?;
+                loop {
+                    argument
+                        .conflicts_with
+                        .push(self.expect_word("expected a sibling argument name")?);
+                    if !self.check(&TokenKind::Comma) {
+                        break;
+                    }
+                    self.advance();
+                }
+                self.expect(&TokenKind::RParen, "expected `)` closing the conflicts")?;
+            }
+            other => {
+                return Err(parse_error(
+                    span,
+                    format!("unknown argument modifier `{other}`"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `cli-help "path" { summary "..."; order N; before "sibling"; }`.
+    fn parse_cli_help(&mut self) -> Result<CliHelp, Error> {
+        self.expect_contextual_keyword("cli-help", "expected `cli-help`")?;
+        let path = self.expect_string("expected the CLI path string")?;
+        self.expect(&TokenKind::LBrace, "expected `{` opening CLI help")?;
+        let mut help = CliHelp {
+            path,
+            summary: None,
+            order: None,
+            before: None,
+        };
+        while !self.check(&TokenKind::RBrace) {
+            let span = self.peek().map_or(Span::new(0, 0), |t| t.span);
+            let key = self.expect_word("expected `summary`, `order`, or `before`")?;
+            match key.as_str() {
+                "summary" if help.summary.is_none() => {
+                    help.summary = Some(self.expect_string("expected a summary")?);
+                }
+                "order" if help.order.is_none() => {
+                    help.order = Some(self.expect_int("expected an integer order")?);
+                }
+                "before" if help.before.is_none() => {
+                    help.before = Some(self.expect_string("expected the sibling name")?);
+                }
+                other => {
+                    return Err(parse_error(
+                        span,
+                        format!("unknown or repeated CLI help setting `{other}`"),
+                    ));
+                }
+            }
+            self.statement_end(&key)?;
+        }
+        self.expect(&TokenKind::RBrace, "expected `}` closing CLI help")?;
+        Ok(help)
+    }
+
+    /// `keybinding SCOPE "KEY" = ( "action" | command ["arguments"] );`.
+    fn parse_keybinding(&mut self) -> Result<Keybinding, Error> {
+        let span = self.expect_contextual_keyword("keybinding", "expected `keybinding`")?;
+        let scope = self.expect_word("expected `runtime`, `global`, or `scroll`")?;
+        let scope = KeyScope::parse(&scope).ok_or_else(|| {
+            parse_error(
+                span,
+                format!("unknown keymap `{scope}`; expected `runtime`, `global`, or `scroll`"),
+            )
+        })?;
+        let key = self.expect_string("expected the key string")?;
+        self.expect(&TokenKind::Equals, "expected `=` after the key")?;
+        let action = match self.optional_string() {
+            Some(action) => KeyAction::Action(action),
+            None => KeyAction::Command {
+                name: self.expect_word("expected a command name or an action string")?,
+                arguments: self.optional_string(),
+            },
+        };
+        self.statement_end("keybinding")?;
+        Ok(Keybinding { scope, key, action })
     }
 
     fn parse_contribution(&mut self, docs: Docs) -> Result<Contribution, Error> {

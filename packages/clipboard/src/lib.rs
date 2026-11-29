@@ -283,7 +283,9 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
     let displays = ClipboardDisplays::detect();
     displays.check_read_available(env::consts::OS)?;
     let native = if native_copy_disabled() {
-        Err(format!("native clipboard disabled by {BACKEND_ENV}=command"))
+        Err(format!(
+            "native clipboard disabled by {BACKEND_ENV}=command"
+        ))
     } else {
         native::copy_text(text).map_err(|error| error.to_string())
     };

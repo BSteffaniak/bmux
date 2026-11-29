@@ -1189,4 +1189,272 @@ world cluster {
     require capability bmux.sessions.read;
     require capability bmux.sessions.write;
     require capability bmux.storage;
+
+    provide feature bmux.server_clusters;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Server Clusters";
+    roles backend frontend;
+    execution native-fast;
+    bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command cluster-init "Initialize durable cluster and node identities" {
+    alias cluster init;
+    option endpoint: string value-name "TARGET";
+}
+
+cli-command cluster-enrollment-token-create "Create a signed single-use cluster enrollment token" {
+    alias cluster enrollment-token create;
+    option endpoint: string required value-name "TARGET";
+    option ttl_ms: string long "ttl-ms" value-name "MILLISECONDS";
+    option role: string value-name "voter|observer-edge";
+    option worker: boolean;
+    option no_worker: boolean long "no-worker";
+    option ingress: boolean;
+    option no_ingress: boolean long "no-ingress";
+}
+
+cli-command cluster-enrollment-list "List enrollment token metadata and lifecycle state" {
+    alias cluster enrollment list;
+}
+
+cli-command cluster-enrollment-revoke "Revoke an unconsumed enrollment token" {
+    alias cluster enrollment revoke;
+    positional 0 enrollment_id: string required value-name "ENROLLMENT_ID";
+}
+
+cli-command cluster-credential-rotate "Rotate this node's cluster membership credential" {
+    alias cluster credential rotate;
+}
+
+cli-command cluster-member-revoke "Revoke a cluster member" {
+    alias cluster member revoke;
+    positional 0 node_id: string required value-name "NODE_ID";
+}
+
+cli-command cluster-join "Join a cluster using a signed enrollment token" {
+    alias cluster join;
+    positional 0 token: string required value-name "TOKEN";
+    option issuer: string value-name "TARGET";
+    option endpoint: string value-name "TARGET";
+}
+
+cli-command cluster-leave "Leave the current cluster" {
+    alias cluster leave;
+}
+
+cli-command cluster-members "List durable public cluster membership" {
+    alias cluster members;
+}
+
+cli-command cluster-up "Start or attach a cluster session" {
+    alias cluster up;
+    positional 0 cluster: string required value-name "CLUSTER";
+    option host: string multiple short "h" value-name "HOST";
+    positional 1 targets: string multiple trailing-var-arg value-name "TARGET";
+    option on_failure: string long "on-failure" value-name "POLICY";
+    option retries: string value-name "COUNT";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-status "Show cluster status" {
+    alias cluster status;
+    positional 0 cluster: string value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-gateway-reset "Clear persisted gateway selection cache" {
+    alias cluster gateway reset;
+    option cluster: string short "c" value-name "CLUSTER";
+    positional 0 cluster_ref: string value-name "CLUSTER";
+    option all: boolean;
+}
+
+cli-command cluster-doctor "Run cluster readiness checks" {
+    alias cluster doctor;
+    positional 0 target: string value-name "CLUSTER_OR_HOST";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-events "Show cluster connection lifecycle events" {
+    alias cluster events;
+    option format: string value-name "FORMAT";
+    option cluster: string value-name "CLUSTER";
+    option target: string value-name "TARGET";
+    option state: string value-name "STATE";
+    option limit: string value-name "COUNT";
+    option since: string value-name "UNIX_MS";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+}
+
+cli-command cluster-hosts "List hosts in a cluster" {
+    alias cluster hosts;
+    positional 0 cluster: string value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-gateway-status "Show cluster gateway selection state" {
+    alias cluster gateway status;
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option format: string value-name "FORMAT";
+    option why: boolean;
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-explain "Explain gateway candidate selection" {
+    alias cluster gateway explain;
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option format: string value-name "FORMAT";
+    option why: boolean;
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-doctor "Diagnose gateway candidate health and recommendations" {
+    alias cluster gateway doctor;
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option format: string value-name "FORMAT";
+    option why: boolean;
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-history "Show gateway selection history" {
+    alias cluster gateway history;
+    option cluster: string short "c" value-name "CLUSTER";
+    option format: string value-name "FORMAT";
+    option since: string value-name "DURATION";
+    option limit: string value-name "COUNT";
+    option result: string value-name "RESULT";
+    option reason: string value-name "REASON";
+    option candidate: string value-name "TARGET";
+    option command_filter: string long "command" value-name "COMMAND";
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-history-export "Export gateway selection history" {
+    alias cluster gateway history-export;
+    option cluster: string short "c" value-name "CLUSTER";
+    option format: string value-name "FORMAT";
+    option since: string value-name "DURATION";
+    option limit: string value-name "COUNT";
+    option result: string value-name "RESULT";
+    option reason: string value-name "REASON";
+    option candidate: string value-name "TARGET";
+    option command_filter: string long "command" value-name "COMMAND";
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-history-clear "Clear gateway selection history" {
+    alias cluster gateway history-clear;
+    option cluster: string short "c" value-name "CLUSTER";
+    option all: boolean;
+    option since: string value-name "DURATION";
+    option result: string value-name "RESULT";
+    option reason: string value-name "REASON";
+    option candidate: string value-name "TARGET";
+    option command_filter: string long "command" value-name "COMMAND";
+    option confirm: boolean;
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-gateway-why "Explain current gateway choice and next actions" {
+    alias cluster gateway why;
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option format: string value-name "FORMAT";
+    option limit: string value-name "COUNT";
+    positional 0 cluster_ref: string value-name "CLUSTER";
+}
+
+cli-command cluster-pane-new "Create a cluster-bound pane" {
+    alias cluster pane new;
+    option host: string short "h" value-name "HOST";
+    option name: string short "n" value-name "NAME";
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-pane-move "Move a pane to another host" {
+    alias cluster pane move;
+    option pane: string value-name "PANE";
+    positional 0 pane_ref: string value-name "PANE";
+    option host: string short "h" value-name "HOST";
+    positional 1 host_ref: string value-name "HOST";
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
+}
+
+cli-command cluster-pane-retry "Retry a failed cluster pane" {
+    alias cluster pane retry;
+    option pane: string value-name "PANE";
+    positional 0 pane_ref: string value-name "PANE";
+    option on_failure: string long "on-failure" value-name "POLICY";
+    option retries: string value-name "COUNT";
+    option cluster: string short "c" value-name "CLUSTER";
+    option gateway: string value-name "TARGET";
+    option gateway_mode: string long "gateway-mode" value-name "MODE";
+    option gateway_policy: string long "gateway-policy" value-name "PRESET";
+    option gateway_no_failover: boolean long "gateway-no-failover";
+    option dry_run: boolean long "dry-run";
+    option why: boolean;
+    option format: string value-name "FORMAT";
 }

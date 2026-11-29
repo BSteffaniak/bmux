@@ -17,7 +17,7 @@ plugins, each tested bundled and as a real dylib under `TestHost`:
 | `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
 | `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
 
-`examples/native-plugin` covers hand-declared commands through the generated
+`examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the generated
 handler trait (`commands::<dyn declaration::Commands>()`).
 Every BMUX workspace plugin is defined this way; the legacy author trait,
 its adapter and the generated-wrapper packager are gone.
@@ -116,14 +116,14 @@ markers; nothing in it is product specific:
 | `require::<C>()`                            | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                                        |
 | `command(decl, handler)`                    | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                                    |
 | `commands::<dyn declaration::Commands>()`   | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                                              |
-| `native_command(name, handler)`             | A command still declared by hand in `plugin.toml`, handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                     |
+| `native_command(name, handler)`             | A BPDL `cli-command` (raw argv), handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                                       |
 | `extend::<E>(data)`                         | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                                   |
 | `emits::<E>()`                              | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                                          |
 | `subscribe::<C>()`                          | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                                |
 | `on_event(handler)`                         | Host events delivered to the plugin.                                                                                                                                          |
 | `native_services(handler)`                  | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
 | `blocking_services(unary, streaming)`       | The same with synchronous bodies, run on the host's blocking pool inside the call's callback entry; checked frames are decoded with the generated contract and re-framed.     |
-| `blocking_command(name, handler)`           | A hand-declared command with a synchronous body run inside its callback entry; command-outcome metadata it records is returned.                                               |
+| `blocking_command(name, handler)`           | A BPDL `cli-command` with a synchronous body run inside its callback entry; command-outcome metadata it records is returned.                                               |
 | `blocking_events(handler)`                  | Host events with a synchronous body run inside the event's entry.                                                                                                             |
 | `blocking_activate` / `blocking_deactivate` | Synchronous lifecycle bodies run inside the lifecycle entry, after `Plugin::activate` / `Plugin::deactivate`.                                                                 |
 | `typed_services(register)`                  | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
@@ -153,7 +153,7 @@ Every command a plugin's manifest declares gets one method on the generated
 ```rust
 // BPDL `command bump(by: u64?)`: typed arguments, unit result.
 fn bump(&self, cx: &Call, args: commands::BumpArgs) -> impl Future<Output = Result<()>> + Send;
-// `[[commands]] name = "kill-session"` in plugin.toml: the raw host context
+// BPDL `cli-command kill-session`: the raw host context
 // (positional and choice arguments stay as the CLI forwards them) and an
 // exit code.
 fn kill_session(&self, cx: &Call, context: NativeCommandContext) -> impl Future<Output = Result<i32>> + Send;
@@ -529,15 +529,19 @@ A plugin crate builds its own dynamic library; nothing is generated.
   (it is not a feature, so it cannot unify), and the feature only selects the
   role. A host that accidentally enabled `dynamic-backend` still gets no entry
   symbol without the cfg.
-- The sidecar `plugin.toml` stays the artifact's embedded manifest
-  (`package-plugin.py --declaration-of`).
+- The artifact embeds the manifest generated from BPDL; the installed sidecar
+  `plugin.toml` is that embedded manifest (`package-plugin.py
+  --declaration-of`) plus installation-local fields.
 
 Every BMUX workspace plugin declares the role features and is packaged this
 way by `bmux plugin rebuild`; there is no generated-wrapper path. A crate
 without the role feature for a component cannot be packaged as that component.
 
-BPDL commands are exposed in the CLI, so the generated manifest also claims
-their paths (`owns_paths`); `plugin.toml` may add paths, never remove them.
+The whole manifest is generated from the BPDL package (see
+`docs/bpdl-spec.md`, "Manifest generation"): typed `command`s claim their
+paths (`owns_paths`), `cli-command`s claim their namespaces or, under a
+`cli-shared-namespace`, their exact paths. `bmux plugin rebuild` reads the
+component roles from the same package.
 
 ## Known gaps
 

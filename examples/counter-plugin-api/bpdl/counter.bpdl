@@ -46,3 +46,10 @@ world counter {
     provide counter-state;
     provide counter-events capability example.counter.read;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Example Counter";
+    roles backend;
+}

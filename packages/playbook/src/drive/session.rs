@@ -107,7 +107,12 @@ fn sandbox_root(dir: &Path) -> PathBuf {
 
 pub fn sandbox_paths(dir: &Path) -> ConfigPaths {
     let root = sandbox_root(dir);
-    ConfigPaths::new(root.join("c"), root.join("r"), root.join("d"), root.join("s"))
+    ConfigPaths::new(
+        root.join("c"),
+        root.join("r"),
+        root.join("d"),
+        root.join("s"),
+    )
 }
 
 pub fn script_path(dir: &Path) -> PathBuf {
@@ -152,7 +157,10 @@ pub fn default_name(program: &str) -> String {
     if !session_dir(&base).exists() {
         return base;
     }
-    (2..).map(|n| format!("{base}-{n}")).find(|name| !session_dir(name).exists()).unwrap_or(base)
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|name| !session_dir(name).exists())
+        .unwrap_or(base)
 }
 
 /// Every session directory with a readable record, sorted by name.
@@ -193,9 +201,8 @@ pub fn resolve_session(name: Option<&str>) -> Result<(PathBuf, SessionRecord)> {
     if let Some(name) = name {
         validate_name(name)?;
         let dir = session_dir(name);
-        let record = read_record(&dir).with_context(|| {
-            format!("no drive session named '{name}' (see `bmux drive list`)")
-        })?;
+        let record = read_record(&dir)
+            .with_context(|| format!("no drive session named '{name}' (see `bmux drive list`)"))?;
         return Ok((dir, record));
     }
     let mut sessions = list_sessions();
@@ -626,7 +633,11 @@ pub fn resolve_program(program: &str, cwd: &Path) -> Result<String> {
         } else {
             cwd.join(path)
         };
-        anyhow::ensure!(resolved.exists(), "program not found: {}", resolved.display());
+        anyhow::ensure!(
+            resolved.exists(),
+            "program not found: {}",
+            resolved.display()
+        );
         return Ok(resolved.display().to_string());
     }
     let search = std::env::var_os("PATH").unwrap_or_default();
@@ -658,7 +669,9 @@ fn is_executable(path: &Path) -> bool {
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 pub const fn state_version() -> u32 {
@@ -686,7 +699,9 @@ mod tests {
         for event in [
             TerminalCaptureEvent {
                 mono_ns: 1,
-                event: TerminalCaptureEventKind::Output { data: b"hi".to_vec() },
+                event: TerminalCaptureEventKind::Output {
+                    data: b"hi".to_vec(),
+                },
             },
             TerminalCaptureEvent {
                 mono_ns: 2,
@@ -700,7 +715,10 @@ mod tests {
         let (events, consumed) = decode_capture(&bytes).unwrap();
         assert_eq!(consumed, bytes.len());
         assert!(matches!(&events[0], CaptureEvent::Output { data } if data == b"hi"));
-        assert!(matches!(events[1], CaptureEvent::Resize { cols: 9, rows: 4 }));
+        assert!(matches!(
+            events[1],
+            CaptureEvent::Resize { cols: 9, rows: 4 }
+        ));
         // A frame cut off at the end waits for the next read.
         let (events, consumed) = decode_capture(&bytes[..bytes.len() - 3]).unwrap();
         assert_eq!(events.len(), 1);

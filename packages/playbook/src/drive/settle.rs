@@ -312,7 +312,10 @@ mod tests {
 
     #[test]
     fn only_clear_non_input_waits_are_named() {
-        assert_eq!(non_input_wait("hrtimer_nanosleep\n"), Some("sleeping on a timer"));
+        assert_eq!(
+            non_input_wait("hrtimer_nanosleep\n"),
+            Some("sleeping on a timer")
+        );
         assert_eq!(non_input_wait("pipe_read"), Some("waiting on a pipe"));
         assert_eq!(non_input_wait("do_sys_poll"), None);
         assert_eq!(non_input_wait("wait_woken"), None);

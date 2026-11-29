@@ -223,4 +223,192 @@ world connections {
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;
+
+    provide feature bmux.connections;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Connections";
+    roles backend frontend;
+    execution native-standard;
+    bundled-only "uses Iroh (QUIC over host sockets; its endpoints spawn Tokio tasks) and Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-shared-namespace connect;
+
+cli-command connect "Attach to a saved host, or pair this device with a host" {
+    positional 0 host: string value-name "HOST" summary "Saved host (see `bmux remote hosts`)";
+    positional 1 session: string value-name "SESSION" summary "Session to attach to";
+    option pair: boolean
+        summary "Pair with a host using the link from `bmux remote pair` (prompted, hidden)";
+    option name: string value-name "ALIAS" summary "Name to save the host as (with --pair)";
+    option device-name: string
+        value-name "NAME"
+        summary "Name this device shows to the host owner (with --pair)";
+}
+
+cli-command remote-enable "Let paired devices reach this machine (host)" {
+    path remote enable;
+    option yes: boolean summary "Do not ask for confirmation";
+}
+
+cli-command remote-disable "Stop remote access and close remote connections (host)" {
+    path remote disable;
+}
+
+cli-command remote-pair "Print a one-time pairing link and approve a device (host)" {
+    path remote pair;
+    option role: string
+        values("full", "view-only")
+        value-name "ROLE"
+        summary "Role the device gets (default full)";
+    option name: string
+        value-name "NAME"
+        summary "Name for the device (default: the name it sends)";
+}
+
+cli-command remote-list "List paired devices (host)" {
+    path remote list;
+}
+
+cli-command remote-revoke "Revoke a paired device and close its connections (host)" {
+    path remote revoke;
+    positional 0 device: string
+        required
+        value-name "DEVICE"
+        summary "Device name, principal, or key prefix";
+}
+
+cli-command remote-role "Change a paired device's role (host)" {
+    path remote role;
+    positional 0 device: string
+        required
+        value-name "DEVICE"
+        summary "Device name, principal, or key prefix";
+    positional 1 role: string
+        required
+        values("full", "view-only")
+        value-name "ROLE"
+        summary "full or view-only";
+}
+
+cli-command remote-status "Show remote access, paired devices, live connections and saved hosts" {
+    path remote status;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command remote-log "Show the remote access audit log: pairings, revocations, connections (host)" {
+    path remote log;
+    option limit: integer value-name "N" summary "Newest events to show (default 50, at most 1000)";
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command remote-doctor "Diagnose the connection to a saved host step by step" {
+    path remote doctor;
+    positional 0 host: string
+        required
+        value-name "HOST"
+        summary "Saved host (see `bmux remote hosts`)";
+    option timeout: integer value-name "SECS" summary "Seconds to wait for the host (default 10)";
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command remote-hosts "List hosts saved on this device" {
+    path remote hosts;
+}
+
+cli-command remote-rename "Rename a saved host on this device" {
+    path remote rename;
+    positional 0 old: string required value-name "OLD";
+    positional 1 new: string required value-name "NEW";
+}
+
+cli-command remote-forget "Forget a saved host on this device (does not revoke it on the host)" {
+    path remote forget;
+    positional 0 host: string required value-name "HOST";
+}
+
+cli-command kiosk-status "Show kiosk profile status and effective defaults" {
+    path kiosk status;
+    execution caller-process;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command kiosk-init "Initialize/update kiosk bootstrap files from config" {
+    path kiosk init;
+    execution caller-process;
+    option profile: string
+        multiple
+        conflicts-with(all-profiles)
+        value-name "PROFILE"
+        summary "Kiosk profile to reconcile (repeatable)";
+    option all-profiles: boolean
+        conflicts-with(profile)
+        summary "Reconcile all configured profiles";
+    option dry-run: boolean summary "Preview actions without writing files";
+    option yes: boolean summary "Skip confirmation prompts";
+}
+
+cli-command kiosk-issue-token "Issue a kiosk token scoped to a profile" {
+    path kiosk issue-token;
+    execution caller-process;
+    positional 0 profile: string required value-name "PROFILE" summary "Kiosk profile name";
+    option session: string value-name "SESSION" summary "Optional session override stored in token";
+    option ttl-secs: integer
+        value-name "TTL_SECS"
+        summary "Optional token TTL in seconds (defaults to profile/default TTL)";
+    option one-shot: boolean
+        conflicts-with(multi-use)
+        summary "Mark token as one-shot (defaults to profile/default one_shot)";
+    option multi-use: boolean
+        conflicts-with(one-shot)
+        summary "Mark token as reusable until expiry";
+}
+
+cli-command kiosk-revoke-token "Revoke one issued kiosk token by id" {
+    path kiosk revoke-token;
+    execution caller-process;
+    positional 0 token-id: string required value-name "TOKEN_ID" summary "Token id to revoke";
+}
+
+cli-command kiosk-attach "Attach using a kiosk token (intended for forced SSH command)" {
+    path kiosk attach;
+    execution caller-process;
+    positional 0 profile: string required value-name "PROFILE" summary "Kiosk profile name";
+    option token: string required value-name "TOKEN" summary "Raw kiosk token";
+}
+
+cli-command kiosk-ssh-print-config "Print generated sshd include text without writing files" {
+    path kiosk ssh-print-config;
+    execution caller-process;
+    option profile: string
+        multiple
+        conflicts-with(all-profiles)
+        value-name "PROFILE"
+        summary "Kiosk profile to print (repeatable)";
+    option all-profiles: boolean conflicts-with(profile) summary "Print all configured profiles";
+}
+
+cli-help "connect" { order 126; }
+cli-help "kiosk" { summary "SSH kiosk profiles and token management"; order 6; }
+cli-help "kiosk attach" { order 4; }
+cli-help "kiosk init" { order 1; }
+cli-help "kiosk issue-token" { order 2; }
+cli-help "kiosk revoke-token" { order 3; }
+cli-help "kiosk ssh-print-config" { order 5; }
+cli-help "kiosk status" { order 0; }
+cli-help "remote" { summary "Remote access: pairing, devices and saved hosts"; order 19; }
+cli-help "remote disable" { order 1; }
+cli-help "remote doctor" { order 12; }
+cli-help "remote enable" { order 0; }
+cli-help "remote forget" { order 10; }
+cli-help "remote hosts" { order 8; }
+cli-help "remote list" { order 3; }
+cli-help "remote log" { order 11; }
+cli-help "remote pair" { order 2; }
+cli-help "remote rename" { order 9; }
+cli-help "remote revoke" { order 5; }
+cli-help "remote role" { order 6; }
+cli-help "remote status" { order 7; }

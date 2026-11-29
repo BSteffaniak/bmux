@@ -1216,10 +1216,7 @@ mod tests {
         runtime.task.abort();
 
         let (mut terminal, runtime) = acknowledged_test_runtime();
-        let send = runtime.send_event(
-            TermEvent::Paste("lost".into()),
-            Instant::now() + HANG_GUARD,
-        );
+        let send = runtime.send_event(TermEvent::Paste("lost".into()), Instant::now() + HANG_GUARD);
         tokio::pin!(send);
         assert!(matches!(
             futures_util::poll!(&mut send),

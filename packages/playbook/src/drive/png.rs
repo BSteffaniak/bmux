@@ -37,7 +37,8 @@ struct Fonts {
 }
 
 fn load_fonts() -> Fonts {
-    let mut regular = bmux_fonts::load_preset_fonts_for_ab_glyph(bmux_fonts::FontPreset::GhosttyNerd);
+    let mut regular =
+        bmux_fonts::load_preset_fonts_for_ab_glyph(bmux_fonts::FontPreset::GhosttyNerd);
     let mut bold = Vec::new();
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -82,7 +83,12 @@ fn load_fonts() -> Fonts {
         regular.push(font);
     }
     // Fallbacks for symbols and CJK a monospace font may lack.
-    for family in ["Noto Sans Symbols 2", "Noto Sans CJK SC", "Noto Color Emoji", "DejaVu Sans"] {
+    for family in [
+        "Noto Sans Symbols 2",
+        "Noto Sans CJK SC",
+        "Noto Color Emoji",
+        "DejaVu Sans",
+    ] {
         if let Some(font) = load(fontdb::Family::Name(family), fontdb::Weight::NORMAL) {
             regular.push(font);
         }
@@ -182,7 +188,11 @@ impl Canvas {
 }
 
 /// Render the snapshot as PNG bytes.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 // Pixel geometry: small non-negative values converted between f32 and integers.
 pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
     let fonts = load_fonts();
@@ -190,7 +200,11 @@ pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
     let (cell_w, cell_h, ascent) = fonts.regular.first().map_or((10.0, 20.0, 15.0), |font| {
         let scaled = font.as_scaled(scale);
         let advance = scaled.h_advance(font.glyph_id('M'));
-        (advance.ceil(), (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil(), scaled.ascent())
+        (
+            advance.ceil(),
+            (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil(),
+            scaled.ascent(),
+        )
     });
     let cell_w = cell_w.max(1.0) as usize;
     let cell_h = cell_h.max(1.0) as usize;
@@ -228,7 +242,11 @@ pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
             }
         }
         for (col, c, fg, style) in glyphs {
-            let candidates = if style.bold { &fonts.bold } else { &fonts.regular };
+            let candidates = if style.bold {
+                &fonts.bold
+            } else {
+                &fonts.regular
+            };
             let Some(font) = candidates
                 .iter()
                 .chain(fonts.regular.iter())

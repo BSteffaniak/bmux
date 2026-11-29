@@ -12,14 +12,13 @@
 //! `bmux agents install claude` adds Claude Code hooks that report
 //! ([`integration`]).
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_agents_plugin_api::export_schema,
             crate_path: ::bmux_agents_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 

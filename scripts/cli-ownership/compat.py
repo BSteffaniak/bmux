@@ -12,7 +12,7 @@ import tempfile
 
 from dispositions import AUDIT, MIGRATED, disposition
 from ownership import FIXTURE, HERE, REV, ROOT, inventory
-import tomllib
+import bpdl_surface
 
 MODES = ('bare', 'local-splits', 'default', 'disabled')
 MANIFEST = json.loads(FIXTURE.read_text())
@@ -26,8 +26,7 @@ def check_catalog():
     if paths != AUDIT.keys():
         raise ValueError(f'unclassified/stale paths: {sorted(paths ^ AUDIT.keys())}')
     declared = {}
-    for file in sorted((ROOT / 'plugins').glob('*/plugin.toml')):
-        manifest = tomllib.loads(file.read_text())
+    for file, manifest in bpdl_surface.manifests(ROOT):
         for cmd in manifest.get('commands', []):
             canonical = cmd.get('path') or [cmd['name']]
             for words in [canonical, *cmd.get('aliases', [])]:

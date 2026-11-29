@@ -20,7 +20,8 @@ use anyhow::{Context as _, Result, bail};
 use super::cli::{self, Command};
 use super::{Expect, Input, StartOptions, WaitFor};
 
-const HEADER: &str = "# bmux drive script: replay with `bmux drive run FILE [--size 80x24,40x12]`\n";
+const HEADER: &str =
+    "# bmux drive script: replay with `bmux drive run FILE [--size 80x24,40x12]`\n";
 
 /// One parsed script line.
 #[derive(Debug, Clone)]
@@ -74,7 +75,11 @@ pub fn start_line(options: &StartOptions, cwd: &Path) -> String {
 pub fn input_line(input: &Input) -> String {
     match input {
         Input::Type { text, enter } => {
-            format!("type {}{}", quote(text), if *enter { " --enter" } else { "" })
+            format!(
+                "type {}{}",
+                quote(text),
+                if *enter { " --enter" } else { "" }
+            )
         }
         Input::Press(keys) => {
             let words: Vec<String> = keys.iter().map(|key| quote(key)).collect();
@@ -223,7 +228,11 @@ pub fn parse(source: &str) -> Result<Vec<Step>> {
         let command = cli::parse_script_command(&words)
             .with_context(|| format!("line {}: {text}", index + 1))?;
         if !cli::scriptable(&command) {
-            bail!("line {}: `{}` cannot be used in a script", index + 1, words[0]);
+            bail!(
+                "line {}: `{}` cannot be used in a script",
+                index + 1,
+                words[0]
+            );
         }
         steps.push(Step {
             line: index + 1,
@@ -234,7 +243,10 @@ pub fn parse(source: &str) -> Result<Vec<Step>> {
     match steps.first() {
         None => bail!("the script has no commands"),
         Some(step) if !matches!(step.command, Command::Start(_)) => {
-            bail!("line {}: a script must begin with `start -- <program>`", step.line)
+            bail!(
+                "line {}: a script must begin with `start -- <program>`",
+                step.line
+            )
         }
         Some(_) => Ok(steps),
     }
@@ -246,9 +258,22 @@ mod tests {
 
     #[test]
     fn quoting_round_trips_through_splitting() {
-        for word in ["plain", "two words", "it's", "", "a\"b", "$HOME", "C-c", "Down*3"] {
+        for word in [
+            "plain",
+            "two words",
+            "it's",
+            "",
+            "a\"b",
+            "$HOME",
+            "C-c",
+            "Down*3",
+        ] {
             let quoted = quote(word);
-            assert_eq!(split_words(&quoted).unwrap(), vec![word.to_owned()], "{quoted}");
+            assert_eq!(
+                split_words(&quoted).unwrap(),
+                vec![word.to_owned()],
+                "{quoted}"
+            );
         }
     }
 

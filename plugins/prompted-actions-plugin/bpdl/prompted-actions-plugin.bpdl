@@ -4,4 +4,20 @@ plugin bmux.prompted_actions version 1;
 
 /// What `bmux.prompted_actions` provides to and requires from the host and other plugins.
 world prompted-actions {
+    provide feature bmux.prompted_actions;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Prompted Actions";
+    roles frontend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command run "Execute a prompted action sequence by name" {
+    path prompted-action run;
+    execution caller-process;
+    positional 0 action_name: string required value-name "ACTION";
 }

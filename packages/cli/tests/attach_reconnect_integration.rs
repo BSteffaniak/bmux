@@ -74,7 +74,10 @@ fn attach_survives_a_server_kill_and_restart() {
     let mut server = support::ServerEnv::new("attach-reconnect");
     server.isolate_shell_config();
     server.start();
-    support::assert_success(&server.run(&["session", "new", "survivor"]), "create session");
+    support::assert_success(
+        &server.run(&["session", "new", "survivor"]),
+        "create session",
+    );
     // A tab in the default view, so input has somewhere to go.
     support::assert_success(
         &server.run(&["new-tab", "--session", "survivor", "--name", "lifeboat"]),
@@ -96,18 +99,38 @@ fn attach_survives_a_server_kill_and_restart() {
     .map(|(key, value)| format!("{key}={value}"))
     .collect();
     let binary = support::bmux_binary();
-    let mut start = vec!["start", "--name", "attach", "--size", "100x30", "--timeout", "60", "--no-screen"];
+    let mut start = vec![
+        "start",
+        "--name",
+        "attach",
+        "--size",
+        "100x30",
+        "--timeout",
+        "60",
+        "--no-screen",
+    ];
     for entry in &env {
         start.extend(["--env", entry.as_str()]);
     }
-    start.extend(["--", binary.to_str().expect("utf-8 binary path"), "attach", "survivor"]);
+    start.extend([
+        "--",
+        binary.to_str().expect("utf-8 binary path"),
+        "attach",
+        "survivor",
+    ]);
     let drive = Drive::new();
     drive.ok(&start, "start the attach client");
     drive.ok(&["wait", "--text", "lifeboat", "--timeout", "60"], "attach");
 
     server.kill();
     let lost = drive.ok(
-        &["wait", "--text", "connection lost — reconnecting", "--timeout", "30"],
+        &[
+            "wait",
+            "--text",
+            "connection lost — reconnecting",
+            "--timeout",
+            "30",
+        ],
         "the reconnecting banner",
     );
     assert!(!lost.contains("EXITED"), "the client keeps running: {lost}");
@@ -117,12 +140,25 @@ fn attach_survives_a_server_kill_and_restart() {
         &["wait", "--gone", "connection lost", "--timeout", "60"],
         "reconnecting to the restarted server",
     );
-    assert!(!back.contains("EXITED"), "the client is still attached: {back}");
+    assert!(
+        !back.contains("EXITED"),
+        "the client is still attached: {back}"
+    );
 
     // Input reaches the restored session.
-    drive.ok(&["type", "echo $((6*7))reconnected", "--enter", "--no-screen"], "type");
     drive.ok(
-        &["wait", "--text", "42reconnected", "--timeout", "30", "--no-screen"],
+        &["type", "echo $((6*7))reconnected", "--enter", "--no-screen"],
+        "type",
+    );
+    drive.ok(
+        &[
+            "wait",
+            "--text",
+            "42reconnected",
+            "--timeout",
+            "30",
+            "--no-screen",
+        ],
         "output from the restored session",
     );
 

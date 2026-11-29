@@ -449,4 +449,22 @@ world decoration {
     provide decoration-input-hooks;
     provide scene.scene-protocol capability bmux.decoration.read;
     require capability bmux.events.subscribe;
+
+    provide feature bmux.decoration;
+    provide signal scene-published "Initial DecorationScene has been published to the event bus.";
+    require plugin bmux.pane_runtime ">=0.0.1-alpha.0";
+    // The decoration scene stream needs to reach streaming clients so the
+    // attach-pipeline renderer can apply paint commands. The server
+    // forwards every emission on this kind as
+    // `ServerEvent::PluginBusEvent` over the per-client event channel.
+    publish "bmux.scene/scene-protocol" state;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Decoration";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }

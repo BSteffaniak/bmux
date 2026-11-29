@@ -2,14 +2,13 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_tab_bar_plugin_api::export_schema,
             crate_path: ::bmux_tab_bar_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 
@@ -619,7 +618,7 @@ impl TabBarPlugin {
         // attach runtimes install their own `TabBarPresentation`.
         Settings::parse(context.settings.as_ref())?;
         // Retained channels for plugin-contributed status items and toasts;
-        // the server forwards them to attach clients (see plugin.toml).
+        // the server forwards them to attach clients (see `publish` in the BPDL world).
         self.external
             .activate(bmux_plugin::activation_event_bus(context));
         Ok(())

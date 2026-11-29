@@ -179,7 +179,11 @@ impl ActionOutput {
         if self.bytes == 0 {
             return "no output".to_owned();
         }
-        let mut text = format!("wrote {} in {} writes", human_bytes(self.bytes), self.writes);
+        let mut text = format!(
+            "wrote {} in {} writes",
+            human_bytes(self.bytes),
+            self.writes
+        );
         if self.full_clears > 0 {
             let _ = write!(text, ", {} full clears", self.full_clears);
         }
@@ -204,7 +208,10 @@ impl ActionOutput {
 }
 
 fn count(haystack: &[u8], needle: &[u8]) -> u64 {
-    haystack.windows(needle.len()).filter(|window| *window == needle).count() as u64
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count() as u64
 }
 
 fn human_bytes(bytes: u64) -> String {
@@ -233,7 +240,10 @@ pub struct StartOptions {
 /// Input an agent sends.
 #[derive(Debug, Clone)]
 pub enum Input {
-    Type { text: String, enter: bool },
+    Type {
+        text: String,
+        enter: bool,
+    },
     Press(Vec<String>),
     Paste(String),
     Click {
@@ -404,8 +414,12 @@ impl Driver {
                 session::send(&mut client, &record, bytes).await?;
                 if index + 1 < count {
                     // Keys arrive one by one, as typed: let the program react to each.
-                    settle::settle(&mut client, &record, SettleOptions::new(KEY_GAP, KEY_GAP_MAX))
-                        .await?;
+                    settle::settle(
+                        &mut client,
+                        &record,
+                        SettleOptions::new(KEY_GAP, KEY_GAP_MAX),
+                    )
+                    .await?;
                 }
             }
             script::append(&dir, &script::input_line(&input))?;
@@ -460,13 +474,8 @@ impl Driver {
                 check_cell(screen, *row, *col)?;
                 let button = parse_button(button)?;
                 let mods = keys::Mods::default();
-                let press = keys::encode_mouse(
-                    keys::MouseAction::Press(button),
-                    *row,
-                    *col,
-                    mods,
-                    mouse,
-                );
+                let press =
+                    keys::encode_mouse(keys::MouseAction::Press(button), *row, *col, mods, mouse);
                 let Some(press) = press else {
                     report.notes.push(format!(
                         "the program has not enabled mouse reporting, so a real terminal would not \
@@ -479,14 +488,9 @@ impl Driver {
                     report.ok = false;
                     return Ok(None);
                 };
-                let release = keys::encode_mouse(
-                    keys::MouseAction::Release(button),
-                    *row,
-                    *col,
-                    mods,
-                    mouse,
-                )
-                .unwrap_or_default();
+                let release =
+                    keys::encode_mouse(keys::MouseAction::Release(button), *row, *col, mods, mouse)
+                        .unwrap_or_default();
                 if *double {
                     vec![press.clone(), release.clone(), press, release]
                 } else {
@@ -536,9 +540,13 @@ impl Driver {
                 check_cell(screen, to.0, to.1)?;
                 let button = keys::MouseButton::Left;
                 let mods = keys::Mods::default();
-                let Some(press) =
-                    keys::encode_mouse(keys::MouseAction::Press(button), from.0, from.1, mods, mouse)
-                else {
+                let Some(press) = keys::encode_mouse(
+                    keys::MouseAction::Press(button),
+                    from.0,
+                    from.1,
+                    mods,
+                    mouse,
+                ) else {
                     report.notes.push(
                         "the program has not enabled mouse reporting; nothing was sent".into(),
                     );
@@ -658,7 +666,11 @@ impl Driver {
             let width = grid.width();
             grid.main_content_rows()
                 .iter()
-                .map(|row| bmux_terminal_grid::row_text(row, width).trim_end().to_owned())
+                .map(|row| {
+                    bmux_terminal_grid::row_text(row, width)
+                        .trim_end()
+                        .to_owned()
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -809,19 +821,20 @@ impl Driver {
                 (WaitFor::Change, _) => self.observe(&mut client, &record).await?.text() != initial,
                 (WaitFor::Idle, _) => {
                     let remaining = timeout.saturating_sub(start.elapsed());
-                    let settled = settle::settle(
-                        &mut client,
-                        &record,
-                        SettleOptions::new(quiet, remaining),
-                    )
-                    .await?;
+                    let settled =
+                        settle::settle(&mut client, &record, SettleOptions::new(quiet, remaining))
+                            .await?;
                     report.ok = !matches!(settled, Settled::Busy { .. });
                     break settled;
                 }
                 _ => false,
             };
             if met {
-                let _ = write!(report.action, " (met after {}ms)", settle::millis(start.elapsed()));
+                let _ = write!(
+                    report.action,
+                    " (met after {}ms)",
+                    settle::millis(start.elapsed())
+                );
                 // Let the frame that met the condition finish drawing.
                 break settle::settle(
                     &mut client,
@@ -1005,9 +1018,7 @@ impl Driver {
         };
         let mut started = false;
         for (index, step) in steps.iter().enumerate() {
-            let result = self
-                .run_step(&name, step, size, quiet, &mut started)
-                .await;
+            let result = self.run_step(&name, step, size, quiet, &mut started).await;
             run.steps = index + 1;
             match result {
                 Ok(report) if report.ok => {}
@@ -1076,7 +1087,11 @@ impl Driver {
     }
 
     /// The current screen with title, against the previous observation.
-    async fn observe(&self, client: &mut BmuxClient, record: &SessionRecord) -> Result<Observation> {
+    async fn observe(
+        &self,
+        client: &mut BmuxClient,
+        record: &SessionRecord,
+    ) -> Result<Observation> {
         let screen = session::screen(client, record).await?;
         let snapshot: bmux_terminal_grid::GridSnapshot =
             serde_json::from_slice(&screen.encoded_grid).context("undecodable screen")?;
@@ -1274,8 +1289,7 @@ fn check_expectation(
             if matching.iter().any(|span| {
                 let words: Vec<&str> = span.style.split_whitespace().collect();
                 wanted.iter().all(|part| words.contains(part))
-            })
-            {
+            }) {
                 None
             } else if matching.is_empty() {
                 Some(format!(

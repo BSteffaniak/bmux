@@ -7,11 +7,11 @@
 //! state is rejected when the definition is built.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
-/// Bindings and manifest generated from `bpdl/watcher.bpdl` and `plugin.toml`.
+/// Bindings and manifest generated from `bpdl/watcher.bpdl`.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/watcher.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
         imports: {
             counter: {
                 schema: ::bmux_example_counter_plugin_api::export_schema,

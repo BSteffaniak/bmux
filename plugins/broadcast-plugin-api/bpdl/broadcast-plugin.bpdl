@@ -110,4 +110,57 @@ world broadcast {
     provide broadcast-diagnostics-v1;
     require optional capability bmux.sessions.read;
     require optional capability bmux.pane_runtime.read;
+
+    provide feature bmux.broadcast;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Broadcast";
+    roles backend frontend;
+    execution native-fast;
+    native-abi "1.1";
+    bundled-only "uses a private executor, host sockets, child processes, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command broadcast "Control selected live output without affecting local presentation" {
+    execution caller-process;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
+}
+
+cli-command broadcast-start "Broadcast start" {
+    path broadcast start;
+    execution caller-process;
+    hidden;
+}
+
+cli-command broadcast-pause "Broadcast pause" {
+    path broadcast pause;
+    execution caller-process;
+    hidden;
+}
+
+cli-command broadcast-resume "Broadcast resume" {
+    path broadcast resume;
+    execution caller-process;
+    hidden;
+}
+
+cli-command broadcast-stop "Broadcast stop" {
+    path broadcast stop;
+    execution caller-process;
+    hidden;
+}
+
+cli-command broadcast-setup "Broadcast setup" {
+    path broadcast setup;
+    execution caller-process;
+    hidden;
+}
+
+cli-command broadcast-doctor "Broadcast doctor" {
+    path broadcast doctor;
+    execution caller-process;
+    hidden;
 }

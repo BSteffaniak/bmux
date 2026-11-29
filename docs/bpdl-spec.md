@@ -40,7 +40,9 @@ plugin_header
 import     := "import" ident "=" dotted_ident ";"
 capability := "capability" ident "=" dotted_ident ";"
 top_item   := annotation* ( interface | world | plugin_command
-                          | contribution | extension_point )
+                          | contribution | extension_point
+                          | component | cli_command | cli_help
+                          | cli_shared | keybinding )
 
 annotation := "@" ident ( "(" ( ident | integer ) ")" )?
               // interface: @capability(NAME) @access(CLASS) @interface-version(N) @major(N)
@@ -72,6 +74,11 @@ world_item := "provide" interface_ref ( "capability" dotted_ident )? ";"
             | "provide" "capability" dotted_ident ";"
             | "require" "optional"? interface_ref ";"
             | "require" "optional"? "capability" dotted_ident ";"
+            | "provide" "feature" dotted_ident ";"
+            | "provide" "signal" ident string? ";"
+            | "require" "optional"? "plugin" dotted_ident string? ";"
+            | "publish" string "state"? "forward"? ";"
+            | "subscribe" string ( "," string )* ";"
 interface_ref
            := ( ident "." )? ident ( "@" integer )?
 service_kind
@@ -82,6 +89,36 @@ plugin_command
 contribution
            := "contribute" ( ident "." )? ident "@" integer
                   "{" ( ident ":" literal ( "," ident ":" literal )* ","? )? "}"
+component  := "component" "{" component_setting* "}"
+component_setting
+           := ( "name" string | "description" string | "homepage" string
+              | "roles" ( "backend" | "frontend" )+
+              | "execution" ( "native-fast" | "native-standard" | "interpreter" )
+              | "native-abi" string string? | "plugin-api" string string?
+              | "provider-priority" integer | "disabled-by-default"
+              | "bundled-only" string ) ";"
+cli_command
+           := "cli-command" word string ( ";" | "{" cli_item* "}" )
+cli_item   := ( "path" word+ | "alias" word+ | "description" string
+              | "execution" ( "provider-exec" | "background-task"
+                            | "caller-process" | "runtime-hook" )
+              | "accepts-repeat" | "forward-help" | "hidden" ) ";"
+            | ( "option" | "positional" integer | "arg" ) word ":" arg_kind
+                  arg_modifier* ";"
+arg_kind   := "string" | "integer" | "boolean" | "path" | "choice"
+arg_modifier
+           := "required" | "multiple" | "trailing-var-arg" | "allow-hyphen-values"
+            | "long" string | "short" string | "summary" string
+            | "value-name" string | "default" string
+            | "values" "(" string ( "," string )* ")"
+            | "choice-alias" string string
+            | "conflicts-with" "(" word ( "," word )* ")"
+cli_help   := "cli-help" string "{" ( ( "summary" string | "order" integer
+                                      | "before" string ) ";" )* "}"
+cli_shared := "cli-shared-namespace" word ";"
+keybinding := "keybinding" ( "runtime" | "global" | "scroll" ) string "="
+                  ( string | word string? ) ";"
+word       := ident | keyword        // any keyword spelling is a CLI word
 extension_point
            := "extension-point" ident "version" integer "{"
                   "data" "{" field_list? "}"
@@ -121,8 +158,10 @@ string         := '"' ( [^"\\\n] | '\"' | '\\' | '\n' | '\t' )* '"'
 ```
 
 `world`, `resource`, `flags`, `tuple`, `stream`, `future`, `own`, `borrow`,
-`provide`, `require`, `opaque`, `contribute`, `extension-point`, `data` and
-`title` are contextual: without their following syntax (for example a `<`
+`provide`, `require`, `opaque`, `contribute`, `extension-point`, `data`,
+`title`, `component`, `cli-command`, `cli-help`, `cli-shared-namespace`,
+`keybinding`, `feature`, `signal`, `publish` and `subscribe` are contextual:
+without their following syntax (for example a `<`
 after `stream`) they remain ordinary names, so existing schemas keep using
 them as field, type and interface names.
 
@@ -504,6 +543,20 @@ it requires (`require`, WIT `import`):
   name what the plugin calls; an interface requirement contributes the
   interface's capability.
 
+Manifest-only world entries describe the plugin's runtime wiring. They have
+no WIT counterpart (they lower to comments) and never affect contract
+identity:
+
+- `provide feature <id>;` — a feature id other plugins may require.
+- `provide signal <name> ["description"];` — a named readiness signal the
+  plugin marks ready during activation (`ready_signals`).
+- `require [optional] plugin <id> ["<version-req>"];` — a plugin to
+  activate first (`dependencies`; optional means `required = false`).
+- `publish "<namespace>/<name>" [state] [forward];` — an event kind the
+  plugin publishes: `state` for retained (reactive) delivery, otherwise
+  broadcast; `forward` sends every emission to each streaming client.
+- `subscribe "<kind>", ...;` — host event kinds delivered to the plugin.
+
 A plugin's package is the BPDL file whose `plugin` id equals the plugin
 id: the plugin API crate's schema when one exists, otherwise a
 `bpdl/<plugin>.bpdl` in the plugin crate. It declares exactly one world.
@@ -514,6 +567,64 @@ A plugin-level `command name(params) title "..."` declares a CLI command.
 Parameters must be scalars, optional scalars or `list<string>`; they lower
 to long options (`string`, `integer`, `boolean`).
 
+### `component`
+
+Declares the plugin component the package describes: its display `name`
+(required to generate a manifest), `description`, `homepage`, component
+`roles` (default `backend`), `execution` class (default `native-standard`),
+`native-abi`/`plugin-api` version ranges, `provider-priority`,
+`disabled-by-default` and `bundled-only "<reason>"`:
+
+```bpdl
+component {
+    name "bmux Tabs";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+```
+
+`bundled-only` records how the implementation may be deployed (it uses host
+facilities plug-rt does not proxy into a dynamic library), not what it
+provides or requires. Removing the constraint is deleting that one line.
+
+### `cli-command`, `cli-help`, `cli-shared-namespace`, `keybinding`
+
+`cli-command` declares a CLI command handled with raw argv
+(`native_command`); typed commands use plugin-level `command`. The summary
+follows the name. `path` sets the CLI path (default: the name), `alias` adds
+paths, `hidden` keeps the command out of the CLI (`bmux plugin run` only),
+`execution` picks where it runs, `accepts-repeat` allows keyboard
+auto-repeat and `forward-help` passes `--help` to the command. `@access(...)`
+before it is the class a remote caller needs. Arguments are `option NAME:
+KIND` (a `--NAME` flag; `long "x"` renames it), `positional N NAME: KIND`
+or `arg NAME: KIND`, followed by modifiers:
+
+```bpdl
+@access(input)
+cli-command new-tab "Create a workspace tab" {
+    alias tab new;
+    option name: string short "n" value-name "NAME";
+    positional 0 target: choice values("left", "right") required;
+}
+```
+
+CLI ownership is derived: every command claims the first word of each of its
+paths as a namespace (`owns_namespaces`), except under a
+`cli-shared-namespace WORD;` (a namespace other plugins or the host also
+contribute to), where it claims exactly its paths (`owns_paths`). A `hidden`
+command without
+a `path` is reached only through `bmux plugin run` and claims nothing.
+`cli-help "<path>" { summary "..."; order N; before "sibling"; }` sets help
+presentation of a contributed leaf or namespace.
+
+`keybinding <runtime|global|scroll> "<key>" = <command> ["<arguments>"];`
+proposes a default binding running one of the plugin's commands
+(`plugin:<id>:<command> <arguments>`); `= "<action>";` binds any runtime
+action verbatim. Validation rejects unknown commands, duplicate keys, paths
+claimed twice, repeated flags or positions, choices without values and
+conflicts with unknown siblings.
+
 ### `extension-point` and `contribute`
 
 An extension point is a host- or plugin-declared contract: a `data`
@@ -521,7 +632,10 @@ record every contribution supplies (readable before activation) and an
 optional `interface` of operations contributing plugins implement. Its id
 is `<package>.<name>/v<version>` and it has its own contract identity.
 `contribute name@N { field: literal, ... }` supplies data; validation
-checks field names, literal types and required (non-optional) fields.
+checks field names, literal types and required (non-optional) fields. The
+generated manifest lists each contribution under `[[extensions]]`: the
+extension point id and the data encoded exactly as the runtime encodes the
+generated `Data` value (typed-stable `bmux_codec`).
 
 ## Canonical IR and contract identity
 
@@ -540,7 +654,8 @@ identities (`packages/plugin-schema/tests/fixtures/contract-identities.txt`)
 are unchanged. New constructs (flags, resources, tuples, streams, futures,
 handles) use type and item tags no earlier schema could produce, which is
 why they extend v2 instead of requiring v3. `@major`, `@access`,
-documentation and stability gates are not identity-bearing. Ambiguous or unresolved imported
+documentation and stability gates are not identity-bearing. Ambiguous or
+unresolved imported
 names produce empty evidence, never a guess.
 
 Contract evolution is exact identity plus multi-version adapters: a wire
@@ -589,33 +704,37 @@ the lowering of a self-contained schema.
 
 ## Manifest generation
 
-Plugin manifests are generated from the package world.
-`bmux_plugin_schema::manifest::generate` merges the plugin's `plugin.toml`
-settings with:
+Plugin manifests are generated from BPDL alone;
+`bmux_plugin_schema::manifest::generate` reads the package and the
+implementing crate's Cargo version (`Release`). There is no hand-written
+manifest input:
 
-| Key                     | Generated from                                                                 |
-| ----------------------- | ------------------------------------------------------------------------------ |
-| `services`              | `provide` entries (capability, kind, `@reentrant` operations, `@access`)       |
-| `contracts`             | each provided service: wire id, major (`@interface-version`, `@major`, else 1) |
-| `provided_capabilities` | provided services and `provide capability`                                     |
-| `required_capabilities` | `require` entries                                                              |
-| `optional_capabilities` | `require optional` entries                                                     |
-| `commands`              | plugin-level `command` declarations, when present                              |
+| Key                                                                                                                                                            | Generated from                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `id`                                                                                                                                                           | the package id                                                                 |
+| `version`                                                                                                                                                      | the implementing crate's Cargo version (`CARGO_PKG_VERSION`)                   |
+| `name`, `description`, `homepage`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api`, `provider_priority`, `enabled_by_default` | `component { ... }`                                                            |
+| `services`                                                                                                                                                     | `provide` entries (capability, kind, `@reentrant` operations, `@access`)       |
+| `contracts`                                                                                                                                                    | each provided service: wire id, major (`@interface-version`, `@major`, else 1) |
+| `provided_capabilities`                                                                                                                                        | provided services and `provide capability`                                     |
+| `required_capabilities`                                                                                                                                        | `require` entries                                                              |
+| `optional_capabilities`                                                                                                                                        | `require optional` entries                                                     |
+| `provided_features`                                                                                                                                            | `provide feature`                                                              |
+| `ready_signals`                                                                                                                                                | `provide signal`                                                               |
+| `dependencies`                                                                                                                                                 | `require [optional] plugin`                                                    |
+| `event_publications`                                                                                                                                           | `publish`                                                                      |
+| `event_subscriptions`                                                                                                                                          | `subscribe`                                                                    |
+| `commands`                                                                                                                                                     | plugin-level `command` and `cli-command` declarations                          |
+| `owns_namespaces`, `owns_paths`                                                                                                                                | command paths and `cli-shared-namespace`                                       |
+| `cli_help`                                                                                                                                                     | `cli-help`                                                                     |
+| `keybindings`                                                                                                                                                  | `keybinding`                                                                   |
+| `extensions`                                                                                                                                                   | `contribute`                                                                   |
 
-`plugin.toml` keeps only settings BPDL does not model: `id` (checked
-against the package id), `name`, `version`, `execution_class`,
-`component_roles`, `provided_features`, dependencies, owned namespaces,
-event publications, keybindings, `bundled_only` and — until they are
-declared in BPDL — CLI commands. Restating a generated key is a compile
-error.
-
-`bundled_only = "<reason>"` stays a `plugin.toml` setting rather than a
-BPDL declaration: it records how an implementation may be deployed (it
-uses host facilities plug-rt does not proxy into a dynamic library), not
-what it provides or requires, and it never affects contract identity or
-compatibility with consumers. The generator carries it into
-`PLUGIN_MANIFEST` verbatim, where `PluginDeclarations` reads it and the
-dynamic loader refuses the plugin with a typed error.
+Installation-local keys — `entry`, `runtime` and the optional
+`artifact_sha256` pin — are written by packaging into the installed sidecar
+`plugin.toml`, never declared in BPDL. Interpreter (process) plugins without
+a Rust crate, such as `examples/process-plugin-python`, ship that sidecar as
+written.
 
 A plugin crate generates its manifest at compile time:
 
@@ -627,7 +746,6 @@ pub mod declaration {
             schema: ::bmux_tabs_plugin_api::export_schema,
             crate_path: ::bmux_tabs_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 
@@ -635,7 +753,7 @@ pub mod declaration {
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/clipboard-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 ```
@@ -787,10 +905,6 @@ Planned additions, each additive:
 - Rust bindings for resources, handles, `stream<T>` and `future<T>` (needs
   the host handle table and stream transport).
 - Rust codegen from the IR instead of the syntax tree.
-- CLI command annotations (aliases, short flags, value names, execution
-  kind) so every plugin's `[[commands]]` move into BPDL.
-- Contribution payload encoding into manifest `[[extensions]]` once a host
-  consumes extension points outside `TestHost`.
 - Default values on record fields (with serde `#[serde(default)]`).
 
 ## Example — windows plugin

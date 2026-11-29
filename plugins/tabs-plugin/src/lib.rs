@@ -2,14 +2,13 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_tabs_plugin_api::export_schema,
             crate_path: ::bmux_tabs_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 
@@ -5910,7 +5909,7 @@ struct RestartPaneArgs {
 bmux_plugin_sdk::plugin!(TabsPlugin);
 
 // Compile-time guards: ensure the string literals used in `route_service!`
-// and `plugin.toml` stay in sync with the BPDL-declared interface ids.
+// and the generated manifest stay in sync with the BPDL-declared interface ids.
 // Runtime assertion (executed once at the top of the test suite) that
 // the BPDL-generated interface ids exactly match the canonical strings
 // the plugin manifest and typed-service dispatch expect. A regression

@@ -397,7 +397,7 @@ fn check_plugin_manifest_readiness(
                     "plugin '{}' manifest failed declaration validation: {error}",
                     plugin.id
                 ),
-                Some("Fix plugin.toml declaration fields, then run 'bmux plugin doctor --json --strict'."),
+                Some("Fix the manifest declaration fields (the plugin's BPDL package, or the installed sidecar), then run 'bmux plugin doctor --json --strict'."),
             ));
             return;
         }

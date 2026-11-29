@@ -112,7 +112,13 @@ impl LintReport {
 
 /// Lint a program's whole ordered capture. `exited` decides whether modes
 /// still on are problems (the terminal is handed back) or just state.
-pub fn lint(events: &[CaptureEvent], cols: u16, rows: u16, exited: bool, truncated: bool) -> LintReport {
+pub fn lint(
+    events: &[CaptureEvent],
+    cols: u16,
+    rows: u16,
+    exited: bool,
+    truncated: bool,
+) -> LintReport {
     let mut stream = TerminalGridStream::new(cols.max(1), rows.max(1), GridLimits::default())
         .expect("drive lint dimensions are valid");
     let mut observer = Observer::default();
@@ -224,7 +230,10 @@ impl Observer {
     }
 
     fn mode(&self, mode: u16) -> bool {
-        self.private_modes.get(&mode).copied().unwrap_or(mode == 25 || mode == 7)
+        self.private_modes
+            .get(&mode)
+            .copied()
+            .unwrap_or(mode == 25 || mode == 7)
     }
 
     fn state_findings(&self, exited: bool, findings: &mut Vec<Finding>) {
@@ -232,9 +241,10 @@ impl Observer {
             findings.push(Finding {
                 id: "sync-open".into(),
                 severity: Severity::Error,
-                message: "began a synchronized update (CSI ?2026h) and never ended it; real terminals \
+                message:
+                    "began a synchronized update (CSI ?2026h) and never ended it; real terminals \
                           freeze the screen until it ends or times out"
-                    .into(),
+                        .into(),
                 fix: Some("send CSI ?2026l after every frame".into()),
             });
         }
@@ -276,10 +286,10 @@ impl Observer {
             findings.push(Finding {
                 id: format!("left-on:{what}"),
                 severity: Severity::Error,
-                message: format!(
-                    "exited with {what} still on; the user's shell inherits it"
-                ),
-                fix: Some(format!("send {fix} on exit, including on error and signal paths")),
+                message: format!("exited with {what} still on; the user's shell inherits it"),
+                fix: Some(format!(
+                    "send {fix} on exit, including on error and signal paths"
+                )),
             });
         }
     }
@@ -335,7 +345,11 @@ impl SequenceObserver for Observer {
                 let height = u16::try_from(grid.height()).unwrap_or(u16::MAX);
                 self.scroll_region_set = top > 1 || (bottom != 0 && bottom < height);
             }
-            (b"", 'J') if values.first().is_some_and(|value| *value == 2 || *value == 3) => {
+            (b"", 'J')
+                if values
+                    .first()
+                    .is_some_and(|value| *value == 2 || *value == 3) =>
+            {
                 self.full_clears += 1;
             }
             (b"", 'c') => self.query("primary device attributes (DA1)"),
@@ -509,7 +523,10 @@ mod tests {
     fn full_screen_scrolling_region_counts_as_reset() {
         assert!(run(b"\x1b[1;24r", true).findings.is_empty());
         assert!(run(b"\x1b[2;10r\x1b[r", true).findings.is_empty());
-        assert_eq!(ids(&run(b"\x1b[2;10r", true)), vec!["left-on:a scrolling region"]);
+        assert_eq!(
+            ids(&run(b"\x1b[2;10r", true)),
+            vec!["left-on:a scrolling region"]
+        );
     }
 
     #[test]

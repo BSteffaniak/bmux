@@ -192,6 +192,6 @@ Semantics:
 Delivery: the provider publishes retained `status-items-list` and
 `notifications-list` snapshots (`bmux.tab_bar/status-items-list`,
 `bmux.tab_bar/notifications-list`) on the plugin event bus. The server forwards
-them to attach clients (`event_publications` in `plugin.toml`), and the attach
+them to attach clients (`publish ... forward` in the BPDL world), and the attach
 companion registers decoding channels for them. `examples/native-plugin`
 (`status-set`, `status-clear`, `notify`) is a complete cross-dylib example.

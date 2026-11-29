@@ -62,7 +62,11 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
 /// # Errors
 /// Rejects unsafe directories, invalid executable files, and sources that
 /// change while they are copied.
-pub fn retain_snapshot(source: &Path, root: &Path, owner: &str) -> Result<(PathBuf, String), String> {
+pub fn retain_snapshot(
+    source: &Path,
+    root: &Path,
+    owner: &str,
+) -> Result<(PathBuf, String), String> {
     let result = (|| {
         let owner_directory = owner_directory(root, owner)?;
         let filename = source
@@ -71,7 +75,8 @@ pub fn retain_snapshot(source: &Path, root: &Path, owner: &str) -> Result<(PathB
         let (mut input, opened) = open_verified_executable(source)?;
         let mut staging = stage(&mut input, &owner_directory)?;
         let after = input.metadata().map_err(|error| error.to_string())?;
-        let unchanged = after.len() == opened.len() && after.modified().ok() == opened.modified().ok();
+        let unchanged =
+            after.len() == opened.len() && after.modified().ok() == opened.modified().ok();
         #[cfg(unix)]
         let unchanged = unchanged && {
             use std::os::unix::fs::MetadataExt as _;

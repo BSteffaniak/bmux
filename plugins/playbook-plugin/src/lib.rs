@@ -2,14 +2,13 @@
 //! selected native BMUX executable is the actual executor, with a private
 //! generation-fenced control/snapshot channel; that child's stdout is
 //! diagnostics only, never a display transport or lifecycle acknowledgement.
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::plugin_manifest! {
         package: {
             schema: ::bmux_playbook_plugin_api::export_schema,
             crate_path: ::bmux_playbook_plugin_api,
         },
-        settings: "plugin.toml",
     }
 }
 

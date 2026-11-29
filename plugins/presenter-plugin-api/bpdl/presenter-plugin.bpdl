@@ -68,4 +68,44 @@ world presenter {
     provide presenter-host-v2;
     require optional capability bmux.playbook.read;
     require optional capability bmux.playbook.execute;
+
+    provide feature bmux.presenter;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Local playback owns its provider; managed playback checks the selected host.
+component {
+    name "bmux Presenter";
+    roles backend frontend;
+    execution native-fast;
+    native-abi "1.1";
+    bundled-only "uses a private executor, host sockets, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command present-play "Play a Markdown or compiled Rust deck locally" {
+    path present play;
+    description "present play DECK [--presenter] [--no-playbooks] [--no-reload] [--broadcast [SOURCE_UUID]] [--broadcast-profile NAME] [--web] [--web-assets DIR] [--web-only] [--web-port PORT] [--web-auth none|token] [--web-host IP] [--web-public-host IP] [--web-allowed-hosts HOST,...]. Bare --broadcast publishes the default profile; --broadcast-profile NAME selects a named profile; explicit SOURCE_UUID registers only. No web assets/listener are required for broadcast. Web mirrors locally; web-only needs no terminal. Assets are prepared lazily unless overridden. Web-only holds a read-only audience view until Ctrl-C; browsers cannot navigate. Local arrow/space navigation; q exits. Presenter notes never enter audience frames.";
+    execution caller-process;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
+}
+
+cli-command present-host "Host a deck with private presenter and audience scopes" {
+    path present host;
+    description "present host DECK --presenter-credential FILE (--audience-credential FILE | --public-read) [--managed | --cert FILE --key FILE [--listen ADDRESS]] [--no-playbooks] [--no-reload] [--broadcast [SOURCE_UUID]] [--broadcast-profile NAME] [--web] [--web-assets DIR] [--web-only] [--web-port PORT] [--web-auth none|token] [--web-host IP] [--web-public-host IP] [--web-allowed-hosts HOST,...]. Assets are prepared lazily unless overridden. Managed hosts run in BMUX; standalone hosts use TLS. Browser audience output has independent authentication and no navigation. Mirror retains local speaker controls; web-only uses presenter-authorized transport controls. Credentials are read from private files, not argv.";
+    execution caller-process;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
+}
+
+cli-command present-join "Join a live TLS or BMUX presentation host" {
+    path present join;
+    description "present join tls://HOST:PORT --ca FILE [--server-name NAME] [--credential FILE] [--presenter] [--mode receive-only|submit-only|shared|independent]. BMUX service hosts use bmux:HOST_ID and no TLS options. Reconnect is live-host only; uncertain actions are never replayed.";
+    execution caller-process;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
+}
+
+cli-command present-check "Parse and validate a deck without acquiring the terminal" {
+    path present check;
+    execution caller-process;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
 }

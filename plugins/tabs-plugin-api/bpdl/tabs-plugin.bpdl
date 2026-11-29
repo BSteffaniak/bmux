@@ -876,4 +876,402 @@ world tabs {
     require capability bmux.workspaces.write;
     require capability bmux.storage;
     require optional capability bmux.pane_runtime.spawn.v1;
+
+    provide feature bmux.tabs;
+    // Reactive state channel carrying the ordered tab list. The server
+    // forwards every retained-value replacement as a
+    // `ServerEvent::PluginBusEvent` so the attach tab bar sees the exact
+    // order the plugin maintains — no polling, no round-trip per frame.
+    publish "bmux.tabs/tabs-list" state forward;
+    // What each tab is doing (running command, directory, git status, last
+    // exit status, output and attention times), forwarded for status views.
+    publish "bmux.tabs/tabs-status" state forward;
+    // How many bells each tab's panes have rung, forwarded so each attach client
+    // rings its own terminal by `behavior.bell_action`.
+    publish "bmux.tabs/tabs-bells" state forward;
+    // Each attachment's projection of its personal tab view. Published only to
+    // that attachment with recipient-scoped retained delivery, so it is never
+    // forwarded to every streaming client.
+    publish "bmux.tabs/personal-view" state;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+component {
+    name "bmux Tabs";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+@access(observe)
+cli-command explain-spawn-directory "Explain pane/tab directory resolution without creating resources" {
+    option operation: string value-name "pane|tab";
+    option source-session: string value-name "UUID";
+    option source-pane: string value-name "UUID";
+    option cwd: string value-name "ABSOLUTE_DIRECTORY";
+}
+
+@access(input)
+cli-command new-tab "Create a workspace tab" {
+    alias tab new;
+    option source-pane: string value-name "UUID";
+    option source-session: string value-name "UUID";
+    option cwd: string value-name "ABSOLUTE_DIRECTORY";
+    option session: string short "s" value-name "SESSION";
+    option name: string short "n" value-name "NAME";
+}
+
+@access(manage)
+cli-command rename-tab "Rename the current workspace tab" {
+    alias tab rename;
+    execution caller-process;
+    option name: string short "n" value-name "NAME";
+}
+
+@access(manage)
+cli-command rename-tab-by-id "Rename a specific workspace tab by id" {
+    execution caller-process;
+    option id: string value-name "ID";
+    option name: string short "n" value-name "NAME";
+}
+
+@access(observe)
+cli-command list-tabs "List workspace tabs" {
+    alias tab list;
+    option session: string short "s" value-name "SESSION";
+    option json: boolean short "j";
+}
+
+@access(input)
+cli-command kill-tab "Kill a workspace tab" {
+    alias tab kill;
+    positional 0 target: string required value-name "TARGET";
+    option session: string short "s" value-name "SESSION";
+    option force-local: boolean;
+}
+
+@access(input)
+cli-command kill-all-tabs "Kill all workspace tabs" {
+    alias tab kill-all;
+    option session: string short "s" value-name "SESSION";
+    option force-local: boolean;
+}
+
+@access(input)
+cli-command switch-tab "Switch active workspace tab" {
+    alias tab switch;
+    positional 0 target: string required value-name "TARGET";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command move-tab "Move a workspace tab before or after another tab" {
+    alias tab move;
+    positional 0 source: string required value-name "SOURCE_CONTEXT_ID";
+    positional 1 target: string required value-name "TARGET_CONTEXT_ID";
+    option placement: choice required values("before", "after") value-name "PLACEMENT";
+}
+
+@access(input)
+cli-command next-tab "Switch to the next workspace tab" {
+    alias tab next;
+    accepts-repeat;
+}
+
+@access(input)
+cli-command prev-tab "Switch to the previous workspace tab" {
+    alias tab prev;
+    accepts-repeat;
+}
+
+@access(input)
+cli-command last-tab "Switch to the previously active workspace tab" {
+    alias tab last;
+}
+
+@access(input)
+cli-command goto-tab "Switch to a workspace tab by 1-based index" {
+    alias tab goto;
+    positional 0 index: string required value-name "INDEX";
+}
+
+@access(input)
+cli-command close-current-tab "Close the current workspace tab" {
+    alias tab close-current;
+}
+
+@access(input)
+cli-command remove-from-view "Remove the current tab from this attachment's tab view (it keeps running)" {
+    alias tab remove-from-view;
+}
+
+@access(input)
+cli-command undo-remove-from-view "Put the tab this attachment last removed from its view back, if it still exists" {
+    alias tab undo-remove;
+}
+
+@access(input)
+cli-command open-tab "Add a tab to this attachment's tab view if absent, then switch to it" {
+    alias tab open;
+    positional 0 tab: string required value-name "TAB_ID";
+}
+
+@access(input)
+cli-command add-tab-to-view "Add a tab to this attachment's tab view without switching to it" {
+    alias tab add-to-view;
+    positional 0 tab: string required value-name "TAB_ID";
+}
+
+@access(observe)
+cli-command list-views "List your tab views (the default and this attachment's are marked)" {
+    alias tab view list;
+}
+
+@access(input)
+cli-command create-view "Create a tab view, empty or (--copy) copied from this one, and switch this attachment to it" {
+    alias tab view create;
+    positional 0 name: string required value-name "NAME";
+    option copy: boolean
+        summary "Start from a copy of this attachment's view (its tabs, order and labels) instead of empty";
+}
+
+@access(input)
+cli-command switch-view "Show another of your tab views in this attachment" {
+    alias tab view switch;
+    positional 0 view: string required value-name "VIEW" summary "View name or id";
+}
+
+@access(manage)
+cli-command rename-view "Rename this attachment's tab view (or --view VIEW)" {
+    alias tab view rename;
+    positional 0 name: string required value-name "NAME";
+    option view: string
+        value-name "VIEW"
+        summary "View name or id (default: this attachment's view)";
+}
+
+@access(input)
+cli-command delete-view "Delete a tab view (tabs keep running); its attachments switch to the default view" {
+    alias tab view delete;
+    positional 0 view: string
+        value-name "VIEW"
+        summary "View name or id (default: this attachment's view)";
+}
+
+@access(input)
+cli-command set-default-view "Make a tab view the default that new attachments show" {
+    alias tab view set-default;
+    positional 0 view: string
+        value-name "VIEW"
+        summary "View name or id (default: this attachment's view)";
+}
+
+@access(manage)
+cli-command set-tab-label "Rename a tab for you only: a label in this attachment's tab view" {
+    alias tab label;
+    positional 0 label: string required value-name "LABEL";
+    option tab: string value-name "TAB_ID" summary "Tab id (default: the current tab)";
+}
+
+@access(manage)
+cli-command clear-tab-label "Clear your label of a tab so this view shows its shared name again" {
+    alias tab clear-label;
+    option tab: string value-name "TAB_ID" summary "Tab id (default: the current tab)";
+}
+
+@access(manage)
+cli-command reset-order "Reset the persisted tab order and rebuild deterministically from current contexts" {
+    alias tab reset-order;
+}
+
+// ── Pane-level commands ──────────────────────────────────────────────
+// These commands were previously exposed only as typed-service
+// handlers (not reachable by keybinding) and as hardcoded
+// `RuntimeAction::*` variants in core. Exposing them as
+// `[[commands]]` lets keybindings invoke them via
+// `plugin:bmux.tabs:<cmd>` and removes the need for core to carry
+// domain-specific variants.
+@access(input)
+cli-command focus-pane-in-direction "Focus a pane in the given direction" {
+    accepts-repeat;
+    option direction: choice
+        required
+        values("next", "prev", "left", "right", "up", "down")
+        value-name "DIRECTION";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command split-pane "Split the active pane" {
+    option pane-id: string value-name "UUID";
+    option cwd: string value-name "ABSOLUTE_DIRECTORY";
+    option direction: choice required values("horizontal", "vertical") value-name "DIRECTION";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command resize-pane "Resize the active pane" {
+    accepts-repeat;
+    option direction: choice
+        values("left", "right", "up", "down", "increase", "decrease")
+        value-name "DIRECTION";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command zoom-pane "Toggle fullscreen zoom on the active pane" {
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(observe)
+cli-command list-floating-panes "List floating panes" {
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command create-floating-pane "Create a new floating pane" {
+    option program: string value-name "PROGRAM";
+    option scope: string value-name "SCOPE";
+    option layer: string value-name "LAYER";
+    option z: string value-name "Z";
+    option x: string value-name "X";
+    option y: string value-name "Y";
+    option w: string value-name "WIDTH";
+    option h: string value-name "HEIGHT";
+}
+
+@access(input)
+cli-command focus-floating-pane "Focus a floating pane by pane id" {
+    option pane-id: string required value-name "PANE_ID";
+}
+
+@access(input)
+cli-command raise-floating-pane "Raise a floating pane above its peers" {
+    option pane-id: string required value-name "PANE_ID";
+}
+
+@access(input)
+cli-command lower-floating-pane "Lower a floating pane below its peers" {
+    option pane-id: string required value-name "PANE_ID";
+}
+
+@access(input)
+cli-command focus-next-floating-pane "Focus the next visible floating pane";
+
+@access(input)
+cli-command raise-active-floating-pane "Raise the active floating pane";
+
+@access(input)
+cli-command lower-active-floating-pane "Lower the active floating pane";
+
+@access(input)
+cli-command close-active-floating-pane "Close the active floating pane";
+
+@access(input)
+cli-command move-floating-pane "Move a floating pane" {
+    option pane-id: string required value-name "PANE_ID";
+    option x: string required value-name "X";
+    option y: string required value-name "Y";
+}
+
+@access(input)
+cli-command resize-floating-pane "Resize a floating pane" {
+    option pane-id: string required value-name "PANE_ID";
+    option w: string required value-name "WIDTH";
+    option h: string required value-name "HEIGHT";
+}
+
+@access(input)
+cli-command move-active-floating-pane "Move the active floating pane" {
+    accepts-repeat;
+    option direction: choice required values("left", "right", "up", "down") value-name "DIRECTION";
+    option cells: string value-name "CELLS";
+}
+
+@access(input)
+cli-command resize-active-floating-pane "Resize the active floating pane" {
+    accepts-repeat;
+    option direction: choice
+        values("left", "right", "up", "down", "increase", "decrease")
+        value-name "DIRECTION";
+    option cells: string value-name "CELLS";
+}
+
+@access(input)
+cli-command set-floating-pane-z "Set a floating pane z-index" {
+    option pane-id: string required value-name "PANE_ID";
+    option z: string required value-name "Z";
+}
+
+@access(input)
+cli-command set-floating-pane-layer "Set a floating pane layer bucket" {
+    option pane-id: string required value-name "PANE_ID";
+    option layer: string required value-name "LAYER";
+}
+
+@access(input)
+cli-command close-floating-pane "Close a floating pane by pane id" {
+    option pane-id: string required value-name "PANE_ID";
+}
+
+@access(input)
+cli-command close-active-pane "Close the active pane" {
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command restart-pane "Restart the active pane's process" {
+    option session: string short "s" value-name "SESSION";
+}
+
+// Tab lifecycle
+keybinding runtime "," = rename-tab;
+keybinding runtime "c" = new-tab;
+keybinding runtime "n" = next-tab;
+keybinding runtime "p" = prev-tab;
+keybinding runtime "w" = last-tab;
+// Personal tab view: remove the current tab from it (the tab keeps running),
+// and undo that removal.
+keybinding runtime "shift+x" = remove-from-view;
+keybinding runtime "u" = undo-remove-from-view;
+// Pane focus (hjkl + arrows) — repeat-safe via accepts_repeat on focus-pane-in-direction
+keybinding runtime "arrow_down" = focus-pane-in-direction "--direction down";
+keybinding runtime "arrow_left" = focus-pane-in-direction "--direction left";
+keybinding runtime "arrow_right" = focus-pane-in-direction "--direction right";
+keybinding runtime "arrow_up" = focus-pane-in-direction "--direction up";
+keybinding runtime "h" = focus-pane-in-direction "--direction left";
+keybinding runtime "j" = focus-pane-in-direction "--direction down";
+keybinding runtime "k" = focus-pane-in-direction "--direction up";
+keybinding runtime "l" = focus-pane-in-direction "--direction right";
+keybinding runtime "o" = focus-pane-in-direction "--direction next";
+keybinding runtime "\"" = split-pane "--direction horizontal";
+keybinding runtime "%" = split-pane "--direction vertical";
+// Pane resize (repeat-safe)
+keybinding runtime "minus" = resize-pane "--direction decrease";
+keybinding runtime "plus" = resize-pane "--direction increase";
+keybinding runtime "shift+arrow_down" = resize-pane "--direction down";
+keybinding runtime "shift+arrow_left" = resize-pane "--direction left";
+keybinding runtime "shift+arrow_right" = resize-pane "--direction right";
+keybinding runtime "shift+arrow_up" = resize-pane "--direction up";
+keybinding runtime "shift+h" = resize-pane "--direction left";
+keybinding runtime "shift+j" = resize-pane "--direction down";
+keybinding runtime "shift+k" = resize-pane "--direction up";
+keybinding runtime "shift+l" = resize-pane "--direction right";
+// Pane zoom / close / restart
+keybinding runtime "f" = create-floating-pane;
+keybinding runtime "r" = restart-pane;
+keybinding runtime "shift+f" = focus-next-floating-pane;
+keybinding runtime "x" = close-active-pane;
+keybinding runtime "z" = zoom-pane;
+// Floating pane move/resize (repeat-safe while a floating pane is active)
+keybinding runtime "alt+h" = move-active-floating-pane "--direction left";
+keybinding runtime "alt+j" = move-active-floating-pane "--direction down";
+keybinding runtime "alt+k" = move-active-floating-pane "--direction up";
+keybinding runtime "alt+l" = move-active-floating-pane "--direction right";
+keybinding runtime "alt+shift+h" = resize-active-floating-pane "--direction left";
+keybinding runtime "alt+shift+j" = resize-active-floating-pane "--direction down";
+keybinding runtime "alt+shift+k" = resize-active-floating-pane "--direction up";
+keybinding runtime "alt+shift+l" = resize-active-floating-pane "--direction right";

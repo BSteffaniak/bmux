@@ -45,4 +45,14 @@ world application-resurrection {
     provide resurrection-host-v1;
     provide resurrection-launch-v1;
     provide resurrection-launch-v2;
+
+    provide feature bmux.application_resurrection;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Application Resurrection";
+    roles backend;
+    execution native-fast;
 }

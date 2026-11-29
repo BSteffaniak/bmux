@@ -223,7 +223,11 @@ pub fn encode_key(press: KeyPress, modes: KeyModes) -> Vec<u8> {
             if mods.ctrl {
                 out.push(control_byte(c).unwrap_or(0));
             } else {
-                let c = if mods.shift { c.to_ascii_uppercase() } else { c };
+                let c = if mods.shift {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                };
                 let mut buffer = [0; 4];
                 out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
             }
@@ -422,7 +426,11 @@ pub fn encode_mouse(
         code += 16;
     }
     if modes.sgr {
-        let suffix = if matches!(action, MouseAction::Release(_)) { 'm' } else { 'M' };
+        let suffix = if matches!(action, MouseAction::Release(_)) {
+            'm'
+        } else {
+            'M'
+        };
         return Some(format!("\x1b[<{code};{col};{row}{suffix}").into_bytes());
     }
     // Legacy X10 encoding: each value offset by 32 in one byte.
@@ -477,7 +485,12 @@ mod tests {
     fn application_cursor_mode_changes_arrows() {
         let press = parse_key("Up").unwrap();
         assert_eq!(
-            encode_key(press, KeyModes { application_cursor: true }),
+            encode_key(
+                press,
+                KeyModes {
+                    application_cursor: true
+                }
+            ),
             b"\x1bOA".to_vec()
         );
     }
@@ -492,7 +505,10 @@ mod tests {
     #[test]
     fn text_and_paste() {
         assert_eq!(encode_text("ls\n"), b"ls\r".to_vec());
-        assert_eq!(encode_paste("a\nb", true), b"\x1b[200~a\rb\x1b[201~".to_vec());
+        assert_eq!(
+            encode_paste("a\nb", true),
+            b"\x1b[200~a\rb\x1b[201~".to_vec()
+        );
         assert_eq!(encode_paste("a", false), b"a".to_vec());
     }
 

@@ -203,4 +203,41 @@ world performance {
     provide performance-commands;
     provide opaque performance-theme-settings: query capability bmux.theme.settings;
     provide opaque performance-theme-settings: command capability bmux.theme.settings;
+
+    provide feature bmux.performance;
+    publish "bmux.performance/performance-events" forward;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Performance";
+    roles backend;
+    execution native-fast;
+    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-command perf-status "Show current runtime performance telemetry settings" {
+    path perf status;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command perf-on "Enable runtime performance telemetry" {
+    path perf on;
+    option profile: choice
+        values("basic", "detailed", "trace")
+        default "detailed"
+        value-name "PROFILE"
+        summary "Capture profile level";
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command perf-off "Disable runtime performance telemetry" {
+    path perf off;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-help "perf" { summary "Runtime performance telemetry controls"; order 24; }
+cli-help "perf off" { order 2; }
+cli-help "perf on" { order 1; }
+cli-help "perf status" { order 0; }

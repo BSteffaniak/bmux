@@ -12,7 +12,7 @@ use production_registry::PluginCommandRegistry;
 fn presentation_namespace_builds_in_real_cli_registry_without_leaf_collision() {
     let mut plugins = PluginRegistry::new();
     plugins
-        .register_bundled_manifest(include_str!("../plugin.toml"))
+        .register_bundled_manifest(bmux_presenter_plugin::declaration::PLUGIN_MANIFEST)
         .unwrap();
     let mut config = BmuxConfig::default();
     config.plugins.enabled = vec!["bmux.presenter".into()];

@@ -68,4 +68,18 @@ world clipboard {
     provide clipboard-read@1;
     provide clipboard-remote-sync@1;
     provide clipboard-remote-sync@2;
+
+    provide feature bmux.clipboard;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Clipboard";
+    roles backend frontend;
+    execution native-fast;
+}
+
+keybinding runtime "y" = "copy_scrollback";
+
+keybinding scroll "y" = "copy_scrollback";

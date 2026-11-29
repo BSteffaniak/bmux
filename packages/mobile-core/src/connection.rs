@@ -238,7 +238,10 @@ impl ConnectionManager {
         storage_root: &Path,
         terminal_backend: Arc<dyn TerminalBackend>,
     ) -> Self {
-        Self::with_parts(Arc::new(PairedHostStore::new(storage_root)), terminal_backend)
+        Self::with_parts(
+            Arc::new(PairedHostStore::new(storage_root)),
+            terminal_backend,
+        )
     }
 
     fn with_parts(hosts: Arc<PairedHostStore>, terminal_backend: Arc<dyn TerminalBackend>) -> Self {

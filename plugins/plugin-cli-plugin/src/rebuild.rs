@@ -14,7 +14,8 @@ pub fn run_rebuild_command(context: &NativeCommandContext) -> Result<i32, String
     let resolved_base_ref = resolve_changed_base_ref(&options)?;
     let metadata = cargo_metadata()?;
     let workspace_plugin_crates = workspace_plugin_implementation_crates(&metadata);
-    let bundled_plugins = discover_bundled_plugins(context)?;
+    let mut bundled_plugins = discover_bundled_plugins(context)?;
+    add_workspace_source_plugins(&mut bundled_plugins, &metadata)?;
     let selector_index = build_selector_index(&bundled_plugins, &workspace_plugin_crates);
 
     if matches!(options.mode, RebuildMode::List) {
@@ -263,26 +264,78 @@ fn declares_role_feature(package: &serde_json::Value, role: &str) -> bool {
         .is_some_and(|features| features.contains_key(&format!("dynamic-{role}")))
 }
 
-/// Every component the implementation's own `plugin.toml` declares; each is
+/// Every component the implementation's BPDL `component` declares; each is
 /// packaged separately because a packaged artifact carries exactly one role.
 fn declared_component_roles(
     cargo_manifest: &Path,
     crate_name: &str,
 ) -> Result<Vec<&'static str>, String> {
-    let declaration = cargo_manifest
+    let crate_dir = cargo_manifest
         .parent()
-        .ok_or_else(|| format!("package manifest has no directory: {crate_name}"))?
-        .join(bmux_plugin::DEFAULT_PLUGIN_MANIFEST_FILE);
-    let manifest = bmux_plugin::PluginManifest::from_path(&declaration)
-        .map_err(|error| format!("failed parsing {}: {error}", declaration.display()))?;
-    Ok(manifest
-        .component_roles
-        .iter()
-        .map(|role| match role {
-            bmux_plugin_sdk::definition::ComponentRole::Backend => "backend",
-            bmux_plugin_sdk::definition::ComponentRole::Frontend => "frontend",
-        })
-        .collect())
+        .ok_or_else(|| format!("package manifest has no directory: {crate_name}"))?;
+    let package = bmux_plugin_schema::workspace::implementation_package(crate_dir)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "{crate_name} implements no BPDL package with a `component` declaration (in its own bpdl/ or its -api crate's)"
+            )
+        })?;
+    let component = package.surface.component.unwrap_or_default();
+    if component.roles.is_empty() {
+        return Ok(vec!["backend"]);
+    }
+    Ok(component.roles.iter().map(|role| role.as_str()).collect())
+}
+
+/// Workspace plugin crates are selectable by the plugin id and directory
+/// name of the BPDL package they implement, even before any is installed.
+fn add_workspace_source_plugins(
+    plugins: &mut Vec<BundledPlugin>,
+    metadata: &serde_json::Value,
+) -> Result<(), String> {
+    let packages = metadata
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten();
+    let crates = workspace_plugin_implementation_crates(metadata);
+    for package in packages {
+        let (Some(name), Some(manifest)) = (
+            package.get("name").and_then(serde_json::Value::as_str),
+            package
+                .get("manifest_path")
+                .and_then(serde_json::Value::as_str),
+        ) else {
+            continue;
+        };
+        if !crates.iter().any(|candidate| candidate == name) {
+            continue;
+        }
+        let Some(dir) = Path::new(manifest).parent() else {
+            continue;
+        };
+        let Some(implemented) = bmux_plugin_schema::workspace::implementation_package(dir)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        if plugins
+            .iter()
+            .any(|plugin| plugin.plugin_id == implemented.id)
+        {
+            continue;
+        }
+        let Some(short_name) = dir.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        plugins.push(BundledPlugin {
+            plugin_id: implemented.id,
+            short_name: short_name.to_string(),
+            crate_name: name.to_string(),
+        });
+    }
+    plugins.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
+    Ok(())
 }
 
 fn rebuild_profile_name(profile: BuildProfile) -> String {

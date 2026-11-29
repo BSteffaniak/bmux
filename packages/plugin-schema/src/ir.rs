@@ -34,6 +34,12 @@ pub struct Package {
     pub commands: Vec<Command>,
     pub contributions: Vec<Contribution>,
     pub extension_points: Vec<ExtensionPoint>,
+    /// Manifest-only declarations; never identity-bearing.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::component::PluginSurface::is_empty"
+    )]
+    pub surface: crate::component::PluginSurface,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +365,33 @@ pub enum WorldItem {
         optional: bool,
         docs: Vec<String>,
     },
+    ProvideFeature {
+        feature: String,
+        docs: Vec<String>,
+    },
+    ProvideSignal {
+        name: String,
+        description: Option<String>,
+        docs: Vec<String>,
+    },
+    Publish {
+        kind: String,
+        /// Retained state rather than broadcast delivery.
+        state: bool,
+        /// Forwarded to every streaming client.
+        forward: bool,
+        docs: Vec<String>,
+    },
+    Subscribe {
+        kinds: Vec<String>,
+        docs: Vec<String>,
+    },
+    RequirePlugin {
+        plugin: String,
+        version_req: Option<String>,
+        optional: bool,
+        docs: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,6 +637,7 @@ pub fn lower(schema: &ast::Schema) -> Package {
                     .collect(),
             })
             .collect(),
+        surface: schema.surface.clone(),
     }
 }
 
@@ -699,8 +733,64 @@ fn world(value: &ast::World) -> World {
                     optional: *optional,
                     docs: docs.clone(),
                 },
+                other => manifest_world_item(other),
             })
             .collect(),
+    }
+}
+
+/// Manifest-only world entries (never identity-bearing).
+fn manifest_world_item(item: &ast::WorldItem) -> WorldItem {
+    match item {
+        ast::WorldItem::ProvideFeature { docs, feature, .. } => WorldItem::ProvideFeature {
+            feature: feature.clone(),
+            docs: docs.clone(),
+        },
+        ast::WorldItem::ProvideSignal {
+            docs,
+            name,
+            description,
+            ..
+        } => WorldItem::ProvideSignal {
+            name: name.clone(),
+            description: description.clone(),
+            docs: docs.clone(),
+        },
+        ast::WorldItem::Publish {
+            docs,
+            kind,
+            state,
+            forward,
+            ..
+        } => WorldItem::Publish {
+            kind: kind.clone(),
+            state: *state,
+            forward: *forward,
+            docs: docs.clone(),
+        },
+        ast::WorldItem::Subscribe { docs, kinds, .. } => WorldItem::Subscribe {
+            kinds: kinds.clone(),
+            docs: docs.clone(),
+        },
+        ast::WorldItem::RequirePlugin {
+            docs,
+            optional,
+            plugin,
+            version_req,
+            ..
+        } => WorldItem::RequirePlugin {
+            plugin: plugin.clone(),
+            version_req: version_req.clone(),
+            optional: *optional,
+            docs: docs.clone(),
+        },
+        ast::WorldItem::Provide { .. }
+        | ast::WorldItem::ProvideOpaque { .. }
+        | ast::WorldItem::ProvideCapability { .. }
+        | ast::WorldItem::Require { .. }
+        | ast::WorldItem::RequireCapability { .. } => {
+            unreachable!("contract world entries are lowered by `world`")
+        }
     }
 }
 

@@ -11,10 +11,12 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-serde     = { workspace = true, features = ["derive", "std"] }
-sha2      = { workspace = true }
-thiserror = { workspace = true }
-toml      = { workspace = true, features = ["parse", "serde"] }
+# Encodes contribution data into manifest extension payloads.
+bmux_codec = { workspace = true }
+serde      = { workspace = true, features = ["derive", "std"] }
+sha2       = { workspace = true }
+thiserror  = { workspace = true }
+toml       = { workspace = true, features = ["parse", "serde"] }
 
 [dev-dependencies]
 # The reference WIT parser checks that every BPDL schema lowers to valid WIT.
@@ -26,4 +28,4 @@ test = false
 
 [features]
 default          = []
-fail-on-warnings = []
+fail-on-warnings = ["bmux_codec/fail-on-warnings"]

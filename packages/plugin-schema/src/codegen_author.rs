@@ -796,7 +796,7 @@ pub(super) fn command_handlers(
         return Ok(String::new());
     }
     let mut out = String::new();
-    out.push_str("/// Handlers for every command this plugin's manifest declares. Implement\n/// each with `async fn` and declare them with\n/// `Declarations::commands::<dyn Commands>()`; a missing handler does not\n/// compile. BPDL commands take typed arguments; commands declared by hand\n/// in the plugin settings take the raw host context and return an exit code.\n");
+    out.push_str("/// Handlers for every command this plugin's manifest declares. Implement\n/// each with `async fn` and declare them with\n/// `Declarations::commands::<dyn Commands>()`; a missing handler does not\n/// compile. BPDL commands take typed arguments; BPDL `cli-command`s take the\n/// raw host context and return an exit code.\n");
     out.push_str("pub trait Commands: Send + Sync + 'static {\n");
     for (name, method, summary, typed) in &entries {
         let _ = writeln!(out, "    #[doc = {:?}]", format!(" `{name}`: {summary}"));

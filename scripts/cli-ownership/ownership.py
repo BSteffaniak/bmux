@@ -7,6 +7,8 @@ import re
 import subprocess
 import tomllib
 
+import bpdl_surface
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REV = '3320b28b58b6276e5c656c5206cd1571982d1370'
@@ -57,11 +59,18 @@ def inventory(baseline=False):
                 raise ValueError(f'unrecognized/duplicate execution-table row: {handler} {literal}')
             entry(path)['core'] = handler
 
-    manifests = (git('ls-tree', '-r', '--name-only', REV, 'plugins').splitlines() if baseline
-                 else (str(p.relative_to(ROOT)) for p in (ROOT / 'plugins').glob('*/plugin.toml')))
+    # The baseline revision still had hand-written plugin.toml manifests; the
+    # current tree generates them from BPDL.
+    if baseline:
+        manifests = [tomllib.loads(read(file)) for file in sorted(
+            p for p in git('ls-tree', '-r', '--name-only', REV, 'plugins').splitlines()
+            if re.fullmatch(r'plugins/[^/]+/plugin\.toml', p))]
+    else:
+        manifests = [m for _, m in bpdl_surface.manifests(
+            ROOT, read=lambda path: read(str(path.relative_to(ROOT))))]
     plugins = {}
-    for file in sorted(p for p in manifests if re.fullmatch(r'plugins/[^/]+/plugin\.toml', p)):
-        manifest = tomllib.loads(read(file)); owner = manifest['id']
+    for manifest in manifests:
+        owner = manifest['id']
         plugins[owner] = {k: manifest[k] for k in ('owns_namespaces', 'owns_paths') if manifest.get(k)}
         for cmd in manifest.get('commands', []):
             for words in [cmd.get('path') or [cmd['name']], *cmd.get('aliases', [])]:
@@ -129,7 +138,7 @@ def migrated_errors(old, new):
             errors.append(f'missing migrated leaf disposition: {path}')
     for owner, paths in policy.items():
         folder = ROOT / 'plugins' / (owner.removeprefix('bmux.').replace('_', '-') + '-plugin')
-        manifest = tomllib.loads((folder / 'plugin.toml').read_text())
+        manifest = bpdl_surface.parse(bpdl_surface.plugin_bpdl(ROOT, folder).read_text())
         registered = registered_commands((folder / 'src/lib.rs').read_text())
         for path in paths:
             visible = [c['name'] for c in manifest['commands'] if c.get('expose_in_cli') is True

@@ -6,3 +6,190 @@ plugin bmux.plugin_cli version 1;
 world plugin-cli {
     require capability bmux.commands;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Plugin CLI";
+    roles frontend;
+    execution native-fast;
+}
+
+cli-shared-namespace diagnostics;
+cli-shared-namespace keymap;
+cli-shared-namespace logs;
+cli-shared-namespace terminal;
+
+cli-command list "List discovered plugins" {
+    path plugin list;
+    option json: boolean short "j";
+    option compact: boolean summary "Print one concise line per plugin";
+    option enabled-only: boolean summary "List only enabled plugins";
+    option capability: string summary "Filter by required or provided capability";
+}
+
+cli-command run "Run a declared plugin command" {
+    path plugin run;
+    positional 0 plugin: string required value-name "PLUGIN";
+    positional 1 command: string required value-name "COMMAND";
+    positional 2 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command rebuild "Rebuild bundled plugin crates" {
+    path plugin rebuild;
+    option release: boolean;
+    option list: boolean;
+    option json: boolean;
+    option changed: boolean;
+    option merge-base: boolean;
+    option dry-run: boolean;
+    option against-master: boolean;
+    option base: string value-name "REF";
+    option all-workspace-plugins: boolean;
+    positional 0 selectors: string multiple allow-hyphen-values value-name "SELECTOR";
+}
+
+cli-command doctor "Validate plugin configuration and readiness" {
+    path plugin doctor;
+    option json: boolean short "j";
+    option strict: boolean;
+    option summary-only: boolean summary "Print the summary without individual findings";
+    option severity: string summary "Filter findings by error, warning, or info";
+    option code: string summary "Filter findings by diagnostic code substring";
+}
+
+cli-command logs-path "Print effective log file path" {
+    path logs path;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command logs-level "Core logs level command proxy" {
+    path logs level;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command logs-tail "Print recent log lines and optionally follow updates" {
+    path logs tail;
+    option lines: string
+        default "50"
+        value-name "LINES"
+        summary "Number of recent lines to show before follow";
+    option since: string
+        value-name "SINCE"
+        summary "Show entries newer than a relative duration (e.g. 30s, 10m, 2h, 1d)";
+    option no-follow: boolean summary "Print recent lines only (disable follow)";
+}
+
+cli-command logs-watch "Interactive live log viewer with dynamic filters" {
+    path logs watch;
+    option lines: string
+        value-name "LINES"
+        summary "Number of recent lines to preload (defaults to saved profile value or 200)";
+    option since: string
+        value-name "SINCE"
+        summary "Show entries newer than a relative duration (e.g. 30s, 10m, 2h, 1d)";
+    option profile: string
+        value-name "PROFILE"
+        summary "State profile for saved watch filters (default: global `default`)";
+    option include: string
+        multiple
+        value-name "INCLUDE"
+        summary "Include regex filter (case-sensitive, repeatable)";
+    option include-i: string
+        multiple
+        value-name "INCLUDE_I"
+        summary "Include regex filter (case-insensitive, repeatable)";
+    option exclude: string
+        multiple
+        value-name "EXCLUDE"
+        summary "Exclude regex filter (case-sensitive, repeatable)";
+    option exclude-i: string
+        multiple
+        value-name "EXCLUDE_I"
+        summary "Exclude regex filter (case-insensitive, repeatable)";
+}
+
+cli-command logs-profiles-list "List saved watch profiles" {
+    path logs profiles list;
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command logs-profiles-show "Show details for one profile" {
+    path logs profiles show;
+    positional 0 profile: string
+        value-name "PROFILE"
+        summary "Profile name (default: global profile `default`)";
+    option json: boolean summary "Print output as JSON";
+}
+
+cli-command logs-profiles-delete "Delete a saved profile" {
+    path logs profiles delete;
+    positional 0 profile: string required value-name "PROFILE" summary "Profile name to delete";
+}
+
+cli-command logs-profiles-rename "Rename a saved profile" {
+    path logs profiles rename;
+    positional 0 from: string required value-name "FROM" summary "Existing profile name";
+    positional 1 to: string required value-name "TO" summary "New profile name";
+}
+
+cli-command keymap-doctor "Core keymap doctor command proxy" {
+    path keymap doctor;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command terminal-doctor "Core terminal doctor command proxy" {
+    path terminal doctor;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command terminal-install-terminfo "Core terminal install-terminfo command proxy" {
+    path terminal install-terminfo;
+    positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}
+
+cli-command diagnostics-watch "Interactive structured diagnostics event viewer with dynamic filters" {
+    path diagnostics watch;
+    alias diagnostics view;
+    option lines: string
+        value-name "LINES"
+        summary "Number of recent events to preload (defaults to saved profile value or 200)";
+    option since: string
+        value-name "SINCE"
+        summary "Show entries newer than a relative duration (e.g. 30s, 10m, 2h, 1d)";
+    option profile: string
+        value-name "PROFILE"
+        summary "State profile for saved watch filters (default: global `default`)";
+    option include: string
+        multiple
+        value-name "INCLUDE"
+        summary "Include regex filter (case-sensitive, repeatable)";
+    option include-i: string
+        multiple
+        value-name "INCLUDE_I"
+        summary "Include regex filter (case-insensitive, repeatable)";
+    option exclude: string
+        multiple
+        value-name "EXCLUDE"
+        summary "Exclude regex filter (case-sensitive, repeatable)";
+    option exclude-i: string
+        multiple
+        value-name "EXCLUDE_I"
+        summary "Exclude regex filter (case-insensitive, repeatable)";
+}
+
+cli-help "diagnostics" { summary "Structured diagnostics event viewer"; order 22; }
+cli-help "diagnostics view" { summary "Alias for watch"; order 1; }
+cli-help "diagnostics watch" { order 0; }
+cli-help "keymap doctor" { order 1; }
+cli-help "logs level" { order 1000; }
+cli-help "logs path" { order 1001; }
+cli-help "logs profiles" { summary "Manage saved log watch profiles"; order 0; }
+cli-help "logs profiles delete" { order 0; }
+cli-help "logs profiles list" { order 1000; }
+cli-help "logs profiles rename" { order 1001; }
+cli-help "logs profiles show" { order 1002; }
+cli-help "logs tail" { order 1002; }
+cli-help "logs watch" { order 1003; }
+cli-help "terminal doctor" { order 0; }
+cli-help "terminal install-terminfo" { order 1000; }

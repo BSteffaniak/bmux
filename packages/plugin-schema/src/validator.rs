@@ -138,6 +138,7 @@ pub fn validate_with_imports(
     validate_worlds(schema, imports)?;
     validate_plugin_commands(schema)?;
     validate_contributions(schema, imports)?;
+    validate_surface(schema)?;
     Ok(())
 }
 
@@ -882,6 +883,7 @@ fn validate_worlds(schema: &Schema, imports: &BTreeMap<String, Schema>) -> Resul
             return Err(invalid(format!("duplicate world `{}`", world.name)));
         }
         let mut provided = BTreeSet::new();
+        let mut provided_manifest = BTreeSet::new();
         for item in &world.items {
             match item {
                 WorldItem::Provide {
@@ -940,6 +942,233 @@ fn validate_worlds(schema: &Schema, imports: &BTreeMap<String, Schema>) -> Resul
                 WorldItem::ProvideOpaque { .. }
                 | WorldItem::ProvideCapability { .. }
                 | WorldItem::RequireCapability { .. } => {}
+                WorldItem::ProvideFeature { .. }
+                | WorldItem::ProvideSignal { .. }
+                | WorldItem::Publish { .. }
+                | WorldItem::Subscribe { .. }
+                | WorldItem::RequirePlugin { .. } => {
+                    validate_manifest_world_item(
+                        schema,
+                        &world.name,
+                        item,
+                        &mut provided_manifest,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Manifest-only world entries: unique features, signals, publications and
+/// plugin requirements; event kinds spelled `<namespace>/<name>`.
+fn validate_manifest_world_item(
+    schema: &Schema,
+    world: &str,
+    item: &WorldItem,
+    seen: &mut BTreeSet<(&'static str, String)>,
+) -> Result<(), Error> {
+    let event_kind = |kind: &str| {
+        kind.split_once('/').is_some_and(|(namespace, name)| {
+            !namespace.is_empty() && !name.is_empty() && !kind.contains(char::is_whitespace)
+        })
+    };
+    let (what, key) = match item {
+        WorldItem::ProvideFeature { feature, .. } => ("feature", feature.clone()),
+        WorldItem::ProvideSignal { name, .. } => ("ready signal", name.clone()),
+        WorldItem::Publish { kind, .. } => {
+            if !event_kind(kind) {
+                return Err(invalid(format!(
+                    "world `{world}` publishes `{kind}`; event kinds are `<namespace>/<name>`"
+                )));
+            }
+            ("publication", kind.clone())
+        }
+        WorldItem::Subscribe { kinds, .. } => {
+            if let Some(kind) = kinds.iter().find(|kind| !event_kind(kind)) {
+                return Err(invalid(format!(
+                    "world `{world}` subscribes to `{kind}`; event kinds are `<namespace>/<name>`"
+                )));
+            }
+            return Ok(());
+        }
+        WorldItem::RequirePlugin { plugin, .. } => {
+            if *plugin == schema.plugin.plugin_id {
+                return Err(invalid(format!(
+                    "world `{world}` requires its own plugin `{plugin}`"
+                )));
+            }
+            ("plugin requirement", plugin.clone())
+        }
+        _ => return Ok(()),
+    };
+    if !seen.insert((what, key.clone())) {
+        return Err(invalid(format!(
+            "world `{world}` declares {what} `{key}` more than once"
+        )));
+    }
+    Ok(())
+}
+
+/// Manifest-only plugin declarations: the component, CLI commands, CLI
+/// help and keybindings.
+fn validate_surface(schema: &Schema) -> Result<(), Error> {
+    let surface = &schema.surface;
+    if let Some(component) = &surface.component {
+        if component
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(invalid("component name must not be empty"));
+        }
+        let mut roles = BTreeSet::new();
+        if let Some(role) = component.roles.iter().find(|role| !roles.insert(**role)) {
+            return Err(invalid(format!(
+                "component declares role `{}` more than once",
+                role.as_str()
+            )));
+        }
+    }
+    let mut names: BTreeSet<&str> = schema.commands.iter().map(|c| c.name.as_str()).collect();
+    let mut paths: BTreeSet<Vec<String>> = schema
+        .commands
+        .iter()
+        .map(|command| vec![command.name.clone()])
+        .collect();
+    for command in &surface.cli_commands {
+        if !names.insert(command.name.as_str()) {
+            return Err(invalid(format!("duplicate command `{}`", command.name)));
+        }
+        for path in command.paths() {
+            if !paths.insert(path.clone()) {
+                return Err(invalid(format!(
+                    "CLI path `{}` is claimed by more than one command",
+                    path.join(" ")
+                )));
+            }
+        }
+        validate_cli_arguments(command)?;
+    }
+    let mut shared = BTreeSet::new();
+    for namespace in &surface.cli_shared_namespaces {
+        if !shared.insert(namespace.as_str()) {
+            return Err(invalid(format!(
+                "duplicate cli-shared-namespace `{namespace}`"
+            )));
+        }
+        if !surface
+            .cli_commands
+            .iter()
+            .flat_map(crate::component::CliCommand::paths)
+            .any(|path| path[0] == *namespace)
+        {
+            return Err(invalid(format!(
+                "cli-shared-namespace `{namespace}` holds no cli-command path"
+            )));
+        }
+    }
+    let mut help = BTreeSet::new();
+    for entry in &surface.cli_help {
+        let words: Vec<&str> = entry.path.split(' ').collect();
+        if words.iter().any(|word| word.is_empty()) {
+            return Err(invalid(format!(
+                "cli-help path `{}` must be words separated by single spaces",
+                entry.path
+            )));
+        }
+        if !help.insert(entry.path.as_str()) {
+            return Err(invalid(format!("duplicate cli-help `{}`", entry.path)));
+        }
+        if !paths.iter().any(|path| {
+            path.starts_with(&words.iter().map(|w| (*w).to_string()).collect::<Vec<_>>())
+        }) {
+            return Err(invalid(format!(
+                "cli-help `{}` names no command path or namespace of this plugin",
+                entry.path
+            )));
+        }
+    }
+    let mut keys = BTreeSet::new();
+    for binding in &surface.keybindings {
+        if !keys.insert((binding.scope, binding.key.as_str())) {
+            return Err(invalid(format!(
+                "keybinding `{}` is bound twice in the {} keymap",
+                binding.key,
+                binding.scope.as_str()
+            )));
+        }
+        if let crate::component::KeyAction::Command { name, .. } = &binding.action
+            && !names.contains(name.as_str())
+        {
+            return Err(invalid(format!(
+                "keybinding `{}` runs unknown command `{name}`",
+                binding.key
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cli_arguments(command: &crate::component::CliCommand) -> Result<(), Error> {
+    use crate::component::CliArgumentKind;
+    let fail = |argument: &str, message: &str| {
+        invalid(format!(
+            "argument `{argument}` of command `{}` {message}",
+            command.name
+        ))
+    };
+    let mut names = BTreeSet::new();
+    let mut longs = BTreeSet::new();
+    let mut shorts = BTreeSet::new();
+    let mut positions = BTreeSet::new();
+    for argument in &command.arguments {
+        let name = argument.name.as_str();
+        if !names.insert(name) {
+            return Err(fail(name, "is declared twice"));
+        }
+        if argument
+            .long
+            .as_ref()
+            .is_some_and(|long| !longs.insert(long.as_str()))
+        {
+            return Err(fail(name, "repeats a long flag"));
+        }
+        if argument.short.is_some_and(|short| !shorts.insert(short)) {
+            return Err(fail(name, "repeats a short flag"));
+        }
+        if argument
+            .position
+            .is_some_and(|position| !positions.insert(position))
+        {
+            return Err(fail(name, "repeats a position"));
+        }
+        if argument.kind == CliArgumentKind::Choice && argument.values.is_empty() {
+            return Err(fail(name, "is a choice without `values(...)`"));
+        }
+        if let Some(canonical) = argument
+            .choice_aliases
+            .values()
+            .find(|canonical| !argument.values.contains(canonical))
+        {
+            return Err(fail(name, &format!("aliases unknown choice `{canonical}`")));
+        }
+        if argument.kind == CliArgumentKind::Choice
+            && argument
+                .default_value
+                .as_ref()
+                .is_some_and(|default| !argument.values.contains(default))
+        {
+            return Err(fail(name, "defaults to a value outside its choices"));
+        }
+    }
+    for argument in &command.arguments {
+        for other in &argument.conflicts_with {
+            if other == &argument.name || !names.contains(other.as_str()) {
+                return Err(fail(
+                    &argument.name,
+                    &format!("conflicts with unknown sibling `{other}`"),
+                ));
             }
         }
     }

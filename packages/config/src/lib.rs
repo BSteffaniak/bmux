@@ -2842,7 +2842,6 @@ impl BmuxConfig {
             &mut warnings,
         );
 
-
         for (index, search_path) in self.plugins.search_paths.iter_mut().enumerate() {
             let field = format!("plugins.search_paths[{index}]");
             let (expanded, field_warnings) =

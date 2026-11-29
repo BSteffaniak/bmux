@@ -11,7 +11,8 @@ provides:
 
 - **`PluginRegistry`** -- registers, validates, and indexes discovered plugins
 - **`NativePluginLoader`** / **`LoadedPlugin`** -- dynamic (`dlopen`) and static plugin loading
-- **`PluginManifest`** -- parses `plugin.toml` manifest files
+- **`PluginManifest`** -- parses plugin manifests (generated from BPDL and
+  embedded in artifacts; installed as the sidecar `plugin.toml`)
 - **`PluginDeclaration`** -- validated, type-checked plugin metadata
 - **`discover_plugin_manifests`** -- filesystem discovery of plugin manifests
 - **`ServiceCaller`** -- trait for dispatching cross-plugin service calls (implemented for context types)

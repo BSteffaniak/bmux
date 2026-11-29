@@ -17,13 +17,14 @@
 //! }
 //! ```
 //!
-//! A plugin whose package (and `world`) lives in its own crate adds
-//! `manifest: "plugin.toml"` to `schema!`. A plugin whose package lives in
+//! A plugin whose package (its `world` and `component`) lives in its own
+//! crate adds `manifest: true` to `schema!`. A plugin whose package lives in
 //! a contract crate generates its manifest with [`plugin_manifest!`]. Both
 //! emit `PLUGIN_ID`, `PLUGIN_MANIFEST` (the complete manifest TOML the host
-//! reads without running plugin code) and a `provides` module re-exporting
-//! exactly the provided interfaces, so typed route tables can only name
-//! declared routes.
+//! reads without running plugin code, generated from BPDL and the invoking
+//! crate's Cargo version) and a `provides` module re-exporting exactly the
+//! provided interfaces, so typed route tables can only name declared routes.
+//! There is no hand-written manifest input: every key comes from BPDL.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
@@ -44,8 +45,8 @@ pub fn schema(input: TokenStream) -> TokenStream {
     result_tokens(expand(args))
 }
 
-/// Generate a plugin manifest from the `world` of a package that lives in a
-/// dependency (a plugin API crate) plus the plugin's own settings file:
+/// Generate a plugin manifest from a package that lives in a dependency (a
+/// plugin API crate); the version is the invoking crate's Cargo version:
 ///
 /// ```ignore
 /// pub mod declaration {
@@ -54,7 +55,6 @@ pub fn schema(input: TokenStream) -> TokenStream {
 ///             schema: ::bmux_tabs_plugin_api::export_schema,
 ///             crate_path: ::bmux_tabs_plugin_api,
 ///         },
-///         settings: "plugin.toml",
 ///     }
 /// }
 /// ```
@@ -135,9 +135,6 @@ fn expand(mut args: SchemaArgs) -> Result<proc_macro2::TokenStream, String> {
     if args.package.is_none() {
         args.source = read(&args.source)?;
     }
-    if let Some(manifest) = &args.manifest {
-        args.manifest = Some(read(manifest)?);
-    }
     for import in &mut args.imports {
         if let ImportSource::File(path) = &import.source {
             import.source = ImportSource::Inline(read(path)?);
@@ -200,9 +197,10 @@ fn expand_resolved(args: &SchemaArgs) -> Result<proc_macro2::TokenStream, String
             .parse()
             .map_err(|err| format!("bmux_plugin_schema codegen produced invalid Rust: {err}"))?
     };
-    let manifest = match &args.manifest {
-        Some(settings) => manifest_tokens(args, &schema, &imports, settings)?,
-        None => proc_macro2::TokenStream::new(),
+    let manifest = if args.manifest {
+        manifest_tokens(args, &schema, &imports)?
+    } else {
+        proc_macro2::TokenStream::new()
     };
     let export = args.export.iter().map(|name| {
         let source = literal(&args.source);
@@ -228,10 +226,15 @@ fn manifest_tokens(
     args: &SchemaArgs,
     schema: &bmux_plugin_schema::ast::Schema,
     imports: &ImportMap,
-    settings: &str,
 ) -> Result<proc_macro2::TokenStream, String> {
     let (package, set) = bmux_plugin_schema::canonical::package_set(schema, imports);
-    let manifest = bmux_plugin_schema::manifest::generate(&set, &package, settings)
+    // The implementing crate's release version: proc macros see the
+    // invoking crate's Cargo environment.
+    let release = bmux_plugin_schema::manifest::Release {
+        version: std::env::var("CARGO_PKG_VERSION")
+            .map_err(|err| format!("CARGO_PKG_VERSION not set: {err}"))?,
+    };
+    let manifest = bmux_plugin_schema::manifest::generate(&set, &package, &release)
         .map_err(|err| format!("plugin manifest generation failed: {err}"))?;
     let local_root = args.package.as_ref().map_or_else(
         || quote!(super),
@@ -304,7 +307,7 @@ fn manifest_tokens(
     let id = literal(&package.id);
     let manifest = literal(&manifest);
     let doc = literal(&format!(
-        " Complete manifest of `{}`, generated from its BPDL world and plugin settings.",
+        " Complete manifest of `{}`, generated from its BPDL package.",
         package.id
     ));
     Ok(quote! {
@@ -377,8 +380,8 @@ struct SchemaArgs {
     /// dependency package is pending.
     source: String,
     export: Option<Ident>,
-    /// A settings path before files are read; settings text afterwards.
-    manifest: Option<String>,
+    /// Whether to generate `PLUGIN_MANIFEST` from the package.
+    manifest: bool,
     /// Root package supplied by a dependency (`plugin_manifest!`). Present
     /// packages generate no bindings: the dependency already owns them.
     package: Option<PackageRoot>,
@@ -398,9 +401,8 @@ impl ToTokens for SchemaArgs {
         if let Some(export) = &self.export {
             tokens.extend(quote!(export: #export,));
         }
-        if let Some(manifest) = &self.manifest {
-            let manifest = literal(manifest);
-            tokens.extend(quote!(manifest: #manifest,));
+        if self.manifest {
+            tokens.extend(quote!(manifest: true,));
         }
         if let Some(package) = &self.package {
             let crate_path = &package.crate_path;
@@ -562,7 +564,13 @@ impl Parse for SchemaArgs {
                 "source" if source.is_none() => source = Some(input.parse::<LitStr>()?.value()),
                 "export" if export.is_none() => export = Some(input.parse()?),
                 "manifest" if manifest.is_none() => {
-                    manifest = Some(input.parse::<LitStr>()?.value());
+                    if input.peek(LitStr) {
+                        return Err(syn::Error::new(
+                            key.span(),
+                            "`manifest:` takes `true`: the whole manifest is generated from BPDL (`component`, `cli-command`, world entries), not from a settings file",
+                        ));
+                    }
+                    manifest = Some(input.parse::<syn::LitBool>()?.value);
                 }
                 // Internal: continuation state of `plugin_manifest!`.
                 "package" if package.is_none() => package = Some(input.parse()?),
@@ -583,7 +591,7 @@ impl Parse for SchemaArgs {
                 syn::Error::new(input.span(), "schema! requires a `source:` field")
             })?,
             export,
-            manifest,
+            manifest: manifest.unwrap_or(false),
             package,
             imports: imports.unwrap_or_default(),
         })
@@ -596,7 +604,6 @@ struct ManifestArgs(SchemaArgs);
 impl Parse for ManifestArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let mut package: Option<PackageRoot> = None;
-        let mut settings = None;
         let mut imports = None;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
@@ -612,14 +619,17 @@ impl Parse for ManifestArgs {
                     }
                     package = Some(root);
                 }
-                "settings" if settings.is_none() => {
-                    settings = Some(input.parse::<LitStr>()?.value());
+                "settings" => {
+                    return Err(syn::Error::new(
+                        key.span(),
+                        "`settings:` is gone: declare the manifest in BPDL (`component`, `cli-command`, `keybinding` and world entries)",
+                    ));
                 }
                 "imports" if imports.is_none() => imports = Some(parse_imports(input)?),
                 _ => {
                     return Err(syn::Error::new(
                         key.span(),
-                        "unknown or duplicate argument; expected `package`, `settings`, or `imports`",
+                        "unknown or duplicate argument; expected `package` or `imports`",
                     ));
                 }
             }
@@ -630,9 +640,7 @@ impl Parse for ManifestArgs {
         Ok(Self(SchemaArgs {
             source: String::new(),
             export: None,
-            manifest: Some(settings.ok_or_else(|| {
-                syn::Error::new(input.span(), "plugin_manifest! requires `settings:`")
-            })?),
+            manifest: true,
             package: Some(package.ok_or_else(|| {
                 syn::Error::new(input.span(), "plugin_manifest! requires `package:`")
             })?),
@@ -707,27 +715,36 @@ mod tests {
 
     #[test]
     fn plugin_manifest_args_round_trip_through_continuations() {
-        let ManifestArgs(args) = syn::parse_str(
-            r#"
-            package: { schema: ::api::export_schema, crate_path: ::api },
-            settings: "plugin.toml",
-        "#,
-        )
-        .unwrap();
+        let ManifestArgs(args) =
+            syn::parse_str("package: { schema: ::api::export_schema, crate_path: ::api }").unwrap();
         assert!(args.package.as_ref().unwrap().provider.is_some());
         let tokens = args.to_token_stream().to_string();
         let reparsed: SchemaArgs = syn::parse_str(&tokens).unwrap();
-        assert_eq!(reparsed.manifest.as_deref(), Some("plugin.toml"));
+        assert!(reparsed.manifest);
         assert!(reparsed.package.unwrap().provider.is_some());
         let continuation: Continuation =
             syn::parse_str(&format!("{{ {tokens} }} 0, \"plugin p version 1;\"")).unwrap();
         assert_eq!(continuation.source, "plugin p version 1;");
-        assert!(syn::parse_str::<ManifestArgs>(r#"settings: "plugin.toml""#).is_err());
+        assert!(syn::parse_str::<ManifestArgs>("").is_err());
+        assert!(syn::parse_str::<ManifestArgs>("package: { crate_path: ::api }").is_err());
+    }
+
+    #[test]
+    fn hand_written_manifest_settings_are_rejected() {
+        // The manifest is generated from BPDL alone; settings files cannot return.
         assert!(
             syn::parse_str::<ManifestArgs>(
-                r#"package: { crate_path: ::api }, settings: "plugin.toml""#
+                r#"package: { schema: ::api::export_schema, crate_path: ::api }, settings: "plugin.toml""#
             )
             .is_err()
+        );
+        assert!(
+            syn::parse_str::<SchemaArgs>(r#"source: "s.bpdl", manifest: "plugin.toml""#).is_err()
+        );
+        assert!(
+            syn::parse_str::<SchemaArgs>(r#"source: "s.bpdl", manifest: true"#)
+                .unwrap()
+                .manifest
         );
     }
 }

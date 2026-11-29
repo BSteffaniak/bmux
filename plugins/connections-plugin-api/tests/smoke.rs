@@ -1,7 +1,8 @@
 use bmux_connections_plugin_api::{
     connection_types::{ConnectionError, InvocationOptions, ServiceInvocation, ServiceInvokeKind},
-    connections_commands, hosting_admin_state, hosting_commands, hosting_state, saved_hosts_state,
+    connections_commands, hosting_admin_state, hosting_commands, hosting_state,
     hosting_types::{Device, DeviceRole, DeviceState, PairingSession},
+    saved_hosts_state,
 };
 
 #[test]

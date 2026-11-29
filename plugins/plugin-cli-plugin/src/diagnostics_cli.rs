@@ -163,7 +163,8 @@ mod tests {
     fn viewer_manifest_arguments_match_parser_help() {
         use clap::CommandFactory;
         let manifest =
-            bmux_plugin::PluginManifest::from_toml_str(include_str!("../plugin.toml")).unwrap();
+            bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
+                .unwrap();
         let root = Cli::command();
         for entry in manifest.commands.iter().filter(|c| {
             c.name == "diagnostics-watch" || c.name == "logs-watch" || c.name == "logs-tail"

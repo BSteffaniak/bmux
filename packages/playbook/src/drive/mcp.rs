@@ -32,7 +32,11 @@ pub async fn serve(driver: Driver) -> Result<()> {
         }
         let response = match serde_json::from_str::<Value>(&line) {
             Ok(message) => handle(&driver, &message).await,
-            Err(error) => Some(error_response(&Value::Null, -32700, &format!("parse error: {error}"))),
+            Err(error) => Some(error_response(
+                &Value::Null,
+                -32700,
+                &format!("parse error: {error}"),
+            )),
         };
         if let Some(response) = response {
             let mut text = serde_json::to_string(&response)?;
@@ -81,7 +85,10 @@ fn text_result(text: String, is_error: bool) -> Value {
 
 async fn call_tool(driver: &Driver, params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     match run_tool(driver, name, &arguments).await {
         Ok(result) => result,
         Err(error) => text_result(format!("error: {error:#}"), true),
@@ -219,7 +226,10 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
                 }
             }
             let command = string_list(args, "command");
-            anyhow::ensure!(!command.is_empty(), "`command` must list the program and its arguments");
+            anyhow::ensure!(
+                !command.is_empty(),
+                "`command` must list the program and its arguments"
+            );
             words.push("--".into());
             words.extend(command);
         }
@@ -267,9 +277,10 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
         "expect" => {
             flag(&mut words, "text", "--text");
             flag(&mut words, "no_text", "--no-text");
-            if let (Some(row), Some(col)) =
-                (number_arg(args, "cursor_row"), number_arg(args, "cursor_col"))
-            {
+            if let (Some(row), Some(col)) = (
+                number_arg(args, "cursor_row"),
+                number_arg(args, "cursor_col"),
+            ) {
                 words.extend(["--cursor".to_owned(), row, col]);
             }
             switch(&mut words, "running", "--running");
@@ -301,100 +312,179 @@ fn tools() -> Value {
         json!({ "description": description, "properties": properties, "required": required })
     };
     let specs = [
-        ("start", json!({
-            "description": "Start a terminal program in a new private terminal and return its first settled screen. The program inherits your environment; TERM is xterm-256color.",
-            "properties": {
-                "command": { "type": "array", "items": { "type": "string" }, "description": "Program and arguments, e.g. [\"htop\", \"-d\", \"10\"] or [\"./target/debug/app\"]" },
-                "name": { "type": "string", "description": "Session name (default: the program's name)" },
-                "size": { "type": "string", "description": "COLSxROWS, default 80x24" },
-                "cwd": { "type": "string", "description": "Working directory (default: the server's current directory)" },
-                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables" },
-                "timeout_secs": { "type": "number", "description": "Seconds to wait for the first screen (default 15)" },
-            },
-            "required": ["command"],
-        })),
-        ("type", action("Type text into the program (newlines are Enter) and return the settled screen.", json!({
-            "text": { "type": "string" },
-            "enter": { "type": "boolean", "description": "Press Enter after the text" },
-        }), &["text"])),
-        ("press", action("Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F12, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.", json!({
-            "keys": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"Down\", \"Down\", \"Enter\"] or [\"C-c\"]" },
-        }), &["keys"])),
-        ("paste", action("Paste text (bracketed paste when the program enabled it).", json!({
-            "text": { "type": "string" },
-        }), &["text"])),
-        ("click", action("Click a cell; rows and columns start at 1, as numbered in screens. Reports when the program has not enabled mouse reporting.", json!({
-            "row": { "type": "integer" }, "col": { "type": "integer" },
-            "button": { "type": "string", "enum": ["left", "right", "middle"] },
-            "double": { "type": "boolean" },
-        }), &["row", "col"])),
-        ("scroll", action("Scroll the mouse wheel over a cell (default: the screen's middle).", json!({
-            "direction": { "type": "string", "enum": ["up", "down"] },
-            "count": { "type": "integer" },
-            "row": { "type": "integer" }, "col": { "type": "integer" },
-        }), &["direction"])),
-        ("drag", action("Drag with the left button between two cells.", json!({
-            "from_row": { "type": "integer" }, "from_col": { "type": "integer" },
-            "to_row": { "type": "integer" }, "to_col": { "type": "integer" },
-        }), &["from_row", "from_col", "to_row", "to_col"])),
-        ("resize", action("Resize the terminal (the program receives SIGWINCH) and return the settled screen.", json!({
-            "size": { "type": "string", "description": "COLSxROWS, e.g. 40x12" },
-        }), &["size"])),
-        ("look", json!({
-            "description": "Return the current screen without acting. With history_lines, return that many of the last lines of output instead, including lines that scrolled off the screen.",
-            "properties": {
-                "session": session,
-                "changes_only": changes,
-                "all_styles": { "type": "boolean" },
-                "history_lines": { "type": "integer", "description": "Show the last N lines of output, including scrolled-off ones" },
-            },
-        })),
-        ("wait", json!({
-            "description": "Wait for a regex to appear (text) or disappear (gone), the program to go idle, exit, or the screen to change. Use for slow work instead of sleeping.",
-            "properties": {
-                "text": { "type": "string" }, "gone": { "type": "string" },
-                "idle": { "type": "boolean" }, "exit": { "type": "boolean" }, "change": { "type": "boolean" },
-                "timeout_secs": { "type": "number", "description": "Default 30" },
-                "session": session,
-            },
-        })),
-        ("expect", json!({
-            "description": "Check the screen now (an assertion recorded into the script). Fails with the reason and screen when the check fails.",
-            "properties": {
-                "text": { "type": "string" }, "no_text": { "type": "string" },
-                "cursor_row": { "type": "integer" }, "cursor_col": { "type": "integer" },
-                "running": { "type": "boolean" }, "exited": { "type": "boolean" },
-                "exit_code": { "type": "integer" },
-                "styled": { "type": "string", "description": "Text that must be styled as `style` says" },
-                "style": { "type": "string", "description": "e.g. inverse, bold, fg=red, bg=#303030" },
-                "session": session,
-            },
-        })),
-        ("screenshot", json!({
-            "description": "A PNG image of the terminal, to check colors, alignment and layout.",
-            "properties": { "session": session },
-        })),
-        ("lint", json!({
-            "description": "What the program did to the terminal: modes left on at exit (alternate screen, mouse, hidden cursor, bracketed paste), unbalanced synchronized updates, flicker from full clears, invalid UTF-8, terminal queries.",
-            "properties": { "session": session },
-        })),
-        ("stop", json!({
-            "description": "Stop the program (SIGHUP, then kill) and the session; returns exit status, final screen, lint and the recorded script. Quit the program with its own keys first to test its exit path.",
-            "properties": { "session": session, "grace_secs": { "type": "number" } },
-        })),
-        ("list", json!({ "description": "List running sessions.", "properties": {} })),
-        ("script", json!({
-            "description": "The session's actions as a replayable script (a regression test); save it and replay with run_script.",
-            "properties": { "session": session },
-        })),
-        ("run_script", json!({
-            "description": "Replay a drive script, optionally at several sizes; reports pass/fail per size with the failing step, screen and lint findings.",
-            "properties": {
-                "script": { "type": "string", "description": "Script text" },
-                "file": { "type": "string", "description": "Path to a script file" },
-                "sizes": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"80x24\", \"40x12\"]" },
-            },
-        })),
+        (
+            "start",
+            json!({
+                "description": "Start a terminal program in a new private terminal and return its first settled screen. The program inherits your environment; TERM is xterm-256color.",
+                "properties": {
+                    "command": { "type": "array", "items": { "type": "string" }, "description": "Program and arguments, e.g. [\"htop\", \"-d\", \"10\"] or [\"./target/debug/app\"]" },
+                    "name": { "type": "string", "description": "Session name (default: the program's name)" },
+                    "size": { "type": "string", "description": "COLSxROWS, default 80x24" },
+                    "cwd": { "type": "string", "description": "Working directory (default: the server's current directory)" },
+                    "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables" },
+                    "timeout_secs": { "type": "number", "description": "Seconds to wait for the first screen (default 15)" },
+                },
+                "required": ["command"],
+            }),
+        ),
+        (
+            "type",
+            action(
+                "Type text into the program (newlines are Enter) and return the settled screen.",
+                json!({
+                    "text": { "type": "string" },
+                    "enter": { "type": "boolean", "description": "Press Enter after the text" },
+                }),
+                &["text"],
+            ),
+        ),
+        (
+            "press",
+            action(
+                "Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F12, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.",
+                json!({
+                    "keys": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"Down\", \"Down\", \"Enter\"] or [\"C-c\"]" },
+                }),
+                &["keys"],
+            ),
+        ),
+        (
+            "paste",
+            action(
+                "Paste text (bracketed paste when the program enabled it).",
+                json!({
+                    "text": { "type": "string" },
+                }),
+                &["text"],
+            ),
+        ),
+        (
+            "click",
+            action(
+                "Click a cell; rows and columns start at 1, as numbered in screens. Reports when the program has not enabled mouse reporting.",
+                json!({
+                    "row": { "type": "integer" }, "col": { "type": "integer" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                    "double": { "type": "boolean" },
+                }),
+                &["row", "col"],
+            ),
+        ),
+        (
+            "scroll",
+            action(
+                "Scroll the mouse wheel over a cell (default: the screen's middle).",
+                json!({
+                    "direction": { "type": "string", "enum": ["up", "down"] },
+                    "count": { "type": "integer" },
+                    "row": { "type": "integer" }, "col": { "type": "integer" },
+                }),
+                &["direction"],
+            ),
+        ),
+        (
+            "drag",
+            action(
+                "Drag with the left button between two cells.",
+                json!({
+                    "from_row": { "type": "integer" }, "from_col": { "type": "integer" },
+                    "to_row": { "type": "integer" }, "to_col": { "type": "integer" },
+                }),
+                &["from_row", "from_col", "to_row", "to_col"],
+            ),
+        ),
+        (
+            "resize",
+            action(
+                "Resize the terminal (the program receives SIGWINCH) and return the settled screen.",
+                json!({
+                    "size": { "type": "string", "description": "COLSxROWS, e.g. 40x12" },
+                }),
+                &["size"],
+            ),
+        ),
+        (
+            "look",
+            json!({
+                "description": "Return the current screen without acting. With history_lines, return that many of the last lines of output instead, including lines that scrolled off the screen.",
+                "properties": {
+                    "session": session,
+                    "changes_only": changes,
+                    "all_styles": { "type": "boolean" },
+                    "history_lines": { "type": "integer", "description": "Show the last N lines of output, including scrolled-off ones" },
+                },
+            }),
+        ),
+        (
+            "wait",
+            json!({
+                "description": "Wait for a regex to appear (text) or disappear (gone), the program to go idle, exit, or the screen to change. Use for slow work instead of sleeping.",
+                "properties": {
+                    "text": { "type": "string" }, "gone": { "type": "string" },
+                    "idle": { "type": "boolean" }, "exit": { "type": "boolean" }, "change": { "type": "boolean" },
+                    "timeout_secs": { "type": "number", "description": "Default 30" },
+                    "session": session,
+                },
+            }),
+        ),
+        (
+            "expect",
+            json!({
+                "description": "Check the screen now (an assertion recorded into the script). Fails with the reason and screen when the check fails.",
+                "properties": {
+                    "text": { "type": "string" }, "no_text": { "type": "string" },
+                    "cursor_row": { "type": "integer" }, "cursor_col": { "type": "integer" },
+                    "running": { "type": "boolean" }, "exited": { "type": "boolean" },
+                    "exit_code": { "type": "integer" },
+                    "styled": { "type": "string", "description": "Text that must be styled as `style` says" },
+                    "style": { "type": "string", "description": "e.g. inverse, bold, fg=red, bg=#303030" },
+                    "session": session,
+                },
+            }),
+        ),
+        (
+            "screenshot",
+            json!({
+                "description": "A PNG image of the terminal, to check colors, alignment and layout.",
+                "properties": { "session": session },
+            }),
+        ),
+        (
+            "lint",
+            json!({
+                "description": "What the program did to the terminal: modes left on at exit (alternate screen, mouse, hidden cursor, bracketed paste), unbalanced synchronized updates, flicker from full clears, invalid UTF-8, terminal queries.",
+                "properties": { "session": session },
+            }),
+        ),
+        (
+            "stop",
+            json!({
+                "description": "Stop the program (SIGHUP, then kill) and the session; returns exit status, final screen, lint and the recorded script. Quit the program with its own keys first to test its exit path.",
+                "properties": { "session": session, "grace_secs": { "type": "number" } },
+            }),
+        ),
+        (
+            "list",
+            json!({ "description": "List running sessions.", "properties": {} }),
+        ),
+        (
+            "script",
+            json!({
+                "description": "The session's actions as a replayable script (a regression test); save it and replay with run_script.",
+                "properties": { "session": session },
+            }),
+        ),
+        (
+            "run_script",
+            json!({
+                "description": "Replay a drive script, optionally at several sizes; reports pass/fail per size with the failing step, screen and lint findings.",
+                "properties": {
+                    "script": { "type": "string", "description": "Script text" },
+                    "file": { "type": "string", "description": "Path to a script file" },
+                    "sizes": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"80x24\", \"40x12\"]" },
+                },
+            }),
+        ),
     ];
     Value::Array(
         specs
@@ -447,13 +537,22 @@ mod tests {
     #[test]
     fn every_tool_call_maps_to_a_valid_command() {
         let calls = [
-            ("start", json!({ "command": ["htop", "-d", "10"], "size": "100x30", "env": { "A": "b" } })),
+            (
+                "start",
+                json!({ "command": ["htop", "-d", "10"], "size": "100x30", "env": { "A": "b" } }),
+            ),
             ("type", json!({ "text": "hello", "enter": true })),
             ("press", json!({ "keys": ["Down", "C-c"] })),
             ("paste", json!({ "text": "x" })),
             ("click", json!({ "row": 3, "col": 4, "double": true })),
-            ("scroll", json!({ "direction": "down", "count": 2, "row": 1, "col": 1 })),
-            ("drag", json!({ "from_row": 1, "from_col": 1, "to_row": 2, "to_col": 2 })),
+            (
+                "scroll",
+                json!({ "direction": "down", "count": 2, "row": 1, "col": 1 }),
+            ),
+            (
+                "drag",
+                json!({ "from_row": 1, "from_col": 1, "to_row": 2, "to_col": 2 }),
+            ),
             ("resize", json!({ "size": "40x12" })),
             ("look", json!({})),
             ("look", json!({ "history_lines": 50 })),
@@ -504,16 +603,27 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(handle(&driver, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        assert!(
+            handle(
+                &driver,
+                &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+            )
             .await
-            .is_none());
-        let list = handle(&driver, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
-            .await
-            .unwrap();
+            .is_none()
+        );
+        let list = handle(
+            &driver,
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await
+        .unwrap();
         assert!(list["result"]["tools"].as_array().unwrap().len() > 10);
-        let unknown = handle(&driver, &json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" }))
-            .await
-            .unwrap();
+        let unknown = handle(
+            &driver,
+            &json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
 }

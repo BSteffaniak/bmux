@@ -112,4 +112,75 @@ world workspaces {
     require capability bmux.contexts.write;
     require capability bmux.storage;
     require capability bmux.tabs.write;
+
+    provide feature bmux.workspaces;
+    publish "bmux.workspaces/workspaces-events" forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+component {
+    name "bmux Workspaces";
+    roles backend;
+    execution native-fast;
+}
+
+@access(input)
+cli-command activate-tab "Activate an exact tab across workspaces" {
+    path workspace activate-tab;
+    arg context-id: string required value-name "CONTEXT_ID";
+}
+
+@access(input)
+cli-command new-workspace "Create and select a workspace" {
+    path workspace new;
+    option name: string short "n" value-name "NAME";
+}
+
+@access(observe)
+cli-command list-workspaces "List workspaces" {
+    path workspace list;
+}
+
+@access(input)
+cli-command switch-workspace "Switch to a workspace" {
+    path workspace switch;
+    arg target: string required value-name "TARGET";
+}
+
+@access(manage)
+cli-command rename-workspace "Rename a workspace" {
+    path workspace rename;
+    arg target: string required value-name "TARGET";
+    arg name: string required value-name "NAME";
+}
+
+@access(input)
+cli-command kill-workspace "Remove a workspace" {
+    path workspace kill;
+    arg target: string required value-name "TARGET";
+}
+
+@access(input)
+cli-command move-tab-to-workspace "Move a tab into a workspace" {
+    path workspace move-tab;
+    arg context-id: string required value-name "CONTEXT_ID";
+    arg target: string required value-name "TARGET";
+}
+
+@access(input)
+cli-command next-workspace "Select the next workspace" {
+    path workspace next;
+}
+
+@access(input)
+cli-command prev-workspace "Select the previous workspace" {
+    path workspace previous;
+}
+
+@access(input)
+cli-command last-workspace "Return to the previous workspace" {
+    path workspace last;
 }

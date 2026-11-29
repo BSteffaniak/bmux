@@ -2,11 +2,11 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/clipboard-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

@@ -249,4 +249,56 @@ world clients {
     require capability bmux.contexts.client_selection.v1;
     require capability bmux.sessions.write;
     require optional capability bmux.sessions.policy;
+
+    provide feature bmux.clients;
+    // clients-plugin's set-following handler dispatches to
+    // `contexts-commands::select-context` and
+    // `sessions-commands::reconcile-client-membership`, so those plugins
+    // must activate first.
+    require plugin bmux.sessions ">=0.0.1-alpha.0";
+    require plugin bmux.contexts ">=0.0.1-alpha.0";
+    publish "bmux.clients/clients-events" forward;
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Clients";
+    roles backend;
+    execution native-fast;
+}
+
+cli-shared-namespace session;
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+cli-command list-clients "List connected clients" {
+    alias session clients;
+    option json: boolean summary "Print clients as JSON";
+}
+
+cli-command follow "Follow another client's active target" {
+    alias session follow;
+    positional 0 target_client_id: string
+        required
+        value-name "TARGET_CLIENT_ID"
+        summary "Target client UUID to follow";
+    option global: boolean summary "Keep following as the target switches tabs and sessions";
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours that follows (default: your only attachment)";
+}
+
+cli-command unfollow "Stop following a client" {
+    alias session unfollow;
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours that stops following (default: your only attachment)";
+}
+
+cli-help "follow" { order 16; }
+cli-help "list-clients" { order 11; }
+cli-help "session clients" { order 2; }
+cli-help "session follow" { order 7; }
+cli-help "session unfollow" { order 8; }
+cli-help "unfollow" { order 17; }

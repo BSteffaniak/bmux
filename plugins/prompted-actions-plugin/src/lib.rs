@@ -43,11 +43,11 @@
 //! "ctrl+alt+r" = "plugin:bmux.prompted_actions:run recording-cut"
 //! ```
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/prompted-actions-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

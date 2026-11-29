@@ -6,7 +6,7 @@ It demonstrates the plugin author API on a larger plugin:
 
 - one `Plugin` implementation for bundled and dynamic packaging; `plugin!`
   emits the definition and, only when packaged, the dylib entry
-- commands still declared by hand in `plugin.toml`, handled with
+- raw-argv commands declared as BPDL `cli-command`s, handled with
   `Declarations::native_command` (their synchronous bodies run on the host's
   blocking pool through `author::blocking`)
 - activation and deactivation through `Plugin::activate`/`deactivate`

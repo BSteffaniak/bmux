@@ -93,4 +93,39 @@ world snapshot {
     provide snapshot-participant-commands-v1;
     provide snapshot-state;
     provide snapshot-commands;
+
+    provide feature bmux.snapshot;
+    require plugin bmux.clients ">=0.0.1-alpha.0";
+    require plugin bmux.contexts ">=0.0.1-alpha.0";
+    require plugin bmux.sessions ">=0.0.1-alpha.0";
 }
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Snapshot";
+    roles backend frontend;
+    execution native-fast;
+    bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
+}
+
+cli-shared-namespace server;
+
+// Explicit immutable v1 contracts. Route IDs are wire identities, not version
+// syntax: retain legacy names and negotiate their major separately.
+cli-command save "Trigger immediate server snapshot save" {
+    path server save;
+    execution caller-process;
+}
+
+cli-command restore "Validate persisted snapshot without applying restore" {
+    path server restore;
+    execution caller-process;
+    option dry-run: boolean summary "Only validate snapshot readability and schema";
+    option yes: boolean
+        conflicts-with(dry-run)
+        summary "Confirm replace-restore of current in-memory server state";
+}
+
+cli-help "server restore" { order 4; }
+cli-help "server save" { order 3; }

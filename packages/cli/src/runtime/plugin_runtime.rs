@@ -17,7 +17,7 @@ use bmux_plugin_sdk::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -527,13 +527,6 @@ pub fn scan_available_plugins(config: &BmuxConfig, paths: &ConfigPaths) -> Resul
     }
     for report in reports {
         for manifest_path in report.manifest_paths {
-            if workspace_bundled_root
-                .as_ref()
-                .is_some_and(|root| report.search_root == *root)
-                && static_bundled_workspace_manifest_is_registered(&manifest_path)
-            {
-                continue;
-            }
             match PluginManifest::from_path(&manifest_path) {
                 Ok(mut manifest) => {
                     if config.plugins.sources.contains_key(&manifest.id) {
@@ -721,69 +714,6 @@ fn inventory_component_role(
         "ambiguous candidates for '{plugin_id}'; select an explicit manifest"
     );
     Ok(deployed_component_role(&candidate.plugin.manifest)?)
-}
-
-fn static_bundled_workspace_manifest_is_registered(manifest_path: &Path) -> bool {
-    if manifest_path.file_name().and_then(|name| name.to_str()) != Some("plugin.toml") {
-        return false;
-    }
-    let Some(dir_name) = manifest_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-    else {
-        return false;
-    };
-    static_bundled_workspace_plugin_dirs().contains(&dir_name)
-}
-
-const fn static_bundled_workspace_plugin_dirs() -> &'static [&'static str] {
-    &[
-        #[cfg(feature = "bundled-plugin-clients")]
-        "clients-plugin",
-        #[cfg(feature = "bundled-plugin-clipboard")]
-        "clipboard-plugin",
-        #[cfg(feature = "bundled-plugin-cluster")]
-        "cluster-plugin",
-        #[cfg(feature = "bundled-plugin-connections")]
-        "connections-plugin",
-        #[cfg(feature = "bundled-plugin-command-palette")]
-        "command-palette-plugin",
-        #[cfg(feature = "bundled-plugin-contexts")]
-        "contexts-plugin",
-        #[cfg(feature = "bundled-plugin-control-catalog")]
-        "control-catalog-plugin",
-        #[cfg(feature = "bundled-plugin-feedback")]
-        "feedback-plugin",
-        #[cfg(feature = "bundled-plugin-finder")]
-        "finder-plugin",
-        #[cfg(feature = "bundled-plugin-performance")]
-        "performance-plugin",
-        #[cfg(feature = "bundled-plugin-permissions")]
-        "permissions-plugin",
-        #[cfg(feature = "bundled-plugin-cli")]
-        "plugin-cli-plugin",
-        #[cfg(feature = "bundled-plugin-prompted-actions")]
-        "prompted-actions-plugin",
-        #[cfg(feature = "bundled-plugin-recording")]
-        "recording-plugin",
-        #[cfg(feature = "bundled-plugin-sessions")]
-        "sessions-plugin",
-        #[cfg(feature = "bundled-plugin-pane-runtime")]
-        "pane-runtime-plugin",
-        #[cfg(feature = "bundled-plugin-application-resurrection")]
-        "application-resurrection-plugin",
-        #[cfg(feature = "bundled-plugin-snapshot")]
-        "snapshot-plugin",
-        #[cfg(feature = "bundled-plugin-theme")]
-        "theme-plugin",
-        #[cfg(feature = "bundled-plugin-windows")]
-        "tabs-plugin",
-        #[cfg(feature = "bundled-plugin-workspaces")]
-        "workspaces-plugin",
-        #[cfg(feature = "bundled-plugin-decoration")]
-        "decoration-plugin",
-    ]
 }
 
 pub(super) fn initialize_native_runtime_state(
@@ -3726,8 +3656,6 @@ mod tests {
     #[cfg(not(feature = "bundled-plugin-cluster"))]
     #[test]
     fn no_cluster_build_keeps_baseline_plugins_without_cluster_registration() {
-        let dirs = static_bundled_workspace_plugin_dirs();
-        assert!(!dirs.contains(&"cluster-plugin"));
         crate::runtime::attach::provider::install();
         assert!(matches!(
             crate::runtime::attach::provider::host_registry()
@@ -4080,11 +4008,12 @@ enabled_by_default = false
         assert!(enabled.iter().any(|plugin_id| plugin_id == "bmux.tabs"));
     }
 
+    #[cfg(feature = "bundled-plugin-windows")]
     #[test]
     fn windows_manifest_marks_navigation_commands_repeat_safe() {
         let mut registry = PluginRegistry::new();
         registry
-            .register_bundled_manifest(include_str!("../../../../plugins/tabs-plugin/plugin.toml"))
+            .register_bundled_manifest(bmux_tabs_plugin::declaration::PLUGIN_MANIFEST)
             .expect("windows manifest should register");
 
         assert!(registry.command_accepts_repeat("bmux.tabs", "focus-pane-in-direction"));
@@ -4671,13 +4600,14 @@ enabled_by_default = false
         }
     }
 
+    #[cfg(feature = "bundled-plugin-recording")]
     #[test]
     fn interactive_record_cli_preserves_literal_argv_and_supports_help() {
         let dir = temp_dir();
         let manifest = dir.join("plugin.toml");
         fs::write(
             &manifest,
-            include_str!("../../../../plugins/recording-plugin/plugin.toml"),
+            bmux_recording_plugin::declaration::PLUGIN_MANIFEST,
         )
         .unwrap();
         let mut registry = PluginRegistry::new();
@@ -4686,7 +4616,7 @@ enabled_by_default = false
                 &manifest,
                 PluginManifest::from_toml_str(&format!(
                     "entry = 'recording.dylib'\n{}",
-                    include_str!("../../../../plugins/recording-plugin/plugin.toml")
+                    bmux_recording_plugin::declaration::PLUGIN_MANIFEST
                 ))
                 .unwrap(),
             )

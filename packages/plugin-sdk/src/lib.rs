@@ -31,12 +31,12 @@
 //! use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 //! use bmux_plugin_sdk::NativeCommandContext;
 //!
-//! // `bpdl/my-plugin.bpdl` declares `plugin example.my version 1;` and a
-//! // `world`; `plugin.toml` holds the remaining settings.
+//! // `bpdl/my-plugin.bpdl` declares `plugin example.my version 1;`, a
+//! // `world` and a `component { name "My plugin"; }`: the whole manifest.
 //! pub mod declaration {
 //!     bmux_plugin_schema_macros::schema! {
 //!         source: "bpdl/my-plugin.bpdl",
-//!         manifest: "plugin.toml",
+//!         manifest: true,
 //!     }
 //! }
 //!

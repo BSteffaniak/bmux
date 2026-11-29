@@ -2,11 +2,11 @@
 //! packaged as a dynamic library, because only retained JSON crosses over.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
-/// Plugin declaration generated from the BPDL package and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/presentation-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

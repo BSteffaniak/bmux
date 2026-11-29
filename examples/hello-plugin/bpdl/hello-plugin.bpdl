@@ -1,6 +1,6 @@
 // Contract surface of the hello example: one CLI command. It provides and
 // requires no services, so its world is empty; the generated manifest is
-// `plugin.toml` plus the command declaration below.
+// the component and the command declaration below.
 plugin example.hello version 1;
 
 /// Print a greeting.
@@ -10,4 +10,12 @@ command hello(
 ) title "Print a greeting";
 
 /// The hello example has no contract surface beyond its CLI command.
-world hello {}
+world hello {
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Hello Plugin";
+    roles backend;
+}

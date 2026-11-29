@@ -2,11 +2,11 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-/// Plugin declaration generated from the BPDL world and `plugin.toml`.
+/// Plugin declaration generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/plugin-cli-plugin.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 
@@ -427,7 +427,8 @@ mod tests {
     fn compatibility_routes_match_exact_ownership_claims() {
         use std::collections::BTreeSet;
         let manifest =
-            bmux_plugin::PluginManifest::from_toml_str(include_str!("../plugin.toml")).unwrap();
+            bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
+                .unwrap();
         let mut routed = BTreeSet::new();
         for command in manifest.commands {
             let path: Vec<_> = command.path.iter().map(String::as_str).collect();
