@@ -20,6 +20,11 @@ use crate::{
     telemetry::{Board, PaneView},
 };
 
+/// The error a pane's runtime records when a read of its terminal fails with the simulated
+/// kernel's injected read error (`switchy_pty`'s `read_error` fault; a real hangup's `EIO`
+/// carries an OS error code and counts as the end of output instead).
+const INJECTED_READ_FAILURE: &str = "PTY read failed: input/output error";
+
 // Each locked section is a deliberate unit (see the workload's other `impl Shared`).
 #[allow(clippy::significant_drop_tightening)]
 impl Shared {
@@ -517,7 +522,7 @@ impl Shared {
                 format!("closing a pane failed: {error:#}"),
             ),
         }
-        self.check_siblings(pid, session, siblings, signalled_before)
+        self.check_siblings(panes, pid, session, siblings, signalled_before)
             .await;
     }
 
@@ -542,6 +547,7 @@ impl Shared {
     /// index `signalled_before` of the log on) sent nothing that ends a sibling.
     async fn check_siblings(
         &self,
+        panes: &Panes,
         pid: u32,
         session: Option<u64>,
         siblings: Vec<(Pane, u32, u64, u64)>,
@@ -584,6 +590,14 @@ impl Shared {
                     .get(&other)
                     .is_some_and(|o| o.touched == touched && !o.restarting && o.serial == serial)
             };
+            // A sibling whose own terminal read failed (an injected read error) ends itself: its
+            // runtime sweeps its session, as it must when it can no longer read the program.
+            let read_failed = |other: Pane| {
+                self.profile.faults.read_error > 0.0
+                    && panes
+                        .failure(other)
+                        .is_some_and(|failure| failure == INJECTED_READ_FAILURE)
+            };
             for record in simulator::signal_log().iter().skip(signalled_before) {
                 if record.by_fault
                     || !matches!(
@@ -597,7 +611,9 @@ impl Shared {
                 }
                 if let Some((_, sibling, _, _)) =
                     siblings.iter().find(|(other, _, serial, touched)| {
-                        *serial == record.serial && untouched(*other, *serial, *touched)
+                        *serial == record.serial
+                            && untouched(*other, *serial, *touched)
+                            && !read_failed(*other)
                     })
                 {
                     self.violated(Invariant::SiblingsAlone, format!(

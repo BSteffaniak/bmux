@@ -13,12 +13,12 @@
 
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
 use bmux_session_models::{ClientId, SessionId};
-use uuid::Uuid;
 use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
     TerminalExecutionRef as ExecutionRef, TerminalProgramOptions,
@@ -125,7 +125,9 @@ pub struct Receipt {
 }
 
 impl Receipt {
-    fn of(receipt: &bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLaunchReceipt) -> Self {
+    fn of(
+        receipt: &bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLaunchReceipt,
+    ) -> Self {
         Self {
             execution: Execution(receipt.reservation.execution.clone()),
             phase: format!("{:?}", receipt.phase),
@@ -225,12 +227,8 @@ impl Server {
 
     async fn open(&self, rows: u16, cols: u16) -> anyhow::Result<Pane> {
         let session_id = SessionId(crate::ids::new_uuid());
-        let prepared = lock(&self.manager).prepare_fresh_program_runtime(
-            session_id,
-            None,
-            None,
-            (rows, cols),
-        );
+        let prepared =
+            lock(&self.manager).prepare_fresh_program_runtime(session_id, None, None, (rows, cols));
         let mut prepared = prepared?;
         prepared.wait_until_ready().await?;
         let mut manager = lock(&self.manager);
@@ -314,8 +312,8 @@ impl Server {
     }
 
     async fn restart(&self, pane: Pane) -> anyhow::Result<Restarted> {
-        let restarted = lock(&self.manager)
-            .restart_pane(pane.session, Some(PaneSelector::ById(pane.pane)))?;
+        let restarted =
+            lock(&self.manager).restart_pane(pane.session, Some(PaneSelector::ById(pane.pane)))?;
         Ok(self.started(pane, restarted).await)
     }
 }
@@ -413,7 +411,10 @@ impl Panes {
     /// whatever happens to the pane, as `docs/pane-execution.md` says.
     #[must_use]
     pub fn released_sessions(&self) -> Vec<u64> {
-        released().lock().map(|released| released.clone()).unwrap_or_default()
+        released()
+            .lock()
+            .map(|released| released.clone())
+            .unwrap_or_default()
     }
 
     /// The panes `pane`'s session has (with it).
@@ -512,12 +513,9 @@ impl Panes {
     pub fn program_serial(&self, pane: Pane) -> Option<u64> {
         self.server
             .with_pane(pane, |handle| {
-                handle
-                    .execution
-                    .session
-                    .lock()
-                    .ok()
-                    .and_then(|session| session.as_ref().and_then(|control| control.leader_serial()))
+                handle.execution.session.lock().ok().and_then(|session| {
+                    session.as_ref().and_then(|control| control.leader_serial())
+                })
             })
             .flatten()
     }
@@ -567,8 +565,8 @@ impl Panes {
     ///
     /// * A frame that does not apply to the replica
     pub fn observe(&self, pane: Pane, client: u64) -> Result<bool, String> {
-        let refs = lock(&self.server.manager)
-            .pane_data_refs_for_targets(&[(pane.session, pane.pane)]);
+        let refs =
+            lock(&self.server.manager).pane_data_refs_for_targets(&[(pane.session, pane.pane)]);
         if refs.is_empty() {
             return Ok(false);
         }
@@ -602,8 +600,8 @@ impl Panes {
     /// replica, so observing again starts over.
     pub fn unobserve(&self, pane: Pane, client: u64) {
         lock(&self.observers).remove(&(pane, client));
-        let refs = lock(&self.server.manager)
-            .pane_data_refs_for_targets(&[(pane.session, pane.pane)]);
+        let refs =
+            lock(&self.server.manager).pane_data_refs_for_targets(&[(pane.session, pane.pane)]);
         let client_id = ClientId(Uuid::from_u128(u128::from(client)));
         for pane in refs {
             if let Ok(mut replicas) = pane.frame_replicas.lock() {
@@ -649,7 +647,11 @@ impl Panes {
                         .lock()
                         .map(|grid| {
                             let grid = grid.grid();
-                            (grid.revision(), grid.height(), grid.snapshot(0, grid.height()).rows)
+                            (
+                                grid.revision(),
+                                grid.height(),
+                                grid.snapshot(0, grid.height()).rows,
+                            )
                         })
                         .map_err(|_| "the grid lock was poisoned".to_owned())
                 })
@@ -792,17 +794,13 @@ impl Panes {
             rows,
         };
         self.on_request_thread(move || {
-                let reservation = super::reservations::reserve(
-                    &host,
-                    Uuid::from_u128(mutation),
-                    options,
-                    |_| Ok(()),
-                )
-                .map_err(|error| format!("reserving failed: {error:?}"))?;
-                super::reservations::launch(&host, &reservation, |_| Ok(()))
-                    .map(|receipt| Receipt::of(&receipt))
-                    .map_err(|error| format!("launching failed: {error:?}"))
-            })
+            let reservation =
+                super::reservations::reserve(&host, Uuid::from_u128(mutation), options, |_| Ok(()))
+                    .map_err(|error| format!("reserving failed: {error:?}"))?;
+            super::reservations::launch(&host, &reservation, |_| Ok(()))
+                .map(|receipt| Receipt::of(&receipt))
+                .map_err(|error| format!("launching failed: {error:?}"))
+        })
         .await
     }
 
@@ -829,10 +827,10 @@ impl Panes {
         let host = self.server.host.clone();
         let reference = execution.0.clone();
         self.on_request_thread(move || {
-                super::reservations::reconcile(&host, &reference)
-                    .map(|reconciled| Receipt::of(&reconciled.launch))
-                    .map_err(|error| format!("reconciling failed: {error:?}"))
-            })
+            super::reservations::reconcile(&host, &reference)
+                .map(|reconciled| Receipt::of(&reconciled.launch))
+                .map_err(|error| format!("reconciling failed: {error:?}"))
+        })
         .await
     }
 
@@ -846,17 +844,17 @@ impl Panes {
         let host = self.server.host.clone();
         let reference = execution.0.clone();
         self.on_request_thread(move || {
-                let reconciled = super::reservations::reconcile(&host, &reference)
-                    .map_err(|error| format!("reconciling failed: {error:?}"))?;
-                super::reservations::retire(
-                    &host,
-                    &reference,
-                    crate::ids::new_uuid(),
-                    reconciled.launch.revision,
-                )
-                .map(|_| ())
-                .map_err(|error| format!("retiring failed: {error:?}"))
-            })
+            let reconciled = super::reservations::reconcile(&host, &reference)
+                .map_err(|error| format!("reconciling failed: {error:?}"))?;
+            super::reservations::retire(
+                &host,
+                &reference,
+                crate::ids::new_uuid(),
+                reconciled.launch.revision,
+            )
+            .map(|_| ())
+            .map_err(|error| format!("retiring failed: {error:?}"))
+        })
         .await
     }
 
@@ -911,6 +909,22 @@ impl Panes {
             started.push((pane, state));
         }
         Ok((started, skipped.iter().map(ToString::to_string).collect()))
+    }
+
+    /// The first error `pane`'s runtime recorded about its program (a failed read of its
+    /// terminal, say), which ends the pane on its own.
+    #[must_use]
+    pub fn failure(&self, pane: Pane) -> Option<String> {
+        self.server
+            .with_pane(pane, |handle| {
+                handle
+                    .execution
+                    .outcome
+                    .lock()
+                    .ok()
+                    .and_then(|outcome| outcome.2.clone())
+            })
+            .flatten()
     }
 
     /// Bytes of output `pane` has taken in.
@@ -991,11 +1005,9 @@ fn register_execution_service(
     let pane_inputs = Arc::clone(&lock(manager).pane_input_index);
     host.states()
         // simulation-safe: core's state registry type, written only at registration
-        .register(&Arc::new(std::sync::RwLock::new(super::SpawnRuntimeHandle(
-            Arc::clone(manager),
-            runtime.handle(),
-            pane_inputs,
-        ))));
+        .register(&Arc::new(std::sync::RwLock::new(
+            super::SpawnRuntimeHandle(Arc::clone(manager), runtime.handle(), pane_inputs),
+        )));
     host.states()
         // simulation-safe: core's state registry type, written only at registration
         .register(&Arc::new(std::sync::RwLock::new(
@@ -1043,10 +1055,8 @@ impl bmux_session_state::SessionManagerReader for Sessions {
 
 impl bmux_session_state::SessionManagerWriter for Sessions {
     fn create_session(&self, name: Option<String>) -> anyhow::Result<SessionId> {
-        let session = bmux_session_models::Session::with_id(
-            SessionId(crate::ids::new_uuid()),
-            name,
-        );
+        let session =
+            bmux_session_models::Session::with_id(SessionId(crate::ids::new_uuid()), name);
         let id = session.id;
         lock(&self.0).insert(id, session);
         Ok(id)
