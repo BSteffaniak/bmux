@@ -1,4 +1,0 @@
-component_roles = ["backend"]
-id              = "example.io-probe"
-name            = "Host IO Probe"
-version         = "0.0.1"

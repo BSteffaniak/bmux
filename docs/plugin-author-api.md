@@ -17,7 +17,8 @@ plugins, each tested bundled and as a real dylib under `TestHost`:
 | `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
 | `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
 
-`examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the generated
+`examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the
+generated
 handler trait (`commands::<dyn declaration::Commands>()`).
 Every BMUX workspace plugin is defined this way; the legacy author trait,
 its adapter and the generated-wrapper packager are gone.
@@ -123,7 +124,7 @@ markers; nothing in it is product specific:
 | `on_event(handler)`                         | Host events delivered to the plugin.                                                                                                                                          |
 | `native_services(handler)`                  | One async handler over the raw service context for every manifest service not `provide`d with generated bindings (opaque or hand-routed interfaces). It owns checked framing. |
 | `blocking_services(unary, streaming)`       | The same with synchronous bodies, run on the host's blocking pool inside the call's callback entry; checked frames are decoded with the generated contract and re-framed.     |
-| `blocking_command(name, handler)`           | A BPDL `cli-command` with a synchronous body run inside its callback entry; command-outcome metadata it records is returned.                                               |
+| `blocking_command(name, handler)`           | A BPDL `cli-command` with a synchronous body run inside its callback entry; command-outcome metadata it records is returned.                                                  |
 | `blocking_events(handler)`                  | Host events with a synchronous body run inside the event's entry.                                                                                                             |
 | `blocking_activate` / `blocking_deactivate` | Synchronous lifecycle bodies run inside the lifecycle entry, after `Plugin::activate` / `Plugin::deactivate`.                                                                 |
 | `typed_services(register)`                  | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                                     |
@@ -561,11 +562,11 @@ component roles from the same package.
   held across an await.
 - Contribution data lives in `declare()`, and hosts read it from an
   instance's registrations once the instance is activated. BPDL
-  `contribute alias.point@N { .. }` parses and validates but is not yet
-  lowered into the generated manifest, so a host cannot read contributions
-  without creating an instance. Deferred: the manifest needs the encoded
-  data, and `Declarations::validate` should then match `extend` against it,
-  as it does for commands.
+  `contribute alias.point@N { .. }` is also written into the generated
+  manifest's `[[extensions]]` (encoded as the runtime encodes the generated
+  `Data`), so a host can read contributions without creating an instance.
+  Deferred: `Declarations::validate` does not yet match `extend` against
+  the manifest's contributions, as it does for commands.
 - The BMUX server declares no extension points and consumes no
   `ExtensionSet`; only `TestHost` hosts them. The surface, layout, attach and
   prompt contracts live in `packages/plugin`.

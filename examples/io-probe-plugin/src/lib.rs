@@ -3,11 +3,11 @@
 //! declared (`Declarations::host_io`).
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 
-/// Plugin declaration generated from the BPDL package and `plugin.toml`.
+/// Plugin declaration and manifest generated from the BPDL package.
 pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/io-probe.bpdl",
-        manifest: "plugin.toml",
+        manifest: true,
     }
 }
 

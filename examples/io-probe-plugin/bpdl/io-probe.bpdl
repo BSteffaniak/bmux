@@ -16,3 +16,10 @@ command refused(
 
 /// The probe has no contract surface beyond its CLI commands.
 world io-probe {}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Host IO Probe";
+    roles backend;
+}
