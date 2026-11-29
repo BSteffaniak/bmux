@@ -442,6 +442,8 @@ pub async fn fetch_captured_history_line(
 
 #[cfg(test)]
 mod history_tests {
+    use switchy_uuid::Uuid;
+
     #[test]
     fn tail_projection_charges_shared_budget_before_mutating_window() {
         use bmux_terminal_grid::{
@@ -870,7 +872,7 @@ mod history_tests {
         let mut client = CountingClient(0);
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: switchy_uuid::Uuid::new_v4(),
+                identity: Uuid::new_v4(),
                 lines: 0,
                 truncated: false,
                 width: 2,
@@ -883,11 +885,7 @@ mod history_tests {
             created_epoch_secs: 0,
         };
         let mut cache = super::CapturedHistoryCache::default();
-        let identity = (
-            switchy_uuid::Uuid::new_v4(),
-            switchy_uuid::Uuid::new_v4(),
-            pin,
-        );
+        let identity = (Uuid::new_v4(), Uuid::new_v4(), pin);
         let outcome = super::captured_history_window_cached(
             &mut client,
             identity,

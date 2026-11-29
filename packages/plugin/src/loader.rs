@@ -2195,6 +2195,7 @@ mod tests {
     use std::thread;
     #[cfg(unix)]
     use std::time::Duration;
+    use switchy_uuid::Uuid;
 
     thread_local! {
         static KERNEL_REQUESTS: RefCell<Vec<bmux_ipc::Request>> = const { RefCell::new(Vec::new()) };
@@ -3323,10 +3324,8 @@ minimum = "1.0"
 
     #[test]
     fn command_context_calls_core_storage_service() {
-        let storage_root = std::env::temp_dir().join(format!(
-            "bmux-plugin-storage-test-{}",
-            switchy_uuid::Uuid::new_v4()
-        ));
+        let storage_root =
+            std::env::temp_dir().join(format!("bmux-plugin-storage-test-{}", Uuid::new_v4()));
         let context = super::NativeCommandContext {
             plugin_id: "caller.plugin".to_string(),
             command: "hello".to_string(),
