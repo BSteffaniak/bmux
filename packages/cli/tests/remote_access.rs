@@ -872,7 +872,10 @@ fn operations_status_shows_hosting_devices_live_connections_and_saved_hosts() {
     assert!(
         live.iter().any(|connection| connection["name"] == DEVICE
             && connection["path"] == "direct"
-            && connection["rtt_ms"].is_u64()),
+            && connection["rtt_ms"].is_u64()
+            && connection["paths"].as_array().is_some_and(|paths| paths
+                .iter()
+                .any(|path| path["selected"] == true && path["kind"] == "direct"))),
         "{status}"
     );
     let text = fixture.host.ok(&["remote", "status"], "host status");
@@ -881,9 +884,14 @@ fn operations_status_shows_hosting_devices_live_connections_and_saved_hosts() {
         "Host key: ",
         DEVICE,
         "via direct",
+        // A device with a live connection reads `connected`, not when it was last seen.
+        "connected\n",
     ] {
         assert!(text.contains(needle), "`{needle}` missing: {text}");
     }
+    assert!(!text.contains("logging.initialized"), "{text}");
+    let list = fixture.host.ok(&["remote", "list"], "host list");
+    assert!(list.contains("connected"), "{list}");
     drop(viewer);
 
     // A bare `bmux connect` offers the saved hosts with their online state.
@@ -940,7 +948,9 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
             "dial",
             "handshake",
             "hello",
-            "round-trip"
+            "round-trip",
+            "path",
+            "latency"
         ],
         "{report}"
     );
@@ -953,10 +963,21 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
         "{report}"
     );
     assert_eq!(report["path"], "direct", "{report}");
+    assert!(report["round_trip_ms"].is_u64(), "{report}");
+    let paths = report["paths"].as_array().expect("paths");
+    assert!(
+        paths
+            .first()
+            .is_some_and(|path| path["kind"] == "direct" && path["selected"] == true),
+        "the selected direct path is listed first: {report}"
+    );
     let text = fixture
         .client
         .ok(&["remote", "doctor", ALIAS], "doctor text");
     assert!(text.contains("is reachable via direct"), "{text}");
+    assert!(text.contains("round trip"), "{text}");
+    // Informational log records stay in the log file, off the command's output.
+    assert!(!text.contains("logging.initialized"), "{text}");
 
     // Unknown saved host.
     let (ok, report) = doctor(&fixture.client, "nowhere");

@@ -3,7 +3,7 @@
 //! with one revocable binding per connection; anything else is closed right
 //! after the handshake, before any bmux bytes are read. `bmux/pair/1` is
 //! served only while a pairing session is open.
-use super::{PAIR_ALPN, SESSION_ALPN, close, path_of};
+use super::{PAIR_ALPN, PathInfo, SESSION_ALPN, close, path_of, paths_of};
 use crate::audit::{Event as AuditEvent, Kind as AuditKind, RefusalLimiter};
 use crate::pairing::protocol::{self, DeviceMessage, HostMessage, Refusal};
 use crate::pairing::{Decision, Sessions};
@@ -110,6 +110,7 @@ pub struct LiveSummary {
     pub path: &'static str,
     pub rtt: Option<Duration>,
     pub connected_secs: u64,
+    pub paths: Vec<PathInfo>,
 }
 
 impl LiveRegistry {
@@ -169,6 +170,7 @@ impl LiveRegistry {
                     path,
                     rtt,
                     connected_secs: live.since.elapsed().as_secs(),
+                    paths: paths_of(&live.connection),
                 }
             })
             .collect();

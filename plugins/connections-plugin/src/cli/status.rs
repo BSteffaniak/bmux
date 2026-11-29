@@ -177,6 +177,12 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
                 "path": live.path,
                 "rtt_ms": live.rtt_ms,
                 "connected_secs": live.connected_secs,
+                "paths": live.paths.iter().map(|path| json!({
+                    "kind": path.kind,
+                    "remote": path.remote,
+                    "rtt_ms": path.rtt_ms,
+                    "selected": path.selected,
+                })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         },
         "client": {
@@ -188,6 +194,38 @@ fn status_json(host: &HostView, client: &ClientView) -> Value {
             })).collect::<Vec<_>>(),
         },
     })
+}
+
+/// The host's live remote connections, each with its open paths when there are several.
+fn print_live(live: &[LiveConnection]) {
+    if live.is_empty() {
+        println!("No live remote connections.");
+    } else {
+        println!("Live connections:");
+        for connection in live {
+            println!(
+                "  {} ({}) via {}{}, connected {}s",
+                connection.name,
+                short(&connection.device_key),
+                connection.path,
+                connection
+                    .rtt_ms
+                    .map_or_else(String::new, |rtt| format!(", rtt {rtt}ms")),
+                connection.connected_secs
+            );
+            if connection.paths.len() > 1 {
+                for path in &connection.paths {
+                    println!(
+                        "      {} {} rtt {}ms{}",
+                        path.kind,
+                        path.remote,
+                        path.rtt_ms,
+                        if path.selected { " (selected)" } else { "" }
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn print_status(host: &HostView, client: &ClientView) {
@@ -236,27 +274,16 @@ fn print_status(host: &HostView, client: &ClientView) {
     if let Some(note) = &host.devices_note {
         println!("Paired devices unavailable: {note}");
     } else {
-        print_devices(&host.devices);
+        let live_keys: Vec<_> = host
+            .live
+            .iter()
+            .map(|live| live.device_key.as_str())
+            .collect();
+        print_devices(&host.devices, &live_keys);
     }
     if host.server_running {
         println!();
-        if host.live.is_empty() {
-            println!("No live remote connections.");
-        } else {
-            println!("Live connections:");
-            for connection in &host.live {
-                println!(
-                    "  {} ({}) via {}{}, connected {}s",
-                    connection.name,
-                    short(&connection.device_key),
-                    connection.path,
-                    connection
-                        .rtt_ms
-                        .map_or_else(String::new, |rtt| format!(", rtt {rtt}ms")),
-                    connection.connected_secs
-                );
-            }
-        }
+        print_live(&host.live);
     }
     println!();
     match &client.device_key {

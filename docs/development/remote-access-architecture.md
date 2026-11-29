@@ -301,7 +301,10 @@ Lane G state:
 - Done: `remote status [--json]` (the `hosting-state.status` record carries the relay's
   connection and latency; the source names the CLI opt-in, `config: auto_start`,
   `config: allowed` or `config: prohibited`); `remote doctor <host> [--json]` with timed
-  `resolve`, `endpoint`, `relay`, `dial`, `handshake`, `hello` and `round-trip` steps;
+  `resolve`, `endpoint`, `relay`, `dial`, `handshake`, `hello`, `round-trip`, `path` (waits up
+  to 5 s for the relay-to-direct move and lists every path's RTT) and `latency` (median of
+  five typed round trips) steps; `remote status` and `remote list` show a device with a live
+  connection as `connected` and list each live connection's open paths;
   `remote log [--limit N] [--json]` over the owner-local `hosting-admin-state.audit-log`
   query (paired, pair-rejected, revoked, role-changed, connected, disconnected, refused;
   bounded to 1000 entries in `trust.redb`, refusals rate-limited); a revoked device is

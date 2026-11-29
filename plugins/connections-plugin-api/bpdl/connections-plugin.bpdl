@@ -97,13 +97,27 @@ interface hosting-types {
         last_seen: u64?,
     }
 
+    // One open network path of a live connection.
+    record connection-path {
+        // `direct` or `relay`.
+        kind: string,
+        // The device's address on this path: an IP socket address or a relay URL.
+        remote: string,
+        // QUIC's smoothed RTT estimate for this path.
+        rtt_ms: u64,
+        // Whether data uses this path (iroh prefers a working direct path to the relay).
+        selected: bool,
+    }
+
     record live-connection {
         device_key: string,
         name: string,
-        // `direct` or `relay`.
+        // `direct` or `relay`: the selected path's kind.
         path: string,
         rtt_ms: u64?,
         connected_secs: u64,
+        // Every open path, the selected one first.
+        paths: list<connection-path>,
     }
 
     record hosting-status {

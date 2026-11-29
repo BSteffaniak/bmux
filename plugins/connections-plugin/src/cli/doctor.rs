@@ -1,6 +1,7 @@
 //! `bmux remote doctor <host> [--json] [--timeout SECS]`: diagnose the path to
 //! a saved host step by step (resolve, endpoint, relay, dial, handshake,
-//! hello, a typed round trip), timing each, and name the first failure:
+//! hello, a typed round trip, the settled path, round-trip latency), timing
+//! each, and name the first failure:
 //! unknown host, host offline, device revoked or not paired, host key
 //! changed, relay unreachable, or incompatible version. Runs without a
 //! local server and never changes the saved host.
@@ -10,7 +11,9 @@ use crate::identity::DeviceKey;
 use crate::transport::manager::{
     ClientTransport, ConnectionManager, SESSION_IDLE_TIMEOUT, refused,
 };
-use crate::transport::{SESSION_ALPN, close, endpoint_addr, erased, path_of};
+use crate::transport::{
+    PathInfo, SESSION_ALPN, close, describe_paths, endpoint_addr, erased, path_of, paths_of,
+};
 use anyhow::Result;
 use bmux_client::{BmuxClient, ClientError};
 use bmux_connections_plugin_api::hosting_state;
@@ -20,6 +23,13 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_WAIT: Duration = Duration::from_secs(5);
+/// How long to watch a relayed connection for a direct path: hole punching
+/// usually succeeds within a few seconds of the handshake.
+const PATH_SETTLE: Duration = Duration::from_secs(5);
+/// How often to look at the connection's paths while it settles.
+const PATH_POLL: Duration = Duration::from_millis(100);
+/// Typed round trips timed for the latency step.
+const LATENCY_SAMPLES: usize = 5;
 
 /// Why the diagnosis stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +71,10 @@ struct Report {
     steps: Vec<Step>,
     path: Option<&'static str>,
     rtt: Option<Duration>,
+    /// Every open path once the connection settled.
+    paths: Vec<PathInfo>,
+    /// Median of the timed typed round trips.
+    round_trip: Option<Duration>,
     failure: Option<(Failure, String)>,
 }
 
@@ -114,6 +128,8 @@ pub async fn run(context: &NativeCommandContext) -> Result<i32> {
         steps: Vec::new(),
         path: None,
         rtt: None,
+        paths: Vec::new(),
+        round_trip: None,
         failure: None,
     };
     let _ = diagnose(&paths, timeout, &mut report).await;
@@ -139,6 +155,13 @@ fn report_json(report: &Report) -> Value {
         })),
         "path": report.path,
         "rtt_ms": report.rtt.map(millis),
+        "round_trip_ms": report.round_trip.map(millis),
+        "paths": report.paths.iter().map(|path| json!({
+            "kind": path.kind,
+            "remote": path.remote,
+            "rtt_ms": millis(path.rtt),
+            "selected": path.selected,
+        })).collect::<Vec<_>>(),
         "steps": report.steps.iter().map(|step| json!({
             "step": step.name,
             "ok": step.ok,
@@ -167,7 +190,9 @@ fn print_report(report: &Report) {
                 (Some(path), Some(rtt)) => format!(" via {path}, rtt {}ms", millis(rtt)),
                 (Some(path), None) => format!(" via {path}"),
                 _ => String::new(),
-            }
+            } + &report
+                .round_trip
+                .map_or_else(String::new, |rt| format!(", round trip {}ms", millis(rt)))
         ),
         Some((failure, message)) => println!("Problem ({}): {message}", failure.code()),
     }
@@ -520,9 +545,103 @@ async fn admit_and_call(
             return Err(report.fail("round-trip", started, failure, message));
         }
     }
+    settle_path(connection, timeout, report).await;
+    latency(&mut client, connection, report).await
+}
+
+/// Step 8, path: iroh starts on the relay and moves to a direct path once hole
+/// punching succeeds, usually within a few seconds. Watch a relayed connection
+/// for that move, then report every open path with its RTT. Staying on the relay
+/// is not a failure: the connection works, just with the relay's latency.
+async fn settle_path(
+    connection: &iroh::endpoint::Connection,
+    timeout: Duration,
+    report: &mut Report,
+) {
+    let started = Instant::now();
+    let window = PATH_SETTLE.min(timeout);
+    let (initial, _) = path_of(connection);
+    let mut moved_after = None;
+    if initial != "direct" {
+        while started.elapsed() < window {
+            tokio::time::sleep(PATH_POLL).await;
+            if path_of(connection).0 == "direct" {
+                moved_after = Some(started.elapsed());
+                break;
+            }
+        }
+    }
+    let paths = paths_of(connection);
     let (path, rtt) = path_of(connection);
     report.path = Some(path);
     report.rtt = rtt.or(report.rtt);
+    let selected = paths.iter().find(|path| path.selected);
+    let summary = match (initial, path, moved_after) {
+        ("direct", _, _) => format!(
+            "direct{}",
+            selected.map_or_else(String::new, |path| format!(" to {}", path.remote))
+        ),
+        (_, "direct", Some(after)) => format!(
+            "relay -> direct after {:.1}s{}",
+            after.as_secs_f64(),
+            selected.map_or_else(String::new, |path| format!(" to {}", path.remote))
+        ),
+        _ => format!(
+            "relay only: no direct path within {:.0}s (hole punching did not succeed; a symmetric NAT or a firewall blocking UDP on either side keeps traffic on the relay)",
+            window.as_secs_f64()
+        ),
+    };
+    let detail = describe_paths(&paths);
+    report.pass(
+        "path",
+        started,
+        if detail.is_empty() {
+            summary
+        } else {
+            format!("{summary}; {}", detail.join("; "))
+        },
+    );
+    report.paths = paths;
+}
+
+/// Step 9, latency: time several typed round trips on the settled path. QUIC's
+/// RTT estimate lags on a mostly idle connection; these are measured now.
+async fn latency(
+    client: &mut BmuxClient,
+    connection: &iroh::endpoint::Connection,
+    report: &mut Report,
+) -> std::result::Result<(), Stop> {
+    let alias = report.host.clone();
+    let started = Instant::now();
+    let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
+    for _ in 0..LATENCY_SAMPLES {
+        let call = Instant::now();
+        if let Err(error) = hosting_state::client::status(client).await {
+            let (failure, message) = refusal(&alias, connection).unwrap_or_else(|| {
+                (
+                    Failure::Failed,
+                    format!("{alias}: typed call failed: {error:#}"),
+                )
+            });
+            return Err(report.fail("latency", started, failure, message));
+        }
+        samples.push(call.elapsed());
+    }
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    report.round_trip = Some(median);
+    let (path, _) = path_of(connection);
+    report.pass(
+        "latency",
+        started,
+        format!(
+            "median {}ms over {} round trips on {path} (min {}ms, max {}ms)",
+            millis(median),
+            samples.len(),
+            millis(samples[0]),
+            millis(samples[samples.len() - 1])
+        ),
+    );
     Ok(())
 }
 

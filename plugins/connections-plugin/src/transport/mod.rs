@@ -78,6 +78,58 @@ pub fn path_of(connection: &iroh::endpoint::Connection) -> (&'static str, Option
         })
 }
 
+/// One open network path of a connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathInfo {
+    /// `direct` or `relay`.
+    pub kind: &'static str,
+    /// The peer's address on this path: an IP socket address or a relay URL.
+    pub remote: String,
+    /// QUIC's smoothed RTT estimate for this path.
+    pub rtt: Duration,
+    /// Whether application data uses this path.
+    pub selected: bool,
+}
+
+/// Every open path of `connection`, the selected one first, then by RTT.
+///
+/// iroh sends data on a direct path whenever one works and keeps the relay as
+/// a backup, even when the relay's RTT is lower; this shows both.
+pub fn paths_of(connection: &iroh::endpoint::Connection) -> Vec<PathInfo> {
+    let mut paths: Vec<_> = connection
+        .paths()
+        .iter()
+        .map(|path| PathInfo {
+            kind: if path.is_relay() { "relay" } else { "direct" },
+            remote: match path.remote_addr() {
+                iroh::TransportAddr::Ip(addr) => addr.to_string(),
+                iroh::TransportAddr::Relay(url) => url.to_string(),
+                other => format!("{other:?}"),
+            },
+            rtt: path.rtt(),
+            selected: path.is_selected(),
+        })
+        .collect();
+    paths.sort_by_key(|path| (!path.selected, path.rtt));
+    paths
+}
+
+/// One line per path: `direct 192.0.2.7:7443 rtt 41ms (selected)`.
+pub fn describe_paths(paths: &[PathInfo]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            format!(
+                "{} {} rtt {}ms{}",
+                path.kind,
+                path.remote,
+                path.rtt.as_millis(),
+                if path.selected { " (selected)" } else { "" }
+            )
+        })
+        .collect()
+}
+
 /// One QUIC bidirectional stream as an `ErasedIpcStream`.
 pub fn erased(
     send: iroh::endpoint::SendStream,

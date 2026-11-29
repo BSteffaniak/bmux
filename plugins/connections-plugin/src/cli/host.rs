@@ -64,7 +64,9 @@ pub(super) fn ago(timestamp: Option<u64>) -> String {
     )
 }
 
-pub(super) fn print_devices(devices: &[Device]) {
+/// Prints the paired devices. A device with a live connection (`live_keys`)
+/// shows `connected` rather than when it was last seen.
+pub(super) fn print_devices(devices: &[Device], live_keys: &[&str]) {
     if devices.is_empty() {
         println!("No paired devices. Pair one with `bmux remote pair`.");
         return;
@@ -80,7 +82,11 @@ pub(super) fn print_devices(devices: &[Device]) {
             state_name(device.state),
             role_name(device.role),
             short(&device.device_key),
-            ago(device.last_seen)
+            if live_keys.contains(&device.device_key.as_str()) {
+                "connected".to_owned()
+            } else {
+                ago(device.last_seen)
+            }
         );
     }
 }
@@ -112,7 +118,9 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
         "remote-pair" => pair(&mut client, args).await?,
         "remote-list" => {
             let devices = hosting_admin_state::client::list_devices(&mut client).await?;
-            print_devices(&devices);
+            let live = hosting_admin_state::client::live_connections(&mut client).await?;
+            let live_keys: Vec<_> = live.iter().map(|live| live.device_key.as_str()).collect();
+            print_devices(&devices, &live_keys);
         }
         "remote-revoke" => {
             let [device] = positional(args, &[])

@@ -189,6 +189,16 @@ pub fn invoke(owner: Option<&Host>, context: &NativeServiceContext) -> ServiceRe
                         path: live.path.to_owned(),
                         rtt_ms: live.rtt.map(millis),
                         connected_secs: live.connected_secs,
+                        paths: live
+                            .paths
+                            .into_iter()
+                            .map(|path| api::ConnectionPath {
+                                kind: path.kind.to_owned(),
+                                remote: path.remote,
+                                rtt_ms: millis(path.rtt),
+                                selected: path.selected,
+                            })
+                            .collect(),
                     })
                     .collect::<Vec<_>>(),
             )

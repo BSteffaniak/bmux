@@ -98,8 +98,10 @@ and is told that it was revoked.
   (`allow_full_runtime_ingress = false`), or `default` (off);
 - this machine's host key (its endpoint id) and bound addresses;
 - the relay mode, the home relay, whether it is connected, and its latency;
-- paired devices with role, state and when each was last seen;
-- live remote connections with their path (`direct` or `relay`) and RTT;
+- paired devices with role, state and when each was last seen (`connected`
+  while it has a live connection);
+- live remote connections with their path (`direct` or `relay`) and RTT, and,
+  when a connection has more than one open path, each path with its own RTT;
 - this device's key and the hosts it has saved.
 
 It also works without a running server: it then shows what this machine stored
@@ -110,8 +112,16 @@ creates nothing.
 `--timeout SECS`) checks a saved host step by step and times each step:
 `resolve` (the saved host and this device's key), `endpoint`, `relay`, `dial`,
 `handshake` (proves the pinned host key; shows the path and RTT), `hello` (the
-host admits this device) and `round-trip` (one typed call). It stops at the
-first failure and names it:
+host admits this device), `round-trip` (one typed call), `path` and
+`latency`. Every connection starts on the relay and moves to a direct path once
+hole punching succeeds, usually within a few seconds, so `path` watches for up
+to 5 seconds and reports `relay -> direct after 1.4s`, `direct`, or `relay
+only` (a symmetric NAT or a firewall blocking UDP keeps it on the relay; it
+still works, with the relay's latency), followed by every open path and its
+RTT. `latency` times five typed round trips on the settled path; QUIC's own RTT
+estimate lags on a connection that has been mostly idle. iroh uses a working
+direct path even when the relay's RTT is lower. It stops at the first failure
+and names it:
 
 | Failure | Meaning |
 | --- | --- |
