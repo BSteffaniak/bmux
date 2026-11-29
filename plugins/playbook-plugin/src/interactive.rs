@@ -1,5 +1,4 @@
 //! Socket-controlled sandbox command, executed in the invoking process.
-use super::PlaybookPlugin;
 use anyhow::Result;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use clap::Parser;
@@ -25,7 +24,7 @@ struct Args {
 }
 
 pub(super) fn run(
-    plugin: &PlaybookPlugin,
+    host: Option<super::ExecutionHost>,
     ctx: &NativeCommandContext,
 ) -> Result<i32, PluginCommandError> {
     let args = Args::try_parse_from(
@@ -33,7 +32,7 @@ pub(super) fn run(
             .chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
-    let host = plugin.interactive_host.clone().ok_or_else(|| {
+    let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
             "interactive playbook requires the invoking application's execution adapters",
         )

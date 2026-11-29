@@ -21,8 +21,11 @@ mod runner;
 
 use std::sync::{Arc, Mutex};
 
-use bmux_plugin_sdk::author::{Declarations, Plugin};
-use bmux_plugin_sdk::prelude::{NativeServiceContext, PluginCommandError, ServiceResponse};
+use bmux_playbook_plugin_api::playbook_types::{Attempt, PlaybookError, Preparation};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
+
+use crate::declaration::provides::{playbook_commands, playbook_state};
 
 pub type SandboxCleanup = fn(bool, bool, Option<u64>, Option<&str>, bool) -> anyhow::Result<u8>;
 pub type ExecutionHost = Arc<dyn bmux_playbook::host::HostAdapter>;
@@ -53,70 +56,265 @@ impl Drop for PlaybookPlugin {
     }
 }
 
-// The owner, its poller and every service body are synchronous: they run
-// on the host's blocking pool inside the call's callback entry.
+/// Run one synchronous command body on the host's blocking pool. Bodies
+/// parse arguments, read playbooks, drive sandboxes and make blocking host
+/// calls through their raw context, which take the command's own selected
+/// dispatch.
+async fn run_sync(
+    name: &'static str,
+    body: impl FnOnce() -> Result<i32, PluginCommandError> + Send + 'static,
+) -> author::Result<i32> {
+    author::blocking(name, body).await?
+}
+
+// One handler per command `plugin.toml` declares (raw argv); a missing one
+// does not compile.
+impl declaration::Commands for PlaybookPlugin {
+    async fn validate(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync("validate", move || offline::run(&context)).await
+    }
+
+    async fn dry_run(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync("dry-run", move || offline::run(&context)).await
+    }
+
+    async fn diff(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync("diff", move || offline::run(&context)).await
+    }
+
+    async fn cleanup(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let cleanup = self.cleanup;
+        run_sync("cleanup", move || batch::cleanup(cleanup, &context)).await
+    }
+
+    async fn run(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let host = self.batch_host.clone();
+        run_sync("run", move || batch::run(host, &context)).await
+    }
+
+    async fn interactive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let host = self.interactive_host.clone();
+        run_sync("interactive", move || interactive::run(host, &context)).await
+    }
+
+    async fn drive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let host = self.interactive_host.clone();
+        run_sync("drive", move || drive::run(host, &context)).await
+    }
+}
+
+impl playbook_commands::v1::PlaybookCommands for PlaybookPlugin {
+    async fn prepare(
+        &self,
+        _cx: &Call,
+        input: Preparation,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("prepare", move |owner| owner.prepare(input))
+            .await
+    }
+
+    async fn start(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("start", move |owner| owner.start(generation))
+            .await
+    }
+
+    async fn set_playback_speed(
+        &self,
+        _cx: &Call,
+        generation: u64,
+        speed: String,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("set-playback-speed", move |owner| {
+            owner.set_playback_speed(generation, &speed)
+        })
+        .await
+    }
+
+    async fn pause_script(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.control("pause-script", generation, runner::Command::Pause)
+            .await
+    }
+
+    async fn next_step(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.control("next-step", generation, runner::Command::Step)
+            .await
+    }
+
+    async fn resume_script(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.control("resume-script", generation, runner::Command::Resume)
+            .await
+    }
+
+    async fn stop(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.control("stop", generation, runner::Command::Stop)
+            .await
+    }
+
+    async fn restart(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("restart", move |owner| owner.restart(generation))
+            .await
+    }
+}
+
+impl playbook_state::v1::PlaybookState for PlaybookPlugin {
+    async fn lookup_preparation(
+        &self,
+        _cx: &Call,
+        request_id: String,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("lookup-preparation", move |owner| {
+            owner.lookup_preparation(&request_id)
+        })
+        .await
+    }
+
+    async fn status(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("status", move |owner| owner.status(generation))
+            .await
+    }
+
+    async fn watch(
+        &self,
+        _cx: &Call,
+        generation: u64,
+        after_revision: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("watch", move |owner| {
+            owner.watch(generation, after_revision)
+        })
+        .await
+    }
+
+    async fn settled(
+        &self,
+        _cx: &Call,
+        generation: u64,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned("settled", move |owner| owner.status(generation))
+            .await
+    }
+}
+
 impl Plugin for PlaybookPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        for name in ["validate", "dry-run", "diff"] {
-            d.blocking_command(name, |_, context| offline::run(context));
+        d.provide::<dyn playbook_commands::v1::PlaybookCommands>()
+            .provide::<dyn playbook_state::v1::PlaybookState>()
+            .commands::<dyn declaration::Commands>();
+    }
+
+    // Starting the poller only spawns its thread; nothing here suspends.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, _cx: &mut Activation) -> author::Result<()> {
+        self.start_poller()
+    }
+
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        let runner = Arc::clone(&self.runner);
+        author::blocking("playbook-drain", move || settle_shutdown(&runner)).await??;
+        let poller = self
+            .poller
+            .lock()
+            .map_err(|_| PluginCommandError::failed("playbook poller lock poisoned"))?
+            .take();
+        if let Some(poller) = poller {
+            author::blocking("playbook-poller-join", move || stop_poller(poller)).await??;
         }
-        d.blocking_command("cleanup", batch::cleanup);
-        d.blocking_command("run", batch::run);
-        d.blocking_command("interactive", interactive::run);
-        d.blocking_command("drive", drive::run);
-        d.blocking_activate(|plugin, _, _| plugin.start_poller())
-            .blocking_deactivate(|plugin, _| plugin.drain())
-            .blocking_services(Self::service, None);
+        Ok(())
     }
 }
 
-impl PlaybookPlugin {
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        // Endpoints come from the BPDL world's provided interfaces, so a route
-        // the world does not declare fails to compile.
-        use crate::declaration::provides::{playbook_commands, playbook_state};
-        bmux_plugin_sdk::route_service!(context, {
-            playbook_commands::client::PrepareEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.prepare(req.input)))
-            },
-            playbook_commands::client::SetPlaybackSpeedEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.set_playback_speed(req.generation, &req.speed)))
-            },
-            playbook_commands::client::StartEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.start(req.generation)))
-            },
-            playbook_commands::client::PauseScriptEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.control(req.generation, runner::Command::Pause)))
-            },
-            playbook_commands::client::NextStepEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.control(req.generation, runner::Command::Step)))
-            },
-            playbook_commands::client::ResumeScriptEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.control(req.generation, runner::Command::Resume)))
-            },
-            playbook_commands::client::StopEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.control(req.generation, runner::Command::Stop)))
-            },
-            playbook_commands::client::RestartEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.restart(req.generation)))
-            },
-            playbook_state::client::LookupPreparationEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.lookup_preparation(&req.request_id)))
-            },
-            playbook_state::client::StatusEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.status(req.generation)))
-            },
-            playbook_state::client::WatchEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.watch(req.generation, req.after_revision)))
-            },
-            playbook_state::client::SettledEndpoint => |req, _ctx| {
-                Ok(self.with_owner(|owner| owner.status(req.generation)))
-            },
-        })
+/// Ask the runner owner to shut down and wait until its runner exit and
+/// sandbox cleanup are acknowledged.
+fn settle_shutdown(runner: &Mutex<runner::Owner>) -> Result<(), PluginCommandError> {
+    with_owner(runner, runner::Owner::request_shutdown)
+        .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let settled = with_owner(runner, runner::Owner::shutdown_settled)
+            .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+        if settled {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(PluginCommandError::failed(
+                "playbook cleanup required: runner exit and sandbox cleanup not acknowledged",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
 
+fn stop_poller(poller: Poller) -> Result<(), PluginCommandError> {
+    poller
+        .stop
+        .store(true, std::sync::atomic::Ordering::Release);
+    poller
+        .thread
+        .join()
+        .map_err(|_| PluginCommandError::failed("playbook poller panicked"))
+}
+
+fn with_owner<T>(
+    runner: &Mutex<runner::Owner>,
+    action: impl FnOnce(&mut runner::Owner) -> Result<T, String>,
+) -> Result<T, PlaybookError> {
+    runner
+        .lock()
+        .map_err(|_| "playbook owner lock poisoned".to_string())
+        .and_then(|mut owner| action(&mut owner))
+        .map_err(|message| PlaybookError::Rejected { message })
+}
+
 impl PlaybookPlugin {
+    /// Run one owner operation on the host's blocking pool: owner work reads
+    /// files, spawns runners and contends with the poller for the owner lock.
+    async fn owned<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        action: impl FnOnce(&mut runner::Owner) -> Result<T, String> + Send + 'static,
+    ) -> author::Result<Result<T, PlaybookError>> {
+        let runner = Arc::clone(&self.runner);
+        author::blocking(name, move || with_owner(&runner, action)).await
+    }
+
+    async fn control(
+        &self,
+        name: &'static str,
+        generation: u64,
+        command: runner::Command,
+    ) -> author::Result<Result<Attempt, PlaybookError>> {
+        self.owned(name, move |owner| owner.control(generation, command))
+            .await
+    }
+
     fn start_poller(&self) -> Result<(), PluginCommandError> {
         let mut poller = self
             .poller
@@ -146,54 +344,17 @@ impl PlaybookPlugin {
         Ok(())
     }
 
+    /// The deactivation drain, synchronously: settle the owner, then stop
+    /// the poller.
+    #[cfg(test)]
     fn drain(&self) -> Result<(), PluginCommandError> {
-        self.with_owner(runner::Owner::request_shutdown)
-            .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let settled = self
-                .with_owner(runner::Owner::shutdown_settled)
-                .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
-            if settled {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(PluginCommandError::failed(
-                    "playbook cleanup required: runner exit and sandbox cleanup not acknowledged",
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        settle_shutdown(&self.runner)?;
         let poller = self
             .poller
             .lock()
             .map_err(|_| PluginCommandError::failed("playbook poller lock poisoned"))?
             .take();
-        if let Some(poller) = poller {
-            poller
-                .stop
-                .store(true, std::sync::atomic::Ordering::Release);
-            poller
-                .thread
-                .join()
-                .map_err(|_| PluginCommandError::failed("playbook poller panicked"))?;
-        }
-        Ok(())
-    }
-
-    fn with_owner<T>(
-        &self,
-        action: impl FnOnce(&mut runner::Owner) -> Result<T, String>,
-    ) -> Result<T, bmux_playbook_plugin_api::playbook_types::PlaybookError> {
-        self.runner
-            .lock()
-            .map_err(|_| "playbook owner lock poisoned".to_string())
-            .and_then(|mut owner| action(&mut owner))
-            .map_err(
-                |message| bmux_playbook_plugin_api::playbook_types::PlaybookError::Rejected {
-                    message,
-                },
-            )
+        poller.map_or(Ok(()), stop_poller)
     }
 }
 

@@ -1,4 +1,3 @@
-use super::PlaybookPlugin;
 use anyhow::{Context, Result};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCliCommandRequest, PluginCommandError};
@@ -44,14 +43,14 @@ struct Args {
     verbose: bool,
 }
 pub(super) fn run(
-    plugin: &PlaybookPlugin,
+    host: Option<super::ExecutionHost>,
     ctx: &NativeCommandContext,
 ) -> Result<i32, PluginCommandError> {
     let args = Args::try_parse_from(
         std::iter::once("bmux playbook run").chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
-    let host = plugin.batch_host.clone().ok_or_else(|| {
+    let host = host.ok_or_else(|| {
         PluginCommandError::unavailable(
             "playbook run requires the invoking application's execution adapters",
         )
@@ -211,15 +210,14 @@ struct Cleanup {
     json: bool,
 }
 pub(super) fn cleanup(
-    plugin: &PlaybookPlugin,
+    cleanup: Option<super::SandboxCleanup>,
     ctx: &NativeCommandContext,
 ) -> Result<i32, PluginCommandError> {
     let args = Cleanup::try_parse_from(
         std::iter::once("bmux playbook cleanup").chain(ctx.arguments.iter().map(String::as_str)),
     )
     .map_err(|e| PluginCommandError::new(e.exit_code(), e.to_string()))?;
-    let cleanup = plugin
-        .cleanup
+    let cleanup = cleanup
         .ok_or_else(|| PluginCommandError::unavailable("sandbox maintenance is not available"))?;
     cleanup(args.dry_run, false, None, Some("playbook"), args.json)
         .map(i32::from)
