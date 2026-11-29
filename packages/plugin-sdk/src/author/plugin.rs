@@ -251,6 +251,7 @@ pub struct Declarations<P> {
     blocking_deactivate: Option<BlockingDeactivateFn<P>>,
     typed_services: Option<TypedServicesFn<P>>,
     registrations: Option<RegistrationsFn<P>>,
+    host_io: Vec<crate::rt::io::HostIo>,
 }
 
 impl<P> Default for Declarations<P> {
@@ -268,6 +269,7 @@ impl<P> Default for Declarations<P> {
             blocking_deactivate: None,
             typed_services: None,
             registrations: None,
+            host_io: Vec::new(),
         }
     }
 }
@@ -477,6 +479,24 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     pub fn registrations(&mut self, register: RegistrationsFn<P>) -> &mut Self {
         self.registrations = Some(register);
         self
+    }
+
+    /// Use one kind of host IO through plug-rt (`rt::net` sockets,
+    /// `rt::process` children). The declaration is embedded in the plugin's
+    /// metadata; the host grants exactly the declared kinds to the plugin's
+    /// scopes, in both packaging modes, and refuses every other use with
+    /// `PermissionDenied`.
+    pub fn host_io(&mut self, io: crate::rt::io::HostIo) -> &mut Self {
+        if !self.host_io.contains(&io) {
+            self.host_io.push(io);
+        }
+        self
+    }
+
+    /// The host IO this plugin declared.
+    #[must_use]
+    pub fn declared_host_io(&self) -> &[crate::rt::io::HostIo] {
+        &self.host_io
     }
 
     /// Check the declarations against the generated manifest: every provided
@@ -1419,7 +1439,11 @@ pub fn definition<P: Plugin>(
     services: &'static [ServiceInterfaceDescriptor],
     create: impl Fn(&PluginCreateContext) -> Result<P> + Send + Sync + 'static,
 ) -> Result<crate::definition::PluginDefinition> {
-    let metadata = super::metadata(manifest, services)?;
+    let metadata = {
+        let mut declarations = Declarations::<P>::default();
+        P::declare(&mut declarations);
+        super::metadata_with_host_io(manifest, services, &declarations.host_io)?
+    };
     let definition =
         crate::definition::PluginDefinition::new(metadata, move |scope: PluginCreateContext| {
             if let Some(name) = &scope.cli_command {

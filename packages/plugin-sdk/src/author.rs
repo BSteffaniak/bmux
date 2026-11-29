@@ -453,8 +453,31 @@ pub fn metadata(
     manifest: &str,
     services: &[ServiceInterfaceDescriptor],
 ) -> Result<crate::definition::PluginMetadata> {
+    metadata_with_host_io(manifest, services, &[])
+}
+
+/// [`metadata`] plus the host IO the plugin declared
+/// (`Declarations::host_io`), embedded as the manifest's `host_io` so both
+/// packaging modes hand the host the same grant.
+///
+/// # Errors
+/// As [`metadata`].
+pub fn metadata_with_host_io(
+    manifest: &str,
+    services: &[ServiceInterfaceDescriptor],
+    host_io: &[crate::rt::io::HostIo],
+) -> Result<crate::definition::PluginMetadata> {
     let mut value: toml::Table =
         toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+    if !host_io.is_empty() {
+        let mut declared = host_io.to_vec();
+        declared.sort_unstable();
+        declared.dedup();
+        value.insert(
+            "host_io".into(),
+            toml::Value::try_from(&declared).map_err(|error| Error::failed(error.to_string()))?,
+        );
+    }
     let modeled = services
         .iter()
         .filter(|descriptor| !descriptor.contract.is_empty())

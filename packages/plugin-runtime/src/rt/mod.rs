@@ -14,11 +14,11 @@
 //!   real wakers flow both ways ([`abi::RtCx`]).
 //!
 //! `tokio::sync`, `select!`, `join!` and other runtime-agnostic primitives are
-//! used directly in both modes. Net and process IO are not proxied yet: a
-//! plugin that needs them declares itself bundled-only, and the dynamic loader
-//! refuses it with a typed error instead of letting it panic at runtime.
-//! Building a runtime, `block_in_place` and nested `block_on` are forbidden in
-//! plugin code.
+//! used directly in both modes. Sockets ([`net`]) and child processes
+//! ([`process`]) are host IO: the same API in both modes, driven by the host
+//! with real wakers, and refused unless the plugin declared the kind it uses
+//! ([`io::HostIo`]). Building a runtime, `block_in_place` and nested
+//! `block_on` are forbidden in plugin code.
 
 pub mod abi;
 pub mod events;
@@ -26,6 +26,11 @@ pub mod guest;
 // Always compiled: host crates can appear in a dynamic plugin's dependency
 // graph, and the host side never depends on the packaging mode.
 pub mod host;
+mod host_io;
+pub mod io;
+pub mod net;
+pub mod process;
+mod remote_io;
 pub(crate) mod scope;
 pub mod services;
 mod task;
@@ -60,5 +65,7 @@ pub const fn is_dynamic_build() -> bool {
     cfg!(bmux_plugin_dylib)
 }
 
+#[cfg(test)]
+mod io_tests;
 #[cfg(test)]
 mod tests;

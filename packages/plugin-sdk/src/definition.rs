@@ -886,6 +886,11 @@ pub struct PluginDeclarations {
     /// a plugin with a typed error instead of letting it fail at runtime.
     #[serde(default)]
     pub bundled_only: Option<String>,
+    /// Host IO this plugin uses through plug-rt (`rt::net`, `rt::process`),
+    /// from `Declarations::host_io`. The host grants exactly these kinds to
+    /// the plugin's scopes and refuses every other socket or process use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_io: Vec<crate::rt::io::HostIo>,
 }
 /// Owned portable representation of a generated modeled contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

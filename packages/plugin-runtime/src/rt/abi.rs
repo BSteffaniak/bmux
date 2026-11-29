@@ -38,6 +38,11 @@ pub const RT_INCOMPATIBLE: RtStatus = 6;
 /// The output buffer is too small; the required length was written and the
 /// item is retained for the next call.
 pub const RT_TOO_SMALL: RtStatus = 7;
+/// The calling scope did not declare the host IO capability the operation
+/// needs (`Declarations::host_io`), or no plugin scope is entered.
+pub const RT_DENIED: RtStatus = 8;
+/// A host IO operation failed; the call's [`RtIoError`] describes it.
+pub const RT_IO_ERROR: RtStatus = 9;
 
 /// Borrowed UTF-8 bytes, valid for one call.
 #[repr(C)]
@@ -115,6 +120,33 @@ pub struct RtJob {
 // SAFETY: the plugin side only builds jobs from `Send` closures.
 unsafe impl Send for RtJob {}
 
+/// An IO failure crossing the boundary: a stable error-kind code, the raw OS
+/// error when there is one, and a bounded UTF-8 message.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RtIoError {
+    pub kind: u32,
+    /// 1 when `os_code` holds a raw OS error.
+    pub has_os_code: u32,
+    pub os_code: i32,
+    pub message_len: u32,
+    pub message: [u8; RT_IO_ERROR_MESSAGE],
+}
+/// Bytes of an [`RtIoError`] message; longer messages are truncated.
+pub const RT_IO_ERROR_MESSAGE: usize = 240;
+impl RtIoError {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            kind: 0,
+            has_os_code: 0,
+            os_code: 0,
+            message_len: 0,
+            message: [0; RT_IO_ERROR_MESSAGE],
+        }
+    }
+}
+
 /// Host function table. Fields past `size` must not be read.
 #[repr(C)]
 pub struct PlugRtV1 {
@@ -180,6 +212,63 @@ pub struct PlugRtV1 {
     /// Register a retained JSON state channel owned by the scope's
     /// activation (subscribers see JSON `null` until the first publish).
     pub event_register_state: unsafe extern "C" fn(*const c_void, u64, RtStr) -> RtStatus,
+    /// Host IO (see `rt::io`): sockets and child processes the host owns and
+    /// drives on its runtime, refused with [`RT_DENIED`] unless the calling
+    /// scope declared the capability. Objects belong to the scope and are
+    /// closed with it; ids are never reused.
+    ///
+    /// Open one object from a serialized request: `RT_READY` (opened; the id
+    /// is usable), `RT_PENDING` (opening; drive it with `io_open_poll`),
+    /// `RT_DENIED`, `RT_CLOSED` (scope closed) or `RT_IO_ERROR`.
+    pub io_open: unsafe extern "C" fn(
+        *const c_void,
+        u64,
+        *const u8,
+        usize,
+        *mut u64,
+        *mut RtIoError,
+    ) -> RtStatus,
+    /// Drive an opening object: `RT_READY`, `RT_PENDING` (woken when it
+    /// settles) or `RT_IO_ERROR` (the object is released).
+    pub io_open_poll:
+        unsafe extern "C" fn(*const c_void, u64, *const RtCx, *mut RtIoError) -> RtStatus,
+    /// Serialized description of an opened object (addresses, pid, pipes).
+    pub io_info: unsafe extern "C" fn(*const c_void, u64, *mut u8, usize, *mut usize) -> RtStatus,
+    /// Accept one connection on a listener; the new stream's id is written.
+    pub io_accept:
+        unsafe extern "C" fn(*const c_void, u64, *const RtCx, *mut u64, *mut RtIoError) -> RtStatus,
+    /// Read into `buf`; `RT_READY` with 0 bytes is end of stream.
+    pub io_read: unsafe extern "C" fn(
+        *const c_void,
+        u64,
+        *const RtCx,
+        *mut u8,
+        usize,
+        *mut usize,
+        *mut RtIoError,
+    ) -> RtStatus,
+    pub io_write: unsafe extern "C" fn(
+        *const c_void,
+        u64,
+        *const RtCx,
+        *const u8,
+        usize,
+        *mut usize,
+        *mut RtIoError,
+    ) -> RtStatus,
+    pub io_flush: unsafe extern "C" fn(*const c_void, u64, *const RtCx, *mut RtIoError) -> RtStatus,
+    /// Shut down the write half of a stream (closes a child's stdin).
+    pub io_shutdown:
+        unsafe extern "C" fn(*const c_void, u64, *const RtCx, *mut RtIoError) -> RtStatus,
+    /// Wait for a child process. A null `cx` only checks (`RT_PENDING` when
+    /// still running, nothing registered). `RT_READY` writes the platform's
+    /// raw exit status.
+    pub io_wait:
+        unsafe extern "C" fn(*const c_void, u64, *const RtCx, *mut i64, *mut RtIoError) -> RtStatus,
+    /// Start killing a child process.
+    pub io_kill: unsafe extern "C" fn(*const c_void, u64, *mut RtIoError) -> RtStatus,
+    /// Release an object (a pending open is abandoned).
+    pub io_close: unsafe extern "C" fn(*const c_void, u64),
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

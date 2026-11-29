@@ -1,0 +1,18 @@
+// Contract surface of the host IO probe: CLI commands that exercise plug-rt
+// sockets and child processes. It provides and requires no services.
+plugin example.io-probe version 1;
+
+/// Echo bytes through a TCP listener and a connection the plugin opens.
+command tcp() title "Echo through plug-rt TCP";
+
+/// Pipe bytes through a child process and check its exit status.
+command process() title "Pipe through a plug-rt child process";
+
+/// Check that host IO the plugin did not declare is refused.
+command refused(
+    /// A Unix socket path the probe must not be allowed to bind.
+    path: string,
+) title "Check an undeclared host IO kind is refused";
+
+/// The probe has no contract surface beyond its CLI commands.
+world io-probe {}

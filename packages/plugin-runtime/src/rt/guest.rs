@@ -245,6 +245,22 @@ impl Client {
         super::services::ServiceCall::start(self.table, self.matched, scope, port, request)
     }
 
+    /// Host IO (sockets, child processes) opened in instance scope `scope`
+    /// through this table: what [`super::net`] and [`super::process`] use
+    /// inside a dynamic plugin.
+    #[must_use]
+    pub fn host_io(&'static self, scope: u64) -> super::process::HostIoRoute {
+        super::process::HostIoRoute(self.io_route(scope))
+    }
+
+    pub(crate) const fn io_route(&'static self, scope: u64) -> super::net::Route {
+        super::net::Route::Remote {
+            table: self.table,
+            matched: self.matched,
+            scope,
+        }
+    }
+
     /// The host clock.
     #[must_use]
     pub fn now(&'static self) -> time::Instant {

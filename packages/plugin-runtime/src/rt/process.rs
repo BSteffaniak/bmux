@@ -1,0 +1,498 @@
+//! Child processes on the host, the same API in both packaging modes.
+//!
+//! A [`Command`] mirrors the subset of `tokio::process::Command` plugins use.
+//! Bundled builds spawn through Tokio directly; dynamic builds ask the host to
+//! spawn and drive the child through the plug-rt table. Piped stdio arrives
+//! as [`AsyncRead`]/[`AsyncWrite`] handles polled with the plugin task's own
+//! waker, and waiting is woken by the host when the child exits.
+//!
+//! Spawning needs [`super::io::HostIo::Process`] (`Declarations::host_io`); an
+//! undeclared spawn fails with [`std::io::ErrorKind::PermissionDenied`].
+use super::io::{OpenRequest, SpawnRequest, StdioMode};
+use super::net::Route;
+use super::remote_io::RemoteObject;
+use std::{
+    ffi::OsStr,
+    fmt, io,
+    path::Path,
+    pin::Pin,
+    process::{ExitStatus, Output},
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+
+/// How one standard stream of a child is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stdio(StdioMode);
+impl Stdio {
+    #[must_use]
+    pub const fn inherit() -> Self {
+        Self(StdioMode::Inherit)
+    }
+    #[must_use]
+    pub const fn piped() -> Self {
+        Self(StdioMode::Piped)
+    }
+    #[must_use]
+    pub const fn null() -> Self {
+        Self(StdioMode::Null)
+    }
+}
+
+#[cfg(not(bmux_plugin_dylib))]
+fn std_stdio(mode: StdioMode) -> std::process::Stdio {
+    match mode {
+        StdioMode::Inherit => std::process::Stdio::inherit(),
+        StdioMode::Piped => std::process::Stdio::piped(),
+        StdioMode::Null => std::process::Stdio::null(),
+    }
+}
+
+/// Builds and spawns a child process.
+#[derive(Debug, Clone)]
+pub struct Command {
+    request: SpawnRequest,
+}
+impl Command {
+    #[must_use]
+    pub fn new(program: impl AsRef<OsStr>) -> Self {
+        Self {
+            request: SpawnRequest {
+                program: program.as_ref().to_owned(),
+                ..SpawnRequest::default()
+            },
+        }
+    }
+    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.request.args.push(arg.as_ref().to_owned());
+        self
+    }
+    pub fn args<I, S>(&mut self, args: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.request
+            .args
+            .extend(args.into_iter().map(|arg| arg.as_ref().to_owned()));
+        self
+    }
+    pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
+        self.request
+            .env
+            .push((key.as_ref().to_owned(), Some(value.as_ref().to_owned())));
+        self
+    }
+    pub fn envs<I, K, V>(&mut self, vars: I) -> &mut Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
+        for (key, value) in vars {
+            self.env(key, value);
+        }
+        self
+    }
+    pub fn env_remove(&mut self, key: impl AsRef<OsStr>) -> &mut Self {
+        self.request.env.push((key.as_ref().to_owned(), None));
+        self
+    }
+    /// Start from an empty environment (variables set afterwards still apply).
+    pub fn env_clear(&mut self) -> &mut Self {
+        self.request.env_clear = true;
+        self.request.env.clear();
+        self
+    }
+    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.request.cwd = Some(dir.as_ref().as_os_str().to_owned());
+        self
+    }
+    pub const fn stdin(&mut self, stdio: Stdio) -> &mut Self {
+        self.request.stdin = Some(stdio.0);
+        self
+    }
+    pub const fn stdout(&mut self, stdio: Stdio) -> &mut Self {
+        self.request.stdout = Some(stdio.0);
+        self
+    }
+    pub const fn stderr(&mut self, stdio: Stdio) -> &mut Self {
+        self.request.stderr = Some(stdio.0);
+        self
+    }
+    /// Kill the child when its [`Child`] handle is dropped (or its plugin
+    /// scope is torn down).
+    pub const fn kill_on_drop(&mut self, kill: bool) -> &mut Self {
+        self.request.kill_on_drop = kill;
+        self
+    }
+
+    /// Spawn the child. Unset stdio is inherited.
+    ///
+    /// # Errors
+    /// Undeclared use or spawn failures.
+    pub fn spawn(&mut self) -> io::Result<Child> {
+        Self::spawn_request(Route::current()?, &self.request)
+    }
+
+    /// Run to completion with stdout and stderr captured (stdin is null
+    /// unless set).
+    ///
+    /// # Errors
+    /// Undeclared use, spawn or wait failures.
+    pub async fn output(&mut self) -> io::Result<Output> {
+        let mut request = self.request.clone();
+        request.stdin.get_or_insert(StdioMode::Null);
+        request.stdout.get_or_insert(StdioMode::Piped);
+        request.stderr.get_or_insert(StdioMode::Piped);
+        Self::spawn_request(Route::current()?, &request)?
+            .wait_with_output()
+            .await
+    }
+
+    /// Run to completion with stdio inherited unless set.
+    ///
+    /// # Errors
+    /// Undeclared use, spawn or wait failures.
+    pub async fn status(&mut self) -> io::Result<ExitStatus> {
+        self.spawn()?.wait().await
+    }
+
+    pub(crate) fn spawn_request(route: Route, request: &SpawnRequest) -> io::Result<Child> {
+        match route {
+            #[cfg(not(bmux_plugin_dylib))]
+            Route::Local => {
+                super::io::check_local(super::io::HostIo::Process)?;
+                spawn_local(request)
+            }
+            Route::Remote { table, matched, .. } => {
+                let object = route.open_now(&OpenRequest::Spawn(request.clone()))?;
+                let info = object.info()?;
+                let pipe = |id: Option<u64>| id.map(|id| RemoteObject::adopt(table, matched, id));
+                Ok(Child {
+                    stdin: pipe(info.stdin).map(|pipe| ChildStdin(Pipe::Remote(pipe))),
+                    stdout: pipe(info.stdout).map(|pipe| ChildStdout(Pipe::Remote(pipe))),
+                    stderr: pipe(info.stderr).map(|pipe| ChildStderr(Pipe::Remote(pipe))),
+                    pid: info.pid,
+                    inner: ChildInner::Remote(object),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(not(bmux_plugin_dylib))]
+fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
+    let mut command = tokio::process::Command::new(&request.program);
+    command.args(&request.args);
+    if request.env_clear {
+        command.env_clear();
+    }
+    for (key, value) in &request.env {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    if let Some(dir) = &request.cwd {
+        command.current_dir(dir);
+    }
+    if let Some(mode) = request.stdin {
+        command.stdin(std_stdio(mode));
+    }
+    if let Some(mode) = request.stdout {
+        command.stdout(std_stdio(mode));
+    }
+    if let Some(mode) = request.stderr {
+        command.stderr(std_stdio(mode));
+    }
+    command.kill_on_drop(request.kill_on_drop);
+    let mut child = command.spawn()?;
+    Ok(Child {
+        stdin: child.stdin.take().map(|pipe| ChildStdin(Pipe::Stdin(pipe))),
+        stdout: child
+            .stdout
+            .take()
+            .map(|pipe| ChildStdout(Pipe::Stdout(pipe))),
+        stderr: child
+            .stderr
+            .take()
+            .map(|pipe| ChildStderr(Pipe::Stderr(pipe))),
+        pid: child.id(),
+        inner: ChildInner::Local(child),
+    })
+}
+
+enum ChildInner {
+    #[cfg(not(bmux_plugin_dylib))]
+    Local(tokio::process::Child),
+    Remote(RemoteObject),
+}
+
+/// A spawned child process. Its piped streams are taken from the public
+/// fields, as with Tokio.
+pub struct Child {
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    pid: Option<u32>,
+    inner: ChildInner,
+}
+impl fmt::Debug for Child {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Child")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Child {
+    /// The OS process id, until the child has been waited for.
+    #[must_use]
+    pub const fn id(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// Start killing the child; [`Self::wait`] observes its exit.
+    ///
+    /// # Errors
+    /// The kill failed.
+    pub fn start_kill(&mut self) -> io::Result<()> {
+        match &mut self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            ChildInner::Local(child) => child.start_kill(),
+            ChildInner::Remote(object) => object.kill(),
+        }
+    }
+
+    /// Kill the child and wait for it.
+    ///
+    /// # Errors
+    /// The kill or wait failed.
+    pub async fn kill(&mut self) -> io::Result<()> {
+        self.start_kill()?;
+        self.wait().await.map(drop)
+    }
+
+    /// Wait for the child to exit. Closes its stdin first, as Tokio does.
+    ///
+    /// # Errors
+    /// The wait failed.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        drop(self.stdin.take());
+        let status = match &mut self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            ChildInner::Local(child) => child.wait().await,
+            ChildInner::Remote(object) => {
+                std::future::poll_fn(|cx| object.poll_wait(Some(cx))).await
+            }
+        }?;
+        self.pid = None;
+        Ok(status)
+    }
+
+    /// The exit status if the child has exited, without waiting.
+    ///
+    /// # Errors
+    /// The check failed.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = match &mut self.inner {
+            #[cfg(not(bmux_plugin_dylib))]
+            ChildInner::Local(child) => child.try_wait()?,
+            ChildInner::Remote(object) => match object.poll_wait(None) {
+                Poll::Ready(status) => Some(status?),
+                Poll::Pending => None,
+            },
+        };
+        if status.is_some() {
+            self.pid = None;
+        }
+        Ok(status)
+    }
+
+    /// Read piped stdout and stderr to the end and wait for the exit.
+    ///
+    /// # Errors
+    /// Reading or waiting failed.
+    pub async fn wait_with_output(mut self) -> io::Result<Output> {
+        async fn drain(pipe: Option<impl AsyncRead + Unpin>) -> io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                pipe.read_to_end(&mut bytes).await?;
+            }
+            Ok(bytes)
+        }
+        drop(self.stdin.take());
+        let (stdout, stderr, status) = tokio::join!(
+            drain(self.stdout.take()),
+            drain(self.stderr.take()),
+            self.wait()
+        );
+        Ok(Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
+}
+
+enum Pipe {
+    #[cfg(not(bmux_plugin_dylib))]
+    Stdin(tokio::process::ChildStdin),
+    #[cfg(not(bmux_plugin_dylib))]
+    Stdout(tokio::process::ChildStdout),
+    #[cfg(not(bmux_plugin_dylib))]
+    Stderr(tokio::process::ChildStderr),
+    Remote(RemoteObject),
+}
+
+#[cfg(not(bmux_plugin_dylib))]
+fn not_readable() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "pipe is not readable")
+}
+#[cfg(not(bmux_plugin_dylib))]
+fn not_writable() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "pipe is not writable")
+}
+
+impl Pipe {
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self {
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdout(pipe) => Pin::new(pipe).poll_read(cx, buf),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stderr(pipe) => Pin::new(pipe).poll_read(cx, buf),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdin(_) => Poll::Ready(Err(not_readable())),
+            Self::Remote(object) => object.poll_read(cx, buf),
+        }
+    }
+    fn poll_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        match self {
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdin(pipe) => Pin::new(pipe).poll_write(cx, data),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(not_writable())),
+            Self::Remote(object) => object.poll_write(cx, data),
+        }
+    }
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self {
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdin(pipe) => Pin::new(pipe).poll_flush(cx),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(not_writable())),
+            Self::Remote(object) => object.poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self {
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
+            #[cfg(not(bmux_plugin_dylib))]
+            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(not_writable())),
+            Self::Remote(object) => object.poll_shutdown(cx),
+        }
+    }
+}
+
+/// A child's piped stdin.
+pub struct ChildStdin(Pipe);
+/// A child's piped stdout.
+pub struct ChildStdout(Pipe);
+/// A child's piped stderr.
+pub struct ChildStderr(Pipe);
+
+macro_rules! pipe_debug {
+    ($($ty:ident),*) => {$(
+        impl fmt::Debug for $ty {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.debug_struct(stringify!($ty)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+pipe_debug!(ChildStdin, ChildStdout, ChildStderr);
+
+impl AsyncWrite for ChildStdin {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.get_mut().0.poll_write(cx, data)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().0.poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().0.poll_shutdown(cx)
+    }
+}
+impl AsyncRead for ChildStdout {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.get_mut().0.poll_read(cx, buf)
+    }
+}
+impl AsyncRead for ChildStderr {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.get_mut().0.poll_read(cx, buf)
+    }
+}
+
+/// Opens host IO through one explicit host table and scope: what the
+/// facade does inside a dynamic plugin, exposed so hosts and tests can drive
+/// the exact boundary in process.
+#[derive(Clone, Copy)]
+pub struct HostIoRoute(pub(crate) Route);
+impl fmt::Debug for HostIoRoute {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HostIoRoute")
+            .finish_non_exhaustive()
+    }
+}
+impl HostIoRoute {
+    /// # Errors
+    /// As [`super::net::TcpStream::connect`].
+    pub async fn tcp_connect(
+        self,
+        addr: impl super::net::HostAddr,
+    ) -> io::Result<super::net::TcpStream> {
+        super::net::TcpStream::connect_via(self.0, &addr.host_addr()).await
+    }
+    /// # Errors
+    /// As [`super::net::TcpListener::bind`].
+    pub async fn tcp_bind(
+        self,
+        addr: impl super::net::HostAddr,
+    ) -> io::Result<super::net::TcpListener> {
+        super::net::TcpListener::bind_via(self.0, &addr.host_addr()).await
+    }
+    /// # Errors
+    /// As [`super::net::UnixStream::connect`].
+    #[cfg(unix)]
+    pub async fn unix_connect(self, path: impl AsRef<Path>) -> io::Result<super::net::UnixStream> {
+        super::net::UnixStream::connect_via(self.0, path.as_ref()).await
+    }
+    /// # Errors
+    /// As [`super::net::UnixListener::bind`].
+    #[cfg(unix)]
+    pub fn unix_bind(self, path: impl AsRef<Path>) -> io::Result<super::net::UnixListener> {
+        super::net::UnixListener::bind_via(self.0, path.as_ref())
+    }
+    /// # Errors
+    /// As [`Command::spawn`].
+    pub fn spawn(self, command: &Command) -> io::Result<Child> {
+        Command::spawn_request(self.0, &command.request)
+    }
+}

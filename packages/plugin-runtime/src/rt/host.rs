@@ -64,15 +64,16 @@ struct Subscription {
 pub struct PlugRtHost {
     table: PlugRtV1,
     label: String,
-    runtime: tokio::runtime::Handle,
+    pub(crate) runtime: tokio::runtime::Handle,
     matched: AtomicBool,
-    scopes: Mutex<HashMap<u64, BackgroundTasks>>,
+    pub(crate) scopes: Mutex<HashMap<u64, BackgroundTasks>>,
     tasks: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
     timers: Mutex<HashMap<u64, Timer>>,
     events: Mutex<HashMap<u64, Arc<dyn ScopeEvents>>>,
     subscriptions: Mutex<HashMap<u64, Arc<Mutex<Subscription>>>>,
     port_services: OnceLock<Arc<dyn PortServices>>,
     calls: Mutex<HashMap<u64, Arc<Mutex<CallSlot>>>>,
+    pub(crate) io: Mutex<HashMap<u64, Arc<super::host_io::IoEntry>>>,
     next: AtomicU64,
 }
 impl std::fmt::Debug for PlugRtHost {
@@ -84,7 +85,7 @@ impl std::fmt::Debug for PlugRtHost {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -118,6 +119,17 @@ impl PlugRtHost {
                 service_poll: host_service_poll,
                 service_cancel: host_service_cancel,
                 event_register_state: host_event_register_state,
+                io_open: super::host_io::host_io_open,
+                io_open_poll: super::host_io::host_io_open_poll,
+                io_info: super::host_io::host_io_info,
+                io_accept: super::host_io::host_io_accept,
+                io_read: super::host_io::host_io_read,
+                io_write: super::host_io::host_io_write,
+                io_flush: super::host_io::host_io_flush,
+                io_shutdown: super::host_io::host_io_shutdown,
+                io_wait: super::host_io::host_io_wait,
+                io_kill: super::host_io::host_io_kill,
+                io_close: super::host_io::host_io_close,
             },
             label: label.into(),
             runtime,
@@ -129,6 +141,7 @@ impl PlugRtHost {
             subscriptions: Mutex::new(HashMap::new()),
             port_services: OnceLock::new(),
             calls: Mutex::new(HashMap::new()),
+            io: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }));
         host.table.host = std::ptr::from_ref::<Self>(host).cast();
@@ -226,7 +239,8 @@ impl PlugRtHost {
     }
 
     /// Stop resolving `handle`; later spawns from it are refused as closed,
-    /// and its event port and every subscription it holds are released.
+    /// and its event port, every subscription it holds and every host IO
+    /// object it opened are released.
     pub fn unbind_scope(&self, handle: u64) {
         lock(&self.scopes).remove(&handle);
         lock(&self.events).remove(&handle);
@@ -257,6 +271,7 @@ impl PlugRtHost {
                 abort.abort();
             }
         }
+        self.close_scope_io(handle);
     }
 
     /// Live plugin event subscriptions (diagnostics and teardown checks).
@@ -272,7 +287,7 @@ impl PlugRtHost {
             .ok_or(RT_UNSUPPORTED)
     }
 
-    fn id(&self) -> u64 {
+    pub(crate) fn id(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -422,7 +437,7 @@ impl Drop for HostTask {
     }
 }
 
-unsafe fn host_ref(host: *const c_void) -> &'static PlugRtHost {
+pub(crate) unsafe fn host_ref(host: *const c_void) -> &'static PlugRtHost {
     // SAFETY: `host` is the leaked `PlugRtHost` this table was built from.
     unsafe { &*host.cast::<PlugRtHost>() }
 }

@@ -68,6 +68,8 @@ pub struct BackgroundTasks {
     drain: Arc<tokio::sync::Mutex<()>>,
     cancel: watch::Sender<bool>,
     settled: watch::Sender<u64>,
+    /// Host IO this activation's plugin declared (`rt::io`).
+    host_io: rt::io::HostIoSet,
 }
 impl Default for BackgroundTasks {
     fn default() -> Self {
@@ -125,7 +127,23 @@ impl BackgroundTasks {
             drain: Arc::new(tokio::sync::Mutex::new(())),
             cancel: watch::channel(false).0,
             settled: watch::channel(0).0,
+            host_io: rt::io::HostIoSet::NONE,
         }
+    }
+
+    /// Grant this scope the host IO its plugin declared. Hosts set it from
+    /// the plugin's metadata when they create the scope; plug-rt refuses
+    /// every other socket or process use made from it.
+    #[must_use]
+    pub const fn with_host_io(mut self, host_io: rt::io::HostIoSet) -> Self {
+        self.host_io = host_io;
+        self
+    }
+
+    /// The host IO granted to this scope.
+    #[must_use]
+    pub const fn host_io(&self) -> rt::io::HostIoSet {
+        self.host_io
     }
 
     /// Enter this scope on the current thread: plug-rt spawns join it.

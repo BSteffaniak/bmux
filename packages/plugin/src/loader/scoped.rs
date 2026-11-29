@@ -213,12 +213,17 @@ impl BundledExecutableArtifact {
                 use std::io::{Read, Seek};
                 // A separate handle on the same snapshot: its offset is shared,
                 // and only this initializer reads it.
-                let mut snapshot = self.snapshot.try_clone().map_err(|error| error.to_string())?;
+                let mut snapshot = self
+                    .snapshot
+                    .try_clone()
+                    .map_err(|error| error.to_string())?;
                 snapshot.rewind().map_err(|error| error.to_string())?;
                 let mut hash = Sha256::new();
                 let mut buffer = vec![0; 1024 * 1024];
                 loop {
-                    let count = snapshot.read(&mut buffer).map_err(|error| error.to_string())?;
+                    let count = snapshot
+                        .read(&mut buffer)
+                        .map_err(|error| error.to_string())?;
                     if count == 0 {
                         break;
                     }
@@ -306,6 +311,8 @@ struct DynamicArtifact {
     plug_rt: Option<&'static bmux_plugin_runtime::rt::host::PlugRtHost>,
     // Declared by plugins that use host facilities plug-rt does not proxy.
     bundled_only: Option<String>,
+    // Host IO the library's validated declaration grants its scopes.
+    host_io: bmux_plugin_runtime::rt::io::HostIoSet,
     // Copied once from this retained library's validated v3 declaration export.
     // Never substitute discovery metadata or another implementation's contracts.
     service_contracts: Vec<bmux_plugin_sdk::definition::DeclaredServiceContract>,
@@ -427,6 +434,7 @@ impl DefinitionArtifact {
                 )
             })?;
         let mut bundled_only = None;
+        let mut host_io = bmux_plugin_runtime::rt::io::HostIoSet::NONE;
         let service_contracts = if descriptor.version == abi::ABI_VERSION {
             let extension = unsafe { abi::validate_descriptor_v3(pointer) }
                 .map_err(|code| failure(format!("unsupported native v3 descriptor: {code}")))?;
@@ -439,6 +447,7 @@ impl DefinitionArtifact {
                     .map_err(|error| failure(error.to_string()))?;
             validate_native_service_contracts(&declarations.modeled_service_contracts)?;
             bundled_only = declarations.bundled_only;
+            host_io = declarations.host_io.iter().collect();
             declarations.modeled_service_contracts
         } else {
             Vec::new()
@@ -452,6 +461,7 @@ impl DefinitionArtifact {
                 read_wake,
                 plug_rt: None,
                 bundled_only,
+                host_io,
                 service_contracts,
             })),
             bundled_executable: None,
@@ -626,7 +636,18 @@ impl DefinitionArtifact {
             return Err(failure("component role or required capability unavailable"));
         }
         let scope = InstanceScope::new(runtime);
-        let background = bmux_plugin_runtime::background::BackgroundTasks::new();
+        // Plug-rt grants the instance exactly the host IO its plugin declared.
+        let host_io = match &self.backend {
+            ArtifactBackend::Static(definition) => definition
+                .declarations()
+                .map_err(|error| failure(error.message))?
+                .host_io
+                .iter()
+                .collect(),
+            ArtifactBackend::Dynamic(artifact) => artifact.host_io,
+        };
+        let background =
+            bmux_plugin_runtime::background::BackgroundTasks::new().with_host_io(host_io);
         // Attribute every holder of this instance to its plugin in diagnostics.
         scope
             .set_label(self.metadata.plugin_id.as_str())

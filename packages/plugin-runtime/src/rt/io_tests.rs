@@ -1,0 +1,312 @@
+//! Host IO through the bundled facade and through the exact dynamic boundary
+//! (`PlugRtV1` host table + plugin-side handles) in process: the same
+//! behaviors, grants and teardown in both.
+use super::guest::Client;
+use super::host::PlugRtHost;
+use super::io::{HostIo, HostIoSet};
+use super::net::{TcpListener, TcpStream};
+use super::process::{Command, HostIoRoute, Stdio};
+use crate::background::BackgroundTasks;
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn all() -> HostIoSet {
+    HostIo::ALL.iter().collect()
+}
+
+fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
+    let host = PlugRtHost::new(tokio::runtime::Handle::current(), "test.plug-rt-io");
+    host.assume_fingerprint_match(!shim);
+    let client = unsafe { Client::adopt(host.table()) }.expect("valid host table");
+    let client = if shim {
+        client.with_waker_shim()
+    } else {
+        client
+    };
+    (host, Box::leak(Box::new(client)))
+}
+
+/// A short socket path (Unix socket paths are bounded).
+#[cfg(unix)]
+fn socket_path(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("BMUX_TEST_TMP_ROOT")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    std::fs::create_dir_all(&root).unwrap();
+    root.join(format!("prt-{}-{name}.sock", std::process::id()))
+}
+
+// ---- Bundled ----------------------------------------------------------------
+
+#[tokio::test]
+async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
+    // No scope, or a scope without the grant: refused before any socket.
+    let refused = TcpListener::bind("127.0.0.1:0").await.unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    let narrow = BackgroundTasks::new().with_host_io([HostIo::TcpListen].iter().collect());
+    let _scope = narrow.enter();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let error = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("tcp-connect"), "{error}");
+    assert_eq!(
+        Command::new("true").spawn().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    drop(_scope);
+
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    let _scope = tasks.enter();
+    let address = listener.local_addr().unwrap();
+    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+    let mut client = client.unwrap();
+    let (mut server, peer) = accepted.unwrap();
+    assert_eq!(peer, client.local_addr().unwrap());
+    assert_eq!(client.peer_addr().unwrap(), address);
+    client.write_all(b"ping").await.unwrap();
+    let mut buffer = [0; 4];
+    server.read_exact(&mut buffer).await.unwrap();
+    assert_eq!(&buffer, b"ping");
+    client.shutdown().await.unwrap();
+    assert_eq!(server.read(&mut buffer).await.unwrap(), 0, "end of stream");
+}
+
+#[tokio::test]
+async fn bundled_processes_pipe_wait_and_kill() {
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    let _scope = tasks.enter();
+    process_contract(None).await;
+}
+
+// ---- Dynamic boundary -------------------------------------------------------
+
+async fn dynamic_tcp(shim: bool) {
+    let (host, client) = dynamic(shim);
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    host.bind_scope(41, tasks.clone());
+    let route = client.host_io(41);
+    let listener = route.tcp_bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    // A pending accept and a pending read are woken by the host, not repolled.
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&polls);
+    let acceptor = tokio::spawn(async move {
+        let (mut server, peer) = std::future::poll_fn(|cx| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            listener.poll_accept(cx)
+        })
+        .await
+        .unwrap();
+        let mut buffer = vec![0; 5];
+        server.read_exact(&mut buffer).await.unwrap();
+        server.write_all(&buffer).await.unwrap();
+        let mut rest = Vec::new();
+        server.read_to_end(&mut rest).await.unwrap();
+        (peer, buffer, rest)
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        polls.load(Ordering::SeqCst) <= 1,
+        "pending accept is not repolled"
+    );
+    let mut stream = route.tcp_connect(address).await.unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), address);
+    stream.write_all(b"hello").await.unwrap();
+    let mut echo = [0; 5];
+    stream.read_exact(&mut echo).await.unwrap();
+    assert_eq!(&echo, b"hello");
+    // Larger than any single host buffer: partial reads and writes compose.
+    let large = vec![7_u8; 300_000];
+    stream.write_all(&large).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let (peer, first, rest) = acceptor.await.unwrap();
+    assert_eq!(peer, stream.local_addr().unwrap());
+    assert_eq!(first, b"hello");
+    assert_eq!(rest, large);
+
+    // Connection failures cross with their kind.
+    let closed = TcpListener::bind_via(route.0, "127.0.0.1:0").await.unwrap();
+    let gone = closed.local_addr().unwrap();
+    drop(closed);
+    let refused = route.tcp_connect(gone).await.unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        io::ErrorKind::ConnectionRefused,
+        "{refused}"
+    );
+
+    // Teardown closes everything the scope opened.
+    assert!(host.io_object_count() > 0);
+    host.unbind_scope(41);
+    assert_eq!(host.io_object_count(), 0);
+    let error = stream.write_all(b"late").await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert_eq!(
+        route.tcp_bind("127.0.0.1:0").await.unwrap_err().kind(),
+        io::ErrorKind::NotConnected,
+        "a closed scope opens nothing"
+    );
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_tcp_round_trips_with_host_wakers() {
+    dynamic_tcp(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_tcp_round_trips_through_the_waker_shim() {
+    dynamic_tcp(true).await;
+}
+
+#[tokio::test]
+async fn dynamic_opens_are_refused_without_the_declared_grant() {
+    let (host, client) = dynamic(true);
+    host.bind_scope(
+        43,
+        BackgroundTasks::new().with_host_io([HostIo::TcpListen].iter().collect()),
+    );
+    let route = client.host_io(43);
+    let listener = route.tcp_bind("127.0.0.1:0").await.unwrap();
+    let denied = route
+        .tcp_connect(listener.local_addr().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    assert!(denied.to_string().contains("tcp-connect"), "{denied}");
+    assert_eq!(
+        route.spawn(&Command::new("true")).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    // Outside any plugin scope nothing is granted.
+    assert_eq!(
+        client
+            .host_io(0)
+            .tcp_bind("127.0.0.1:0")
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    host.unbind_scope(43);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
+    async fn exchange(
+        listener: super::net::UnixListener,
+        connect: impl std::future::Future<Output = io::Result<super::net::UnixStream>>,
+        path: &std::path::Path,
+    ) {
+        assert_eq!(listener.local_addr().unwrap().as_deref(), Some(path));
+        let (client, accepted) = tokio::join!(connect, listener.accept());
+        let mut client = client.unwrap();
+        let (mut server, peer) = accepted.unwrap();
+        assert_eq!(peer, None, "the connecting socket is unnamed");
+        assert_eq!(client.peer_addr().unwrap().as_deref(), Some(path));
+        client.write_all(b"unix").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        server.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"unix");
+    }
+
+    let path = socket_path("bundled");
+    let _ = std::fs::remove_file(&path);
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    {
+        let _scope = tasks.enter();
+        let listener = super::net::UnixListener::bind(&path).unwrap();
+        exchange(listener, super::net::UnixStream::connect(&path), &path).await;
+    }
+    std::fs::remove_file(&path).unwrap();
+
+    let (host, client) = dynamic(false);
+    host.bind_scope(45, BackgroundTasks::new().with_host_io(all()));
+    let route = client.host_io(45);
+    let path = socket_path("dynamic");
+    let _ = std::fs::remove_file(&path);
+    let listener = route.unix_bind(&path).unwrap();
+    exchange(listener, route.unix_connect(&path), &path).await;
+    host.unbind_scope(45);
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// Spawn, pipe, wait, try_wait, kill and capture output, either through the
+/// facade (bundled, `None`) or an explicit host route.
+async fn process_contract(route: Option<HostIoRoute>) {
+    let spawn = |command: &mut Command| match route {
+        Some(route) => route.spawn(command),
+        None => command.spawn(),
+    };
+    let mut echo = Command::new("sh");
+    echo.args([
+        "-c",
+        "read line; echo \"got:$line:$GREETING\"; echo oops >&2; exit 3",
+    ])
+    .env("GREETING", "hi")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = spawn(&mut echo).unwrap();
+    assert!(child.id().is_some());
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"world\n")
+        .await
+        .unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"got:world:hi\n");
+    assert_eq!(output.stderr, b"oops\n");
+
+    let mut sleeper = Command::new("sleep");
+    sleeper.arg("30");
+    let mut child = spawn(&mut sleeper).unwrap();
+    assert!(child.try_wait().unwrap().is_none(), "still running");
+    child.kill().await.unwrap();
+    let status = child.wait().await.unwrap();
+    assert!(!status.success());
+    assert!(child.id().is_none(), "no pid once waited");
+
+    let mut cwd = Command::new("pwd");
+    cwd.current_dir("/").stdout(Stdio::piped());
+    let child = spawn(&mut cwd).unwrap();
+    assert_eq!(child.wait_with_output().await.unwrap().stdout, b"/\n");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_processes_pipe_wait_and_kill_through_the_boundary() {
+    for shim in [false, true] {
+        let (host, client) = dynamic(shim);
+        host.bind_scope(47, BackgroundTasks::new().with_host_io(all()));
+        process_contract(Some(client.host_io(47))).await;
+        // Pipes and children are released with their handles.
+        assert_eq!(host.io_object_count(), 0);
+        // A child still running at teardown is released with the scope
+        // (kill-on-drop children are killed by the host then).
+        let mut sleeper = Command::new("sleep");
+        sleeper.arg("30").kill_on_drop(true).stdout(Stdio::piped());
+        let mut child = client.host_io(47).spawn(&sleeper).unwrap();
+        assert_eq!(host.io_object_count(), 2, "the child and its stdout");
+        host.unbind_scope(47);
+        assert_eq!(host.io_object_count(), 0);
+        assert_eq!(
+            child.wait().await.unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+    }
+}
