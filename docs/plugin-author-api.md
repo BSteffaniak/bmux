@@ -212,7 +212,10 @@ provider query its BPDL marks `@reentrant`, and any other recursion is
 refused, exactly as for the blocking bodies they replace. Host calls made
 from detached work (spawned tasks) do not carry it. The legacy async forms
 (`native_services`, `native_command`, `on_event`) keep running without an
-entry, and so do generated command handlers (see above).
+entry, and so do generated command handlers (see above). A command handler
+whose synchronous work needs the entry (a nested plugin command through
+`plugin_command_run`) runs it with `cx.blocking_entered(name, work)`, on the
+blocking pool inside the command's entry, as `blocking_command` bodies run.
 
 The provider-bound base call that registered typed handles use (the
 bundled direct fast path, `Client::from_handle`) carries the activation's

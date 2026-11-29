@@ -55,50 +55,51 @@ impl Drop for PlaybookPlugin {
     }
 }
 
-/// Run one synchronous command body on the host's blocking pool. Bodies
-/// parse arguments, read playbooks, drive sandboxes and make blocking host
-/// calls through their raw context, which take the command's own selected
-/// dispatch.
+/// Run one synchronous command body on the host's blocking pool, inside the
+/// command's callback entry. Bodies parse arguments, read playbooks, drive
+/// sandboxes and make blocking host calls through their raw context; a nested
+/// plugin command (the GIF export after `run`) needs the live entry.
 async fn run_sync(
+    cx: &Call,
     name: &'static str,
     body: impl FnOnce() -> Result<i32, PluginCommandError> + Send + 'static,
 ) -> author::Result<i32> {
-    author::blocking(name, body).await?
+    cx.blocking_entered(name, body).await?
 }
 
-// One handler per command `plugin.toml` declares (raw argv); a missing one
-// does not compile.
+// One handler per manifest command (BPDL `cli-command`s, raw argv); a missing
+// one does not compile.
 impl declaration::Commands for PlaybookPlugin {
-    async fn validate(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        run_sync("validate", move || offline::run(&context)).await
+    async fn validate(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync(cx, "validate", move || offline::run(&context)).await
     }
 
-    async fn dry_run(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        run_sync("dry-run", move || offline::run(&context)).await
+    async fn dry_run(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync(cx, "dry-run", move || offline::run(&context)).await
     }
 
-    async fn diff(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-        run_sync("diff", move || offline::run(&context)).await
+    async fn diff(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run_sync(cx, "diff", move || offline::run(&context)).await
     }
 
-    async fn cleanup(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+    async fn cleanup(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         let cleanup = self.cleanup;
-        run_sync("cleanup", move || batch::cleanup(cleanup, &context)).await
+        run_sync(cx, "cleanup", move || batch::cleanup(cleanup, &context)).await
     }
 
-    async fn run(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+    async fn run(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         let host = self.batch_host.clone();
-        run_sync("run", move || batch::run(host, &context)).await
+        run_sync(cx, "run", move || batch::run(host, &context)).await
     }
 
-    async fn interactive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+    async fn interactive(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         let host = self.interactive_host.clone();
-        run_sync("interactive", move || interactive::run(host, &context)).await
+        run_sync(cx, "interactive", move || interactive::run(host, &context)).await
     }
 
-    async fn drive(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+    async fn drive(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         let host = self.interactive_host.clone();
-        run_sync("drive", move || drive::run(host, &context)).await
+        run_sync(cx, "drive", move || drive::run(host, &context)).await
     }
 }
 

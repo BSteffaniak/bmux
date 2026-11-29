@@ -68,6 +68,9 @@ pub struct Call {
     bound_host: Option<PluginHostServices>,
     /// Command-outcome metadata recorded by a command handler.
     outcome: Option<Arc<std::sync::Mutex<CommandMetadata>>>,
+    /// The instance a command handler runs on, so synchronous work can enter
+    /// the command's callback entry ([`Call::blocking_entered`]).
+    instance: Option<crate::LoadedInstanceId>,
 }
 
 /// Command-outcome metadata: generic, host-interpreted keys.
@@ -85,6 +88,7 @@ impl std::fmt::Debug for Call {
             .field("events", &self.events.is_some())
             .field("bound_host", &self.bound_host.is_some())
             .field("outcome", &self.outcome.is_some())
+            .field("instance", &self.instance)
             .finish()
     }
 }
@@ -133,6 +137,13 @@ impl Call {
     #[must_use]
     pub fn with_outcome(mut self) -> Self {
         self.outcome = Some(Arc::default());
+        self
+    }
+
+    /// Bind the instance this call runs on, for [`Self::blocking_entered`].
+    #[must_use]
+    pub const fn with_instance(mut self, instance: Option<crate::LoadedInstanceId>) -> Self {
+        self.instance = instance;
         self
     }
 
@@ -185,6 +196,54 @@ impl Call {
             crate::host_services::capture_command_outcome_metadata(work)
         })
         .await?;
+        for (key, value) in metadata {
+            self.record_outcome(key, value);
+        }
+        Ok(value)
+    }
+
+    /// Run synchronous work on the host's blocking pool inside this call's
+    /// callback entry, as `blocking_command` bodies run, keeping the outcome
+    /// metadata it records. Generated command handlers run outside an entry;
+    /// use this for work that needs one, such as starting a nested plugin
+    /// command (`plugin_command_run`). Without a host execution authority
+    /// (tests, detached calls) it runs like [`Self::blocking_captured`].
+    ///
+    /// # Errors
+    /// The entry could not be entered, or the host could not run `work`.
+    pub async fn blocking_entered<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        let execution = self
+            .invocation
+            .as_ref()
+            .and_then(|call| call.callback_execution.clone());
+        let (Some(execution), Some(instance)) = (execution, self.instance) else {
+            return self.blocking_captured(name, work).await;
+        };
+        let entry = execution.enter_adapter_entry(instance)?;
+        let output = Arc::new(std::sync::Mutex::new(None));
+        let writer = output.clone();
+        execution
+            .execute_entered(
+                instance,
+                entry,
+                Box::new(move || {
+                    let captured = crate::host_services::capture_command_outcome_metadata(work);
+                    *writer
+                        .lock()
+                        .map_err(|_| Error::failed("callback result poisoned"))? = Some(captured);
+                    Ok(())
+                }),
+            )
+            .await?;
+        let (value, metadata) = output
+            .lock()
+            .map_err(|_| Error::failed("callback result poisoned"))?
+            .take()
+            .ok_or_else(|| Error::failed("callback settled without result"))?;
         for (key, value) in metadata {
             self.record_outcome(key, value);
         }

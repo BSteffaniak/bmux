@@ -1161,7 +1161,8 @@ impl<P: Plugin> DeclaredInstance<P> {
     ) -> CommandOutcome {
         let cx = Call::from_invocation(call)
             .with_events(self.emitter())
-            .with_outcome();
+            .with_outcome()
+            .with_instance(self.instance);
         let result = run(&self.plugin, cx.clone()).await;
         let mut outcome = CommandOutcome::from(result);
         outcome.metadata = cx.outcome_metadata();

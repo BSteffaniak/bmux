@@ -33,24 +33,29 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct PluginCliPlugin;
 
-/// Run one synchronous command body on the host's blocking pool. The bodies
-/// make blocking host calls through their raw context (core command bridge,
-/// nested plugin commands) and read files; those calls take the command's own
-/// selected dispatch.
-async fn run_sync(name: &'static str, context: NativeCommandContext) -> author::Result<i32> {
-    author::blocking(name, move || PluginCliPlugin::command(&context)).await?
+/// Run one synchronous command body on the host's blocking pool, inside the
+/// command's callback entry. The bodies make blocking host calls through
+/// their raw context (core command bridge, nested plugin commands) and read
+/// files; a nested plugin command (`plugin run`) needs the live entry.
+async fn run_sync(
+    cx: &Call,
+    name: &'static str,
+    context: NativeCommandContext,
+) -> author::Result<i32> {
+    cx.blocking_entered(name, move || PluginCliPlugin::command(&context))
+        .await?
 }
 
 macro_rules! sync_command {
     ($name:ident) => {
-        async fn $name(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
-            run_sync(stringify!($name), context).await
+        async fn $name(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+            run_sync(cx, stringify!($name), context).await
         }
     };
 }
 
-// One handler per command `plugin.toml` declares (raw argv); a missing one
-// does not compile.
+// One handler per manifest command (BPDL `cli-command`s, raw argv); a missing
+// one does not compile.
 impl declaration::Commands for PluginCliPlugin {
     sync_command!(list);
     sync_command!(run);
