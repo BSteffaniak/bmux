@@ -12,7 +12,7 @@ use super::abi::{
     RtStatus, RtStr, RtTask, size_u32,
 };
 use super::events::{EventPortError, EventStream, ScopeEvents};
-use super::services::PortServices;
+use super::services::{PortServices, StreamEvents, StreamSlot};
 use super::waker;
 use crate::background::{BackgroundTasks, Ticket};
 use std::{
@@ -74,6 +74,7 @@ pub struct PlugRtHost {
     port_services: OnceLock<Arc<dyn PortServices>>,
     calls: Mutex<HashMap<u64, Arc<Mutex<CallSlot>>>>,
     pub(crate) io: Mutex<HashMap<u64, Arc<super::host_io::IoEntry>>>,
+    streams: Mutex<HashMap<u64, Arc<Mutex<StreamSlot>>>>,
     next: AtomicU64,
 }
 impl std::fmt::Debug for PlugRtHost {
@@ -130,6 +131,9 @@ impl PlugRtHost {
                 io_wait: super::host_io::host_io_wait,
                 io_kill: super::host_io::host_io_kill,
                 io_close: super::host_io::host_io_close,
+                service_stream: host_service_stream,
+                service_stream_poll: host_service_stream_poll,
+                service_stream_cancel: host_service_stream_cancel,
             },
             label: label.into(),
             runtime,
@@ -142,6 +146,7 @@ impl PlugRtHost {
             port_services: OnceLock::new(),
             calls: Mutex::new(HashMap::new()),
             io: Mutex::new(HashMap::new()),
+            streams: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }));
         host.table.host = std::ptr::from_ref::<Self>(host).cast();
@@ -271,7 +276,27 @@ impl PlugRtHost {
                 abort.abort();
             }
         }
+        let streams: Vec<_> = {
+            let mut streams = lock(&self.streams);
+            let ids: Vec<u64> = streams
+                .iter()
+                .filter(|(_, slot)| lock(slot).scope == handle)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| streams.remove(&id))
+                .collect()
+        };
+        for stream in streams {
+            close_stream(&stream);
+        }
         self.close_scope_io(handle);
+    }
+
+    /// Streaming host service calls still owned by plugin scopes.
+    #[must_use]
+    pub fn service_stream_count(&self) -> usize {
+        lock(&self.streams).len()
     }
 
     /// Live plugin event subscriptions (diagnostics and teardown checks).
@@ -812,6 +837,137 @@ unsafe extern "C" fn host_service_cancel(host: *const c_void, id: u64) {
             && let Some(abort) = lock(&slot).abort.take()
         {
             abort.abort();
+        }
+    });
+}
+
+/// End a stream: no more frames are admitted, its host future is aborted
+/// and a waiting plugin is woken (it then sees the stream closed).
+fn close_stream(stream: &Mutex<StreamSlot>) {
+    let (abort, waker) = {
+        let mut slot = lock(stream);
+        (slot.abort.take(), slot.close())
+    };
+    if let Some(abort) = abort {
+        abort.abort();
+    }
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+unsafe extern "C" fn host_service_stream(
+    host: *const c_void,
+    scope: u64,
+    port: u64,
+    request: *const u8,
+    length: usize,
+    window: u32,
+    out: *mut u64,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() || (request.is_null() && length != 0) {
+            return RT_INVALID;
+        }
+        let host = unsafe { host_ref(host) };
+        let Some(services) = host.port_services.get().cloned() else {
+            return RT_UNSUPPORTED;
+        };
+        let request = if length == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(request, length) }.to_vec()
+        };
+        let (tasks, ticket) = match host.admit(scope, "host-service-stream", false) {
+            Ok(Some((tasks, ticket))) => (Some(tasks), Some(ticket)),
+            Ok(None) => (None, None),
+            Err(status) => return status,
+        };
+        let slot = Arc::new(Mutex::new(StreamSlot::new(scope, window)));
+        let Some(outcome) = services.stream(port, request, StreamEvents(Arc::clone(&slot))) else {
+            return RT_UNSUPPORTED;
+        };
+        let id = host.id();
+        let completed = Arc::clone(&slot);
+        let ticket_id = ticket.as_ref().map(Ticket::id);
+        let handle = host.runtime.spawn(async move {
+            let _ticket = ticket;
+            let bytes = outcome.await;
+            // The terminal outcome follows every frame the provider queued.
+            let waiter = lock(&completed).finish(bytes);
+            if let Some(waiter) = waiter {
+                waiter.wake();
+            }
+        });
+        let abort = handle.abort_handle();
+        lock(&slot).abort = Some(abort.clone());
+        if let (Some(tasks), Some(ticket_id)) = (tasks, ticket_id) {
+            tasks.bind_abort(ticket_id, Box::new(move || abort.abort()));
+        }
+        lock(&host.streams).insert(id, slot);
+        unsafe { out.write(id) };
+        RT_READY
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_service_stream_poll(
+    host: *const c_void,
+    id: u64,
+    cx: *const RtCx,
+    buffer: *mut u8,
+    capacity: usize,
+    length: *mut usize,
+    terminal: *mut u32,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        if cx.is_null()
+            || length.is_null()
+            || terminal.is_null()
+            || (capacity > 0 && buffer.is_null())
+        {
+            return RT_INVALID;
+        }
+        let host = unsafe { host_ref(host) };
+        let Some(stream) = lock(&host.streams).get(&id).cloned() else {
+            return RT_CLOSED;
+        };
+        let mut slot = lock(&stream);
+        let Some((bytes, last)) = slot.peek() else {
+            if slot.is_closed_without_outcome() {
+                drop(slot);
+                lock(&host.streams).remove(&id);
+                return RT_CLOSED;
+            }
+            // Registered under the slot lock every push takes, so a frame
+            // cannot slip between this check and the wait.
+            unsafe { waker::with_waker(cx, |waker| slot.wait(waker)) };
+            return RT_PENDING;
+        };
+        unsafe { length.write(bytes.len()) };
+        if bytes.len() > capacity {
+            return RT_TOO_SMALL;
+        }
+        if !bytes.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+        }
+        slot.taken(last);
+        unsafe { terminal.write(u32::from(last)) };
+        drop(slot);
+        if last {
+            lock(&host.streams).remove(&id);
+        }
+        RT_READY
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_service_stream_cancel(host: *const c_void, id: u64) {
+    let _ = catch_unwind(|| {
+        let host = unsafe { host_ref(host) };
+        let released = lock(&host.streams).remove(&id);
+        if let Some(stream) = released {
+            close_stream(&stream);
         }
     });
 }

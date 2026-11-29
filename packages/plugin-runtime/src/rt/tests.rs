@@ -437,3 +437,149 @@ async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scop
     // Closed scope: refused before any host work.
     assert!(client.service_call(31, 10, b"late").await.is_err());
 }
+
+/// Streams `request[0]` frames (`0..n`), then echoes the request as the
+/// outcome; with `request[1] == 1` it waits for `release` first and counts
+/// futures dropped before finishing.
+struct StreamPorts {
+    release: Arc<tokio::sync::Notify>,
+    cancelled: Arc<AtomicUsize>,
+    refusals: Arc<std::sync::Mutex<Vec<super::services::StreamRefused>>>,
+}
+impl super::services::PortServices for StreamPorts {
+    fn call(&self, _port: u64, _request: Vec<u8>) -> super::services::ServiceOutcome {
+        Box::pin(async { Vec::new() })
+    }
+    fn stream(
+        &self,
+        _port: u64,
+        request: Vec<u8>,
+        events: super::services::StreamEvents,
+    ) -> Option<super::services::ServiceOutcome> {
+        let release = Arc::clone(&self.release);
+        let cancelled = Arc::clone(&self.cancelled);
+        let refusals = Arc::clone(&self.refusals);
+        Some(Box::pin(async move {
+            struct Unfinished(Arc<AtomicUsize>, bool);
+            impl Drop for Unfinished {
+                fn drop(&mut self) {
+                    if !self.1 {
+                        self.0.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            let mut guard = Unfinished(cancelled, false);
+            for frame in 0..request[0] {
+                if let Err(refused) = events.push(vec![frame; 3000]) {
+                    refusals.lock().unwrap().push(refused);
+                    break;
+                }
+            }
+            if request[1] == 1 {
+                release.notified().await;
+            }
+            guard.1 = true;
+            request
+        }))
+    }
+}
+
+#[tokio::test]
+async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome() {
+    use super::services::{StreamItem, StreamRefused};
+    let (host, client) = dynamic(true);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(51, tasks.clone());
+    // No resolver: refused, never a unary fallback.
+    assert!(
+        client
+            .service_stream(51, 1, &[1, 0], 4)
+            .next()
+            .await
+            .is_err()
+    );
+    let release = Arc::new(tokio::sync::Notify::new());
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let refusals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    host.set_port_services(Arc::new(StreamPorts {
+        release: Arc::clone(&release),
+        cancelled: Arc::clone(&cancelled),
+        refusals: Arc::clone(&refusals),
+    }));
+
+    // Frames (each larger than the first buffer) arrive in order, then the
+    // terminal outcome; the host then releases the stream.
+    let mut stream = client.service_stream(51, 1, &[3, 0], 8);
+    for expected in 0..3 {
+        assert_eq!(
+            stream.next().await.unwrap(),
+            StreamItem::Event(vec![expected; 3000])
+        );
+    }
+    assert_eq!(
+        stream.next().await.unwrap(),
+        StreamItem::Terminal(vec![3, 0])
+    );
+    assert_eq!(host.service_stream_count(), 0);
+    assert!(refusals.lock().unwrap().is_empty());
+
+    // A provider outrunning the credit window is refused, not buffered.
+    let mut stream = client.service_stream(51, 1, &[5, 0], 2);
+    assert_eq!(
+        stream.next().await.unwrap(),
+        StreamItem::Event(vec![0; 3000])
+    );
+    assert_eq!(
+        stream.next().await.unwrap(),
+        StreamItem::Event(vec![1; 3000])
+    );
+    assert_eq!(
+        stream.next().await.unwrap(),
+        StreamItem::Terminal(vec![5, 0])
+    );
+    assert_eq!(
+        *refusals.lock().unwrap(),
+        vec![StreamRefused::NoCredit { window: 2 }]
+    );
+
+    // A waiting consumer is woken by the host, not repolled.
+    let (polls, next) = counted(async move {
+        let mut stream = client.service_stream(51, 1, &[0, 1], 8);
+        stream.next().await
+    });
+    let waiter = tokio::spawn(next);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        polls.load(Ordering::SeqCst) <= 1,
+        "a pending stream is not repolled"
+    );
+    release.notify_one();
+    assert_eq!(
+        waiter.await.unwrap().unwrap(),
+        StreamItem::Terminal(vec![0, 1])
+    );
+
+    // Dropping the plugin side cancels the host future.
+    let mut stream = client.service_stream(51, 1, &[0, 1], 8);
+    let pending = tokio::time::timeout(Duration::from_millis(20), stream.next()).await;
+    assert!(pending.is_err(), "still running");
+    drop(stream);
+    tokio::task::yield_now().await;
+    assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(host.service_stream_count(), 0);
+
+    // Teardown closes a stream still in flight.
+    let mut stream = client.service_stream(51, 1, &[0, 1], 8);
+    tokio::task::yield_now().await;
+    host.unbind_scope(51);
+    assert!(stream.next().await.is_err());
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    assert_eq!(cancelled.load(Ordering::SeqCst), 2);
+    assert!(
+        client
+            .service_stream(51, 1, &[0, 0], 8)
+            .next()
+            .await
+            .is_err()
+    );
+}

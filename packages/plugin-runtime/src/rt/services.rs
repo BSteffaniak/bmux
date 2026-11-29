@@ -11,13 +11,23 @@
 //! The call is made through one invocation port, which carries its
 //! authority; this module only moves the encoded request and outcome. The
 //! SDK owns their encoding and the host resolves ports ([`PortServices`]).
+//!
+//! A streaming call ([`PortServices::stream`]) also carries request-scoped
+//! event frames. The plugin grants a credit window: the host queues at most
+//! that many undelivered frames ([`StreamEvents`]) and refuses a provider
+//! event beyond it, so a stalled consumer surfaces as a failed emit at the
+//! provider rather than unbounded memory or a silently dropped event. Each
+//! frame the plugin takes returns its credit; the terminal outcome follows
+//! the last frame.
 use super::abi::{PlugRtV1, RT_PENDING, RT_READY, RT_TOO_SMALL, RtStatus};
 use super::waker;
 use std::{
+    collections::VecDeque,
     fmt,
     future::Future,
     pin::Pin,
-    task::{Context, Poll},
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
 };
 
 /// A host service call's encoded outcome, produced by the host.
@@ -29,6 +39,264 @@ pub trait PortServices: Send + Sync {
     /// port, cancelled invocation, unsupported route) are encoded in the
     /// outcome like any other failure.
     fn call(&self, port: u64, request: Vec<u8>) -> ServiceOutcome;
+
+    /// Start one streaming call through invocation port `port`, delivering
+    /// its event frames to `events`. `None` when this host has no
+    /// streaming route (the plugin sees `RT_UNSUPPORTED`, never a unary
+    /// fallback).
+    fn stream(&self, port: u64, request: Vec<u8>, events: StreamEvents) -> Option<ServiceOutcome> {
+        let _ = (port, request, events);
+        None
+    }
+}
+
+/// The most event frames a plugin may leave undelivered on one stream.
+pub const MAX_STREAM_WINDOW: u32 = 1024;
+
+/// Why a frame was not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamRefused {
+    /// The consumer holds no credit: `window` frames are undelivered.
+    NoCredit { window: usize },
+    /// The stream ended (cancelled, finished or its scope closed).
+    Closed,
+}
+impl fmt::Display for StreamRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoCredit { window } => write!(
+                formatter,
+                "stream consumer has no credit: {window} event frames undelivered"
+            ),
+            Self::Closed => formatter.write_str("stream closed"),
+        }
+    }
+}
+impl std::error::Error for StreamRefused {}
+
+pub(crate) struct StreamSlot {
+    pub(crate) scope: u64,
+    window: usize,
+    frames: VecDeque<Vec<u8>>,
+    pub(crate) outcome: Option<Vec<u8>>,
+    waiter: Option<Waker>,
+    closed: bool,
+    pub(crate) abort: Option<tokio::task::AbortHandle>,
+}
+impl StreamSlot {
+    pub(crate) fn new(scope: u64, window: u32) -> Self {
+        Self {
+            scope,
+            window: usize::try_from(window.clamp(1, MAX_STREAM_WINDOW)).unwrap_or(1),
+            frames: VecDeque::new(),
+            outcome: None,
+            waiter: None,
+            closed: false,
+            abort: None,
+        }
+    }
+    /// Stop admitting frames and wake the plugin.
+    pub(crate) fn close(&mut self) -> Option<Waker> {
+        self.closed = true;
+        self.waiter.take()
+    }
+    pub(crate) fn finish(&mut self, outcome: Vec<u8>) -> Option<Waker> {
+        self.outcome = Some(outcome);
+        self.close()
+    }
+    /// The next item for the plugin: a frame, or the terminal outcome once
+    /// every frame was taken (`true`).
+    pub(crate) fn peek(&self) -> Option<(&[u8], bool)> {
+        if let Some(frame) = self.frames.front() {
+            return Some((frame, false));
+        }
+        self.outcome.as_deref().map(|outcome| (outcome, true))
+    }
+    /// Wake `waker` on the next item.
+    pub(crate) fn wait(&mut self, waker: &Waker) {
+        self.waiter = Some(waker.clone());
+    }
+    /// Drop the item [`Self::peek`] returned (its credit returns).
+    pub(crate) fn taken(&mut self, terminal: bool) {
+        if !terminal {
+            self.frames.pop_front();
+        }
+    }
+    pub(crate) const fn is_closed_without_outcome(&self) -> bool {
+        self.closed && self.outcome.is_none()
+    }
+}
+
+/// The event frames of one streaming call, shared by the host's provider
+/// side (which pushes) and the plugin (which takes them).
+#[derive(Clone)]
+pub struct StreamEvents(pub(crate) Arc<Mutex<StreamSlot>>);
+impl fmt::Debug for StreamEvents {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StreamEvents")
+            .finish_non_exhaustive()
+    }
+}
+impl StreamEvents {
+    /// Queue one frame for the plugin, waking it.
+    ///
+    /// # Errors
+    /// The consumer's credit window is full, or the stream ended.
+    pub fn push(&self, frame: Vec<u8>) -> Result<(), StreamRefused> {
+        let waker = {
+            let mut slot = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.closed {
+                return Err(StreamRefused::Closed);
+            }
+            if slot.frames.len() >= slot.window {
+                return Err(StreamRefused::NoCredit {
+                    window: slot.window,
+                });
+            }
+            slot.frames.push_back(frame);
+            slot.waiter.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+}
+
+/// One item of a plugin-side stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamItem {
+    /// An event frame, in emission order.
+    Event(Vec<u8>),
+    /// The encoded terminal outcome; the stream is finished.
+    Terminal(Vec<u8>),
+}
+
+/// Plugin-side handle of one streaming host service call. Dropping it before
+/// the terminal outcome cancels the call on the host.
+pub struct ServiceStream {
+    table: &'static PlugRtV1,
+    id: Option<u64>,
+    matched: bool,
+    refused: Option<RtStatus>,
+    buffer: Vec<u8>,
+}
+impl fmt::Debug for ServiceStream {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ServiceStream")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+impl ServiceStream {
+    pub(crate) fn start(
+        table: &'static PlugRtV1,
+        matched: bool,
+        scope: u64,
+        port: u64,
+        request: &[u8],
+        window: u32,
+    ) -> Self {
+        let mut id = 0;
+        let status = unsafe {
+            (table.service_stream)(
+                table.host,
+                scope,
+                port,
+                request.as_ptr(),
+                request.len(),
+                window,
+                &raw mut id,
+            )
+        };
+        let accepted = status == RT_READY;
+        Self {
+            table,
+            id: accepted.then_some(id),
+            matched,
+            refused: (!accepted).then_some(status),
+            buffer: vec![0; 4096],
+        }
+    }
+
+    /// The next frame or the terminal outcome, woken by the host.
+    ///
+    /// # Errors
+    /// The host refused or released the stream.
+    pub fn poll_next(&mut self, cx: &Context<'_>) -> Poll<Result<StreamItem, ServiceCallRefused>> {
+        if let Some(status) = self.refused {
+            return Poll::Ready(Err(ServiceCallRefused(status)));
+        }
+        let Some(id) = self.id else {
+            return Poll::Ready(Err(ServiceCallRefused(super::abi::RT_CLOSED)));
+        };
+        loop {
+            let mut length = 0;
+            let mut terminal = 0_u32;
+            let table = self.table;
+            let buffer = &mut self.buffer;
+            let status = waker::with_cx(cx.waker(), self.matched, |rtcx| unsafe {
+                (table.service_stream_poll)(
+                    table.host,
+                    id,
+                    rtcx,
+                    buffer.as_mut_ptr(),
+                    buffer.len(),
+                    &raw mut length,
+                    &raw mut terminal,
+                )
+            });
+            match status {
+                RT_READY => {
+                    let bytes = self.buffer[..length].to_vec();
+                    if terminal == 1 {
+                        // The host released the finished stream.
+                        self.id = None;
+                        return Poll::Ready(Ok(StreamItem::Terminal(bytes)));
+                    }
+                    return Poll::Ready(Ok(StreamItem::Event(bytes)));
+                }
+                RT_PENDING => return Poll::Pending,
+                RT_TOO_SMALL => self.buffer.resize(length, 0),
+                other => {
+                    self.id = None;
+                    return Poll::Ready(Err(ServiceCallRefused(other)));
+                }
+            }
+        }
+    }
+
+    /// Await the next frame or the terminal outcome.
+    ///
+    /// # Errors
+    /// The host refused or released the stream.
+    pub async fn next(&mut self) -> Result<StreamItem, ServiceCallRefused> {
+        std::future::poll_fn(|cx| self.poll_next(cx)).await
+    }
+}
+impl Drop for ServiceStream {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            unsafe { (self.table.service_stream_cancel)(self.table.host, id) };
+        }
+    }
+}
+
+/// Start a streaming call through `port` in the instance scope entered on
+/// this thread, when this image is a dynamic plugin with an installed host
+/// table.
+#[must_use]
+pub fn stream_current(port: u64, request: &[u8], window: u32) -> Option<ServiceStream> {
+    if !super::is_dynamic_build() {
+        return None;
+    }
+    let scope = super::scope::current_remote();
+    super::guest::installed().map(|client| client.service_stream(scope, port, request, window))
 }
 
 /// Start a call through `port` in the instance scope entered on this thread,

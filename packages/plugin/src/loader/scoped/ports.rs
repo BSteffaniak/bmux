@@ -1174,4 +1174,62 @@ impl bmux_plugin_runtime::rt::services::PortServices for AsyncHostRoute {
             abi::async_host::encode_outcome(&outcome)
         })
     }
+
+    fn stream(
+        &self,
+        port: u64,
+        request: Vec<u8>,
+        events: bmux_plugin_runtime::rt::services::StreamEvents,
+    ) -> Option<bmux_plugin_runtime::rt::services::ServiceOutcome> {
+        Some(Box::pin(async move {
+            let cancellation = bmux_plugin_sdk::ServiceCancellation::new();
+            // Cancelled when the plugin drops its stream (this future is
+            // dropped) or the scope closes, so the provider stops too.
+            let _cancel = CancelOnDrop(cancellation.clone());
+            let outcome = async {
+                let request = abi::async_host::decode_request(&request)?;
+                let port = lookup(port)?;
+                let Ok(_admission) = host_start_admission(&port)? else {
+                    return Err(bmux_plugin_sdk::PluginError::InvocationCancelled);
+                };
+                let host = port
+                    .activation_host
+                    .clone()
+                    .or_else(|| {
+                        port.host
+                            .clone()
+                            .map(super::LoadedExecution::bound_host_services)
+                    })
+                    .ok_or_else(|| failure("host service port not negotiated"))?;
+                let stream = bmux_plugin_sdk::ServiceStreamContext {
+                    invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                    cancellation,
+                    events: bmux_plugin_sdk::ServiceEventSinkHandle::new(QueuedFrames(events)),
+                };
+                host.call_service_stream_async(request, stream).await
+            }
+            .await;
+            if let Err(error) = &outcome {
+                tracing::debug!(%error, "streaming native host call failed");
+            }
+            abi::async_host::encode_outcome(&outcome)
+        }))
+    }
+}
+
+/// Provider event frames queued for a dynamic consumer within its credit.
+struct QueuedFrames(bmux_plugin_runtime::rt::services::StreamEvents);
+impl bmux_plugin_sdk::ServiceEventSink for QueuedFrames {
+    fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> Result<()> {
+        self.0
+            .push(event.payload)
+            .map_err(|refused| failure(refused.to_string()))
+    }
+}
+
+struct CancelOnDrop(bmux_plugin_sdk::ServiceCancellation);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }

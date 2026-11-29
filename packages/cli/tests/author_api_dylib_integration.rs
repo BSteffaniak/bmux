@@ -277,21 +277,25 @@ fn generated_clients_reach_a_generated_provider_across_dylibs() {
     sandbox.start();
 
     // The watcher's server-side activation calls the counter through the
-    // host's checked codec, dylib to dylib.
+    // host's checked codec, dylib to dylib, then streams from it: the
+    // counter's streaming `count` frames cross the server's streaming route
+    // and the plug-rt stream table into the watcher, in order, before the
+    // final value.
     sandbox.wait_for_log(&[
         "watcher: activation bumped to 2, read back 2",
         "watcher: activation bumped to 5, read back 5",
+        "watcher: activation followed 2 streamed values to 7",
     ]);
 
     // A fresh CLI invocation runs the command, not the watcher's service lifecycle.
     let watch = sandbox.run(&["plugin", "run", "example.watcher", "watch", "--by", "4"]);
     let stderr = String::from_utf8_lossy(&watch.stderr);
     assert!(!stderr.contains("watcher: activation"), "{stderr}");
-    // Server activation 2 + 3, then the command's 4.
+    // Server activation 2 + 3 and a stream to 7, then the command's 4.
     support::assert_success(&watch, "watch command body");
     let stdout = String::from_utf8_lossy(&watch.stdout);
     assert!(
-        stdout.contains("watcher: bumped to 9, read back 9"),
+        stdout.contains("watcher: bumped to 11, read back 11"),
         "{}\n{}",
         support::combined_output(&watch),
         sandbox.evidence()
@@ -301,18 +305,18 @@ fn generated_clients_reach_a_generated_provider_across_dylibs() {
     // through its generated `subscribe_changed()`: the counter (a dylib)
     // publishes on the host bus and the watcher's activation-owned task (a
     // dylib) receives it, including the change the CLI caused.
-    sandbox.wait_for_log(&["watcher: observed 9"]);
+    sandbox.wait_for_log(&["watcher: observed 11"]);
 
     // The separate CLI bumps the same server-owned counter.
     let bump = sandbox.run(&["plugin", "run", "example.counter", "bump", "--by", "1"]);
     support::assert_success(&bump, "counter bump");
     assert!(
-        String::from_utf8_lossy(&bump.stdout).contains("counter: 10"),
+        String::from_utf8_lossy(&bump.stdout).contains("counter: 12"),
         "{}\n{}",
         support::combined_output(&bump),
         sandbox.evidence()
     );
-    sandbox.wait_for_log(&["watcher: observed 10"]);
+    sandbox.wait_for_log(&["watcher: observed 12"]);
 }
 
 /// A process plugin (a Python script speaking the stdio protocol) publishes its

@@ -12,6 +12,9 @@ capability COUNTER_WRITE = example.counter.write;
 interface counter-commands {
     /// Add `by` and return the new value.
     command incr(by: u64) -> u64;
+    /// Count up one at a time until the counter reaches `to`, streaming
+    /// every new value; returns the final value.
+    command count(to: u64) -> u64 emits u64;
 }
 
 /// Read the counter.

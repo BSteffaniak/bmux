@@ -20,8 +20,9 @@ pub mod declaration {
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bmux_example_counter_plugin_api::commands::{BUMP, BumpArgs};
-use bmux_plugin_sdk::PluginCommandError;
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
+use bmux_plugin_sdk::typed_dispatch::TypedServiceEventSink;
+use bmux_plugin_sdk::{PluginCommandError, ServiceCancellation};
 use declaration::provides::{counter_commands, counter_events, counter_state};
 
 /// The counter service.
@@ -42,6 +43,34 @@ impl counter_commands::v1::CounterCommands for Counter {
             + by;
         cx.emit(counter_events::v1::Changed { value })?;
         Ok(value)
+    }
+
+    /// A streaming operation: every new value is an event frame of this
+    /// call, delivered in order before the final value.
+    async fn count(
+        &self,
+        cx: &Call,
+        to: u64,
+        events: TypedServiceEventSink<u64>,
+        cancellation: ServiceCancellation,
+    ) -> author::Result<u64> {
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(PluginCommandError::failed("count cancelled"));
+            }
+            let current = self.value.load(Ordering::SeqCst);
+            if current >= to {
+                return Ok(current);
+            }
+            if self
+                .value
+                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                cx.emit(counter_events::v1::Changed { value: current + 1 })?;
+                events.emit(current + 1)?;
+            }
+        }
     }
 }
 

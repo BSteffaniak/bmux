@@ -10,8 +10,9 @@ use bmux_plugin_sdk::definition::PluginFuture;
 use bmux_plugin_sdk::{
     ApiVersion, CancellationToken, HostConnectionInfo, HostMetadata, HostScope,
     HostServiceDispatch, HostServiceOwnedRequest, HostServiceRequest, NativeServiceContext,
-    PluginError, PluginInvocationId, PortableServiceProvider, ProviderId, RegisteredService,
-    ServiceKind, ServiceRequest,
+    NativeStreamingServiceContext, PluginError, PluginInvocationId, PortableServiceProvider,
+    ProviderId, RegisteredService, ServiceEvent, ServiceEventSink, ServiceEventSinkHandle,
+    ServiceKind, ServiceRequest, ServiceStreamContext,
 };
 
 pub fn failure(details: impl Into<String>) -> PluginError {
@@ -178,17 +179,93 @@ impl Routes {
             }
         })
     }
+
+    /// Serve one streaming call from `caller`: the provider's event frames
+    /// reach `stream.events` in order, tagged with the caller's invocation,
+    /// before the terminal response.
+    pub fn stream(
+        self: &Arc<Self>,
+        caller: &str,
+        granted: Option<&BTreeSet<String>>,
+        request: HostServiceOwnedRequest,
+        stream: ServiceStreamContext,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        let routes = Arc::clone(self);
+        let caller = caller.to_owned();
+        let denied = granted.is_some_and(|granted| !granted.contains(&request.capability));
+        Box::pin(async move {
+            if denied {
+                return Err(failure(format!(
+                    "'{caller}' does not hold capability '{}'",
+                    request.capability
+                )));
+            }
+            match routes.provider(&request.interface)? {
+                Provider::Fake(provider) => {
+                    provider
+                        .dispatch_checked(&request.operation, &request.payload, Some(stream))
+                        .await
+                }
+                Provider::Plugin {
+                    id,
+                    execution,
+                    capability,
+                    kind,
+                } => {
+                    if capability != request.capability {
+                        return Err(failure(format!(
+                            "'{}' is served under '{capability}', not '{}'",
+                            request.interface, request.capability
+                        )));
+                    }
+                    let execution = execution
+                        .upgrade()
+                        .ok_or_else(|| failure(format!("provider '{id}' was unloaded")))?;
+                    let cancellation = stream.cancellation.clone();
+                    let context = NativeStreamingServiceContext {
+                        service: service_context(&id, &caller, &capability, kind, request)?,
+                        events: ServiceEventSinkHandle::new(Retagged(stream)),
+                    };
+                    let operation =
+                        execution.begin_streaming_with_cancellation(context, cancellation)?;
+                    response(settle(&execution, operation).await?)
+                }
+            }
+        })
+    }
 }
 
-async fn invoke(
-    execution: &LoadedExecution,
+/// Delivers a provider's frames to the consumer under the consumer's own
+/// invocation identity.
+struct Retagged(ServiceStreamContext);
+impl ServiceEventSink for Retagged {
+    fn emit_event(&self, event: ServiceEvent) -> bmux_plugin_sdk::Result<()> {
+        self.0.events.emit_event(ServiceEvent {
+            invocation_id: self.0.invocation_id.clone(),
+            payload: event.payload,
+        })
+    }
+}
+
+fn response(outcome: NativeOutcome) -> bmux_plugin_sdk::Result<Vec<u8>> {
+    match outcome {
+        NativeOutcome::Service(response) => match response.error {
+            Some(error) => Err(failure(error.message)),
+            None => Ok(response.payload),
+        },
+        NativeOutcome::Error { message, .. } => Err(failure(message)),
+        other => Err(failure(format!("unexpected service outcome {other:?}"))),
+    }
+}
+
+fn service_context(
     provider: &str,
     caller: &str,
     capability: &str,
     kind: ServiceKind,
     request: HostServiceOwnedRequest,
-) -> bmux_plugin_sdk::Result<Vec<u8>> {
-    let context = NativeServiceContext {
+) -> bmux_plugin_sdk::Result<NativeServiceContext> {
+    Ok(NativeServiceContext {
         plugin_id: provider.to_owned(),
         request: ServiceRequest {
             caller_plugin_id: caller.to_owned(),
@@ -215,19 +292,23 @@ async fn invoke(
         cancellation: CancellationToken::new(),
         host_kernel_bridge: None,
         host_service_port: None,
-    };
+    })
+}
+
+async fn invoke(
+    execution: &LoadedExecution,
+    provider: &str,
+    caller: &str,
+    capability: &str,
+    kind: ServiceKind,
+    request: HostServiceOwnedRequest,
+) -> bmux_plugin_sdk::Result<Vec<u8>> {
+    let context = service_context(provider, caller, capability, kind, request)?;
     let id = execution.begin(NativeOperation::Invoke {
         invocation_id: PluginInvocationId::new(),
         context,
     })?;
-    match settle(execution, id).await? {
-        NativeOutcome::Service(response) => match response.error {
-            Some(error) => Err(failure(error.message)),
-            None => Ok(response.payload),
-        },
-        NativeOutcome::Error { message, .. } => Err(failure(message)),
-        other => Err(failure(format!("unexpected service outcome {other:?}"))),
-    }
+    response(settle(execution, id).await?)
 }
 
 /// One plugin's host dispatch: its calls are attributed to it and checked
@@ -256,5 +337,15 @@ impl HostServiceDispatch for Dispatch {
         request: HostServiceOwnedRequest,
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
         self.routes.call(&self.caller, Some(&self.granted), request)
+    }
+
+    fn invoke_stream_async(
+        &self,
+        _: &bmux_plugin_runtime::InvocationScope,
+        request: HostServiceOwnedRequest,
+        stream: ServiceStreamContext,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        self.routes
+            .stream(&self.caller, Some(&self.granted), request, stream)
     }
 }

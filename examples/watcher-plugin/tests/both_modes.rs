@@ -42,17 +42,18 @@ async fn contract(mode: Mode) -> author::Result<()> {
         .load(bmux_example_watcher_plugin::plugin_crate())
         .await?;
 
-    // The watcher's activation bumped by 2 and 3 through the host.
+    // The watcher's activation bumped by 2 and 3 through the host, then
+    // streamed the counter up to 7.
     let state = host.client::<counter_state::v1::Client>();
-    assert_eq!(state.get().await?, 5);
-    observed(&host, 5).await?;
+    assert_eq!(state.get().await?, 7);
+    observed(&host, 7).await?;
     let latest = loop {
         let change = changes.next().await.expect("counter channel stays open")?;
-        if change.value == 5 {
+        if change.value == 7 {
             break change.value;
         }
     };
-    assert_eq!(latest, 5);
+    assert_eq!(latest, 7);
 
     // A command body reaches the counter through the host as well.
     assert_eq!(
@@ -60,18 +61,32 @@ async fn contract(mode: Mode) -> author::Result<()> {
             .await?,
         0
     );
-    observed(&host, 9).await?;
+    observed(&host, 11).await?;
 
     // The fast path (bundled direct handle) and the codec agree.
     let direct = host.client::<counter_commands::v1::Client>();
     let remote = host.remote::<counter_commands::v1::Client>();
-    assert_eq!(direct.incr(1).await?, 10);
-    assert_eq!(remote.incr(1).await?, 11);
-    assert_eq!(host.remote::<counter_state::v1::Client>().get().await?, 11);
-    observed(&host, 11).await?;
+    assert_eq!(direct.incr(1).await?, 12);
+    assert_eq!(remote.incr(1).await?, 13);
+    assert_eq!(host.remote::<counter_state::v1::Client>().get().await?, 13);
+    observed(&host, 13).await?;
+
+    // A plugin streams from another plugin through the host: the watcher's
+    // command calls the counter's streaming `count` (as a dylib, through the
+    // plug-rt streaming route) and checks the frames it received.
+    assert_eq!(
+        host.command("example.watcher", "tally", &["--to", "15"])
+            .await?,
+        0
+    );
+    observed(&host, 15).await?;
+    assert_eq!(
+        bmux_example_watcher_plugin::follow(&remote, 18).await?,
+        vec![16, 17, 18]
+    );
 
     // Provider failures reach consumers on either path.
-    direct.incr(u64::MAX - 11).await?;
+    direct.incr(u64::MAX - 18).await?;
     for client in [&direct, &remote] {
         let error = client.incr(1).await.unwrap_err();
         assert!(error.message.contains("counter overflow"), "{error:?}");
@@ -92,6 +107,19 @@ impl counter_commands::v1::CounterCommands for FakeCounter {
     async fn incr(&self, _cx: &Call, by: u64) -> author::Result<u64> {
         Ok(self.0.fetch_add(by, Ordering::SeqCst) + by)
     }
+
+    async fn count(
+        &self,
+        _cx: &Call,
+        to: u64,
+        events: bmux_plugin_sdk::typed_dispatch::TypedServiceEventSink<u64>,
+        _cancellation: bmux_plugin_sdk::ServiceCancellation,
+    ) -> author::Result<u64> {
+        while self.0.load(Ordering::SeqCst) < to {
+            events.emit(self.0.fetch_add(1, Ordering::SeqCst) + 1)?;
+        }
+        Ok(self.0.load(Ordering::SeqCst))
+    }
 }
 
 impl counter_state::v1::CounterState for FakeCounter {
@@ -110,7 +138,15 @@ async fn against_fakes(mode: Mode) -> author::Result<()> {
         .fake::<dyn counter_state::v1::CounterState, _>(fake.clone())?
         .load(bmux_example_watcher_plugin::plugin_crate())
         .await?;
-    assert_eq!(fake.0.load(Ordering::SeqCst), 5);
+    // Activation: 2 + 3, then streamed up to 7.
+    assert_eq!(fake.0.load(Ordering::SeqCst), 7);
+    // The watcher streams from a fake served by the test, through the host.
+    assert_eq!(
+        host.command("example.watcher", "tally", &["--to", "8"])
+            .await?,
+        0
+    );
+    assert_eq!(fake.0.load(Ordering::SeqCst), 8);
     assert_eq!(
         host.client::<watcher_state::v1::Client>()
             .observed()

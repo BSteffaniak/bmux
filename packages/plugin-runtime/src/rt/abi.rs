@@ -269,6 +269,29 @@ pub struct PlugRtV1 {
     pub io_kill: unsafe extern "C" fn(*const c_void, u64, *mut RtIoError) -> RtStatus,
     /// Release an object (a pending open is abandoned).
     pub io_close: unsafe extern "C" fn(*const c_void, u64),
+    /// Streaming host service calls (see `rt::services`): like
+    /// `service_call`, plus a credit window. The host queues at most
+    /// `window` undelivered event frames; a provider event beyond it is
+    /// refused (the provider's emit fails), never dropped or buffered
+    /// without bound. `RT_UNSUPPORTED` when the host has no streaming route.
+    pub service_stream:
+        unsafe extern "C" fn(*const c_void, u64, u64, *const u8, usize, u32, *mut u64) -> RtStatus,
+    /// Copy the next item into `buf`: event frames in order, then the
+    /// terminal outcome (`*terminal` = 1; the stream is then released).
+    /// `RT_READY` (length written), `RT_PENDING` (woken on the next item),
+    /// `RT_TOO_SMALL` (length written, item retained) or `RT_CLOSED`.
+    /// Taking a frame returns its credit.
+    pub service_stream_poll: unsafe extern "C" fn(
+        *const c_void,
+        u64,
+        *const RtCx,
+        *mut u8,
+        usize,
+        *mut usize,
+        *mut u32,
+    ) -> RtStatus,
+    /// Cancel and release a stream; its host future is dropped.
+    pub service_stream_cancel: unsafe extern "C" fn(*const c_void, u64),
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

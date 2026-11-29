@@ -528,6 +528,12 @@ impl InvocationPorts {
             // wakers; the synchronous route stays the blocking host callback.
             let owner = Arc::clone(self);
             port = port.with_async(move |request| owner.invoke_async(scope, request));
+            // Streaming calls likewise, with frames delivered as the host
+            // queues them within this plugin's credit window.
+            let owner = Arc::clone(self);
+            port = port.with_async_streaming(move |request, stream| {
+                owner.invoke_stream_async(scope, request, stream)
+            });
             // Event subscriptions through the instance's serialized event
             // port, owned by its scope.
             if let Some(client) = bmux_plugin_runtime::rt::guest::installed_client() {
@@ -610,6 +616,56 @@ impl InvocationPorts {
                     details: error.to_string(),
                 })?;
             super::async_host::decode_outcome(&outcome)
+        })
+    }
+    /// One streaming host call through this port: each event frame the host
+    /// queues is handed to `stream.events` as it arrives, then the terminal
+    /// outcome is returned. A sink refusal or a dropped future cancels the
+    /// call on the host.
+    fn invoke_stream_async(
+        self: &Arc<Self>,
+        scope: u64,
+        request: crate::HostServiceOwnedRequest,
+        stream: crate::ServiceStreamContext,
+    ) -> crate::definition::PluginFuture<'static, crate::Result<Vec<u8>>> {
+        let owner = Arc::clone(self);
+        Box::pin(async move {
+            let _admitted = owner.admit(CAP_HOST_SERVICES)?;
+            let request = super::async_host::encode_request(&request)?;
+            let client = bmux_plugin_runtime::rt::guest::installed_client().ok_or(
+                PluginError::UnsupportedHostOperation {
+                    operation: "call_service_stream_async",
+                },
+            )?;
+            let mut call = client.service_stream(
+                scope,
+                owner.table.handle,
+                &request,
+                bmux_plugin_runtime::rt::services::MAX_STREAM_WINDOW,
+            );
+            loop {
+                if stream.cancellation.is_cancelled() {
+                    return Err(PluginError::InvocationCancelled);
+                }
+                match call
+                    .next()
+                    .await
+                    .map_err(|error| PluginError::ServiceProtocol {
+                        details: error.to_string(),
+                    })? {
+                    bmux_plugin_runtime::rt::services::StreamItem::Event(payload) => {
+                        // A refused event ends the call: dropping `call`
+                        // cancels the provider on the host.
+                        stream.events.emit_event(crate::ServiceEvent {
+                            invocation_id: stream.invocation_id.clone(),
+                            payload,
+                        })?;
+                    }
+                    bmux_plugin_runtime::rt::services::StreamItem::Terminal(outcome) => {
+                        return super::async_host::decode_outcome(&outcome);
+                    }
+                }
+            }
         })
     }
     fn availability(

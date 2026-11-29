@@ -185,6 +185,7 @@ pub(super) fn services(
     });
     let synchronous = calls.clone();
     let asynchronous = calls.clone();
+    let streaming = calls.clone();
     let availability = calls.clone();
     let recovery = calls.clone();
     bmux_plugin_sdk::PluginHostServices::new(move |request| {
@@ -198,6 +199,15 @@ pub(super) fn services(
         Box::pin(async move {
             let (scope, port) = calls.port()?;
             let result = port.invoke_async(request).await;
+            scope.finish()?;
+            result
+        })
+    })
+    .with_async_streaming(move |request, stream| {
+        let calls = streaming.clone();
+        Box::pin(async move {
+            let (scope, port) = calls.port()?;
+            let result = port.invoke_stream_async(request, stream).await;
             scope.finish()?;
             result
         })

@@ -18,6 +18,10 @@ interface watcher-state {
 /// Bump the counter through its service and read the value back.
 command watch(by: u64?) title "Bump the counter and read it back";
 
+/// Count the counter up to `to` through its streaming operation and check
+/// every streamed value arrives, in order, before the final one.
+command tally(to: u64) title "Stream the counter up to a value";
+
 world watcher {
     provide watcher-state;
     require counter.counter-commands;

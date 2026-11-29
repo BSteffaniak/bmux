@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::{PluginCommandError, PluginHostServices, TypedDispatchClient};
-use declaration::commands::{WATCH, WatchArgs};
+use declaration::commands::{TALLY, TallyArgs, WATCH, WatchArgs};
 use declaration::provides::watcher_state;
 use declaration::requires::{counter_commands, counter_events, counter_state};
 
@@ -104,17 +104,71 @@ async fn watch_command(cx: &Call, args: WatchArgs) -> author::Result<()> {
     Ok(())
 }
 
+/// Stream the counter up to `to` and check the frames: consecutive values
+/// from the starting point, all delivered before the final value.
+///
+/// # Errors
+/// The call failed, or the frames are not what the counter streamed.
+pub async fn follow<T: TypedDispatchClient + Clone + Sync>(
+    commands: &counter_commands::v1::Client<T>,
+    to: u64,
+) -> author::Result<Vec<u64>> {
+    let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = {
+        let frames = Arc::clone(&frames);
+        bmux_plugin_sdk::typed_dispatch::TypedServiceEventSink::new(move |value: u64| {
+            frames
+                .lock()
+                .map_err(|_| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: "frames poisoned".into(),
+                })?
+                .push(value);
+            Ok(())
+        })
+    };
+    let last = commands
+        .count(to, sink, bmux_plugin_sdk::ServiceCancellation::new())
+        .await?;
+    let frames = std::mem::take(
+        &mut *frames
+            .lock()
+            .map_err(|_| author::Error::failed("frames poisoned"))?,
+    );
+    let consecutive = frames.windows(2).all(|pair| pair[1] == pair[0] + 1);
+    if !consecutive || frames.last().is_some_and(|value| *value != last) || last < to {
+        return Err(author::Error::failed(format!(
+            "streamed {frames:?} then {last} (to {to})"
+        )));
+    }
+    Ok(frames)
+}
+
+async fn tally_command(cx: &Call, args: TallyArgs) -> author::Result<()> {
+    let host = cx
+        .host()
+        .ok_or_else(|| PluginCommandError::unavailable("tally needs host services"))?;
+    let (commands, _) = clients(host);
+    let frames = follow(&commands, args.to).await?;
+    println!(
+        "watcher: followed {} streamed values to {}",
+        frames.len(),
+        args.to
+    );
+    Ok(())
+}
+
 impl Plugin for Watcher {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn watcher_state::v1::WatcherState>()
             .require::<counter_commands::v1::Client>()
             .require::<counter_state::v1::Client>()
             .subscribe::<counter_events::v1::Client>()
-            .command(WATCH, watch_command);
+            .command(WATCH, watch_command)
+            .command(TALLY, tally_command);
     }
 
     /// Follow the counter's changes for the activation's lifetime, then
-    /// exercise it once on the provider.
+    /// exercise it on the provider: two increments, then a stream.
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         if let Err(error) = observe_changes(cx, self.observed.clone()).await {
             // The activation host may not provide an event bus.
@@ -128,6 +182,15 @@ impl Plugin for Watcher {
                 }
                 Err(error) => eprintln!("watcher: activation call failed: {}", error.message),
             }
+        }
+        // Then stream from it: the counter's `count` sends every new value
+        // as an event frame of the call before the final one.
+        match follow(&commands, 7).await {
+            Ok(frames) => eprintln!(
+                "watcher: activation followed {} streamed values to 7",
+                frames.len()
+            ),
+            Err(error) => eprintln!("watcher: activation stream failed: {}", error.message),
         }
         Ok(())
     }

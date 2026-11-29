@@ -433,6 +433,21 @@ impl bmux_plugin_sdk::HostServiceDispatch for EntryDispatch {
             dispatch.invoke_async(&invocation, request).await
         })
     }
+    fn invoke_stream_async(
+        &self,
+        invocation: &InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        stream: bmux_plugin_sdk::ServiceStreamContext,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'static, super::Result<Vec<u8>>> {
+        let selected = self.selected(invocation);
+        let invocation = invocation.clone();
+        Box::pin(async move {
+            let (_entry, dispatch) = selected?;
+            dispatch
+                .invoke_stream_async(&invocation, request, stream)
+                .await
+        })
+    }
     fn selected_service_availability(
         &self,
         invocation: &InvocationScope,
@@ -524,6 +539,23 @@ impl bmux_plugin_sdk::HostServiceDispatch for ActivationDispatch {
         match self.route(invocation) {
             Ok((lease, dispatch)) => {
                 let call = dispatch.invoke_async(invocation, request);
+                Box::pin(async move {
+                    let _lease = lease;
+                    call.await
+                })
+            }
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+    fn invoke_stream_async(
+        &self,
+        invocation: &InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        stream: bmux_plugin_sdk::ServiceStreamContext,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'static, super::Result<Vec<u8>>> {
+        match self.route(invocation) {
+            Ok((lease, dispatch)) => {
+                let call = dispatch.invoke_stream_async(invocation, request, stream);
                 Box::pin(async move {
                     let _lease = lease;
                     call.await

@@ -86,6 +86,27 @@ pub trait HostServiceDispatch: Send + Sync {
             })
         })
     }
+
+    /// Dispatch one request-scoped streaming operation: its event frames go
+    /// to `stream.events` in order, synchronously, before the single
+    /// terminal response is returned. Cancelling `stream.cancellation`
+    /// cancels the provider.
+    ///
+    /// # Errors
+    /// Returns unsupported dispatch by default (never a unary fallback), or
+    /// admission, authorization, delivery and provider failures.
+    fn invoke_stream_async(
+        &self,
+        _invocation: &bmux_plugin_runtime::InvocationScope,
+        _request: crate::HostServiceOwnedRequest,
+        _stream: crate::ServiceStreamContext,
+    ) -> crate::definition::PluginFuture<'static, Result<Vec<u8>>> {
+        Box::pin(async {
+            Err(PluginError::UnsupportedHostOperation {
+                operation: "invoke_stream_async",
+            })
+        })
+    }
 }
 
 /// Operation metadata is not caller authority. Generated BPDL clients own the
@@ -237,6 +258,39 @@ impl BoundHostServicePort {
             let response = port
                 .dispatch
                 .invoke_async(&port.invocation, request)
+                .await?;
+            if response.len() > crate::abi::MAX_BUFFER_BYTES {
+                return Err(PluginError::ServiceProtocol {
+                    details: "async host response exceeds bound; operation must not be replayed"
+                        .into(),
+                });
+            }
+            Ok(response)
+        })
+    }
+
+    /// Dispatch one streaming operation while retaining this exact
+    /// invocation admission (see [`HostServiceDispatch::invoke_stream_async`]).
+    ///
+    /// # Errors
+    /// Rejects stale scopes, unsupported hosts and oversized responses.
+    pub fn invoke_stream_async(
+        &self,
+        request: crate::HostServiceOwnedRequest,
+        stream: crate::ServiceStreamContext,
+    ) -> crate::definition::PluginFuture<'static, Result<Vec<u8>>> {
+        let port = self.clone();
+        Box::pin(async move {
+            request.validate()?;
+            let _guard =
+                port.invocation
+                    .try_admit()
+                    .map_err(|error| PluginError::ServiceProtocol {
+                        details: format!("host port invocation admission rejected: {error}"),
+                    })?;
+            let response = port
+                .dispatch
+                .invoke_stream_async(&port.invocation, request, stream)
                 .await?;
             if response.len() > crate::abi::MAX_BUFFER_BYTES {
                 return Err(PluginError::ServiceProtocol {

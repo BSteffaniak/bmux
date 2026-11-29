@@ -288,6 +288,7 @@ impl TestHost {
     #[must_use]
     pub fn services(&self) -> PluginHostServices {
         let routes = Arc::clone(&self.routes);
+        let streams = Arc::clone(&self.routes);
         let bus = Arc::clone(&self.bus);
         PluginHostServices::new(|request| {
             Err(routes::failure(format!(
@@ -296,6 +297,9 @@ impl TestHost {
             )))
         })
         .with_async(move |request| routes.call(TEST_CALLER, None, request))
+        .with_async_streaming(move |request, stream| {
+            streams.stream(TEST_CALLER, None, request, stream)
+        })
         .with_event_subscriptions(move |kind, state| {
             bmux_plugin::subscribe_event_payloads(&bus, kind, state)
         })

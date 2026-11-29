@@ -283,6 +283,17 @@ impl KernelServices {
     }
 }
 
+/// A provider's frames delivered under the calling invocation's identity.
+struct CallerFrames(bmux_plugin_sdk::ServiceStreamContext);
+impl bmux_plugin_sdk::ServiceEventSink for CallerFrames {
+    fn emit_event(&self, event: bmux_plugin_sdk::ServiceEvent) -> bmux_plugin_sdk::Result<()> {
+        self.0.events.emit_event(bmux_plugin_sdk::ServiceEvent {
+            invocation_id: self.0.invocation_id.clone(),
+            payload: event.payload,
+        })
+    }
+}
+
 impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
     fn selected_service_availability(
         &self,
@@ -321,6 +332,36 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
         request: bmux_plugin_sdk::HostServiceOwnedRequest,
     ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
         Box::pin(self.clone().invoke_owned(invocation.clone(), request))
+    }
+
+    /// Streaming calls take the unary route's checks (instance, admission,
+    /// declared capability) and go through the authenticated server
+    /// invocation; frames reach the caller under its own invocation id.
+    fn invoke_stream_async(
+        &self,
+        invocation: &bmux_plugin_runtime::InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        stream: bmux_plugin_sdk::ServiceStreamContext,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        let host = self.clone();
+        let invocation = invocation.clone();
+        Box::pin(async move {
+            if invocation.instance_id() != host.instance {
+                return Err(failure("host service caller instance mismatch"));
+            }
+            if !host.declares_capability(&request.capability) {
+                return Err(failure("host service capability not declared by caller"));
+            }
+            let authority = host.authority.as_ref().ok_or_else(|| {
+                failure("streaming host calls need an authenticated server invocation")
+            })?;
+            let events = bmux_plugin_sdk::ServiceEventSinkHandle::new(CallerFrames(stream.clone()));
+            authority
+                .clone()
+                .with_plugin_caller(&host.declaration.id)
+                .invoke_stream(&invocation, request, events)
+                .await
+        })
     }
 
     fn invoke(
@@ -1116,12 +1157,7 @@ impl ProductionPlugin {
             self.declaration.id.as_str(), context.request.service.interface_id, context.request.operation,
         )))?;
         let binding = if let Some(parent) = callback_parent {
-            execution.bind_child_callback_with(
-                &parent,
-                invocation.clone(),
-                cancellation,
-                reentry,
-            )
+            execution.bind_child_callback_with(&parent, invocation.clone(), cancellation, reentry)
         } else {
             execution.bind_root_callback(invocation.clone(), cancellation)
         }
@@ -1158,5 +1194,73 @@ impl ProductionPlugin {
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
     ) -> anyhow::Result<bmux_plugin_sdk::ServiceResponse> {
         authority.dispatch(self.clone(), context.clone()).await
+    }
+
+    /// Serve one streaming operation on this provider: its event frames go
+    /// to `events` in order before the terminal response.
+    pub(in crate::runtime) async fn invoke_service_streaming(
+        &self,
+        context: &bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> anyhow::Result<bmux_plugin_sdk::ServiceResponse> {
+        authority
+            .dispatch_streaming(self.clone(), context.clone(), events)
+            .await
+    }
+
+    /// The streaming counterpart of `invoke_service_authenticated_sync`: the
+    /// same authority, callback ancestry and host dispatch, with an event sink.
+    pub(in crate::runtime) fn invoke_service_streaming_authenticated_sync(
+        &self,
+        context: &bmux_plugin_sdk::NativeServiceContext,
+        authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let Backend::Scoped(execution) = &self.backend else {
+            return Err(failure("process plugins do not serve streaming operations"));
+        };
+        let cancellation = authority.cancellation();
+        let callback_parent = authority.callback_parent()?;
+        let kernel_authority = self.kernel_grant.as_ref().map(|_| authority.clone());
+        let host = Arc::new(KernelServices {
+            declaration: self.declaration.clone(),
+            instance: execution.scope().id(),
+            authority: Some(authority),
+            services: context.services.clone(),
+            builtins: Arc::clone(&self.builtins),
+            command_route: None,
+            runtime: host_runtime(execution)?,
+        });
+        let reentry = provider_reentry(&self.declaration, &context.request);
+        let mut service = context.clone();
+        service.host_kernel_bridge = None;
+        service.host_service_port = None;
+        let invocation = execution.begin_invocation_scope()?;
+        let binding = if let Some(parent) = callback_parent {
+            execution.bind_child_callback_with(&parent, invocation.clone(), cancellation, reentry)
+        } else {
+            execution.bind_root_callback(invocation.clone(), cancellation)
+        }
+        .map_err(|error| abandon_unstarted(&invocation, error))?;
+        let kernel = self
+            .kernel_grant
+            .as_ref()
+            .zip(kernel_authority)
+            .map(|(grant, authority)| grant.bind_context(authority, binding.clone()));
+        let host = binding.host_dispatch(Arc::new(move |entry| {
+            Ok(Arc::new((host).with_callback_parent(entry)))
+        }));
+        let started = execution.begin_streaming_with_callback_dispatch(
+            bmux_plugin_sdk::NativeStreamingServiceContext { service, events },
+            binding,
+            Some(host),
+            kernel,
+        );
+        let id = started.map_err(|error| abandon_unstarted(&invocation, error))?;
+        match Self::observe_sync(execution, id)? {
+            NativeOutcome::Service(response) => Ok(response),
+            _ => Err(failure("unexpected streaming service outcome")),
+        }
     }
 }

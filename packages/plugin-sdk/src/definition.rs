@@ -103,6 +103,9 @@ type ServiceInvocation =
     dyn for<'a> Fn(crate::HostServiceRequest<'a>) -> crate::Result<Vec<u8>> + Send + Sync;
 type AsyncServiceInvocation =
     dyn Fn(crate::HostServiceOwnedRequest) -> crate::HostServiceFuture + Send + Sync;
+type AsyncStreamInvocation = dyn Fn(crate::HostServiceOwnedRequest, crate::ServiceStreamContext) -> crate::HostServiceFuture
+    + Send
+    + Sync;
 type ServiceAvailabilityInvocation = dyn Fn(
         crate::typed_dispatch::ServiceAvailabilityKey,
     )
@@ -127,6 +130,7 @@ pub struct PluginHostServices {
     retained_host: Option<Arc<crate::host_services::RetainedHostOpener>>,
     retained_host_v2: Option<Arc<crate::host_services::RetainedHostOpener>>,
     asynchronous: Option<Arc<AsyncServiceInvocation>>,
+    streaming: Option<Arc<AsyncStreamInvocation>>,
     availability: Option<Arc<ServiceAvailabilityInvocation>>,
     registration: Option<Arc<RegistrationInvocation>>,
     kernel: Option<Arc<KernelInvocation>>,
@@ -148,6 +152,11 @@ impl PartialEq for PluginHostServices {
                 _ => false,
             }
             && match (&self.asynchronous, &other.asynchronous) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+            && match (&self.streaming, &other.streaming) {
                 (None, None) => true,
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 _ => false,
@@ -197,6 +206,7 @@ impl PluginHostServices {
             retained_host: None,
             retained_host_v2: None,
             asynchronous: None,
+            streaming: None,
             availability: None,
             registration: None,
             kernel: None,
@@ -465,6 +475,60 @@ impl PluginHostServices {
         })
     }
 
+    /// Bind the trusted host's asynchronous streaming route: request-scoped
+    /// event frames are delivered to the call's sink in order before its
+    /// single terminal response. Generated clients stream through
+    /// [`crate::TypedDispatchClient::invoke_service_stream_raw`] only when
+    /// this route is bound.
+    #[must_use]
+    pub fn with_async_streaming(
+        mut self,
+        callback: impl Fn(
+            crate::HostServiceOwnedRequest,
+            crate::ServiceStreamContext,
+        ) -> PluginFuture<'static, crate::Result<Vec<u8>>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.streaming = Some(Arc::new(callback));
+        self
+    }
+
+    /// Whether a streaming route is bound.
+    #[must_use]
+    pub const fn streams_services(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// Call one streaming operation through the bound streaming route.
+    ///
+    /// # Errors
+    /// Rejects an unbound route and oversized requests/responses; delivery,
+    /// cancellation and provider failures are returned unchanged. There is
+    /// no unary fallback.
+    pub fn call_service_stream_async(
+        &self,
+        request: crate::HostServiceOwnedRequest,
+        stream: crate::ServiceStreamContext,
+    ) -> PluginFuture<'static, crate::Result<Vec<u8>>> {
+        let callback = self.streaming.clone();
+        Box::pin(async move {
+            request.validate()?;
+            let callback = callback.ok_or(crate::PluginError::UnsupportedHostOperation {
+                operation: "call_service_stream_async",
+            })?;
+            let response = callback(request, stream).await?;
+            if response.len() > crate::abi::MAX_BUFFER_BYTES {
+                return Err(crate::PluginError::ServiceProtocol {
+                    details: "async host response exceeds bound; operation must not be replayed"
+                        .into(),
+                });
+            }
+            Ok(response)
+        })
+    }
+
     #[must_use]
     pub fn with_registrations(
         mut self,
@@ -491,6 +555,7 @@ impl PluginHostServices {
     #[must_use]
     pub fn from_bound(port: crate::BoundHostServicePort) -> Self {
         let asynchronous = port.clone();
+        let streaming = port.clone();
         let availability = port.clone();
         let retained_host = port.clone();
         let bound_v2 = port.clone();
@@ -498,6 +563,9 @@ impl PluginHostServices {
             .with_retained_host(move || retained_host.open_retained_host())
             .with_retained_host_v2(move || bound_v2.open_retained_host_v2())
             .with_async(move |request| asynchronous.invoke_async(request))
+            .with_async_streaming(move |request, stream| {
+                streaming.invoke_stream_async(request, stream)
+            })
             .with_service_availability(move |key| availability.selected_service_availability(key))
     }
     /// # Errors
@@ -508,9 +576,53 @@ impl PluginHostServices {
     }
 }
 
+fn owned_request(
+    capability: &str,
+    kind: bmux_ipc::InvokeServiceKind,
+    interface: &str,
+    operation: &str,
+    payload: Vec<u8>,
+) -> crate::HostServiceOwnedRequest {
+    crate::HostServiceOwnedRequest {
+        capability: capability.into(),
+        kind: match kind {
+            bmux_ipc::InvokeServiceKind::Query => crate::ServiceKind::Query,
+            bmux_ipc::InvokeServiceKind::Command => crate::ServiceKind::Command,
+        },
+        interface: interface.into(),
+        operation: operation.into(),
+        payload,
+    }
+}
+
 impl crate::TypedDispatchClient for PluginHostServices {
     fn requires_service_contracts(&self) -> bool {
         true
+    }
+    fn supports_service_streaming(&self) -> bool {
+        self.streams_services()
+    }
+    fn invoke_service_stream_raw(
+        &mut self,
+        capability: &str,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface: &str,
+        operation: &str,
+        payload: Vec<u8>,
+        context: crate::service::ServiceStreamContext,
+    ) -> impl Future<Output = std::result::Result<Vec<u8>, crate::TypedDispatchClientError>> + Send
+    {
+        let future = self.call_service_stream_async(
+            owned_request(capability, kind, interface, operation, payload),
+            context,
+        );
+        let interface = interface.to_owned();
+        let operation = operation.to_owned();
+        async move {
+            future.await.map_err(|error| {
+                crate::TypedDispatchClientError::from_host_error(interface, operation, &error)
+            })
+        }
     }
     fn invoke_service_raw(
         &mut self,
@@ -881,8 +993,9 @@ pub struct PluginDeclarations {
     #[serde(default)]
     pub extensions: Vec<ExtensionDeclaration>,
     /// Why this plugin must ship bundled. Set by plugins that use host
-    /// facilities plug-rt does not proxy into dynamic libraries (sockets,
-    /// child processes, a private executor). The dynamic loader refuses such
+    /// facilities plug-rt does not proxy into dynamic libraries (Tokio's
+    /// runtime-bound APIs, `block_in_place`, a private executor, a library
+    /// that owns its own sockets). The dynamic loader refuses such
     /// a plugin with a typed error instead of letting it fail at runtime.
     #[serde(default)]
     pub bundled_only: Option<String>,

@@ -245,6 +245,27 @@ impl Client {
         super::services::ServiceCall::start(self.table, self.matched, scope, port, request)
     }
 
+    /// Start a streaming host service call through invocation port `port`,
+    /// owned by instance scope `scope`, granting the host `window` frames of
+    /// credit (capped at [`super::services::MAX_STREAM_WINDOW`]).
+    #[must_use]
+    pub fn service_stream(
+        &'static self,
+        scope: u64,
+        port: u64,
+        request: &[u8],
+        window: u32,
+    ) -> super::services::ServiceStream {
+        super::services::ServiceStream::start(
+            self.table,
+            self.matched,
+            scope,
+            port,
+            request,
+            window,
+        )
+    }
+
     /// Host IO (sockets, child processes) opened in instance scope `scope`
     /// through this table: what [`super::net`] and [`super::process`] use
     /// inside a dynamic plugin.

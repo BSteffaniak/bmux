@@ -369,11 +369,23 @@ type ServiceInvokeFuture = Pin<Box<dyn Future<Output = Result<ServiceInvokeOutpu
 type ServiceInvokeHandler =
     dyn Fn(ServiceRoute, ServiceInvokeContext, Vec<u8>) -> ServiceInvokeFuture + Send + Sync;
 type ServiceResolverHandler = dyn Fn(ServiceRoute, Vec<u8>) -> ServiceInvokeFuture + Send + Sync;
+/// A request-scoped streaming operation: event frames go to the sink in
+/// order, synchronously, before the single terminal response.
+type ServiceStreamHandler = dyn Fn(
+        ServiceRoute,
+        ServiceInvokeContext,
+        Vec<u8>,
+        bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> ServiceInvokeFuture
+    + Send
+    + Sync;
 
 #[derive(Default)]
 struct ServiceRegistry {
     handlers: BTreeMap<ServiceRoute, Arc<ServiceInvokeHandler>>,
     checked_handlers: std::collections::BTreeSet<ServiceRoute>,
+    /// Streaming handlers; checked BPDL boundaries only.
+    stream_handlers: BTreeMap<ServiceRoute, Arc<ServiceStreamHandler>>,
 }
 
 #[derive(Debug)]
@@ -403,6 +415,38 @@ fn service_invocation_error_code(error: &anyhow::Error) -> ErrorCode {
 }
 
 impl ServiceRegistry {
+    /// The streaming handler for `route` (exact operation, else the
+    /// interface's wildcard). Streams cross checked BPDL boundaries only.
+    fn stream_handler(
+        &self,
+        route: &ServiceRoute,
+        payload: &[u8],
+    ) -> Result<Arc<ServiceStreamHandler>> {
+        if !bmux_plugin_sdk::service_contract::is_checked(payload)
+            || bmux_plugin_sdk::service_contract::interface_id_for(&route.interface_id, payload)
+                .is_err()
+        {
+            return Err(ServiceCompatibilityError(
+                "streaming service calls need a checked frame for the routed interface",
+            )
+            .into());
+        }
+        let mut wildcard = route.clone();
+        wildcard.operation = "*".to_string();
+        self.stream_handlers
+            .get(route)
+            .or_else(|| self.stream_handlers.get(&wildcard))
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no streaming provider for service capability='{}' interface='{}' operation='{}'",
+                    route.capability,
+                    route.interface_id,
+                    route.operation
+                )
+            })
+    }
+
     fn dispatch(
         &self,
         route: &ServiceRoute,
@@ -772,6 +816,50 @@ impl ServiceInvokeContext {
         let response = self.execute_request(request).await?;
         encode(&response).context("failed encoding kernel bridge response payload")
     }
+
+    /// Invoke one request-scoped streaming service operation through this
+    /// context: the provider's event frames reach `events` in order before
+    /// the terminal response payload is returned. Origin checks and plugin
+    /// attribution are the unary `InvokeService` path's; the call is a
+    /// nested call of the request this context serves. Dropping the future
+    /// abandons the stream (the provider is cancelled).
+    ///
+    /// # Errors
+    /// Invalid stream origin, no streaming provider for the route, a frame
+    /// that is not checked for the routed interface, or the provider's
+    /// failure.
+    pub async fn invoke_service_stream(
+        &self,
+        route: ServiceRoute,
+        payload: Vec<u8>,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> Result<Vec<u8>> {
+        let _nested = self
+            .scope
+            .enter_nested(format!("stream {}.{}", route.interface_id, route.operation));
+        if !self.host_internal {
+            check_stream_origin(&self.state, self.client_id.0)?;
+        }
+        let handler = self
+            .state
+            .service_registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("service registry unavailable"))?
+            .stream_handler(&route, &payload)?;
+        let interface_id = route.interface_id.clone();
+        let operation = route.operation.clone();
+        let invocation = handler(route, self.clone(), payload, events);
+        let output = self
+            .scope
+            .clone()
+            .run(request_scope::watch_invocation(
+                &interface_id,
+                &operation,
+                invocation,
+            ))
+            .await?;
+        Ok(output.payload)
+    }
 }
 
 /// Every dispatch acting for a connection requires that connection's origin to
@@ -920,7 +1008,9 @@ fn authorize_admitted_request(
         Request::InvokeServicePipeline { pipeline } => {
             for step in &pipeline.steps {
                 let payload = match &step.payload {
-                    bmux_ipc::ServicePipelinePayload::Encoded { payload } => Some(payload.as_slice()),
+                    bmux_ipc::ServicePipelinePayload::Encoded { payload } => {
+                        Some(payload.as_slice())
+                    }
                     bmux_ipc::ServicePipelinePayload::JsonTemplate { .. } => None,
                 };
                 let (access, name) = route(
@@ -2034,6 +2124,53 @@ impl BmuxServer {
         }
         registry.handlers.insert(route, wrapped);
         drop(registry);
+        Ok(())
+    }
+
+    /// Register a request-scoped streaming handler for a checked BPDL route
+    /// (`operation` may be `*` for every operation of the interface).
+    /// Streams are reached through [`ServiceInvokeContext::invoke_service_stream`].
+    ///
+    /// # Errors
+    /// Returns an error if the service registry lock is poisoned.
+    pub fn register_checked_service_stream_handler<F, Fut>(
+        &self,
+        capability: impl Into<String>,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: impl Into<String>,
+        operation: impl Into<String>,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: Fn(
+                ServiceRoute,
+                ServiceInvokeContext,
+                Vec<u8>,
+                bmux_plugin_sdk::ServiceEventSinkHandle,
+            ) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<ServiceInvokeOutput>> + Send + 'static,
+    {
+        let wrapped: Arc<ServiceStreamHandler> =
+            Arc::new(move |route, context, payload, events| {
+                Box::pin(handler(route, context, payload, events))
+            });
+        self.state
+            .service_registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("service registry lock poisoned"))?
+            .stream_handlers
+            .insert(
+                ServiceRoute {
+                    capability: capability.into(),
+                    kind,
+                    interface_id: interface_id.into(),
+                    operation: operation.into(),
+                },
+                wrapped,
+            );
         Ok(())
     }
 

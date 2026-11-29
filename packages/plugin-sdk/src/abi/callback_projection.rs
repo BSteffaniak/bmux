@@ -477,6 +477,7 @@ fn services(owner: &Arc<Authority>) -> PluginHostServices {
     let retained_v1 = Arc::clone(owner);
     let availability = Arc::clone(owner);
     let asynchronous = Arc::clone(owner);
+    let streaming = Arc::clone(owner);
     let subscriptions = Arc::clone(owner);
     let registrations = Arc::clone(owner);
     let publications = Arc::clone(owner);
@@ -487,6 +488,10 @@ fn services(owner: &Arc<Authority>) -> PluginHostServices {
         // the call until it settles or is dropped.
         .with_async(move |request| match asynchronous.ports() {
             Ok(ports) => ports.host_port().call_service_async(request),
+            Err(error) => Box::pin(async move { Err(error) }),
+        })
+        .with_async_streaming(move |request, stream| match streaming.ports() {
+            Ok(ports) => ports.host_port().call_service_stream_async(request, stream),
             Err(error) => Box::pin(async move { Err(error) }),
         })
         .with_event_subscriptions(move |kind, state| {

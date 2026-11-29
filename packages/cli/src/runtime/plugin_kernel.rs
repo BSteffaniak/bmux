@@ -1413,6 +1413,61 @@ impl AuthenticatedServiceInvocation {
         .await
         .map_err(anyhow::Error::from)
     }
+
+    /// [`Self::dispatch`] for a streaming operation: the provider's event
+    /// frames reach `events` in order before its terminal response.
+    pub(in crate::runtime) async fn dispatch_streaming(
+        self,
+        provider: super::plugin_runtime::ProductionPlugin,
+        context: bmux_plugin_sdk::NativeServiceContext,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> Result<bmux_plugin_sdk::ServiceResponse> {
+        let _cancel_on_observer_drop = CancelProviderOnDrop(self.cancellation.clone());
+        let runtime = self.runtime.clone();
+        let wait = self.bounded_wait(HOST_SLOT_WAIT);
+        Self::dispatch_host_callback_within(runtime, wait, move || {
+            provider.invoke_service_streaming_authenticated_sync(&context, self.clone(), events)
+        })
+        .await
+        .map_err(anyhow::Error::from)
+    }
+
+    /// Call one streaming service operation through this server invocation,
+    /// attributed like a unary call made through it, while `invocation`
+    /// stays admitted.
+    pub(in crate::runtime) async fn invoke_stream(
+        &self,
+        invocation: &bmux_plugin_runtime::InvocationScope,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        events: bmux_plugin_sdk::ServiceEventSinkHandle,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
+        let _admission = invocation
+            .try_admit()
+            .map_err(|error| protocol(error.to_string()))?;
+        if self.cancellation.is_cancelled() {
+            return Err(protocol("authenticated invocation cancelled".into()));
+        }
+        let kind = invoke_kind_from_service_kind(request.kind)
+            .ok_or_else(|| protocol("unsupported streaming service kind".into()))?;
+        let context = self.caller_plugin.as_ref().map_or_else(
+            || self.context.clone(),
+            |caller| self.context.with_caller_plugin_id(caller),
+        );
+        context
+            .invoke_service_stream(
+                bmux_server::ServiceRoute {
+                    capability: request.capability,
+                    kind,
+                    interface_id: request.interface,
+                    operation: request.operation,
+                },
+                request.payload,
+                events,
+            )
+            .await
+            .map_err(|error| protocol(format!("streaming dispatch failed: {error:#}")))
+    }
 }
 
 /// Route a raw kernel request. Bridge requests never carry plugin
@@ -2179,15 +2234,19 @@ pub(super) fn register_plugin_service_handlers(
             })?;
         // Services retain the same startup instance, never a second factory
         // invocation whose state differs from activation and registrations.
-        let loaded_provider = Arc::clone(loaded_plugins);
-        let provider_declaration = provider.declaration.clone();
-        let host = plugin_host_metadata();
-        let services_for_handler = available_service_descriptors(config, registry)?;
-        let capability_names_for_handler = available_capability_names.clone();
-        let plugin_search_roots_for_handler = plugin_search_roots.clone();
-        let config_for_handler = config.clone();
-        let connection_info_for_handler = connection_info.clone();
-        let enabled_plugins_for_handler = enabled_plugins.clone();
+        let provider = ProviderRoute {
+            loaded: Arc::clone(loaded_plugins),
+            index,
+            declaration: provider.declaration.clone(),
+            host: plugin_host_metadata(),
+            services: available_service_descriptors(config, registry)?,
+            capability_names: available_capability_names.clone(),
+            plugin_search_roots: plugin_search_roots.clone(),
+            config: config.clone(),
+            connection: connection_info.clone(),
+            enabled_plugins: enabled_plugins.clone(),
+        };
+        let streaming = provider.clone();
 
         server.register_checked_service_handler_with_metadata(
             service.capability.as_str().to_string(),
@@ -2195,127 +2254,182 @@ pub(super) fn register_plugin_service_handlers(
             service.interface_id.clone(),
             "*",
             move |route, invoke_context, payload| {
-                let loaded_provider = Arc::clone(&loaded_provider);
-                let provider_declaration = provider_declaration.clone();
-                let host = host.clone();
-                let services = services_for_handler.clone();
-                let capability_names = capability_names_for_handler.clone();
-                let plugin_search_roots = plugin_search_roots_for_handler.clone();
-                let config = config_for_handler.clone();
-                let connection = connection_info_for_handler.clone();
-                let enabled_plugins = enabled_plugins_for_handler.clone();
+                let provider = provider.clone();
                 async move {
                     let started_at = Instant::now();
                     let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
-                    // The caller is the plugin the server authenticated for this
-                    // invocation, the plugin a selected host dispatch is acting
-                    // for, or the host itself. Never decoded from the payload.
-                    let caller_plugin_id = invoke_context.caller_plugin_id().map_or_else(
-                        || {
-                            SELECTED_PLUGIN_CALLER
-                                .try_with(Clone::clone)
-                                .unwrap_or_else(|_| HOST_CALLER_PLUGIN_ID.to_string())
-                        },
-                        ToString::to_string,
-                    );
-                    let provider = &loaded_provider[index];
-                    let mut service_context = bmux_plugin_sdk::NativeServiceContext {
-                        host_service_port: None,
-                        plugin_id: provider_declaration.id.as_str().to_string(),
-                        request: ServiceRequest {
-                            caller_plugin_id,
-                            service: RegisteredService {
-                                capability: HostScope::new(route.capability.as_str())?,
-                                kind: match route.kind {
-                                    InvokeServiceKind::Query => ServiceKind::Query,
-                                    InvokeServiceKind::Command => ServiceKind::Command,
-                                },
-                                interface_id: route.interface_id,
-                                provider: bmux_plugin_sdk::ProviderId::Plugin(
-                                    provider_declaration.id.as_str().to_string(),
-                                ),
-                            },
-                            operation: route.operation,
-                            payload,
-                        },
-                        required_capabilities: provider_declaration
-                            .required_capabilities
-                            .iter()
-                            .chain(provider_declaration.optional_capabilities.iter())
-                            .map(ToString::to_string)
-                            .collect(),
-                        provided_capabilities: provider_declaration
-                            .provided_capabilities
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect(),
-                        services,
-                        available_capabilities: capability_names,
-                        enabled_plugins,
-                        plugin_search_roots,
-                        host,
-                        connection,
-                        settings: config
-                            .plugins
-                            .settings
-                            .get(provider_declaration.id.as_str())
-                            .cloned(),
-                        plugin_settings_map: config.plugins.settings.clone(),
-                        // A host-issued context acts for no connected client;
-                        // providers must not mistake its synthetic id for one.
-                        caller_client_id: invoke_context
-                            .connected_client_id()
-                            .map(|client| client.0),
-                        cancellation: bmux_plugin_sdk::CancellationToken::default(),
-                        host_kernel_bridge: None,
-                    };
-                    // The provider sees how long its caller still waits, so its own
-                    // waits can end then instead of outlasting the reply nobody reads.
-                    let remaining = invoke_context
-                        .request_deadline()
-                        .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-                    if remaining.is_some_and(|remaining| remaining.is_zero()) {
-                        return Err(bmux_plugin_sdk::PluginError::HostTimeout {
-                            details: format!(
-                                "client deadline passed before {} could start",
-                                provider_declaration.id.as_str()
-                            ),
-                        }
-                        .into());
-                    }
-                    let retained = RetainedKernelContext::register(invoke_context.clone())?;
-                    service_context.cancellation =
-                        retained.cancellation().with_remaining(remaining);
-                    service_context.host_kernel_bridge = Some(retained.bridge());
-                    let response = provider.invoke_service(&service_context, authority).await?;
+                    let (service_context, _retained) =
+                        provider.context(route, &invoke_context, payload)?;
+                    let response = provider
+                        .instance()
+                        .invoke_service(&service_context, authority)
+                        .await?;
                     let elapsed_us = started_at.elapsed().as_micros();
                     tracing::trace!(
                         target: "bmux_cli::plugin_service",
-                        plugin_id = provider_declaration.id.as_str(),
+                        plugin_id = provider.declaration.id.as_str(),
                         elapsed_us,
                         "plugin service handler dispatched"
                     );
-                    if let Some(error) = response.error {
-                        if error.is_deadline_exceeded() {
-                            // The work may still finish; the client hears a timeout.
-                            return Err(bmux_plugin_sdk::PluginError::HostTimeout {
-                                details: error.message,
-                            }
-                            .into());
-                        }
-                        anyhow::bail!(error.message);
-                    }
-
-                    Ok(bmux_server::ServiceInvokeOutput {
-                        payload: response.payload,
-                        metadata: BTreeMap::new(),
-                    })
+                    provider_output(response)
+                }
+            },
+        )?;
+        // Request-scoped streaming operations of the same interface: event
+        // frames reach the caller's sink in order before the terminal response.
+        server.register_checked_service_stream_handler(
+            service.capability.as_str().to_string(),
+            invoke_kind,
+            service.interface_id.clone(),
+            "*",
+            move |route, invoke_context, payload, events| {
+                let provider = streaming.clone();
+                async move {
+                    let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
+                    let (service_context, _retained) =
+                        provider.context(route, &invoke_context, payload)?;
+                    let response = provider
+                        .instance()
+                        .invoke_service_streaming(&service_context, authority, events)
+                        .await?;
+                    provider_output(response)
                 }
             },
         )?;
     }
 
     Ok(())
+}
+
+/// One provider plugin's server routes: the startup instance and what its
+/// service contexts are built from.
+#[derive(Clone)]
+struct ProviderRoute {
+    loaded: Arc<Vec<super::plugin_runtime::ProductionPlugin>>,
+    index: usize,
+    declaration: bmux_plugin::PluginDeclaration,
+    host: bmux_plugin_sdk::HostMetadata,
+    services: Vec<RegisteredService>,
+    capability_names: Vec<String>,
+    plugin_search_roots: Vec<String>,
+    config: BmuxConfig,
+    connection: bmux_plugin_sdk::HostConnectionInfo,
+    enabled_plugins: Vec<String>,
+}
+
+impl ProviderRoute {
+    fn instance(&self) -> &super::plugin_runtime::ProductionPlugin {
+        &self.loaded[self.index]
+    }
+
+    /// The provider's context for one invocation, with the kernel context it
+    /// retains for the call's duration.
+    fn context(
+        &self,
+        route: bmux_server::ServiceRoute,
+        invoke_context: &ServiceInvokeContext,
+        payload: Vec<u8>,
+    ) -> Result<(bmux_plugin_sdk::NativeServiceContext, RetainedKernelContext)> {
+        // The caller is the plugin the server authenticated for this
+        // invocation, the plugin a selected host dispatch is acting for, or
+        // the host itself. Never decoded from the payload.
+        let caller_plugin_id = invoke_context.caller_plugin_id().map_or_else(
+            || {
+                SELECTED_PLUGIN_CALLER
+                    .try_with(Clone::clone)
+                    .unwrap_or_else(|_| HOST_CALLER_PLUGIN_ID.to_string())
+            },
+            ToString::to_string,
+        );
+        let declaration = &self.declaration;
+        let mut service_context = bmux_plugin_sdk::NativeServiceContext {
+            host_service_port: None,
+            plugin_id: declaration.id.as_str().to_string(),
+            request: ServiceRequest {
+                caller_plugin_id,
+                service: RegisteredService {
+                    capability: HostScope::new(route.capability.as_str())?,
+                    kind: match route.kind {
+                        InvokeServiceKind::Query => ServiceKind::Query,
+                        InvokeServiceKind::Command => ServiceKind::Command,
+                    },
+                    interface_id: route.interface_id,
+                    provider: bmux_plugin_sdk::ProviderId::Plugin(
+                        declaration.id.as_str().to_string(),
+                    ),
+                },
+                operation: route.operation,
+                payload,
+            },
+            required_capabilities: declaration
+                .required_capabilities
+                .iter()
+                .chain(declaration.optional_capabilities.iter())
+                .map(ToString::to_string)
+                .collect(),
+            provided_capabilities: declaration
+                .provided_capabilities
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            services: self.services.clone(),
+            available_capabilities: self.capability_names.clone(),
+            enabled_plugins: self.enabled_plugins.clone(),
+            plugin_search_roots: self.plugin_search_roots.clone(),
+            host: self.host.clone(),
+            connection: self.connection.clone(),
+            settings: self
+                .config
+                .plugins
+                .settings
+                .get(declaration.id.as_str())
+                .cloned(),
+            plugin_settings_map: self.config.plugins.settings.clone(),
+            // A host-issued context acts for no connected client; providers
+            // must not mistake its synthetic id for one.
+            caller_client_id: invoke_context.connected_client_id().map(|client| client.0),
+            cancellation: bmux_plugin_sdk::CancellationToken::default(),
+            host_kernel_bridge: None,
+        };
+        // The provider sees how long its caller still waits, so its own waits
+        // can end then instead of outlasting the reply nobody reads.
+        let remaining = invoke_context
+            .request_deadline()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return Err(bmux_plugin_sdk::PluginError::HostTimeout {
+                details: format!(
+                    "client deadline passed before {} could start",
+                    declaration.id.as_str()
+                ),
+            }
+            .into());
+        }
+        let retained = RetainedKernelContext::register(invoke_context.clone())?;
+        service_context.cancellation = retained.cancellation().with_remaining(remaining);
+        service_context.host_kernel_bridge = Some(retained.bridge());
+        Ok((service_context, retained))
+    }
+}
+
+/// A provider's response as the server's service output.
+fn provider_output(
+    response: bmux_plugin_sdk::ServiceResponse,
+) -> Result<bmux_server::ServiceInvokeOutput> {
+    if let Some(error) = response.error {
+        if error.is_deadline_exceeded() {
+            // The work may still finish; the client hears a timeout.
+            return Err(bmux_plugin_sdk::PluginError::HostTimeout {
+                details: error.message,
+            }
+            .into());
+        }
+        anyhow::bail!(error.message);
+    }
+    Ok(bmux_server::ServiceInvokeOutput {
+        payload: response.payload,
+        metadata: BTreeMap::new(),
+    })
 }
 
 pub(super) fn service_descriptors_from_declarations<'a>(
