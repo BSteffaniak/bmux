@@ -660,6 +660,10 @@ mod tests {
                             Err(error) => panic!("HTTP fixture accept failed: {error}"),
                         }
                     };
+                    // An accepted socket may inherit the listener's
+                    // non-blocking mode (BSD, macOS): block, bounded by the
+                    // timeouts below, so the read waits for the request.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
