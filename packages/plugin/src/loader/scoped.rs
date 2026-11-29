@@ -1638,7 +1638,7 @@ impl LoadedExecution {
         policy: PluginConcurrencyConfig,
     ) -> Result<u64> {
         reject_executable_context(native.host_kernel_bridge.is_some())?;
-        let _control = self.activation_control()?;
+        let _control = self.control()?;
         self.ensure_capacity()?;
         self.ensure_activation_port_negotiated()?;
         let activation = self.scope.begin_activation(policy).map_err(scope_error)?;
@@ -2328,27 +2328,16 @@ impl LoadedExecution {
         Ok(guard)
     }
 
+    /// Synchronous lifecycle control (the pre-activation binds, activation and
+    /// destruction). Once claimed, control refuses every new ordinary admission,
+    /// so only admissions already starting an operation remain; each is held
+    /// only for that synchronous start on another thread, so wait (bounded by
+    /// the teardown timeout) for them to leave instead of refusing the
+    /// transition. A provider's services become reachable before its
+    /// activation, and a caller racing that window (an activated plugin's
+    /// background task) must not fail the server's startup, whether it lands
+    /// on the activation itself or on one of the binds that precede it.
     fn control(&self) -> Result<ControlGuard<'_>> {
-        self.control
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| failure("execution lifecycle control busy; operation not admitted"))?;
-        let guard = ControlGuard(&self.control);
-        if self.operation_admissions.load(Ordering::SeqCst) != 0 {
-            return Err(failure(
-                "ordinary operation admission in progress; lifecycle not admitted",
-            ));
-        }
-        Ok(guard)
-    }
-
-    /// Lifecycle control for activation. Once claimed, control refuses every new
-    /// ordinary admission, so only admissions already starting an operation remain;
-    /// each is held only for that synchronous start on another thread, so wait
-    /// (bounded by the teardown timeout) for them to leave instead of refusing the
-    /// activation. A provider's services become reachable before its activation,
-    /// and a caller racing that window (an activated plugin's background task) must
-    /// not fail the server's startup.
-    fn activation_control(&self) -> Result<ControlGuard<'_>> {
         self.control
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|_| failure("execution lifecycle control busy; operation not admitted"))?;
@@ -3355,7 +3344,7 @@ impl LoadedExecution {
     /// # Errors
     /// Work remains outstanding or backend destruction fails.
     pub async fn destroy(&self) -> Result<()> {
-        let _control = self.control()?;
+        let _control = self.lifecycle_control().await?;
         if retained::has_owner(self)? {
             return Err(failure(
                 "retained host cleanup outstanding; execution image retained",
