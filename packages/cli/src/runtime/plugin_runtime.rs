@@ -3630,7 +3630,10 @@ mod tests {
             .expect("time should be monotonic for test")
             .as_nanos();
         let id = TEMP_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("bmux-cli-plugin-test-{nanos}-{id}"));
+        // The process id too: nextest runs each test in its own process (the counter is 0 in
+        // every one), and the clock may read the same in two of them.
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("bmux-cli-plugin-test-{nanos}-{pid}-{id}"));
         std::fs::create_dir_all(&dir).expect("temp dir should be created");
         dir
     }
