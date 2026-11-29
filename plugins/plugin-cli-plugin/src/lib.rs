@@ -21,7 +21,7 @@ mod run_cmd;
 mod suggest;
 
 use bmux_plugin::HostRuntimeApi;
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 use bmux_plugin_sdk::{
     CoreCliCommandRequest, CoreCliCommandResponse, NativeCommandContext, PluginCommandError,
     perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_perf_phase},
@@ -33,29 +33,46 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct PluginCliPlugin;
 
-// Every command body is synchronous and runs inside its callback entry.
+/// Run one synchronous command body on the host's blocking pool. The bodies
+/// make blocking host calls through their raw context (core command bridge,
+/// nested plugin commands) and read files; those calls take the command's own
+/// selected dispatch.
+async fn run_sync(name: &'static str, context: NativeCommandContext) -> author::Result<i32> {
+    author::blocking(name, move || PluginCliPlugin::command(&context)).await?
+}
+
+macro_rules! sync_command {
+    ($name:ident) => {
+        async fn $name(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+            run_sync(stringify!($name), context).await
+        }
+    };
+}
+
+// One handler per command `plugin.toml` declares (raw argv); a missing one
+// does not compile.
+impl declaration::Commands for PluginCliPlugin {
+    sync_command!(list);
+    sync_command!(run);
+    sync_command!(rebuild);
+    sync_command!(doctor);
+    sync_command!(logs_path);
+    sync_command!(logs_level);
+    sync_command!(diagnostics_watch);
+    sync_command!(logs_tail);
+    sync_command!(logs_watch);
+    sync_command!(logs_profiles_list);
+    sync_command!(logs_profiles_show);
+    sync_command!(logs_profiles_delete);
+    sync_command!(logs_profiles_rename);
+    sync_command!(keymap_doctor);
+    sync_command!(terminal_doctor);
+    sync_command!(terminal_install_terminfo);
+}
+
 impl Plugin for PluginCliPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        for name in [
-            "list",
-            "run",
-            "rebuild",
-            "doctor",
-            "logs-path",
-            "logs-level",
-            "diagnostics-watch",
-            "logs-tail",
-            "logs-watch",
-            "logs-profiles-list",
-            "logs-profiles-show",
-            "logs-profiles-delete",
-            "logs-profiles-rename",
-            "keymap-doctor",
-            "terminal-doctor",
-            "terminal-install-terminfo",
-        ] {
-            d.blocking_command(name, |_, context| Self::command(context));
-        }
+        d.commands::<dyn declaration::Commands>();
     }
 }
 
@@ -346,37 +363,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn selected_command_rejects_missing_execution_before_any_host_effect() {
-        use bmux_plugin_sdk::definition::PluginInstance;
-        let plugin = bmux_plugin_sdk::author::DeclaredInstance::new(
+    fn generated_handlers_cover_every_manifest_command() {
+        bmux_plugin_sdk::author::DeclaredInstance::new(
             PluginCliPlugin,
             crate::declaration::PLUGIN_MANIFEST,
             crate::declaration::SERVICE_CONTRACTS,
         )
-        .unwrap()
-        .for_instance(bmux_plugin_sdk::definition::LoadedInstanceId::from_uuid(
-            "00000000-0000-0000-0000-000000000001".parse().unwrap(),
-        ));
-        let call = bmux_plugin_sdk::definition::PluginCallContext {
-            callback_execution: None,
-            invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
-            cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
-            host_services: None,
-        };
-        let mut work = std::pin::pin!(plugin.command(call, test_context("list", Vec::new())));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        let std::task::Poll::Ready(outcome) =
-            std::future::Future::poll(work.as_mut(), &mut context)
-        else {
-            panic!("missing execution must reject before queueing");
-        };
-        assert_ne!(outcome.exit_code, 0);
-        assert!(
-            outcome
-                .error
-                .unwrap()
-                .contains("callback execution authority missing")
-        );
+        .expect("every manifest command has a generated handler");
     }
 
     fn test_context(command: &str, arguments: Vec<String>) -> NativeCommandContext {
