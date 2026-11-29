@@ -98,6 +98,17 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
         || "plugin".into(),
         |name| name.to_string_lossy().into_owned(),
     );
+    // The package cache above is per process, but every test binary packages
+    // into the same `<target>/plugin-dylib`, and several package the same
+    // crate (the watcher's test packages the counter too). Concurrent cargo
+    // builds there can replace a library another process is about to check or
+    // load, so packaging holds an exclusive lock across processes.
+    let dylib_target = target.join("plugin-dylib");
+    std::fs::create_dir_all(&dylib_target).map_err(|error| failure(error.to_string()))?;
+    let lock = std::fs::File::create(dylib_target.join(".bmux-test-packaging.lock"))
+        .map_err(|error| failure(format!("open the packaging lock: {error}")))?;
+    lock.lock()
+        .map_err(|error| failure(format!("take the packaging lock: {error}")))?;
     let mut command = Command::new("python3");
     command
         .arg("-B")
@@ -107,7 +118,7 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
         .args(["--component", "backend", "--build", "--artifact-id"])
         .arg(format!("test-host-{label}"))
         .arg("--cargo-target-dir")
-        .arg(target.join("plugin-dylib"));
+        .arg(&dylib_target);
     if release {
         command.arg("--release");
     }
@@ -127,7 +138,14 @@ fn backend_dylib(manifest: &str) -> bmux_plugin_sdk::Result<PathBuf> {
         .last()
         .map(PathBuf::from)
         .filter(|library| library.is_file())
-        .ok_or_else(|| failure(format!("the packager reported no library for {manifest}")))?;
+        .ok_or_else(|| {
+            failure(format!(
+                "the packager reported no library for {manifest}:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        })?;
+    drop(lock);
     packaged.insert(manifest.to_owned(), library.clone());
     drop(packaged);
     Ok(library)
