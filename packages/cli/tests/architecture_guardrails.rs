@@ -4050,3 +4050,122 @@ fn presentations_take_tab_order_from_the_personal_projection() {
         "the finder must read view membership from the attachment's own view"
     );
 }
+
+// ── Plugin authoring ratchet ─────────────────────────────────────────
+//
+// Plugins are moving off hand-routed services and blocking bodies onto
+// BPDL-generated providers (`provide::<dyn I>()`) and generated command
+// handlers (`commands::<dyn declaration::Commands>()`). Each legacy form is
+// counted across `plugins/*-plugin/src` (and `bundled_only` across plugin
+// settings and BPDL) and may never exceed its ceiling.
+//
+// When you port a plugin, LOWER the matching ceilings below to the new
+// counts in the same change. Never raise a ceiling: new code uses generated
+// providers, generated command handlers and async generated clients.
+const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
+    ("route_service!", 35),
+    ("blocking_command", 189),
+    ("blocking_services", 22),
+    ("blocking_activate", 19),
+    ("blocking_deactivate", 11),
+    ("blocking_events", 0),
+    ("block_on_typed_dispatch", 180),
+    ("typed_services", 42),
+    ("native_services", 2),
+    ("bundled_only", 18),
+];
+
+/// Occurrences of `token` as a whole identifier (a trailing `!` is part of
+/// a macro token).
+fn count_token(source: &str, token: &str) -> usize {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    source
+        .match_indices(token)
+        .filter(|(start, _)| {
+            let before = source[..*start].chars().next_back();
+            let after = source[start + token.len()..].chars().next();
+            !before.is_some_and(is_ident) && (token.ends_with('!') || !after.is_some_and(is_ident))
+        })
+        .count()
+}
+
+fn legacy_plugin_form_counts() -> std::collections::BTreeMap<&'static str, usize> {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut counts: std::collections::BTreeMap<&'static str, usize> = LEGACY_PLUGIN_FORM_CEILINGS
+        .iter()
+        .map(|(form, _)| (*form, 0))
+        .collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(&plugins)
+        .expect("plugins directory")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    let mut bundled_only = 0;
+    for dir in &dirs {
+        // BPDL may carry the packaging constraint once manifests move there.
+        if let Ok(files) = std::fs::read_dir(dir.join("bpdl")) {
+            for file in files.flatten() {
+                let source = std::fs::read_to_string(file.path()).unwrap_or_default();
+                bundled_only +=
+                    count_token(&source, "bundled_only") + count_token(&source, "bundled-only");
+            }
+        }
+        let is_plugin = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-plugin"));
+        if !is_plugin {
+            continue;
+        }
+        walk_rust_files(&dir.join("src"), &mut |path| {
+            let source = std::fs::read_to_string(path).expect("read plugin source");
+            for (form, count) in &mut counts {
+                *count += count_token(&source, form);
+            }
+        });
+        let settings = std::fs::read_to_string(dir.join("plugin.toml")).unwrap_or_default();
+        bundled_only += count_token(&settings, "bundled_only");
+    }
+    counts.insert("bundled_only", bundled_only);
+    counts
+}
+
+#[test]
+fn legacy_plugin_authoring_forms_only_shrink() {
+    let counts = legacy_plugin_form_counts();
+    let exceeded: Vec<String> = LEGACY_PLUGIN_FORM_CEILINGS
+        .iter()
+        .filter(|(form, ceiling)| counts[form] > *ceiling)
+        .map(|(form, ceiling)| format!("{form}: {} > ceiling {ceiling}", counts[form]))
+        .collect();
+    assert!(
+        exceeded.is_empty(),
+        "legacy plugin authoring forms grew; use generated providers \
+         (`provide::<dyn I>()`), generated command handlers \
+         (`commands::<dyn declaration::Commands>()`) and async generated \
+         clients instead (counts: {counts:?}):\n{}",
+        exceeded.join("\n")
+    );
+}
+
+#[test]
+fn legacy_form_counter_matches_whole_tokens_only() {
+    assert_eq!(
+        count_token("d.blocking_command(\"a\", f)", "blocking_command"),
+        1
+    );
+    assert_eq!(
+        count_token("blocking_commands blocking_command_x", "blocking_command"),
+        0
+    );
+    assert_eq!(count_token("route_service!(ctx, {})", "route_service!"), 1);
+    assert_eq!(
+        count_token(
+            "bmux_plugin::block_on_typed_dispatch(f)",
+            "block_on_typed_dispatch"
+        ),
+        1
+    );
+}

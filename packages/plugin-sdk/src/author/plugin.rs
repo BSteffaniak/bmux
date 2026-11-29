@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     BoxFuture, Call, CommandArgs, CommandDecl, ContractEvent, Error, EventClient, EventDelivery,
-    EventEmitter, Extends, Provides, RequiredInterface, Result,
+    EventEmitter, Extends, HandlesCommands, Provides, RequiredInterface, Result,
 };
 use crate::definition::{
     CommandOutcome, LoadedInstanceId, PluginCallContext, PluginCreateContext, PluginFuture,
@@ -154,6 +154,8 @@ type ExtensionDispatch<P> = for<'a> fn(&'a P, &'a Call, &'a [u8]) -> BoxFuture<'
 type CommandFn<P> = Box<
     dyn for<'a> Fn(&'a P, Call, NativeCommandContext) -> BoxFuture<'a, Result<i32>> + Send + Sync,
 >;
+type TypedCommandFn<P> =
+    for<'a> fn(&'a P, &'a Call, &str, NativeCommandContext) -> Option<BoxFuture<'a, Result<i32>>>;
 type EventFn<P> =
     Box<dyn for<'a> Fn(&'a P, PluginEvent) -> BoxFuture<'a, Result<()>> + Send + Sync>;
 type NativeServiceFn<P> = Box<
@@ -205,6 +207,8 @@ type CliCommand =
 enum CommandRun<P> {
     Cli(CliCommand),
     Async(CommandFn<P>),
+    /// One command of a generated handler set (`commands::<dyn C>()`).
+    Typed(TypedCommandFn<P>),
     Blocking(BlockingCommandFn<P>),
 }
 
@@ -327,8 +331,27 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
+    /// Handle every command the manifest declares through the generated
+    /// handler trait: `commands::<dyn declaration::Commands>()`.
+    ///
+    /// The trait has one `async fn` per manifest command: typed BPDL
+    /// commands take their generated `*Args`, hand-declared commands take
+    /// the raw [`NativeCommandContext`]. It does not compile unless `P`
+    /// implements every handler. Handlers run on this instance (not a fresh
+    /// CLI instance) inside the command's callback entry, and record outcome
+    /// metadata with [`Call::record_outcome`].
+    pub fn commands<C: ?Sized + HandlesCommands<P>>(&mut self) -> &mut Self {
+        for name in C::NAMES {
+            self.commands.push(Command {
+                name,
+                run: CommandRun::Typed(<C as HandlesCommands<P>>::dispatch),
+            });
+        }
+        self
+    }
+
     /// Handle a command `plugin.toml` declares by hand, with the raw host
-    /// context. Prefer BPDL commands and [`Self::command`].
+    /// context. Prefer the generated handler trait ([`Self::commands`]).
     pub fn native_command<F>(&mut self, name: &'static str, handler: F) -> &mut Self
     where
         F: for<'a> NativeCommandHandler<'a, P> + Copy + 'static,
@@ -670,6 +693,17 @@ impl Activation {
         &self.context.capabilities
     }
 
+    /// The host lifecycle context with this activation's host-supplied
+    /// capabilities attached: what a `blocking_activate` body received, for
+    /// host helpers that read activation capabilities from a
+    /// [`NativeLifecycleContext`].
+    #[must_use]
+    pub fn native_with_capabilities(&self) -> NativeLifecycleContext {
+        let mut native = self.context.native.clone();
+        native.capabilities = self.context.capabilities.clone();
+        native
+    }
+
     /// The activation's host services.
     ///
     /// # Errors
@@ -779,6 +813,15 @@ impl Deactivation {
     #[must_use]
     pub const fn lifecycle(&self) -> &PluginLifecycleContext {
         &self.context
+    }
+
+    /// The host lifecycle context with the host-supplied capabilities
+    /// attached, as a `blocking_deactivate` body received it.
+    #[must_use]
+    pub fn native_with_capabilities(&self) -> NativeLifecycleContext {
+        let mut native = self.context.native.clone();
+        native.capabilities = self.context.capabilities.clone();
+        native
     }
 }
 
@@ -948,8 +991,30 @@ impl<P: Plugin> DeclaredInstance<P> {
     }
 
     /// The base call for invocations that carry no host context.
-    fn base_call(&self) -> Call {
-        Call::detached().with_events(self.emitter())
+    fn base_call(&self, host: Option<PluginHostServices>) -> Call {
+        Call::detached()
+            .with_events(self.emitter())
+            .with_bound_host(host)
+    }
+
+    /// Run an async author body while holding this invocation's callback
+    /// entry, as synchronous bodies do: onward host calls (services, kernel
+    /// requests, nested commands) carry the entry as their call-chain parent,
+    /// so same-instance re-entry is detected exactly as for a blocking body
+    /// (`@reentrant` queries admitted, other recursion refused). Without a
+    /// host execution authority (tests, detached calls) the body runs as is.
+    async fn within_entry<T>(
+        &self,
+        execution: Option<&PluginCallbackContext>,
+        body: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let entry = match (execution, self.instance) {
+            (Some(execution), Some(instance)) => Some(execution.enter_adapter_entry(instance)?),
+            _ => None,
+        };
+        let result = body.await;
+        drop(entry);
+        result
     }
 
     fn provided(&self, interface: &str) -> Option<&Provided<P>> {
@@ -1069,6 +1134,40 @@ impl<P: Plugin> DeclaredInstance<P> {
         result
     }
 
+    fn register_provided(
+        &self,
+        registry: &mut TypedServiceRegistry,
+        host: Option<&PluginHostServices>,
+    ) -> PluginResult<()> {
+        for entry in &self.declarations.provided {
+            (entry.register)(self.plugin.clone(), self.base_call(host.cloned()), registry)
+                .map_err(|error| Error::failed(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Run one instance-bound async command with an outcome sink and return
+    /// its outcome with the recorded metadata. Generated handler sets run
+    /// inside the command's callback entry (`entered`), as blocking bodies
+    /// do; `native_command` bodies keep running without one.
+    async fn run_command<'a>(
+        &'a self,
+        call: PluginCallContext,
+        entered: bool,
+        run: impl FnOnce(&'a P, Call) -> BoxFuture<'a, Result<i32>>,
+    ) -> CommandOutcome {
+        let execution = call.callback_execution.clone().filter(|_| entered);
+        let cx = Call::from_invocation(call)
+            .with_events(self.emitter())
+            .with_outcome();
+        let result = self
+            .within_entry(execution.as_ref(), run(&self.plugin, cx.clone()))
+            .await;
+        let mut outcome = CommandOutcome::from(result);
+        outcome.metadata = cx.outcome_metadata();
+        outcome
+    }
+
     /// The generated contract of a service served without generated bindings.
     fn native_contract(&self, interface: &str) -> Option<&'static [u8]> {
         self.services
@@ -1111,6 +1210,19 @@ fn checked_response(mut response: ServiceResponse, checked: bool) -> ServiceResp
         response.payload = crate::service_contract::encode_response(&response.payload);
     }
     response
+}
+
+/// Run a CLI-scoped BPDL command and return its outcome with the metadata
+/// it recorded through [`Call::record_outcome`].
+async fn run_cli(
+    run: &CliCommand,
+    call: PluginCallContext,
+    context: NativeCommandContext,
+) -> CommandOutcome {
+    let cx = Call::from_invocation(call).with_outcome();
+    let mut outcome = CommandOutcome::from(run(cx.clone(), context).await);
+    outcome.metadata = cx.outcome_metadata();
+    outcome
 }
 
 fn cancelled(call: &PluginCallContext) -> PluginResult<()> {
@@ -1175,10 +1287,23 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                 return Err(crate::PluginCommandError::unknown_command(&context.command)).into();
             };
             match &command.run {
-                CommandRun::Cli(run) => run(Call::from_invocation(call), context).await.into(),
+                CommandRun::Cli(run) => run_cli(run, call, context).await,
                 CommandRun::Async(run) => {
-                    let cx = Call::from_invocation(call).with_events(self.emitter());
-                    run(&self.plugin, cx, context).await.into()
+                    self.run_command(call, false, |plugin, cx| run(plugin, cx, context))
+                        .await
+                }
+                CommandRun::Typed(dispatch) => {
+                    let dispatch = *dispatch;
+                    let name = context.command.clone();
+                    self.run_command(call, true, move |plugin, cx| {
+                        Box::pin(async move {
+                            match dispatch(plugin, &cx, &name, context) {
+                                Some(run) => run.await,
+                                None => Err(Error::unknown_command(&name)),
+                            }
+                        })
+                    })
+                    .await
                 }
                 CommandRun::Blocking(run) => {
                     if let Err(error) = cancelled(&call) {
@@ -1202,9 +1327,15 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
     ) -> PluginFuture<'_, PluginResult<ServiceResponse>> {
         Box::pin(async move {
             let interface = context.request.service.interface_id.clone();
+            let execution = call.callback_execution.clone();
             if let Some(entry) = self.provided(&interface) {
                 let cx = Call::from_service(call, &context).with_events(self.emitter());
-                return (entry.dispatch)(&self.plugin, cx, context).await;
+                return self
+                    .within_entry(
+                        execution.as_ref(),
+                        (entry.dispatch)(&self.plugin, cx, context),
+                    )
+                    .await;
             }
             match &self.declarations.native_services {
                 None => Ok(unsupported_interface(&interface)),
@@ -1232,9 +1363,15 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
     ) -> PluginFuture<'_, PluginResult<ServiceResponse>> {
         Box::pin(async move {
             let interface = context.service.request.service.interface_id.clone();
+            let execution = call.callback_execution.clone();
             if let Some(entry) = self.provided(&interface) {
                 let cx = Call::from_service(call, &context.service).with_events(self.emitter());
-                return (entry.dispatch_streaming)(&self.plugin, cx, context).await;
+                return self
+                    .within_entry(
+                        execution.as_ref(),
+                        (entry.dispatch_streaming)(&self.plugin, cx, context),
+                    )
+                    .await;
             }
             match &self.declarations.native_services {
                 None => Ok(unsupported_interface(&interface)),
@@ -1341,7 +1478,7 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             .declarations
             .provided
             .iter()
-            .map(|entry| (entry.portable)(self.plugin.clone(), self.base_call()))
+            .map(|entry| (entry.portable)(self.plugin.clone(), self.base_call(None)))
             .collect())
     }
 
@@ -1358,18 +1495,16 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
         context: TypedServiceRegistrationContext<'_>,
         registry: &mut TypedServiceRegistry,
     ) -> PluginResult<()> {
-        self.register_typed_services(registry)?;
+        // Direct bundled calls run with the activation's host services, so a
+        // provider can make onward calls on the fast path too.
+        self.register_provided(registry, context.host_service_port)?;
         self.declarations
             .typed_services
             .map_or(Ok(()), |register| register(&self.plugin, context, registry))
     }
 
     fn register_typed_services(&self, registry: &mut TypedServiceRegistry) -> PluginResult<()> {
-        for entry in &self.declarations.provided {
-            (entry.register)(self.plugin.clone(), self.base_call(), registry)
-                .map_err(|error| Error::failed(error.to_string()))?;
-        }
-        Ok(())
+        self.register_provided(registry, None)
     }
 }
 
@@ -1423,9 +1558,7 @@ impl PluginInstance for CliInstance {
             if context.command != self.name {
                 return Err(Error::unknown_command(&context.command)).into();
             }
-            (self.run)(Call::from_invocation(call), context)
-                .await
-                .into()
+            run_cli(&self.run, call, context).await
         })
     }
 }

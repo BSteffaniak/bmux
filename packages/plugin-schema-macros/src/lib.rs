@@ -288,6 +288,19 @@ fn manifest_tokens(
             }
         }
     }
+    let commands_root = args.package.as_ref().map_or_else(
+        || "self".to_owned(),
+        |package| path_string(&package.crate_path),
+    );
+    let handlers: proc_macro2::TokenStream =
+        bmux_plugin_schema::codegen_rust::emit_command_handlers(
+            &package,
+            &manifest,
+            &commands_root,
+        )
+        .map_err(|err| format!("command handler generation failed: {err}"))?
+        .parse()
+        .map_err(|err| format!("command handler codegen produced invalid Rust: {err}"))?;
     let id = literal(&package.id);
     let manifest = literal(&manifest);
     let doc = literal(&format!(
@@ -314,6 +327,7 @@ fn manifest_tokens(
         pub mod requires {
             #(#requires)*
         }
+        #handlers
     })
 }
 

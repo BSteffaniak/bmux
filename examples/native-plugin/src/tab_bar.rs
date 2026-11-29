@@ -9,10 +9,10 @@
 //! (`example.native`), so ids here never clobber other plugins.
 
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient, block_on_typed_dispatch};
+use bmux_plugin_sdk::EXIT_USAGE;
+use bmux_plugin_sdk::author::Call;
+use bmux_plugin_sdk::definition::PluginHostServices;
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{
-    COMMAND_OUTCOME_STATUS_MESSAGE_KEY, EXIT_USAGE, record_command_outcome_metadata,
-};
 use bmux_tab_bar_plugin_api::{
     notifications, status_items, status_items_list::Severity, status_items_state,
 };
@@ -28,16 +28,6 @@ fn parse_severity(value: &str) -> Option<Severity> {
         "critical" => Some(Severity::Critical),
         _ => None,
     }
-}
-
-/// Report a short status line to the attach UI when this command was run
-/// from a keybinding. It travels back as part of the returned command
-/// outcome: `Declarations::blocking_command` captures it around the body.
-fn report(message: impl Into<String>) {
-    record_command_outcome_metadata(
-        COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-        serde_json::Value::String(message.into()),
-    );
 }
 
 struct Flags {
@@ -88,8 +78,17 @@ fn parse_flags(arguments: &[String]) -> Result<Flags, String> {
     Ok(flags)
 }
 
+/// Host services for a command's onward calls: the invocation's own, else
+/// the ones bound into its context.
+fn command_host(cx: &Call, context: &NativeCommandContext) -> Option<PluginHostServices> {
+    cx.host().or(context.host_service_port.as_ref()).cloned()
+}
+
 /// `status-set <id> <text...> [--severity LEVEL] [--priority N]`
-pub fn run_status_set(context: &NativeCommandContext) -> i32 {
+///
+/// Reports a short status line to the attach UI when run from a keybinding:
+/// `Call::set_status_message` returns it with the command outcome.
+pub async fn status_set(cx: &Call, context: &NativeCommandContext) -> i32 {
     let flags = match parse_flags(&context.arguments) {
         Ok(flags) => flags,
         Err(error) => {
@@ -102,18 +101,23 @@ pub fn run_status_set(context: &NativeCommandContext) -> i32 {
         return EXIT_USAGE;
     };
     let text = text.join(" ");
-    let mut client = ServiceCallerDispatchClient::new(context);
-    match block_on_typed_dispatch(status_items::client::set_status_item(
-        &mut client,
-        id.clone(),
-        text.clone(),
-        flags.severity,
-        flags.priority,
-        None,
-    )) {
+    let Some(host) = command_host(cx, context) else {
+        eprintln!("example.native: status-items service unavailable: no host services");
+        return EXIT_ERROR;
+    };
+    match status_items::v1::Client::remote(host)
+        .set_status_item(
+            id.clone(),
+            text.clone(),
+            flags.severity,
+            flags.priority,
+            None,
+        )
+        .await
+    {
         Ok(Ok(())) => {
             println!("status item '{id}' set: {text}");
-            report(format!("status item '{id}' set"));
+            cx.set_status_message(format!("status item '{id}' set"));
             EXIT_OK
         }
         Ok(Err(error)) => {
@@ -128,21 +132,26 @@ pub fn run_status_set(context: &NativeCommandContext) -> i32 {
 }
 
 /// `status-clear [<id>]` — clear one item, or every item this plugin owns.
-pub fn run_status_clear(context: &NativeCommandContext) -> i32 {
-    let mut client = ServiceCallerDispatchClient::new(context);
+pub async fn status_clear(cx: &Call, context: &NativeCommandContext) -> i32 {
+    let Some(host) = command_host(cx, context) else {
+        eprintln!("example.native: status-items service unavailable: no host services");
+        return EXIT_ERROR;
+    };
+    let client = status_items::v1::Client::remote(host);
     let result = match context.arguments.first() {
-        Some(id) => block_on_typed_dispatch(status_items::client::clear_status_item(
-            &mut client,
-            id.clone(),
-        ))
-        .map(|removed| format!("status item '{id}' removed: {removed}")),
-        None => block_on_typed_dispatch(status_items::client::clear_status_items(&mut client))
+        Some(id) => client
+            .clear_status_item(id.clone())
+            .await
+            .map(|removed| format!("status item '{id}' removed: {removed}")),
+        None => client
+            .clear_status_items()
+            .await
             .map(|count| format!("removed {count} status item(s)")),
     };
     match result {
         Ok(message) => {
             println!("{message}");
-            report(message);
+            cx.set_status_message(message);
             EXIT_OK
         }
         Err(error) => {

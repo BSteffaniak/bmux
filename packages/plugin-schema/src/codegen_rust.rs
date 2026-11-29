@@ -97,6 +97,22 @@ pub fn emit(schema: &Schema) -> String {
     emit_with_imports(schema, &ImportMap::new())
 }
 
+/// Emit the command handler trait (`Commands`) of a plugin's complete
+/// manifest: one `async fn` per manifest command, typed for the commands
+/// `package` declares in BPDL. `root` is the Rust path of the module that
+/// holds `package`'s generated `commands` module. Empty without commands.
+///
+/// # Errors
+/// The manifest is not TOML, a command has no name, or two commands map to
+/// the same Rust method name.
+pub fn emit_command_handlers(
+    package: &crate::ir::Package,
+    manifest: &str,
+    root: &str,
+) -> Result<String, String> {
+    author::command_handlers(package, manifest, root)
+}
+
 /// Emit a Rust module for the entire schema, resolving qualified type
 /// references through `imports`.
 #[must_use]
@@ -1545,7 +1561,7 @@ fn pascal_case(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportInfo, ImportMap, emit, emit_with_imports};
+    use super::{ImportInfo, ImportMap, emit, emit_command_handlers, emit_with_imports};
     use crate::compile;
 
     #[test]
@@ -2344,6 +2360,42 @@ mod tests {
         assert!(rust.contains("pub trait Behavior: Send + Sync + 'static {"));
         assert!(rust.contains("Render {\n                value: u64,"));
         assert!(rust.contains("impl<B: Behavior> ::bmux_plugin_sdk::author::Extends<B> for Point"));
+    }
+
+    #[test]
+    fn command_handlers_cover_every_manifest_command() {
+        let package = crate::ir::lower(&compile(AUTHOR_SCHEMA).expect("valid"));
+        let manifest = "id = 'acme.counter'\n\
+            [[commands]]\nname = 'bump'\nsummary = 'Bump it'\n\
+            [[commands]]\nname = 'kill-all'\nsummary = 'Hand declared'\n\
+            [[commands]]\nname = 'move'\n";
+        let rust = emit_command_handlers(&package, manifest, "::acme_api").expect("handlers");
+        assert!(rust.contains("pub trait Commands: Send + Sync + 'static {"));
+        // BPDL commands are typed; hand-declared ones take the raw context.
+        assert!(rust.contains(
+            "fn bump(&self, cx: &::bmux_plugin_sdk::author::Call, args: ::acme_api::commands::BumpArgs) -> impl ::std::future::Future<Output = ::bmux_plugin_sdk::author::Result<()>>"
+        ));
+        assert!(rust.contains(
+            "fn kill_all(&self, cx: &::bmux_plugin_sdk::author::Call, context: ::bmux_plugin_sdk::NativeCommandContext) -> impl ::std::future::Future<Output = ::bmux_plugin_sdk::author::Result<i32>>"
+        ));
+        assert!(rust.contains("fn r#move(&self"));
+        assert!(rust.contains(
+            "const NAMES: &'static [&'static str] = &[\"bump\", \"kill-all\", \"move\"];"
+        ));
+        assert!(rust.contains("<::acme_api::commands::BumpArgs as ::bmux_plugin_sdk::author::CommandArgs>::parse(&context.arguments)?"));
+        assert!(rust.contains("\"kill-all\" => ::core::option::Option::Some(::std::boxed::Box::pin(plugin.kill_all(call, context))),"));
+        assert!(rust.contains("#[doc = \" `bump`: Bump it\"]"));
+
+        assert_eq!(
+            emit_command_handlers(&package, "id = 'acme.counter'\n", "self").unwrap(),
+            ""
+        );
+        let clash = "id = 'x'\n[[commands]]\nname = 'a-b'\n[[commands]]\nname = 'a_b'\n";
+        assert!(
+            emit_command_handlers(&package, clash, "self")
+                .unwrap_err()
+                .contains("share the handler method `a_b`")
+        );
     }
 
     #[test]

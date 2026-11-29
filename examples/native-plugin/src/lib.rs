@@ -75,7 +75,10 @@ macro_rules! sync_command {
     };
 }
 
-impl ExamplePlugin {
+// The generated handler trait has one method per command `plugin.toml`
+// declares; a missing handler does not compile. These commands are declared
+// by hand (raw argv), so each takes the raw context and returns an exit code.
+impl declaration::Commands for ExamplePlugin {
     sync_command!(permissions_list, run_permissions_list);
     sync_command!(permissions_grant, run_permissions_grant);
     sync_command!(permissions_revoke, run_permissions_revoke);
@@ -88,8 +91,17 @@ impl ExamplePlugin {
     sync_command!(status_list, tab_bar::run_status_list);
     sync_command!(notify, tab_bar::run_notify);
 
+    /// Status changes report a short status line with the command outcome.
+    async fn status_set(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Ok(tab_bar::status_set(cx, &context).await)
+    }
+
+    async fn status_clear(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Ok(tab_bar::status_clear(cx, &context).await)
+    }
+
     // Command and event handlers are `async fn(&self, ...)` by signature;
-    // these two have nothing to await.
+    // this one has nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn hello(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         if context.arguments.is_empty() {
@@ -99,7 +111,11 @@ impl ExamplePlugin {
         }
         Ok(EXIT_OK)
     }
+}
 
+impl ExamplePlugin {
+    // Event handlers are `async fn(&self, ...)` by signature; this one has
+    // nothing to await.
     #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn observe(&self, event: PluginEvent) -> author::Result<()> {
         println!("example.native: observed event {}", event.kind);
@@ -107,30 +123,12 @@ impl ExamplePlugin {
     }
 }
 
-// Commands here are still declared by hand in `plugin.toml` (raw argv), so
-// they use `native_command`; BPDL commands would use typed `command`.
+// Commands here are declared by hand in `plugin.toml` (raw argv); the
+// generated `declaration::Commands` trait still makes their handlers typed
+// and exhaustive. BPDL commands would take typed arguments instead.
 impl Plugin for ExamplePlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.native_command("permissions-list", Self::permissions_list)
-            .native_command("permissions-grant", Self::permissions_grant)
-            .native_command("permissions-revoke", Self::permissions_revoke)
-            .native_command("tabs-list", Self::tabs_list)
-            .native_command("windows-new", Self::windows_new)
-            .native_command("settings-show", Self::settings_show)
-            .native_command("storage-put", Self::storage_put)
-            .native_command("storage-get", Self::storage_get)
-            .native_command("prompt-showcase", Self::prompt_showcase)
-            // Blocking bodies return the status message they record with
-            // the command outcome.
-            .blocking_command("status-set", |_, context| {
-                Ok(tab_bar::run_status_set(context))
-            })
-            .blocking_command("status-clear", |_, context| {
-                Ok(tab_bar::run_status_clear(context))
-            })
-            .native_command("status-list", Self::status_list)
-            .native_command("notify", Self::notify)
-            .native_command("hello", Self::hello)
+        d.commands::<dyn declaration::Commands>()
             .on_event(Self::observe);
     }
 

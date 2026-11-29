@@ -27,6 +27,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod blocking_tests;
+#[cfg(test)]
+mod commands_tests;
 mod plugin;
 pub use plugin::{
     Activation, BlockingActivateFn, BlockingCommandFn, BlockingDeactivateFn, BlockingEventFn,
@@ -61,7 +63,15 @@ pub struct Call {
     caller_plugin_id: Option<String>,
     caller_client_id: Option<uuid::Uuid>,
     events: Option<Arc<dyn EventEmitter>>,
+    /// Host services a provider-bound base call carries for calls that
+    /// arrive without an invocation (the bundled direct fast path).
+    bound_host: Option<PluginHostServices>,
+    /// Command-outcome metadata recorded by a command handler.
+    outcome: Option<Arc<std::sync::Mutex<CommandMetadata>>>,
 }
+
+/// Command-outcome metadata: generic, host-interpreted keys.
+pub type CommandMetadata = std::collections::BTreeMap<String, serde_json::Value>;
 
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,6 +83,8 @@ impl std::fmt::Debug for Call {
             .field("caller_plugin_id", &self.caller_plugin_id)
             .field("caller_client_id", &self.caller_client_id)
             .field("events", &self.events.is_some())
+            .field("bound_host", &self.bound_host.is_some())
+            .field("outcome", &self.outcome.is_some())
             .finish()
     }
 }
@@ -92,7 +104,7 @@ impl Call {
             caller_plugin_id: Some(context.request.caller_plugin_id.clone())
                 .filter(|id| !id.is_empty()),
             caller_client_id: context.caller_client_id,
-            events: None,
+            ..Self::default()
         }
     }
 
@@ -103,6 +115,89 @@ impl Call {
             invocation: Some(call),
             ..Self::default()
         }
+    }
+
+    /// Bind host services for calls that arrive without an invocation: a
+    /// provider-bound base call made from the activation's services, so the
+    /// bundled direct fast path can make onward calls the way a host-routed
+    /// call does. An invocation's own services always take precedence.
+    #[must_use]
+    pub fn with_bound_host(mut self, host: Option<PluginHostServices>) -> Self {
+        self.bound_host = host;
+        self
+    }
+
+    /// Collect command-outcome metadata recorded through
+    /// [`Call::record_outcome`]. Command dispatch attaches a fresh sink per
+    /// command; other calls record nothing.
+    #[must_use]
+    pub fn with_outcome(mut self) -> Self {
+        self.outcome = Some(Arc::default());
+        self
+    }
+
+    /// Record command-outcome metadata (for example
+    /// [`crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY`]) returned with this
+    /// command's outcome. Async-safe replacement for
+    /// [`crate::record_command_outcome_metadata`], whose thread-local capture
+    /// does not survive an `.await`. Outside a command it records nothing.
+    pub fn record_outcome(&self, key: impl Into<String>, value: serde_json::Value) {
+        if let Some(outcome) = &self.outcome
+            && let Ok(mut metadata) = outcome.lock()
+        {
+            metadata.insert(key.into(), value);
+        }
+    }
+
+    /// Record the command's status message
+    /// ([`crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY`]).
+    pub fn set_status_message(&self, message: impl Into<String>) {
+        self.record_outcome(
+            crate::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
+            serde_json::Value::String(message.into()),
+        );
+    }
+
+    /// Run a synchronous section that records metadata through
+    /// [`crate::record_command_outcome_metadata`], and keep what it recorded
+    /// as this command's outcome metadata. `body` must not suspend.
+    pub fn capture_outcome<T>(&self, body: impl FnOnce() -> T) -> T {
+        let (value, metadata) = crate::host_services::capture_command_outcome_metadata(body);
+        for (key, value) in metadata {
+            self.record_outcome(key, value);
+        }
+        value
+    }
+
+    /// Run legacy synchronous work (blocking host calls through a raw
+    /// context) on the host's blocking pool, keeping the metadata it records
+    /// through [`crate::record_command_outcome_metadata`] as this command's
+    /// outcome metadata. Prefer async generated clients.
+    ///
+    /// # Errors
+    /// The blocking pool could not run `work`.
+    pub async fn blocking_captured<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        let (value, metadata) = blocking(name, move || {
+            crate::host_services::capture_command_outcome_metadata(work)
+        })
+        .await?;
+        for (key, value) in metadata {
+            self.record_outcome(key, value);
+        }
+        Ok(value)
+    }
+
+    /// The metadata recorded so far.
+    #[must_use]
+    pub fn outcome_metadata(&self) -> CommandMetadata {
+        self.outcome
+            .as_ref()
+            .and_then(|outcome| outcome.lock().ok().map(|metadata| metadata.clone()))
+            .unwrap_or_default()
     }
 
     /// Attach the emitter that [`Call::emit`] publishes through.
@@ -142,6 +237,17 @@ impl Call {
         self.invocation
             .as_ref()
             .and_then(|call| call.host_services.as_ref())
+            .or(self.bound_host.as_ref())
+    }
+
+    /// Host services for onward calls, or an `unavailable` error naming
+    /// `operation` when the call carries none.
+    ///
+    /// # Errors
+    /// The call arrived without host services.
+    pub fn require_host(&self, operation: &str) -> Result<&PluginHostServices> {
+        self.host()
+            .ok_or_else(|| Error::unavailable(format!("{operation} needs host services")))
     }
 
     /// Publish a contract event on its generated channel.
@@ -353,6 +459,29 @@ pub trait CommandArgs: Sized {
     /// # Errors
     /// Returns an invalid-arguments error naming the offending argument.
     fn parse(arguments: &[String]) -> Result<Self>;
+}
+
+/// The command handler set generated for a plugin's manifest
+/// (`declaration::Commands`): every command the manifest declares, by name.
+/// Implemented by the generated `dyn Commands` marker type.
+pub trait CommandSet {
+    /// Names of the handled commands, in manifest order.
+    const NAMES: &'static [&'static str];
+}
+
+/// `P` implements the generated command handler trait `Self`
+/// (`dyn declaration::Commands`). Declaring `commands::<dyn Commands>()` for a
+/// plugin that does not implement it fails to compile.
+pub trait HandlesCommands<P>: CommandSet {
+    /// Run command `name` through `plugin`: typed BPDL commands parse their
+    /// arguments first; hand-declared commands receive the raw context.
+    /// `None` when `name` is not one of [`CommandSet::NAMES`].
+    fn dispatch<'a>(
+        plugin: &'a P,
+        call: &'a Call,
+        name: &str,
+        context: crate::NativeCommandContext,
+    ) -> Option<BoxFuture<'a, Result<i32>>>;
 }
 
 /// A BPDL plugin command with typed arguments.

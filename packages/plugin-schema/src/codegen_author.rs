@@ -743,6 +743,155 @@ impl<'a> Author<'a> {
     }
 }
 
+/// The command handler trait for a plugin's complete manifest: one `async
+/// fn` per `[[commands]]` entry, in manifest order, plus the
+/// `author::CommandSet`/`author::HandlesCommands` impls on `dyn Commands`
+/// that `Declarations::commands::<dyn Commands>()` consumes.
+///
+/// A command the package declares in BPDL (`command name(..)`) takes its
+/// generated typed arguments (`<root>::commands::<Name>Args`) and returns
+/// `author::Result<()>`; a command the plugin settings declare by hand takes
+/// the raw `NativeCommandContext` and returns its exit code. `root` is the
+/// Rust path of the module holding the package's `commands` module.
+///
+/// Returns empty source for a manifest without commands.
+///
+/// # Errors
+/// The manifest is not TOML, a command has no name, or two commands map to
+/// the same Rust method name.
+pub(super) fn command_handlers(
+    package: &Package,
+    manifest: &str,
+    root: &str,
+) -> Result<String, String> {
+    let table: toml::Table =
+        toml::from_str(manifest).map_err(|error| format!("invalid manifest TOML: {error}"))?;
+    let Some(commands) = table.get("commands").and_then(toml::Value::as_array) else {
+        return Ok(String::new());
+    };
+    let mut entries = Vec::new();
+    let mut methods = BTreeMap::new();
+    for command in commands {
+        let name = command
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .ok_or("every manifest command needs a `name`")?;
+        let method = command_method(name);
+        if let Some(previous) = methods.insert(method.clone(), name) {
+            return Err(format!(
+                "commands `{previous}` and `{name}` share the handler method `{method}`"
+            ));
+        }
+        let summary = command
+            .get("summary")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(name);
+        let typed = package
+            .commands
+            .iter()
+            .any(|declared| declared.name == name);
+        entries.push((name, method, summary, typed));
+    }
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::new();
+    out.push_str("/// Handlers for every command this plugin's manifest declares. Implement\n/// each with `async fn` and declare them with\n/// `Declarations::commands::<dyn Commands>()`; a missing handler does not\n/// compile. BPDL commands take typed arguments; commands declared by hand\n/// in the plugin settings take the raw host context and return an exit code.\n");
+    out.push_str("pub trait Commands: Send + Sync + 'static {\n");
+    for (name, method, summary, typed) in &entries {
+        let _ = writeln!(out, "    #[doc = {:?}]", format!(" `{name}`: {summary}"));
+        if *typed {
+            let _ = writeln!(
+                out,
+                "    fn {method}(&self, cx: &{SDK}::author::Call, args: {root}::commands::{}Args) -> impl ::std::future::Future<Output = {SDK}::author::Result<()>> + Send where Self: Sized;",
+                pascal_case(name)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "    fn {method}(&self, cx: &{SDK}::author::Call, context: {SDK}::NativeCommandContext) -> impl ::std::future::Future<Output = {SDK}::author::Result<i32>> + Send where Self: Sized;"
+            );
+        }
+    }
+    out.push_str("}\n\n");
+    let names = entries
+        .iter()
+        .map(|(name, ..)| format!("{name:?}"))
+        .collect::<Vec<_>>();
+    let _ = writeln!(
+        out,
+        "impl {SDK}::author::CommandSet for dyn Commands {{\n    const NAMES: &'static [&'static str] = &[{}];\n}}\n",
+        names.join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "impl<P: Commands> {SDK}::author::HandlesCommands<P> for dyn Commands {{\n    fn dispatch<'a>(plugin: &'a P, call: &'a {SDK}::author::Call, name: &str, context: {SDK}::NativeCommandContext) -> ::core::option::Option<{SDK}::author::BoxFuture<'a, {SDK}::author::Result<i32>>> {{\n        match name {{"
+    );
+    for (name, method, _, typed) in &entries {
+        if *typed {
+            let _ = writeln!(
+                out,
+                "            {name:?} => ::core::option::Option::Some(::std::boxed::Box::pin(async move {{\n                let args = <{root}::commands::{}Args as {SDK}::author::CommandArgs>::parse(&context.arguments)?;\n                plugin.{method}(call, args).await?;\n                ::core::result::Result::Ok({SDK}::EXIT_OK)\n            }})),",
+                pascal_case(name)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "            {name:?} => ::core::option::Option::Some(::std::boxed::Box::pin(plugin.{method}(call, context))),"
+            );
+        }
+    }
+    out.push_str("            _ => ::core::option::Option::None,\n        }\n    }\n}\n");
+    Ok(out)
+}
+
+/// Rust method name of a manifest command (`kill-session` → `kill_session`).
+fn command_method(name: &str) -> String {
+    let method = snake_case(name);
+    let reserved = matches!(
+        method.as_str(),
+        "as" | "async"
+            | "await"
+            | "box"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "static"
+            | "struct"
+            | "trait"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "yield"
+    );
+    if reserved {
+        format!("r#{method}")
+    } else {
+        method
+    }
+}
+
 /// `ExtensionPoint::order`/`key` overrides from the data fields named
 /// `order` (an integer) and `id` (a string), by convention.
 fn point_conventions(point: &ExtensionPoint) -> String {
