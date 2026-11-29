@@ -4,6 +4,8 @@
 // The wire shapes are those core and remote peers already send (operation
 // names are snake_case, payloads are flat records): `clipboard-write/v1`
 // `copy_text`, `clipboard-remote-sync/v1` and `/v2` `materialize_payload`.
+// Every route is `owner-local`: no admitted (remote) stream may read or
+// write the host's clipboard, as when these interfaces were opaque.
 plugin bmux.clipboard version 1;
 
 capability WRITE = bmux.clipboard.write;
@@ -38,6 +40,7 @@ interface clipboard-types {
 }
 
 @capability(WRITE)
+@access(owner-local)
 @interface-version(1)
 interface clipboard-write {
     command copy_text(text: string) -> unit;
@@ -45,18 +48,21 @@ interface clipboard-write {
 }
 
 @capability(READ)
+@access(owner-local)
 @interface-version(1)
 interface clipboard-read {
     query read_payload(prefer_image: bool) -> clipboard-types.clipboard-payload;
 }
 
 @capability(REMOTE_SYNC)
+@access(owner-local)
 @interface-version(1)
 interface clipboard-remote-sync {
     command materialize_payload(mime: string, bytes: list<u8>, text: string?) -> clipboard-types.materialized-v1;
 }
 
 @capability(REMOTE_SYNC)
+@access(owner-local)
 @interface-version(2)
 interface clipboard-remote-sync {
     command materialize_payload(mime: string, bytes: list<u8>, text: string?, source: string, attempts: string) -> clipboard-types.materialized;
