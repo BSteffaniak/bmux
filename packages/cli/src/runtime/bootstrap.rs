@@ -512,14 +512,12 @@ async fn run_server_start_inner(
             std::env::current_exe().context("failed to resolve bmux executable path")?;
         let mut child = ProcessCommand::new(executable);
         let log_level = EFFECTIVE_LOG_LEVEL.get().copied().unwrap_or(Level::INFO);
+        // The level goes to the server as an argument, not as `BMUX_LOG_LEVEL`:
+        // panes inherit the server's environment, and a level in every pane's
+        // environment would send each bmux command's log lines to its terminal.
         child
-            .args(server_start_child_arguments(
-                rolling_enabled_override,
-                &rolling_options,
-                pane_shell_integration_override,
-            ))
-            .env(
-                "BMUX_LOG_LEVEL",
+            .args([
+                "--log-level",
                 match log_level {
                     Level::ERROR => "error",
                     Level::WARN => "warn",
@@ -527,7 +525,12 @@ async fn run_server_start_inner(
                     Level::DEBUG => "debug",
                     Level::TRACE => "trace",
                 },
-            );
+            ])
+            .args(server_start_child_arguments(
+                rolling_enabled_override,
+                &rolling_options,
+                pane_shell_integration_override,
+            ));
         if let Some(startup_recording) = startup_recording.as_ref() {
             set_startup_recording_env(&mut child, startup_recording)?;
         }
@@ -1375,8 +1378,13 @@ pub(super) fn init_logging(
     };
     let config = BmuxConfig::load().unwrap_or_default();
     let mode = log_mode_for_scope(&config, scope);
+    let stderr_level = stderr_log_level(
+        file_only,
+        verbose || log_level_requested(std::env::args_os(), std::env::var_os("BMUX_LOG_LEVEL")),
+        tracing_level,
+    );
     if mode == DiagnosticLogMode::Segmented {
-        match init_segmented_logging(&paths, &config, scope, runtime_level, file_only) {
+        match init_segmented_logging(&paths, &config, scope, runtime_level, stderr_level) {
             Ok(handle) => {
                 if let RuntimeLoggingHandle::Diagnostic {
                     handle: control_handle,
@@ -1410,11 +1418,11 @@ pub(super) fn init_logging(
         }),
         DiagnosticLogMode::Off => None,
     };
-    // Commands that enter raw terminal mode (attach, connect, join, etc.) must not
-    // write tracing output to stderr — it would corrupt the TUI. Non-raw-mode
-    // commands keep stderr for interactive debugging.
-    if file_only {
-        log_config.sinks.stderr = false;
+    // The library's stderr sink logs at the file's level; this one is filtered on
+    // its own (see `stderr_log_level`).
+    log_config.sinks.stderr = false;
+    if let Some(level) = stderr_level {
+        log_config.extra_layers.push(Box::new(stderr_layer(level)));
     }
     match moosicbox_log_runtime::init::init(log_config) {
         Ok(handle) => {
@@ -1432,6 +1440,51 @@ pub(super) fn init_logging(
         }
     }
     None
+}
+
+/// The level a command's log lines reach the terminal at, or `None` for none.
+///
+/// Commands that enter raw terminal mode (attach, connect, join, etc.) never
+/// write to stderr: it would corrupt the TUI. Other commands show warnings and
+/// errors; their informational lines go only to the log file unless a level was
+/// asked for (`--log-level`, `--verbose`, `BMUX_LOG_LEVEL`), so a command's own
+/// output is not interleaved with startup records.
+const fn stderr_log_level(file_only: bool, requested: bool, level: Level) -> Option<Level> {
+    if file_only {
+        None
+    } else if requested {
+        Some(level)
+    } else {
+        Some(Level::WARN)
+    }
+}
+
+/// Whether the command line or environment asked for a log level.
+fn log_level_requested(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    env_level: Option<std::ffi::OsString>,
+) -> bool {
+    env_level.is_some_and(|level| !level.is_empty())
+        || args.into_iter().any(|arg| {
+            arg.to_str().is_some_and(|arg| {
+                arg == "--log-level"
+                    || arg.starts_with("--log-level=")
+                    || arg == "--verbose"
+                    || arg == "-v"
+            })
+        })
+}
+
+fn stderr_layer<S>(level: Level) -> impl tracing_subscriber::Layer<S> + Send + Sync + 'static
+where
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
+{
+    use std::io::IsTerminal as _;
+    use tracing_subscriber::Layer as _;
+    tracing_subscriber::fmt::layer()
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .with_filter(tracing_subscriber::filter::LevelFilter::from_level(level))
 }
 
 const fn log_mode_for_scope(config: &BmuxConfig, scope: LogProcessScope) -> DiagnosticLogMode {
@@ -1462,7 +1515,7 @@ fn init_segmented_logging(
     config: &BmuxConfig,
     scope: LogProcessScope,
     runtime_level: &str,
-    file_only: bool,
+    stderr_level: Option<Level>,
 ) -> anyhow::Result<RuntimeLoggingHandle> {
     use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -1499,8 +1552,7 @@ fn init_segmented_logging(
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(non_blocking_writer);
-    let stderr_layer =
-        (!file_only).then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr));
+    let stderr_layer = stderr_level.map(stderr_layer);
     let diagnostics_layer =
         OperationalDiagnosticsLayer::new(config.diagnostics.clone(), &paths.state_dir);
     let subscriber = tracing_subscriber::registry()
@@ -1541,6 +1593,33 @@ mod tests {
     use bmux_client::ClientError;
     use bmux_ipc::ErrorCode;
     use bmux_ipc::transport::IpcTransportError;
+
+    #[test]
+    fn command_logs_reach_stderr_only_as_warnings_unless_a_level_is_asked_for() {
+        assert_eq!(stderr_log_level(false, false, Level::INFO), Some(Level::WARN));
+        assert_eq!(stderr_log_level(false, true, Level::DEBUG), Some(Level::DEBUG));
+        assert_eq!(stderr_log_level(true, true, Level::DEBUG), None);
+        assert_eq!(stderr_log_level(true, false, Level::INFO), None);
+    }
+
+    #[test]
+    fn a_log_level_is_asked_for_by_flag_or_environment() {
+        let args = |list: &[&str]| {
+            list.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(!log_level_requested(args(&["bmux", "remote", "status"]), None));
+        assert!(!log_level_requested(args(&["bmux"]), Some("".into())));
+        assert!(log_level_requested(args(&["bmux"]), Some("debug".into())));
+        assert!(log_level_requested(
+            args(&["bmux", "--log-level", "info", "remote", "status"]),
+            None
+        ));
+        assert!(log_level_requested(args(&["bmux", "--log-level=trace"]), None));
+        assert!(log_level_requested(args(&["bmux", "-v", "list"]), None));
+        assert!(log_level_requested(args(&["bmux", "--verbose"]), None));
+    }
 
     #[tokio::test]
     async fn daemon_observation_preserves_starting_owner_then_accepts_readiness_and_exit() {

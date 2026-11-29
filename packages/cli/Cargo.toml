@@ -133,7 +133,7 @@ clap = { workspace = true, features = [
     "usage",
 ] }
 futures-util = { workspace = true }
-moosicbox_log_runtime = { workspace = true, features = ["file"] }
+moosicbox_log_runtime = { workspace = true, features = ["file", "layer-ext"] }
 moosicbox_log_watch = { workspace = true, features = [
     "tui",
     "persistence-json",
