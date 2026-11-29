@@ -18,27 +18,26 @@ pub mod declaration {
 mod snapshot;
 
 use bmux_clients_plugin_api::clients_state;
-use bmux_contexts_plugin_api::{contexts_commands, contexts_state};
-use bmux_plugin::{
-    EventBus, HostRuntimeApi, PluginStateRegistry, ServiceCaller, TypedServiceCaller,
-};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
-use bmux_plugin_sdk::prelude::*;
+use bmux_contexts_plugin_api::{contexts_activation_v1, contexts_commands, contexts_state};
+use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::definition::{PluginFuture, PluginHostServices};
 use bmux_plugin_sdk::{
-    StorageGetRequest, StorageSetRequest, TypedServiceRegistrationContext, TypedServiceRegistry,
+    EXIT_OK, HostServiceOwnedRequest, NativeCommandContext, PluginCommandError, ServiceKind,
+    StorageGetRequest, StorageGetResponse, StorageKey, StorageSetRequest, TypedDispatchClient,
 };
-use bmux_workspaces_plugin_api::workspaces_activation_v1::{self, WorkspacesActivationV1Service};
-use bmux_workspaces_plugin_api::workspaces_commands::{
-    self, WorkspaceAck, WorkspaceCommandError, WorkspacesCommandsService,
-};
+use bmux_tabs_plugin_api::tabs_placement_v1;
+use bmux_workspaces_plugin_api::workspaces_commands::{WorkspaceAck, WorkspaceCommandError};
 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
 use bmux_workspaces_plugin_api::workspaces_state::{
-    self, WorkspaceQueryError, WorkspaceSelector, WorkspaceSummary, WorkspacesStateService,
+    WorkspaceQueryError, WorkspaceSelector, WorkspaceSummary,
+};
+use declaration::provides::{
+    workspaces_activation_v1::v1::WorkspacesActivationV1,
+    workspaces_commands::v1::WorkspacesCommands, workspaces_state::v1::WorkspacesState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
@@ -49,6 +48,8 @@ const ACTIVE_BY_CLIENT_KEY: &str = "workspaces.active_by_client";
 const PREVIOUS_BY_CLIENT_KEY: &str = "workspaces.previous_by_client";
 
 const HISTORY_KEY: &str = "workspaces.navigation_history.v1";
+
+const STORAGE_CAPABILITY: &str = "bmux.storage";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +140,14 @@ impl WorkspaceState {
         }
         fallback_id
     }
+
+    fn navigation_history(&self) -> NavigationHistory {
+        NavigationHistory {
+            version: 1,
+            active_by_client: self.active_by_client.clone(),
+            previous_by_client: self.previous_by_client.clone(),
+        }
+    }
 }
 
 /// This activation's workspace event publisher. Without a host-supplied bus
@@ -150,6 +159,10 @@ struct WorkspaceEvents {
     /// This activation's view of the host state registry; an empty private
     /// registry until activation supplies one, never a process-wide one.
     states: Arc<PluginStateRegistry>,
+    /// Serializes catalog mutations whose persistence is awaited, so two
+    /// concurrent writers never persist lists that each miss the other's
+    /// change. State queries never take it (they stay re-entrant).
+    writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for WorkspaceEvents {
@@ -159,8 +172,12 @@ impl Default for WorkspaceEvents {
 }
 
 impl WorkspaceEvents {
-    const fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
-        Self { bus, states }
+    fn new(bus: Option<Arc<EventBus>>, states: Arc<PluginStateRegistry>) -> Self {
+        Self {
+            bus,
+            states,
+            writes: Arc::default(),
+        }
     }
 
     fn state(&self) -> Result<Arc<RwLock<WorkspaceState>>, String> {
@@ -188,139 +205,245 @@ impl WorkspacesPlugin {
             .map(|events| events.clone())
             .unwrap_or_default()
     }
+
+    /// Run one hand-declared command on this instance with the command's own
+    /// host services.
+    async fn run_command(&self, cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+        let host = cx.require_host(&context.command)?.clone();
+        run_command(&self.events(), &host, cx, context)
+            .await
+            .map_err(PluginCommandError::failed)?;
+        Ok(EXIT_OK)
+    }
 }
 
 fn slot_mut<T>(
     slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, PluginCommandError> {
     slot.write()
-        .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
+        .map_err(|_| PluginCommandError::failed("plugin state lock poisoned"))
 }
 
 impl Plugin for WorkspacesPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_command("activate-tab", Self::run_command)
-            .blocking_command("new-workspace", Self::run_command)
-            .blocking_command("list-workspaces", Self::run_command)
-            .blocking_command("switch-workspace", Self::run_command)
-            .blocking_command("rename-workspace", Self::run_command)
-            .blocking_command("kill-workspace", Self::run_command)
-            .blocking_command("move-tab-to-workspace", Self::run_command)
-            .blocking_command("next-workspace", Self::run_command)
-            .blocking_command("prev-workspace", Self::run_command)
-            .blocking_command("last-workspace", Self::run_command)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn WorkspacesState>()
+            .provide::<dyn WorkspacesCommands>()
+            .provide::<dyn WorkspacesActivationV1>()
+            .commands::<dyn declaration::Commands>();
     }
-}
 
-impl WorkspacesPlugin {
-    fn activate(
-        &self,
-        context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        *slot_mut(&self.events)? = WorkspaceEvents::new(
-            bmux_plugin::activation_event_bus(context),
-            bmux_plugin::activation_state_registry(context),
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let context = cx.native_with_capabilities();
+        let events = WorkspaceEvents::new(
+            bmux_plugin::activation_event_bus(&context),
+            bmux_plugin::activation_state_registry(&context),
         );
-        let records = load_catalog(context).map_err(PluginCommandError::failed)?;
-        let history = load_navigation_history(context).map_err(PluginCommandError::failed)?;
-        let active_by_client = history.active_by_client;
-        let previous_by_client = history.previous_by_client;
+        *slot_mut(&self.events)? = events.clone();
+        let host = cx.host()?;
+        let records = load_catalog(&host)
+            .await
+            .map_err(PluginCommandError::failed)?;
+        let history = load_navigation_history(&host)
+            .await
+            .map_err(PluginCommandError::failed)?;
         let mut state = WorkspaceState {
             records,
-            active_by_client,
-            previous_by_client,
+            active_by_client: history.active_by_client,
+            previous_by_client: history.previous_by_client,
             selected_context_by_client_workspace: HashMap::new(),
         };
         state.ensure_default();
-        save_catalog(context, &state.records)
+        save_catalog(&host, &state.records)
+            .await
             .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         let state = Arc::new(RwLock::new(state));
-        snapshot::register(&self.events().states, context, Arc::clone(&state))
+        snapshot::register(&events.states, &context, Arc::clone(&state))
             .map_err(PluginCommandError::failed)?;
-        self.events().states.register::<WorkspaceState>(&state);
-        if let Some(bus) = &self.events().bus {
+        events.states.register::<WorkspaceState>(&state);
+        if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);
         }
         Ok(())
     }
+}
 
-    fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        run_command(&self.events(), context).map_err(PluginCommandError::failed)?;
-        Ok(EXIT_OK)
+/// Every manifest command is hand-declared (raw argv); each dispatches on
+/// its name exactly as one shared body.
+macro_rules! workspace_commands {
+    ($($name:ident),* $(,)?) => {
+        impl declaration::Commands for WorkspacesPlugin {
+            $(
+                async fn $name(
+                    &self,
+                    cx: &Call,
+                    context: NativeCommandContext,
+                ) -> author::Result<i32> {
+                    self.run_command(cx, &context).await
+                }
+            )*
+        }
+    };
+}
+
+workspace_commands!(
+    activate_tab,
+    new_workspace,
+    list_workspaces,
+    switch_workspace,
+    rename_workspace,
+    kill_workspace,
+    move_tab_to_workspace,
+    next_workspace,
+    prev_workspace,
+    last_workspace,
+);
+
+impl WorkspacesState for WorkspacesPlugin {
+    async fn list_workspaces(&self, cx: &Call) -> author::Result<Vec<WorkspaceSummary>> {
+        let host = cx.require_host("list-workspaces")?.clone();
+        list_workspaces(&self.events(), &host)
+            .await
+            .map_err(PluginCommandError::failed)
     }
 
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        // Endpoints come from the BPDL world's provided interfaces, so a route
-        // the world does not declare fails to compile.
-        use crate::declaration::provides::{
-            workspaces_activation_v1::client as activation,
-            workspaces_commands::client as commands, workspaces_state::client as state,
-        };
-        bmux_plugin_sdk::route_service!(context, {
-            state::ListWorkspacesEndpoint => |(), ctx| {
-                list_workspaces(&self.events(), ctx).map_err(|error| ServiceResponse::error("list_failed", error))
-            },
-            state::GetWorkspaceEndpoint => |req, ctx| Ok(get_workspace(&self.events(), ctx, &req.selector)),
-            state::CurrentWorkspaceEndpoint => |(), ctx| {
-                current_workspace(&self.events(), ctx).map_err(|error| ServiceResponse::error("current_failed", error))
-            },
-            commands::NewWorkspaceEndpoint => |req, ctx| Ok(new_workspace(&self.events(), ctx, req.name)),
-            commands::RenameWorkspaceEndpoint => |req, ctx| {
-                Ok(rename_workspace(&self.events(), ctx, &req.selector, req.name))
-            },
-            commands::KillWorkspaceEndpoint => |req, ctx| Ok(kill_workspace(&self.events(), ctx, &req.selector)),
-            activation::ActivateTabEndpoint => |req, ctx| {
-                Ok(client_id(ctx.caller_client_id)
-                    .and_then(|id| activate_tab_for_client(&self.events(), ctx, req.context_id, id)))
-            },
-            commands::SwitchWorkspaceEndpoint => |req, ctx| Ok(switch_workspace(&self.events(), ctx, &req.selector)),
-            commands::NextWorkspaceEndpoint => |(), ctx| Ok(cycle_workspace(&self.events(), ctx, 1)),
-            commands::PrevWorkspaceEndpoint => |(), ctx| Ok(cycle_workspace(&self.events(), ctx, -1)),
-            commands::LastWorkspaceEndpoint => |(), ctx| Ok(last_workspace(&self.events(), ctx)),
-            commands::MoveTabToWorkspaceEndpoint => |req, ctx| {
-                Ok(move_tab(&self.events(), ctx, req.context_id, &req.workspace))
-            },
-        })
-    }
-
-    fn register_typed_services(
+    async fn get_workspace(
         &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let caller = Arc::new(TypedServiceCaller::from_registration_context(context));
-        let state: Arc<dyn WorkspacesStateService + Send + Sync> =
-            Arc::new(WorkspacesStateHandle {
-                caller: Arc::clone(&caller),
-                events: self.events(),
-            });
-        let activation: Arc<dyn WorkspacesActivationV1Service + Send + Sync> =
-            Arc::new(WorkspacesCommandsHandle {
-                caller: caller.clone(),
-                events: self.events(),
-            });
-        let _ = workspaces_activation_v1::register_provider(registry, activation);
-        let commands: Arc<dyn WorkspacesCommandsService + Send + Sync> =
-            Arc::new(WorkspacesCommandsHandle {
-                caller,
-                events: self.events(),
-            });
-        let _ = workspaces_state::register_provider(registry, state);
-        let _ = workspaces_commands::register_provider(registry, commands);
+        cx: &Call,
+        selector: WorkspaceSelector,
+    ) -> author::Result<Result<WorkspaceSummary, WorkspaceQueryError>> {
+        let host = cx.require_host("get-workspace")?.clone();
+        Ok(get_workspace(&self.events(), &host, &selector).await)
+    }
+
+    async fn current_workspace(&self, cx: &Call) -> author::Result<Option<WorkspaceSummary>> {
+        let host = cx.require_host("current-workspace")?.clone();
+        current_workspace(&self.events(), &host)
+            .await
+            .map_err(PluginCommandError::failed)
     }
 }
 
-const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
-    caller: &C,
-) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
+type CommandResult = author::Result<Result<WorkspaceAck, WorkspaceCommandError>>;
+
+impl WorkspacesCommands for WorkspacesPlugin {
+    async fn new_workspace(&self, cx: &Call, name: Option<String>) -> CommandResult {
+        let host = cx.require_host("new-workspace")?.clone();
+        Ok(new_workspace(&self.events(), &host, name).await)
+    }
+
+    async fn rename_workspace(
+        &self,
+        cx: &Call,
+        selector: WorkspaceSelector,
+        name: String,
+    ) -> CommandResult {
+        let host = cx.require_host("rename-workspace")?.clone();
+        Ok(rename_workspace(&self.events(), &host, &selector, name).await)
+    }
+
+    async fn kill_workspace(&self, cx: &Call, selector: WorkspaceSelector) -> CommandResult {
+        let host = cx.require_host("kill-workspace")?.clone();
+        Ok(kill_workspace(&self.events(), &host, &selector).await)
+    }
+
+    async fn switch_workspace(&self, cx: &Call, selector: WorkspaceSelector) -> CommandResult {
+        let host = cx.require_host("switch-workspace")?.clone();
+        Ok(switch_workspace(&self.events(), &host, &selector).await)
+    }
+
+    async fn next_workspace(&self, cx: &Call) -> CommandResult {
+        let host = cx.require_host("next-workspace")?.clone();
+        Ok(cycle_workspace(&self.events(), &host, 1).await)
+    }
+
+    async fn prev_workspace(&self, cx: &Call) -> CommandResult {
+        let host = cx.require_host("prev-workspace")?.clone();
+        Ok(cycle_workspace(&self.events(), &host, -1).await)
+    }
+
+    async fn last_workspace(&self, cx: &Call) -> CommandResult {
+        let host = cx.require_host("last-workspace")?.clone();
+        Ok(last_workspace(&self.events(), &host).await)
+    }
+
+    async fn move_tab_to_workspace(
+        &self,
+        cx: &Call,
+        context_id: Uuid,
+        workspace: WorkspaceSelector,
+    ) -> CommandResult {
+        let host = cx.require_host("move-tab-to-workspace")?.clone();
+        Ok(move_tab(&self.events(), &host, context_id, &workspace).await)
+    }
+}
+
+impl WorkspacesActivationV1 for WorkspacesPlugin {
+    async fn activate_tab(&self, cx: &Call, context_id: Uuid) -> CommandResult {
+        let host = cx.require_host("activate-tab")?.clone();
+        // A host-routed invocation names its client; a direct in-process
+        // call has none and resolves the current client through the host.
+        let client = if cx.invocation().is_some() {
+            client_id(cx.caller_client_id())
+        } else {
+            client_id(resolve_client_id(&host).await)
+        };
+        Ok(match client {
+            Ok(client) => activate_tab_for_client(&self.events(), &host, context_id, client).await,
+            Err(error) => Err(error),
+        })
+    }
+}
+
+/// Onward host calls a workspace operation makes: generated typed clients
+/// over the transport, and the host's key-value storage.
+trait Host: TypedDispatchClient + Clone + Sync + 'static {
+    fn call_host(
+        &self,
+        request: HostServiceOwnedRequest,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>;
+}
+
+impl Host for PluginHostServices {
+    fn call_host(
+        &self,
+        request: HostServiceOwnedRequest,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        self.call_service_async(request)
+    }
+}
+
+async fn storage_get(host: &impl Host, key: StorageKey) -> Result<Option<Vec<u8>>, String> {
+    let payload = bmux_plugin_sdk::encode_service_message(&StorageGetRequest::new(key))
+        .map_err(|error| error.to_string())?;
+    let response = host
+        .call_host(HostServiceOwnedRequest {
+            capability: STORAGE_CAPABILITY.to_string(),
+            kind: ServiceKind::Query,
+            interface: "storage-query/v1".to_string(),
+            operation: "get".to_string(),
+            payload,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    bmux_plugin_sdk::decode_service_message::<StorageGetResponse>(&response)
+        .map(|response| response.value)
+        .map_err(|error| error.to_string())
+}
+
+async fn storage_set(host: &impl Host, key: StorageKey, value: Vec<u8>) -> Result<(), String> {
+    let payload = bmux_plugin_sdk::encode_service_message(&StorageSetRequest::new(key, value))
+        .map_err(|error| error.to_string())?;
+    let response = host
+        .call_host(HostServiceOwnedRequest {
+            capability: STORAGE_CAPABILITY.to_string(),
+            kind: ServiceKind::Command,
+            interface: "storage-command/v1".to_string(),
+            operation: "set".to_string(),
+            payload,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    bmux_plugin_sdk::decode_service_message::<()>(&response).map_err(|error| error.to_string())
 }
 
 fn client_id(caller_client_id: Option<Uuid>) -> Result<Uuid, WorkspaceCommandError> {
@@ -357,75 +480,69 @@ fn context_workspace_id(context: &contexts_state::ContextSummary) -> Uuid {
         .unwrap_or_else(Uuid::nil)
 }
 
-fn list_contexts(
-    caller: &(impl ServiceCaller + Sync),
-) -> Result<Vec<contexts_state::ContextSummary>, String> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(contexts_state::client::list_contexts(&mut client))
+fn lock_poisoned() -> WorkspaceCommandError {
+    WorkspaceCommandError::Failed {
+        reason: "workspace state lock poisoned".to_string(),
+    }
+}
+
+async fn list_contexts(host: &impl Host) -> Result<Vec<contexts_state::ContextSummary>, String> {
+    contexts_state::v1::Client::remote(host.clone())
+        .list_contexts()
+        .await
         .map_err(|error| format!("contexts-state/list-contexts failed: {error}"))
 }
 
-fn create_workspace_context(
-    caller: &(impl ServiceCaller + Sync),
+async fn create_workspace_context(
+    host: &impl Host,
     workspace_id: Uuid,
 ) -> Result<Uuid, WorkspaceCommandError> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(contexts_commands::client::create_context(
-        &mut client,
-        Some("tab-1".to_string()),
-        std::collections::BTreeMap::from([(
-            "workspace".to_string(),
-            workspace_attribute(workspace_id),
-        )]),
-    ))
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: format!("contexts-commands/create-context failed: {error}"),
-    })?
-    .map(|ack| ack.id)
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: format!("create-context failed: {error:?}"),
-    })
+    contexts_commands::v1::Client::remote(host.clone())
+        .create_context(
+            Some("tab-1".to_string()),
+            std::collections::BTreeMap::from([(
+                "workspace".to_string(),
+                workspace_attribute(workspace_id),
+            )]),
+        )
+        .await
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: format!("contexts-commands/create-context failed: {error}"),
+        })?
+        .map(|ack| ack.id)
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: format!("create-context failed: {error:?}"),
+        })
 }
 
-fn select_context(
-    caller: &(impl ServiceCaller + Sync),
-    context_id: Uuid,
-) -> Result<(), WorkspaceCommandError> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::select_context(
-        &mut client,
-        contexts_state::ContextSelector {
+async fn select_context(host: &impl Host, context_id: Uuid) -> Result<(), WorkspaceCommandError> {
+    contexts_commands::v1::Client::remote(host.clone())
+        .select_context(contexts_state::ContextSelector {
             id: Some(context_id),
             name: None,
-        },
-    ))
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: format!("contexts-commands/select-context failed: {error}"),
-    })?;
-    result
+        })
+        .await
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: format!("contexts-commands/select-context failed: {error}"),
+        })?
         .map(|_| ())
         .map_err(|error| WorkspaceCommandError::Failed {
             reason: format!("select-context failed: {error:?}"),
         })
 }
 
-fn set_context_workspace(
-    caller: &(impl ServiceCaller + Sync),
+async fn set_context_workspace(
+    host: &impl Host,
     context: &contexts_state::ContextSummary,
     workspace_id: Uuid,
 ) -> Result<(), WorkspaceCommandError> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_placement_v1::client::place_tab(
-            &mut client,
-            context.id,
-            workspace_id,
-        ),
-    )
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: format!("tab placement unavailable: {error}"),
-    })?
-    .map_err(|reason| WorkspaceCommandError::Failed { reason })
+    tabs_placement_v1::v1::Client::remote(host.clone())
+        .place_tab(context.id, workspace_id)
+        .await
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: format!("tab placement unavailable: {error}"),
+        })?
+        .map_err(|reason| WorkspaceCommandError::Failed { reason })
 }
 
 fn effective_workspace(
@@ -444,8 +561,8 @@ fn effective_workspace(
     })
 }
 
-fn selected_workspace(
-    caller: &(impl ServiceCaller + Sync),
+async fn selected_workspace(
+    host: &impl Host,
     contexts: &[contexts_state::ContextSummary],
     caller_client_id: Option<Uuid>,
     history: Uuid,
@@ -453,38 +570,41 @@ fn selected_workspace(
     let Some(caller_id) = caller_client_id else {
         return Ok(history);
     };
-    let mut client = dispatch_client(caller);
-    let summary =
-        bmux_plugin::block_on_typed_dispatch(clients_state::client::current_client(&mut client))
-            .map_err(|error| format!("reading authoritative client selection: {error}"))?
-            .map_err(|error| format!("reading authoritative client selection: {error:?}"))?;
+    let summary = clients_state::v1::Client::remote(host.clone())
+        .current_client()
+        .await
+        .map_err(|error| format!("reading authoritative client selection: {error}"))?
+        .map_err(|error| format!("reading authoritative client selection: {error:?}"))?;
     if summary.id != caller_id {
         return Err("client selection identity mismatch".to_string());
     }
     effective_workspace(summary.selected_context_id, contexts, history)
 }
 
-fn list_workspaces(
+async fn list_workspaces(
     events: &WorkspaceEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
 ) -> Result<Vec<WorkspaceSummary>, String> {
-    list_workspaces_for_client(events, caller, resolve_client_id(caller))
+    list_workspaces_for_client(events, host, resolve_client_id(host).await).await
 }
 
-fn resolve_client_id(caller: &(impl ServiceCaller + Sync)) -> Option<Uuid> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(clients_state::client::current_client(&mut client))
+async fn resolve_client_id(host: &impl Host) -> Option<Uuid> {
+    clients_state::v1::Client::remote(host.clone())
+        .current_client()
+        .await
         .ok()
         .and_then(Result::ok)
         .map(|summary| summary.id)
 }
 
-fn list_workspaces_for_client(
+/// Reads take the state lock only in a short block with no outbound call,
+/// so tabs/contexts may query back (`@reentrant`) while a command runs.
+async fn list_workspaces_for_client(
     events: &WorkspaceEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     caller_client_id: Option<Uuid>,
 ) -> Result<Vec<WorkspaceSummary>, String> {
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(host).await?;
     let state = events.state()?;
     let (records, history) = {
         let guard = state
@@ -495,7 +615,7 @@ fn list_workspaces_for_client(
             caller_client_id.map_or_else(Uuid::nil, |id| guard.active_id(id)),
         )
     };
-    let active = selected_workspace(caller, &contexts, caller_client_id, history)?;
+    let active = selected_workspace(host, &contexts, caller_client_id, history).await?;
     if !records.iter().any(|record| record.id == active) {
         return Err("selected workspace is unavailable; recovery required".to_string());
     }
@@ -514,12 +634,13 @@ fn list_workspaces_for_client(
         .collect())
 }
 
-fn get_workspace(
+async fn get_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceSummary, WorkspaceQueryError> {
-    list_workspaces(events, caller)
+    list_workspaces(events, host)
+        .await
         .map_err(|reason| WorkspaceQueryError::InvalidSelector { reason })?
         .into_iter()
         .find(|workspace| {
@@ -529,27 +650,28 @@ fn get_workspace(
         .ok_or(WorkspaceQueryError::NotFound)
 }
 
-fn current_workspace(
+async fn current_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl ServiceCaller + Sync),
+    host: &impl Host,
 ) -> Result<Option<WorkspaceSummary>, String> {
-    Ok(list_workspaces(events, caller)?
+    Ok(list_workspaces(events, host)
+        .await?
         .into_iter()
         .find(|workspace| workspace.active))
 }
 
-fn new_workspace(
+async fn new_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     name: Option<String>,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let client_id = client_id(resolve_client_id(caller))?;
-    new_workspace_for_client(events, caller, name, client_id)
+    let client_id = client_id(resolve_client_id(host).await)?;
+    new_workspace_for_client(events, host, name, client_id).await
 }
 
-fn new_workspace_for_client(
+async fn new_workspace_for_client(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     name: Option<String>,
     client_id: Uuid,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
@@ -557,16 +679,16 @@ fn new_workspace_for_client(
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let record = {
-        let mut guard = state.write().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
-        let name = validate_name(name, guard.records.len().saturating_add(1))?;
+        let _writes = events.writes.lock().await;
+        let name = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            validate_name(name, guard.records.len().saturating_add(1))?
+        };
         let record = WorkspaceRecord {
             id: Uuid::new_v4(),
             name,
         };
-        persist_new_workspace(caller, &mut guard, record.clone())?;
-        drop(guard);
+        persist_new_workspace(host, &state, record.clone()).await?;
         record
     };
     events.emit(WorkspaceEvent::Created {
@@ -575,18 +697,19 @@ fn new_workspace_for_client(
     });
     switch_workspace_for_client(
         events,
-        caller,
+        host,
         &WorkspaceSelector {
             id: Some(record.id),
             name: None,
         },
         client_id,
     )
+    .await
 }
 
-fn rename_workspace(
+async fn rename_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
     name: String,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
@@ -594,9 +717,7 @@ fn rename_workspace(
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let (id, name, records) = {
-        let mut guard = state.write().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
+        let mut guard = state.write().map_err(|_| lock_poisoned())?;
         let id = guard
             .resolve(selector)
             .map(|record| record.id)
@@ -610,7 +731,7 @@ fn rename_workspace(
         record.name.clone_from(&name);
         (id, name, guard.records.clone())
     };
-    save_catalog(caller, &records)?;
+    save_catalog(host, &records).await?;
     events.emit(WorkspaceEvent::Renamed {
         workspace_id: id,
         name,
@@ -621,35 +742,43 @@ fn rename_workspace(
     })
 }
 
-fn kill_workspace(
+async fn kill_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let contexts =
-        list_contexts(caller).map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+    let contexts = list_contexts(host)
+        .await
+        .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let (id, fallback_id, records) = {
-        let mut guard = state.write().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
-        let id = guard
-            .resolve(selector)
-            .map(|record| record.id)
-            .ok_or(WorkspaceCommandError::NotFound)?;
-        let fallback_id = guard.remove(id);
-        persist_client_selection(caller, &guard)?;
-        (id, fallback_id, guard.records.clone())
+        let _writes = events.writes.lock().await;
+        let (id, fallback_id, records, history) = {
+            let mut guard = state.write().map_err(|_| lock_poisoned())?;
+            let id = guard
+                .resolve(selector)
+                .map(|record| record.id)
+                .ok_or(WorkspaceCommandError::NotFound)?;
+            let fallback_id = guard.remove(id);
+            (
+                id,
+                fallback_id,
+                guard.records.clone(),
+                guard.navigation_history(),
+            )
+        };
+        save_navigation_history(host, &history).await?;
+        (id, fallback_id, records)
     };
     for context in contexts
         .iter()
         .filter(|context| context_workspace_id(context) == id)
     {
-        set_context_workspace(caller, context, fallback_id)?;
+        set_context_workspace(host, context, fallback_id).await?;
     }
-    save_catalog(caller, &records)?;
+    save_catalog(host, &records).await?;
     events.emit(WorkspaceEvent::Removed { workspace_id: id });
     Ok(WorkspaceAck {
         id,
@@ -657,13 +786,13 @@ fn kill_workspace(
     })
 }
 
-fn switch_workspace(
+async fn switch_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let client_id = client_id(resolve_client_id(caller))?;
-    switch_workspace_for_client(events, caller, selector, client_id)
+    let client_id = client_id(resolve_client_id(host).await)?;
+    switch_workspace_for_client(events, host, selector, client_id).await
 }
 
 fn most_recent_context_in_workspace(
@@ -676,14 +805,15 @@ fn most_recent_context_in_workspace(
         .map(|context| context.id)
 }
 
-fn activate_tab_for_client(
+async fn activate_tab_for_client(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     context_id: Uuid,
     client_id: Uuid,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let contexts =
-        list_contexts(caller).map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+    let contexts = list_contexts(host)
+        .await
+        .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let target = contexts
         .iter()
         .find(|context| context.id == context_id)
@@ -691,7 +821,7 @@ fn activate_tab_for_client(
     let workspace_id = context_workspace_id(target);
     select_workspace_target(
         events,
-        caller,
+        host,
         &WorkspaceSelector {
             id: Some(workspace_id),
             name: None,
@@ -699,56 +829,54 @@ fn activate_tab_for_client(
         client_id,
         Some(context_id),
     )
+    .await
 }
 
-fn switch_workspace_for_client(
+async fn switch_workspace_for_client(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
     client_id: Uuid,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    select_workspace_target(events, caller, selector, client_id, None)
+    select_workspace_target(events, host, selector, client_id, None).await
 }
 
-fn activate_exact_target(
-    caller: &(impl ServiceCaller + Sync),
+async fn activate_exact_target(
+    host: &impl Host,
     context_id: Uuid,
 ) -> Result<(), WorkspaceCommandError> {
-    let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_contexts_plugin_api::contexts_activation_v1::client::activate(&mut client, context_id),
-    )
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: error.to_string(),
-    })?
-    .map_err(|error| WorkspaceCommandError::Failed {
-        reason: format!("exact activation failed: {error:?}"),
-    })?;
+    contexts_activation_v1::v1::Client::remote(host.clone())
+        .activate(context_id)
+        .await
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: error.to_string(),
+        })?
+        .map_err(|error| WorkspaceCommandError::Failed {
+            reason: format!("exact activation failed: {error:?}"),
+        })?;
     Ok(())
 }
 
-fn select_workspace_target(
+async fn select_workspace_target(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     selector: &WorkspaceSelector,
     client_id: Uuid,
     exact_context_id: Option<Uuid>,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let contexts =
-        list_contexts(caller).map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+    let contexts = list_contexts(host)
+        .await
+        .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let mut context_client = dispatch_client(caller);
-    let current_context = bmux_plugin::block_on_typed_dispatch(
-        contexts_state::client::current_context(&mut context_client),
-    )
-    .ok()
-    .flatten();
+    let current_context = contexts_state::v1::Client::remote(host.clone())
+        .current_context()
+        .await
+        .ok()
+        .flatten();
     let workspace_id = {
-        let mut guard = state.write().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
+        let mut guard = state.write().map_err(|_| lock_poisoned())?;
         if let Some(context) = current_context {
             guard
                 .selected_context_by_client_workspace
@@ -761,9 +889,7 @@ fn select_workspace_target(
     };
     let remembered = state
         .read()
-        .map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?
+        .map_err(|_| lock_poisoned())?
         .selected_context_by_client_workspace
         .get(&(client_id, workspace_id))
         .copied()
@@ -772,7 +898,7 @@ fn select_workspace_target(
                 .iter()
                 .any(|context| context.id == *id && context_workspace_id(context) == workspace_id)
         });
-    let context_id = Some(if let Some(id) = exact_context_id {
+    let context_id = if let Some(id) = exact_context_id {
         if !contexts
             .iter()
             .any(|context| context.id == id && context_workspace_id(context) == workspace_id)
@@ -783,118 +909,112 @@ fn select_workspace_target(
     } else {
         match remembered.or_else(|| most_recent_context_in_workspace(&contexts, workspace_id)) {
             Some(id) => id,
-            None => create_workspace_context(caller, workspace_id)?,
+            None => create_workspace_context(host, workspace_id).await?,
         }
-    });
-    if let Some(context_id) = context_id {
-        if exact_context_id.is_some() {
-            activate_exact_target(caller, context_id)?;
-        } else {
-            select_context(caller, context_id)?;
-        }
-    }
-    let (active_by_client, previous_by_client) = {
-        let mut guard = state.write().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
-        guard.select(client_id, workspace_id);
-        (
-            guard.active_by_client.clone(),
-            guard.previous_by_client.clone(),
-        )
     };
-    save_navigation_history(
-        caller,
-        &NavigationHistory {
-            version: 1,
-            active_by_client,
-            previous_by_client,
-        },
-    )?;
-    if let Some(context_id) = context_id {
-        events.emit(WorkspaceEvent::Selected {
-            workspace_id,
-            context_id,
-            initiator_client_id: Some(client_id),
-        });
+    if exact_context_id.is_some() {
+        activate_exact_target(host, context_id).await?;
+    } else {
+        select_context(host, context_id).await?;
     }
+    let history = {
+        let mut guard = state.write().map_err(|_| lock_poisoned())?;
+        guard.select(client_id, workspace_id);
+        guard.navigation_history()
+    };
+    save_navigation_history(host, &history).await?;
+    events.emit(WorkspaceEvent::Selected {
+        workspace_id,
+        context_id,
+        initiator_client_id: Some(client_id),
+    });
     Ok(WorkspaceAck {
         id: workspace_id,
-        selected_context_id: context_id,
+        selected_context_id: Some(context_id),
     })
 }
 
-fn cycle_workspace(
+/// The workspace `offset` places away from the client's active one,
+/// wrapping at either end.
+fn cycle_target(events: &WorkspaceEvents, client_id: Uuid, offset: isize) -> Result<Uuid, String> {
+    let state = events.state()?;
+    let guard = state
+        .read()
+        .map_err(|_| "workspace state lock poisoned".to_string())?;
+    let current = guard.active_id(client_id);
+    let index = guard
+        .records
+        .iter()
+        .position(|record| record.id == current)
+        .unwrap_or(0);
+    let len = guard.records.len();
+    let target = if offset < 0 {
+        index
+            .checked_sub(1)
+            .unwrap_or_else(|| len.saturating_sub(1))
+    } else {
+        index.saturating_add(1) % len
+    };
+    Ok(guard.records[target].id)
+}
+
+async fn cycle_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     offset: isize,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let client_id = client_id(resolve_client_id(caller))?;
-    let state = events
-        .state()
+    let client_id = client_id(resolve_client_id(host).await)?;
+    let target = cycle_target(events, client_id, offset)
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let target = {
-        let guard = state.read().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
-        let current = guard.active_id(client_id);
-        let index = guard
-            .records
-            .iter()
-            .position(|record| record.id == current)
-            .unwrap_or(0);
-        let len = guard.records.len();
-        let target = if offset < 0 {
-            index
-                .checked_sub(1)
-                .unwrap_or_else(|| len.saturating_sub(1))
-        } else {
-            index.saturating_add(1) % len
-        };
-        guard.records[target].id
-    };
     switch_workspace_for_client(
         events,
-        caller,
+        host,
         &WorkspaceSelector {
             id: Some(target),
             name: None,
         },
         client_id,
     )
+    .await
 }
 
-fn last_workspace(
+fn previous_workspace(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
-) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let client_id = client_id(resolve_client_id(caller))?;
+    client_id: Uuid,
+) -> Result<Uuid, WorkspaceCommandError> {
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let previous = state
+    state
         .read()
-        .map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?
+        .map_err(|_| lock_poisoned())?
         .previous_by_client
         .get(&client_id)
         .copied()
-        .ok_or(WorkspaceCommandError::NoPreviousWorkspace)?;
+        .ok_or(WorkspaceCommandError::NoPreviousWorkspace)
+}
+
+async fn last_workspace(
+    events: &WorkspaceEvents,
+    host: &impl Host,
+) -> Result<WorkspaceAck, WorkspaceCommandError> {
+    let client_id = client_id(resolve_client_id(host).await)?;
+    let previous = previous_workspace(events, client_id)?;
     switch_workspace_for_client(
         events,
-        caller,
+        host,
         &WorkspaceSelector {
             id: Some(previous),
             name: None,
         },
         client_id,
     )
+    .await
 }
 
-fn move_tab(
+async fn move_tab(
     events: &WorkspaceEvents,
-    caller: &(impl HostRuntimeApi + Sync),
+    host: &impl Host,
     context_id: Uuid,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
@@ -902,33 +1022,31 @@ fn move_tab(
         let state = events
             .state()
             .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-        let guard = state.read().map_err(|_| WorkspaceCommandError::Failed {
-            reason: "workspace state lock poisoned".to_string(),
-        })?;
+        let guard = state.read().map_err(|_| lock_poisoned())?;
         guard
             .resolve(selector)
             .map(|record| record.id)
             .ok_or(WorkspaceCommandError::NotFound)?
     };
-    let context = list_contexts(caller)
+    let context = list_contexts(host)
+        .await
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or(WorkspaceCommandError::NotFound)?;
-    set_context_workspace(caller, &context, workspace_id)?;
+    set_context_workspace(host, &context, workspace_id).await?;
     Ok(WorkspaceAck {
         id: workspace_id,
         selected_context_id: Some(context_id),
     })
 }
 
-fn load_navigation_history(caller: &impl HostRuntimeApi) -> Result<NavigationHistory, String> {
-    let value = caller
-        .storage_get(&StorageGetRequest::new(
-            bmux_plugin_sdk::StorageKey::new(HISTORY_KEY).map_err(|error| error.to_string())?,
-        ))
-        .map_err(|error| error.to_string())?
-        .value;
+async fn load_navigation_history(host: &impl Host) -> Result<NavigationHistory, String> {
+    let value = storage_get(
+        host,
+        StorageKey::new(HISTORY_KEY).map_err(|error| error.to_string())?,
+    )
+    .await?;
     if let Some(value) = value {
         let history: NavigationHistory =
             serde_json::from_slice(&value).map_err(|error| error.to_string())?;
@@ -942,98 +1060,79 @@ fn load_navigation_history(caller: &impl HostRuntimeApi) -> Result<NavigationHis
     }
     let history = NavigationHistory {
         version: 1,
-        active_by_client: load_client_workspace_map(caller, ACTIVE_BY_CLIENT_KEY)?,
-        previous_by_client: load_client_workspace_map(caller, PREVIOUS_BY_CLIENT_KEY)?,
+        active_by_client: load_client_workspace_map(host, ACTIVE_BY_CLIENT_KEY).await?,
+        previous_by_client: load_client_workspace_map(host, PREVIOUS_BY_CLIENT_KEY).await?,
     };
-    save_navigation_history(caller, &history).map_err(|error| format!("{error:?}"))?;
+    save_navigation_history(host, &history)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
     Ok(history)
 }
 
-fn save_navigation_history(
-    caller: &impl HostRuntimeApi,
+async fn save_navigation_history(
+    host: &impl Host,
     history: &NavigationHistory,
 ) -> Result<(), WorkspaceCommandError> {
     let value = serde_json::to_vec(history).map_err(|error| WorkspaceCommandError::Failed {
         reason: error.to_string(),
     })?;
-    caller
-        .storage_set(&StorageSetRequest::new(
-            bmux_plugin_sdk::storage_key!("workspaces.navigation_history.v1"),
-            value,
-        ))
-        .map_err(|error| WorkspaceCommandError::Failed {
-            reason: error.to_string(),
-        })
+    storage_set(
+        host,
+        bmux_plugin_sdk::storage_key!("workspaces.navigation_history.v1"),
+        value,
+    )
+    .await
+    .map_err(|reason| WorkspaceCommandError::Failed { reason })
 }
 
-fn load_client_workspace_map(
-    caller: &impl HostRuntimeApi,
+async fn load_client_workspace_map(
+    host: &impl Host,
     key: &str,
 ) -> Result<HashMap<Uuid, Uuid>, String> {
-    let response = caller
-        .storage_get(&StorageGetRequest::new(
-            bmux_plugin_sdk::StorageKey::new(key).map_err(|error| error.to_string())?,
-        ))
-        .map_err(|error| error.to_string())?;
-    response.value.map_or_else(
+    storage_get(
+        host,
+        StorageKey::new(key).map_err(|error| error.to_string())?,
+    )
+    .await?
+    .map_or_else(
         || Ok(HashMap::new()),
         |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
     )
 }
 
-fn persist_client_selection(
-    caller: &impl HostRuntimeApi,
-    state: &WorkspaceState,
-) -> Result<(), WorkspaceCommandError> {
-    save_navigation_history(
-        caller,
-        &NavigationHistory {
-            version: 1,
-            active_by_client: state.active_by_client.clone(),
-            previous_by_client: state.previous_by_client.clone(),
-        },
-    )
+async fn load_catalog(host: &impl Host) -> Result<Vec<WorkspaceRecord>, String> {
+    storage_get(host, snapshot::catalog_key())
+        .await?
+        .map_or_else(
+            || Ok(Vec::new()),
+            |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
+        )
 }
 
-fn load_catalog(caller: &impl HostRuntimeApi) -> Result<Vec<WorkspaceRecord>, String> {
-    let response = caller
-        .storage_get(&StorageGetRequest::new(bmux_plugin_sdk::storage_key!(
-            "workspaces.catalog"
-        )))
-        .map_err(|error| error.to_string())?;
-    response.value.map_or_else(
-        || Ok(Vec::new()),
-        |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
-    )
-}
-
-fn persist_new_workspace(
-    caller: &impl HostRuntimeApi,
-    state: &mut WorkspaceState,
+/// Persist the catalog with `record` added, then publish it in `state`; a
+/// failed write leaves the state unchanged. The caller holds the writer lock.
+async fn persist_new_workspace(
+    host: &impl Host,
+    state: &RwLock<WorkspaceState>,
     record: WorkspaceRecord,
 ) -> Result<(), WorkspaceCommandError> {
-    let mut proposed = state.records.clone();
+    let mut proposed = state.read().map_err(|_| lock_poisoned())?.records.clone();
     proposed.push(record);
-    save_catalog(caller, &proposed)?;
-    state.records = proposed;
+    save_catalog(host, &proposed).await?;
+    state.write().map_err(|_| lock_poisoned())?.records = proposed;
     Ok(())
 }
 
-fn save_catalog(
-    caller: &impl HostRuntimeApi,
+async fn save_catalog(
+    host: &impl Host,
     records: &[WorkspaceRecord],
 ) -> Result<(), WorkspaceCommandError> {
     let value = serde_json::to_vec(records).map_err(|error| WorkspaceCommandError::Failed {
         reason: error.to_string(),
     })?;
-    caller
-        .storage_set(&StorageSetRequest::new(
-            bmux_plugin_sdk::storage_key!("workspaces.catalog"),
-            value,
-        ))
-        .map_err(|error| WorkspaceCommandError::Failed {
-            reason: error.to_string(),
-        })
+    storage_set(host, snapshot::catalog_key(), value)
+        .await
+        .map_err(|reason| WorkspaceCommandError::Failed { reason })
 }
 
 fn option_value(arguments: &[String], option: &str) -> Option<String> {
@@ -1060,154 +1159,111 @@ fn positional_value_at(arguments: &[String], target_index: usize) -> Option<Stri
     None
 }
 
-fn run_command(events: &WorkspaceEvents, context: &NativeCommandContext) -> Result<(), String> {
-    match context.command.as_str() {
+async fn run_command(
+    events: &WorkspaceEvents,
+    host: &impl Host,
+    cx: &Call,
+    context: &NativeCommandContext,
+) -> Result<(), String> {
+    let ack = match context.command.as_str() {
         "list-workspaces" => {
-            for workspace in list_workspaces_for_client(events, context, context.caller_client_id)?
+            for workspace in
+                list_workspaces_for_client(events, host, context.caller_client_id).await?
             {
                 println!("{}\t{}", workspace.id, workspace.name);
             }
-            Ok(())
+            return Ok(());
         }
         "new-workspace" => {
-            let ack = new_workspace_for_context(
+            let client_id = command_client_id(context)?;
+            new_workspace_for_client(
                 events,
-                context,
+                host,
                 option_value(&context.arguments, "name"),
-            )?;
-            record_outcome(&ack);
-            Ok(())
+                client_id,
+            )
+            .await
         }
         "activate-tab" => {
             let id = positional_value_at(&context.arguments, 0).ok_or("missing CONTEXT_ID")?;
             let id = Uuid::parse_str(&id).map_err(|error| error.to_string())?;
             let caller_id =
                 client_id(context.caller_client_id).map_err(|error| format!("{error:?}"))?;
-            let ack = activate_tab_for_client(events, context, id, caller_id)
-                .map_err(|error| format!("{error:?}"))?;
-            record_outcome(&ack);
-            Ok(())
+            activate_tab_for_client(events, host, id, caller_id).await
         }
         "switch-workspace" => {
-            command_switch(events, context, &parse_selector_argument(context, 0)?)
+            let selector = parse_selector_argument(context, 0)?;
+            let client_id = command_client_id(context)?;
+            switch_workspace_for_client(events, host, &selector, client_id).await
         }
-        "next-workspace" => command_cycle(events, context, 1),
-        "prev-workspace" => command_cycle(events, context, -1),
-        "last-workspace" => command_last(events, context),
+        "next-workspace" => command_cycle(events, host, context, 1).await?,
+        "prev-workspace" => command_cycle(events, host, context, -1).await?,
+        "last-workspace" => {
+            let client_id = command_client_id(context)?;
+            let previous = previous_workspace(events, client_id).map_err(|error| match error {
+                WorkspaceCommandError::NoPreviousWorkspace => "no previous workspace".to_string(),
+                WorkspaceCommandError::Failed { reason } => reason,
+                other => format!("{other:?}"),
+            })?;
+            switch_workspace_for_client(
+                events,
+                host,
+                &WorkspaceSelector {
+                    id: Some(previous),
+                    name: None,
+                },
+                client_id,
+            )
+            .await
+        }
         "rename-workspace" => {
             let selector = parse_selector_argument(context, 0)?;
             let name = positional_value_at(&context.arguments, 1)
                 .ok_or_else(|| "missing NAME".to_string())?;
-            let ack = rename_workspace(events, context, &selector, name)
-                .map_err(|error| format!("{error:?}"))?;
-            record_outcome(&ack);
-            Ok(())
+            rename_workspace(events, host, &selector, name).await
         }
         "kill-workspace" => {
             let selector = parse_selector_argument(context, 0)?;
-            let ack =
-                kill_workspace(events, context, &selector).map_err(|error| format!("{error:?}"))?;
-            record_outcome(&ack);
-            Ok(())
+            kill_workspace(events, host, &selector).await
         }
         "move-tab-to-workspace" => {
             let context_id = positional_value_at(&context.arguments, 0)
                 .ok_or_else(|| "missing CONTEXT_ID".to_string())
                 .and_then(|value| Uuid::parse_str(&value).map_err(|error| error.to_string()))?;
             let selector = parse_selector_argument(context, 1)?;
-            let ack = move_tab(events, context, context_id, &selector)
-                .map_err(|error| format!("{error:?}"))?;
-            record_outcome(&ack);
-            Ok(())
+            move_tab(events, host, context_id, &selector).await
         }
-        command => Err(format!("unsupported command '{command}'")),
+        command => return Err(format!("unsupported command '{command}'")),
     }
-}
-
-fn new_workspace_for_context(
-    events: &WorkspaceEvents,
-    context: &NativeCommandContext,
-    name: Option<String>,
-) -> Result<WorkspaceAck, String> {
-    let client_id = context
-        .caller_client_id
-        .ok_or_else(|| "workspace operation requires caller client id".to_string())?;
-    new_workspace_for_client(events, context, name, client_id).map_err(|error| format!("{error:?}"))
-}
-
-fn command_switch(
-    events: &WorkspaceEvents,
-    context: &NativeCommandContext,
-    selector: &WorkspaceSelector,
-) -> Result<(), String> {
-    let client_id = context
-        .caller_client_id
-        .ok_or_else(|| "workspace operation requires caller client id".to_string())?;
-    let ack = switch_workspace_for_client(events, context, selector, client_id)
-        .map_err(|error| format!("{error:?}"))?;
-    record_outcome(&ack);
+    .map_err(|error| format!("{error:?}"))?;
+    record_outcome(cx, &ack);
     Ok(())
 }
 
-fn command_cycle(
+fn command_client_id(context: &NativeCommandContext) -> Result<Uuid, String> {
+    context
+        .caller_client_id
+        .ok_or_else(|| "workspace operation requires caller client id".to_string())
+}
+
+async fn command_cycle(
     events: &WorkspaceEvents,
+    host: &impl Host,
     context: &NativeCommandContext,
     offset: isize,
-) -> Result<(), String> {
-    let client_id = context
-        .caller_client_id
-        .ok_or_else(|| "workspace operation requires caller client id".to_string())?;
-    let target = {
-        let state = events.state()?;
-        let guard = state
-            .read()
-            .map_err(|_| "workspace state lock poisoned".to_string())?;
-        let current = guard.active_id(client_id);
-        let index = guard
-            .records
-            .iter()
-            .position(|record| record.id == current)
-            .unwrap_or(0);
-        let len = guard.records.len();
-        if offset < 0 {
-            guard.records[index
-                .checked_sub(1)
-                .unwrap_or_else(|| len.saturating_sub(1))]
-            .id
-        } else {
-            guard.records[index.saturating_add(1) % len].id
-        }
-    };
-    command_switch(
+) -> Result<Result<WorkspaceAck, WorkspaceCommandError>, String> {
+    let client_id = command_client_id(context)?;
+    let target = cycle_target(events, client_id, offset)?;
+    Ok(switch_workspace_for_client(
         events,
-        context,
+        host,
         &WorkspaceSelector {
             id: Some(target),
             name: None,
         },
+        client_id,
     )
-}
-
-fn command_last(events: &WorkspaceEvents, context: &NativeCommandContext) -> Result<(), String> {
-    let client_id = context
-        .caller_client_id
-        .ok_or_else(|| "workspace operation requires caller client id".to_string())?;
-    let previous = events
-        .state()?
-        .read()
-        .map_err(|_| "workspace state lock poisoned".to_string())?
-        .previous_by_client
-        .get(&client_id)
-        .copied()
-        .ok_or_else(|| "no previous workspace".to_string())?;
-    command_switch(
-        events,
-        context,
-        &WorkspaceSelector {
-            id: Some(previous),
-            name: None,
-        },
-    )
+    .await)
 }
 
 fn parse_selector_argument(
@@ -1228,119 +1284,9 @@ fn parse_selector_argument(
     ))
 }
 
-fn record_outcome(ack: &WorkspaceAck) {
+fn record_outcome(cx: &Call, ack: &WorkspaceAck) {
     if let Some(context_id) = ack.selected_context_id {
-        bmux_plugin_sdk::record_command_outcome_metadata(
-            SELECTED_CONTEXT_OUTCOME_KEY,
-            serde_json::json!(context_id),
-        );
-    }
-}
-
-struct WorkspacesStateHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: WorkspaceEvents,
-}
-impl WorkspacesStateService for WorkspacesStateHandle {
-    fn list_workspaces<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Vec<WorkspaceSummary>> + Send + 'a>> {
-        Box::pin(
-            async move { list_workspaces(&self.events, self.caller.as_ref()).unwrap_or_default() },
-        )
-    }
-    fn get_workspace<'a>(
-        &'a self,
-        selector: WorkspaceSelector,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceSummary, WorkspaceQueryError>> + Send + 'a>>
-    {
-        Box::pin(async move { get_workspace(&self.events, self.caller.as_ref(), &selector) })
-    }
-    fn current_workspace<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Option<WorkspaceSummary>> + Send + 'a>> {
-        Box::pin(
-            async move { current_workspace(&self.events, self.caller.as_ref()).unwrap_or(None) },
-        )
-    }
-}
-
-struct WorkspacesCommandsHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: WorkspaceEvents,
-}
-impl WorkspacesActivationV1Service for WorkspacesCommandsHandle {
-    fn activate_tab<'a>(
-        &'a self,
-        context_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let client_id = client_id(resolve_client_id(self.caller.as_ref()))?;
-            activate_tab_for_client(&self.events, self.caller.as_ref(), context_id, client_id)
-        })
-    }
-}
-
-impl WorkspacesCommandsService for WorkspacesCommandsHandle {
-    fn new_workspace<'a>(
-        &'a self,
-        name: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { new_workspace(&self.events, self.caller.as_ref(), name) })
-    }
-    fn rename_workspace<'a>(
-        &'a self,
-        selector: WorkspaceSelector,
-        name: String,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(
-            async move { rename_workspace(&self.events, self.caller.as_ref(), &selector, name) },
-        )
-    }
-    fn kill_workspace<'a>(
-        &'a self,
-        selector: WorkspaceSelector,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { kill_workspace(&self.events, self.caller.as_ref(), &selector) })
-    }
-    fn switch_workspace<'a>(
-        &'a self,
-        selector: WorkspaceSelector,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { switch_workspace(&self.events, self.caller.as_ref(), &selector) })
-    }
-    fn next_workspace<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { cycle_workspace(&self.events, self.caller.as_ref(), 1) })
-    }
-    fn prev_workspace<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { cycle_workspace(&self.events, self.caller.as_ref(), -1) })
-    }
-    fn last_workspace<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(async move { last_workspace(&self.events, self.caller.as_ref()) })
-    }
-    fn move_tab_to_workspace<'a>(
-        &'a self,
-        context_id: Uuid,
-        workspace: WorkspaceSelector,
-    ) -> Pin<Box<dyn Future<Output = Result<WorkspaceAck, WorkspaceCommandError>> + Send + 'a>>
-    {
-        Box::pin(
-            async move { move_tab(&self.events, self.caller.as_ref(), context_id, &workspace) },
-        )
+        cx.record_outcome(SELECTED_CONTEXT_OUTCOME_KEY, serde_json::json!(context_id));
     }
 }
 
@@ -1348,8 +1294,8 @@ bmux_plugin_sdk::plugin!(WorkspacesPlugin);
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn catalog_write_failure_does_not_publish_new_workspace() {
+    #[tokio::test]
+    async fn catalog_write_failure_does_not_publish_new_workspace() {
         struct FailingStorage;
         impl bmux_plugin::ServiceCaller for FailingStorage {
             fn execute_kernel_request(
@@ -1374,15 +1320,18 @@ mod tests {
         }
         let mut state = super::WorkspaceState::default();
         state.ensure_default();
+        let state = std::sync::RwLock::new(state);
         let result = super::persist_new_workspace(
-            &FailingStorage,
-            &mut state,
+            &Transport(std::sync::Arc::new(FailingStorage)),
+            &state,
             super::WorkspaceRecord {
                 id: uuid::Uuid::new_v4(),
                 name: "new".into(),
             },
-        );
+        )
+        .await;
         assert!(result.is_err());
+        let state = state.into_inner().unwrap();
         assert_eq!(state.records.len(), 1);
         assert!(state.records[0].id.is_nil());
         assert!(state.active_by_client.is_empty());
@@ -1405,6 +1354,7 @@ mod tests {
     use super::*;
     use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
     use bmux_contexts_plugin_api::contexts_commands::{ContextAck, SetContextAttributesError};
+    use bmux_plugin::ServiceCaller;
     use bmux_plugin_sdk::{
         PluginError, ServiceKind, StorageGetResponse, decode_service_message,
         encode_service_message,
@@ -1412,7 +1362,66 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
+    /// Serves a workspace operation's onward calls from a synchronous mock
+    /// caller: typed clients (checked frames) and storage alike.
+    struct Transport<C: ?Sized>(Arc<C>);
+
+    impl<C: ?Sized> Clone for Transport<C> {
+        fn clone(&self) -> Self {
+            Self(Arc::clone(&self.0))
+        }
+    }
+
+    impl<C: ServiceCaller + Send + Sync + ?Sized + 'static> bmux_plugin_sdk::TypedDispatchClient
+        for Transport<C>
+    {
+        fn requires_service_contracts(&self) -> bool {
+            true
+        }
+
+        fn invoke_service_raw(
+            &mut self,
+            capability: &str,
+            kind: bmux_ipc::InvokeServiceKind,
+            interface_id: &str,
+            operation: &str,
+            payload: Vec<u8>,
+        ) -> impl std::future::Future<
+            Output = Result<Vec<u8>, bmux_plugin_sdk::TypedDispatchClientError>,
+        > + Send {
+            let kind = match kind {
+                bmux_ipc::InvokeServiceKind::Query => ServiceKind::Query,
+                bmux_ipc::InvokeServiceKind::Command => ServiceKind::Command,
+            };
+            let result = self
+                .0
+                .call_service_raw(capability, kind, interface_id, operation, payload)
+                .map_err(|error| {
+                    bmux_plugin_sdk::TypedDispatchClientError::from_host_error(
+                        interface_id,
+                        operation,
+                        &error,
+                    )
+                });
+            std::future::ready(result)
+        }
+    }
+
+    impl<C: ServiceCaller + Send + Sync + ?Sized + 'static> Host for Transport<C> {
+        fn call_host(
+            &self,
+            request: HostServiceOwnedRequest,
+        ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+            let result = self.0.call_service_raw(
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            );
+            Box::pin(std::future::ready(result))
+        }
+    }
 
     struct MockHost {
         current_client_id: Mutex<Uuid>,
@@ -1684,55 +1693,63 @@ mod tests {
     #[test]
     fn command_outcome_records_selected_context_for_attach() {
         let context_id = Uuid::from_u128(42);
-        bmux_plugin_sdk::begin_command_outcome_capture();
-        record_outcome(&WorkspaceAck {
-            id: Uuid::from_u128(2),
-            selected_context_id: Some(context_id),
-        });
-        let outcome = bmux_plugin_sdk::finish_command_outcome_capture();
+        let call = Call::detached().with_outcome();
+        record_outcome(
+            &call,
+            &WorkspaceAck {
+                id: Uuid::from_u128(2),
+                selected_context_id: Some(context_id),
+            },
+        );
         let expected = context_id.to_string();
         assert_eq!(
-            outcome
-                .metadata
+            call.outcome_metadata()
                 .get(SELECTED_CONTEXT_OUTCOME_KEY)
                 .and_then(serde_json::Value::as_str),
             Some(expected.as_str())
         );
     }
 
-    #[test]
-    fn navigation_history_migration_preserves_legacy_and_rejects_unknown_versions() {
-        let host = MockHost::new(Uuid::from_u128(1), Vec::new());
+    #[tokio::test]
+    async fn navigation_history_migration_preserves_legacy_and_rejects_unknown_versions() {
+        let host = Transport(Arc::new(MockHost::new(Uuid::from_u128(1), Vec::new())));
         let original =
             serde_json::to_vec(&HashMap::from([(Uuid::from_u128(1), Uuid::from_u128(4))])).unwrap();
-        host.storage
+        host.0
+            .storage
             .lock()
             .unwrap()
             .insert(ACTIVE_BY_CLIENT_KEY.into(), original.clone());
-        let history = load_navigation_history(&host).unwrap();
+        let history = load_navigation_history(&host).await.unwrap();
         assert_eq!(
             history.active_by_client.get(&Uuid::from_u128(1)),
             Some(&Uuid::from_u128(4))
         );
-        assert_eq!(host.storage.lock().unwrap()[ACTIVE_BY_CLIENT_KEY], original);
-        host.storage
+        assert_eq!(
+            host.0.storage.lock().unwrap()[ACTIVE_BY_CLIENT_KEY],
+            original
+        );
+        host.0
+            .storage
             .lock()
             .unwrap()
             .insert(ACTIVE_BY_CLIENT_KEY.into(), b"broken".to_vec());
-        assert!(load_navigation_history(&host).is_ok());
+        assert!(load_navigation_history(&host).await.is_ok());
         let mut future = history;
         future.version = 2;
-        host.storage
+        host.0
+            .storage
             .lock()
             .unwrap()
             .insert(HISTORY_KEY.into(), serde_json::to_vec(&future).unwrap());
         assert!(
             load_navigation_history(&host)
+                .await
                 .unwrap_err()
                 .contains("unsupported")
         );
-        host.storage.lock().unwrap().remove(HISTORY_KEY);
-        assert!(load_navigation_history(&host).is_err());
+        host.0.storage.lock().unwrap().remove(HISTORY_KEY);
+        assert!(load_navigation_history(&host).await.is_err());
     }
 
     #[test]
@@ -1816,9 +1833,8 @@ mod tests {
         assert_eq!(state.previous_by_client.get(&client), Some(&replacement));
     }
 
-    #[test]
-    fn exact_activation_resolves_membership_without_fallback() {
-        let _test_guard = TEST_STATE_LOCK.lock().unwrap();
+    #[tokio::test]
+    async fn exact_activation_resolves_membership_without_fallback() {
         let client = Uuid::from_u128(1);
         let other = Uuid::from_u128(4);
         let target = context(102, other);
@@ -1853,10 +1869,11 @@ mod tests {
         );
         let ack = activate_tab_for_client(
             &WorkspaceEvents::new(None, Arc::clone(&workspace_states)),
-            host.as_ref(),
+            &Transport(Arc::clone(&host)),
             target.id,
             client,
         )
+        .await
         .unwrap();
         assert_eq!(ack.id, other);
         assert_eq!(ack.selected_context_id, Some(target.id));
@@ -1868,20 +1885,18 @@ mod tests {
         assert_eq!(
             activate_tab_for_client(
                 &WorkspaceEvents::new(None, Arc::clone(&workspace_states)),
-                host.as_ref(),
+                &Transport(Arc::clone(&host)),
                 target.id,
                 client
-            ),
+            )
+            .await,
             Err(WorkspaceCommandError::NotFound)
         );
         assert_eq!(*host.selected_contexts.lock().unwrap(), vec![target.id]);
     }
 
-    #[test]
-    fn service_switches_remain_isolated_per_client() {
-        let _test_guard = TEST_STATE_LOCK
-            .lock()
-            .expect("workspace test state lock should succeed");
+    #[tokio::test]
+    async fn service_switches_remain_isolated_per_client() {
         let first_client = Uuid::from_u128(1);
         let second_client = Uuid::from_u128(2);
         let first_workspace = Uuid::nil();
@@ -1914,22 +1929,24 @@ mod tests {
 
         let first_ack = switch_workspace(
             &WorkspaceEvents::new(None, Arc::clone(&workspace_states)),
-            host.as_ref(),
+            &Transport(Arc::clone(&host)),
             &WorkspaceSelector {
                 id: Some(second_workspace),
                 name: None,
             },
         )
+        .await
         .expect("first client should switch");
         host.set_current_client(second_client);
         let second_ack = switch_workspace(
             &WorkspaceEvents::new(None, Arc::clone(&workspace_states)),
-            host.as_ref(),
+            &Transport(Arc::clone(&host)),
             &WorkspaceSelector {
                 id: Some(first_workspace),
                 name: None,
             },
         )
+        .await
         .expect("second client should switch");
 
         assert_eq!(first_ack.selected_context_id, Some(second_context.id));
@@ -1954,11 +1971,8 @@ mod tests {
         assert_eq!(selected_contexts, vec![second_context.id, first_context.id]);
     }
 
-    #[test]
-    fn deleting_viewed_workspace_repairs_every_client_and_moves_tabs() {
-        let _test_guard = TEST_STATE_LOCK
-            .lock()
-            .expect("workspace test state lock should succeed");
+    #[tokio::test]
+    async fn deleting_viewed_workspace_repairs_every_client_and_moves_tabs() {
         let deleting_client = Uuid::from_u128(1);
         let viewing_client = Uuid::from_u128(2);
         let removed_workspace = Uuid::from_u128(20);
@@ -2004,12 +2018,13 @@ mod tests {
 
         let ack = kill_workspace(
             &kill_events,
-            host.as_ref(),
+            &Transport(Arc::clone(&host)),
             &WorkspaceSelector {
                 id: Some(removed_workspace),
                 name: None,
             },
         )
+        .await
         .expect("workspace deletion should succeed");
 
         assert_eq!(ack.id, removed_workspace);

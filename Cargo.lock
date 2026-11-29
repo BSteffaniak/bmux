@@ -6791,6 +6791,7 @@ dependencies = [
  "bmux_workspaces_plugin_api",
  "serde",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 

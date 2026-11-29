@@ -1,14 +1,39 @@
 //! Workspace catalog snapshot participant. Attachment navigation is excluded.
-use super::{WorkspaceRecord, WorkspaceState, load_catalog, save_catalog};
-use bmux_plugin::{PluginStateRegistry, TypedServiceCaller};
+use super::{WorkspaceRecord, WorkspaceState};
+use bmux_plugin::{HostRuntimeApi, PluginStateRegistry, TypedServiceCaller};
 use bmux_plugin_sdk::{
     NativeLifecycleContext, PluginEventKind, StatefulPlugin, StatefulPluginError,
-    StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot,
+    StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest,
+    StorageKey, StorageSetRequest,
 };
 use bmux_snapshot_runtime::StatefulPluginRegistry;
 use std::sync::{Arc, RwLock};
 
 const ID: PluginEventKind = PluginEventKind::from_static("bmux.workspaces/catalog");
+
+/// Storage key of the persisted workspace catalog.
+pub fn catalog_key() -> StorageKey {
+    bmux_plugin_sdk::storage_key!("workspaces.catalog")
+}
+
+// Snapshot participants are synchronous host callbacks, so they read and
+// write the catalog through the activation's synchronous storage service.
+fn load_catalog(caller: &impl HostRuntimeApi) -> Result<Vec<WorkspaceRecord>, String> {
+    let response = caller
+        .storage_get(&StorageGetRequest::new(catalog_key()))
+        .map_err(|error| error.to_string())?;
+    response.value.map_or_else(
+        || Ok(Vec::new()),
+        |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
+    )
+}
+
+fn save_catalog(caller: &impl HostRuntimeApi, records: &[WorkspaceRecord]) -> Result<(), String> {
+    let value = serde_json::to_vec(records).map_err(|error| error.to_string())?;
+    caller
+        .storage_set(&StorageSetRequest::new(catalog_key(), value))
+        .map_err(|error| error.to_string())
+}
 pub fn register(
     registry: &PluginStateRegistry,
     context: &NativeLifecycleContext,
@@ -92,7 +117,7 @@ impl StatefulPlugin for Catalog {
         save_catalog(&self.caller, &records).map_err(|error| {
             StatefulPluginError::RestoreFailed {
                 plugin: ID.as_str().into(),
-                details: format!("{error:?}"),
+                details: error,
             }
         })?;
         state.records = records;
