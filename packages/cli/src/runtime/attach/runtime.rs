@@ -4531,6 +4531,7 @@ pub async fn run_session_attach_with_client_headless(
 
 /// Run the explicitly selected local attach with a read-only full-view observer.
 /// Existing callers retain the original entry point and its behavior.
+#[cfg(feature = "web")]
 pub async fn run_session_attach_with_client_observer(
     client: BmuxClient,
     target: Option<&str>,
@@ -5588,6 +5589,7 @@ const fn provider_modifier_bits(modifiers: KeyModifiers) -> u8 {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Preserve legacy wrappers while threading an explicitly scoped observer through attach lifetime.
+#[cfg(feature = "bundled-plugin-playbook")]
 pub async fn run_session_attach_with_terminal_config_observer<T: AttachTerminal + ?Sized>(
     client: BmuxClient,
     target: Option<&str>,

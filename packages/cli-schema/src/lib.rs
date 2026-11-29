@@ -330,27 +330,35 @@ pub enum Command {
         #[arg(long, hide = true, requires = "observer_socket", default_value_t = 24)]
         observer_rows: u16,
         /// Mirror this terminal view read-only in a browser (assets are prepared lazily)
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long)]
         web: bool,
         /// Advanced asset-directory override; also enables browser mirroring
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long, value_name = "ASSET_DIRECTORY")]
         web_assets: Option<std::path::PathBuf>,
         /// Listener IP (default 127.0.0.1); authentication is opt-in
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long)]
         web_host: Option<std::net::IpAddr>,
         /// Optional URL-display IP hint (not a request host restriction)
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long)]
         web_public_host: Option<std::net::IpAddr>,
         /// Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long, value_delimiter = ',')]
         web_allowed_hosts: Option<Vec<String>>,
         /// Browser port (default 8080); zero selects an ephemeral port
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long)]
         web_port: Option<u16>,
         /// Browser access: none (default) or token (opt-in)
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long, value_parser = ["none", "token"])]
         web_auth: Option<String>,
         /// Attach without terminal input/output; the first browser controls this view's viewport
+        #[cfg_attr(not(feature = "web"), arg(hide = true))]
         #[arg(long)]
         web_only: bool,
         /// Follow target client UUID and attach to its selected session
@@ -1231,6 +1239,20 @@ mod tests {
                 .contains("device-seal-broker"),
             cfg!(feature = "device-seal")
         );
+    }
+
+    #[test]
+    fn web_help_matches_build() {
+        use clap::CommandFactory;
+        let mut cli = super::Cli::command();
+        let help = cli
+            .find_subcommand_mut("attach")
+            .expect("attach subcommand")
+            .render_long_help()
+            .to_string();
+        for flag in ["Mirror this terminal view", "--web-only", "--web-assets", "--web-port"] {
+            assert_eq!(help.contains(flag), cfg!(feature = "web"), "{flag}");
+        }
     }
 
     #[test]

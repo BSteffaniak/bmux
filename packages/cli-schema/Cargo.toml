@@ -15,4 +15,5 @@ clap = { workspace = true, features = ["derive", "help", "std", "usage"] }
 
 [features]
 device-seal = []
+web = []
 fail-on-warnings = []

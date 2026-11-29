@@ -20,8 +20,10 @@ baseline.
 
 [`command-dispositions.json`](../../scripts/cli-ownership/command-dispositions.json) records the disposition of each audited command or namespace: 70 migrated, 190 retained in plugins, 78 retained in core, 29 composed namespaces, and 15 non-CLI entries (hidden commands, including the sidebar and tab-bar show/hide/toggle namespaces). Use that catalog for current ownership; the family decisions below describe the starting inventory. [`scripts/cli-ownership`](../../scripts/cli-ownership/README.md) contains the frozen reference cases and four-profile comparison. An intentional help or availability change is not a byte-identical match to the historical command.
 
-For the build-time dependency boundary, run `scripts/check-cli-qr-features.sh`
-and `scripts/check-cli-iroh-features.sh`. For actual terminal behavior, use the
+For the build-time dependency boundary, run `scripts/check-cli-qr-features.sh`,
+`scripts/check-cli-iroh-features.sh` and `scripts/check-cli-web-features.sh`
+(`attach --web` needs the default `web` feature; without it the flags are hidden
+and refused). For actual terminal behavior, use the
 isolated PTY checks in `scripts/cli-bootstrap-boundary`; package reachability
 alone does not prove that a shell starts or that a split receives input.
 

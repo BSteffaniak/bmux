@@ -50,6 +50,7 @@ mod slot_cli;
 mod startup_ownership;
 mod terminal_doctor;
 mod terminal_protocol;
+#[cfg(feature = "web")]
 mod web_attach;
 
 use self::logs_watch::active_log_file_path;

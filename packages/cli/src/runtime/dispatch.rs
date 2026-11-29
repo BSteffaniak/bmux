@@ -348,6 +348,16 @@ pub(super) async fn dispatch_built_in_command(
                 )
                 .await;
             }
+            #[cfg(not(feature = "web"))]
+            {
+                let _ = (web_port, web_auth, web_host, web_public_host, web_allowed_hosts);
+                anyhow::ensure!(
+                    !(*web || *web_only || web_assets.is_some()),
+                    "browser presentation (--web, --web-only, --web-assets) is not available: \
+                     this bmux was built without the `web` feature"
+                );
+            }
+            #[cfg(feature = "web")]
             if *web || *web_only || web_assets.is_some() {
                 return Box::pin(super::web_attach::run(
                     target.as_deref(),

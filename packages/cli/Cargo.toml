@@ -77,7 +77,7 @@ bmux_tui_components = { workspace = true, features = [
     "text-view",
     "virtual-list",
 ] }
-bmux_web_host = { workspace = true, features = ["presentation"] }
+bmux_web_host = { workspace = true, features = ["presentation"], optional = true }
 bmux_web_renderer = { workspace = true }
 sshenv_vault = { workspace = true, optional = true }
 
@@ -193,9 +193,14 @@ device-seal = [
     "bmux_pane_runtime_plugin?/device-seal",
 ]
 
+# Local browser presentation (`bmux attach --web`): links the web host and its
+# HTTP/TLS stack. Without it the flags stay parseable but are refused.
+web = ["dep:bmux_web_host", "bmux_cli_schema/web"]
+
 # Default features
 default = [
     "device-seal",
+    "web",
     "bundled-fonts",
     "bundled-plugins",
     "bracketed-paste",
@@ -284,7 +289,7 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
     "bmux_visual_adapters_plugin_renderer?/fail-on-warnings",
-    "bmux_web_host/fail-on-warnings",
+    "bmux_web_host?/fail-on-warnings",
     "bmux_web_renderer/fail-on-warnings",
 ]
 

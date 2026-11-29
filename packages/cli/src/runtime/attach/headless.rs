@@ -35,6 +35,7 @@ impl HeadlessViewportSender {
     ///
     /// # Errors
     /// Returns an error for invalid geometry or a closed view.
+    #[cfg(any(feature = "web", test))]
     pub fn resize_if(
         &self,
         cols: u16,
