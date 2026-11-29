@@ -211,6 +211,14 @@ proptest! {
 }
 
 #[test]
+fn compressed_frames_declaring_no_compression_byte_are_refused() {
+    // A zero length leaves no room for the compression byte that follows it.
+    let frame = [0, 0, 0, 0, 0];
+    assert!(decode_frame_compressed(&frame).is_err());
+    assert!(try_decode_frame_compressed(&mut frame.to_vec()).is_err());
+}
+
+#[test]
 fn valid_frames_still_decode() {
     for frame in valid_frames() {
         decode_frame_exact(&frame).expect("a valid frame decodes");

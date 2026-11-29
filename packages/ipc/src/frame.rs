@@ -308,6 +308,11 @@ pub fn try_decode_frame_compressed(
             max: MAX_COMPRESSED_FRAME_SIZE,
         });
     }
+    // The length counts the compression byte, so a frame without one is malformed (and its
+    // payload range would end before it starts).
+    if total_len == 0 {
+        return Err(FrameDecodeError::IncompleteFrame);
+    }
     let expected = FRAME_LEN_BYTES + total_len;
     if buffer.len() < expected {
         return Ok(None);
