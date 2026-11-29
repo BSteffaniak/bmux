@@ -10,11 +10,12 @@ All of it is implemented (`bmux_plugin_sdk::author`,
 `scripts/package-plugin.py`, `bmux_plugin_test`) and proven by the reference
 plugins, each tested bundled and as a real dylib under `TestHost`:
 
-| Example                   | Exercises                                                                                       |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| `examples/hello-plugin`   | a BPDL command with typed arguments                                                             |
-| `examples/counter-plugin` | provided services, a retained contract event (`emits`), a command calling back through the host |
-| `examples/watcher-plugin` | required services, a typed event subscription in an activation-owned task, a provided query     |
+| Example                    | Exercises                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `examples/hello-plugin`    | a BPDL command with typed arguments                                                                                             |
+| `examples/counter-plugin`  | provided services, a streaming operation, a retained contract event (`emits`), a command calling back through the host          |
+| `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
+| `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
 
 `examples/native-plugin` covers hand-declared (`native_command`) commands.
 Every BMUX workspace plugin is defined this way; the legacy author trait,
@@ -278,6 +279,8 @@ async fn watcher_contract() {
   (what it requires, plus what it provides). `client::<C>()` uses the
   bundled direct-handle fast path when there is one
   (`ServiceClient::direct`), otherwise the codec.
+- Streaming operations (`emits`) route through the host too, in order and
+  within the credit window, to a provider plugin or a fake.
 - `subscribe::<E>()` records contract events from the bus. `events::<C>()`
   returns an events client. `fake::<dyn I, _>(provider)` serves an interface
   from the test. `command(plugin, name, args)` runs a plugin command.
@@ -287,10 +290,14 @@ async fn watcher_contract() {
 
 ## Host-declared extension points
 
-The framework lets a host program declare extension points and plugins contribute to them in
-`declare()` (`Declarations::extend::<Point>(data)`, implementing the point's generated
-`Behavior`). BMUX itself declares none: status-line segments are contributed through the tab
-bar's `status-items` service (`set-status-item`, see `examples/native-plugin`), its one status
+The framework lets a host program declare extension points and plugins
+contribute to them in
+`declare()` (`Declarations::extend::<Point>(data)`, implementing the point's
+generated
+`Behavior`). BMUX itself declares none: status-line segments are contributed
+through the tab
+bar's `status-items` service (`set-status-item`, see `examples/native-plugin`),
+its one status
 model.
 
 - `bmux_plugin::ExtensionPoints` is the generic host side. A host declares
@@ -307,6 +314,97 @@ model.
 - Plugins can still declare their own extension points in their package
   (`counter-display`). Such points are typed the same way, but no host
   declares them.
+
+## Host IO and child processes
+
+Plugins never build a runtime or reach Tokio's runtime-bound APIs
+(`tokio::net`, `tokio::process`, `tokio::spawn`, `tokio::time`). Sockets and
+child processes are host IO through plug-rt (`bmux_plugin_sdk::rt`), one API
+in both packaging modes:
+
+| Module           | Types                                                                                                                                                                                                                                      | Capability                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| `rt::net`        | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `local_addr`, `peer_addr`                                                                                                                                                | `tcp-connect`, `tcp-listen`   |
+| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`                                                                                                                                                           | `unix-connect`, `unix-listen` |
+| `rt::process`    | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` | `process`                     |
+
+Streams and pipes implement Tokio's runtime-agnostic `AsyncRead` and
+`AsyncWrite`, so `tokio::io::{split, copy, AsyncReadExt, AsyncWriteExt}`,
+codecs, TLS and WebSocket layers work on top unchanged. Addresses are
+resolved by the host (`"host:port"` strings, `SocketAddr`, `(ip, port)`).
+
+Each kind is a declared capability:
+
+```rust
+impl Plugin for Relay {
+    fn declare(d: &mut Declarations<Self>) {
+        d.host_io(HostIo::TcpConnect).host_io(HostIo::Process);
+    }
+}
+```
+
+`Declarations::host_io` is embedded in the generated manifest
+(`host_io = [...]`, read back as `PluginDeclarations::host_io`). The loader
+grants exactly those kinds to every scope of the plugin's instances
+(`BackgroundTasks::with_host_io`); every bind, connect and spawn is checked
+against the scope it is made from and fails with
+`io::ErrorKind::PermissionDenied` when undeclared, and code outside any
+plugin scope holds no grant. Accepted connections and a child's pipes belong
+to their listener's or child's grant.
+
+- **Bundled:** thin wrappers over Tokio's sockets and processes (one match,
+  no copy); the grant is checked in the facade.
+- **Dynamic:** the host owns each object and polls it only when the plugin
+  polls, with the plugin task's own waker (no background task, no repoll);
+  reads and writes copy straight between the object and the caller's
+  buffer. The table entries are `io_open`, `io_open_poll`, `io_info`,
+  `io_accept`, `io_read`, `io_write`, `io_flush`, `io_shutdown`, `io_wait`,
+  `io_kill` and `io_close`; `RT_DENIED` is an undeclared kind and
+  `RT_IO_ERROR` carries the error kind, raw OS error and message. Objects
+  belong to the instance scope and close when it is unbound (a
+  `kill_on_drop` child is then killed).
+
+`Child::wait` closes stdin first, as Tokio does. UDP is not proxied: no BMUX
+plugin opens UDP sockets itself (Iroh owns its own sockets and runtime, see
+Known gaps). Windows named pipes are not proxied either.
+
+## Streaming service calls
+
+A BPDL operation with `emits T` streams: the provider gets a
+`TypedServiceEventSink<T>` and a `ServiceCancellation`, and every event it
+emits reaches the caller in order before the single terminal value.
+
+```rust
+let last = counter_commands::v1::Client::remote(host)
+    .count(10, TypedServiceEventSink::new(|value: u64| Ok(record(value))), ServiceCancellation::new())
+    .await?;
+```
+
+`PluginHostServices` implements `supports_service_streaming` and
+`invoke_service_stream_raw` whenever the host bound a streaming route
+(`with_async_streaming`), so `Client::remote(host)` streams in both modes:
+
+- **In process:** the call goes through `HostServiceDispatch::invoke_stream_async`
+  on the invocation's bound port with the same admission, attribution and
+  declared-capability checks as unary calls; the provider's frames are handed
+  synchronously to the caller's sink (no copy, no queue). The BMUX server
+  routes it through `ServiceInvokeContext::invoke_service_stream` to the
+  provider's streaming handler (`register_checked_service_stream_handler`;
+  checked BPDL frames only); `TestHost` routes it to the provider plugin or a
+  fake.
+- **Dynamic consumer:** the call is a host task owned by the instance scope
+  (`service_stream`, `service_stream_poll`, `service_stream_cancel`). The
+  plugin grants a credit window (`MAX_STREAM_WINDOW` = 1024 frames, the
+  same bound the loader puts on one invocation's events); the host queues at
+  most that many undelivered frames and refuses a provider event beyond it,
+  so a stalled consumer fails the provider's `emit` instead of growing memory
+  or dropping an event. Each frame the plugin takes returns its credit and
+  wakes it with a real waker.
+
+A sink that refuses a frame fails the call (it never ends in success), and
+dropping the call cancels the provider. Providers keep a synchronous
+`emit`, so backpressure is bounded refusal, not a suspended provider.
+Unsupported hosts reject the call; nothing falls back to a unary dispatch.
 
 ## Packaging without wrapper crates
 
@@ -376,17 +474,6 @@ their paths (`owns_paths`); `plugin.toml` may add paths, never remove them.
   held keep the entry's ancestry. A nested plugin command
   (`plugin_command_run`) still needs a live entry, and an entry cannot be
   held across an await.
-- Streaming operations (`emits`) are served on the provider side in both
-  modes. The generated `dispatch_streaming` runs behind
-  `DeclaredInstance::invoke_streaming`, and `Portable<P>` streams for checked
-  callers. Plain `dispatch` answers a streaming operation with
-  `streaming_required`. A consumer cannot call one through the host yet:
-  `PluginHostServices` does not implement `supports_service_streaming`, so
-  generated clients reject request-scoped streams over
-  `Client::remote(host)`. `TestHost` therefore has no streaming route
-  either, and no example exercises one. Deferred: it needs a host streaming
-  route (sink plus credits) on the host-services port and the plug-rt
-  table, in both modes.
 - Contribution data lives in `declare()`, and hosts read it from an
   instance's registrations once the instance is activated. BPDL
   `contribute alias.point@N { .. }` parses and validates but is not yet
@@ -398,4 +485,24 @@ their paths (`owns_paths`); `plugin.toml` may add paths, never remove them.
   `ExtensionSet`; only `TestHost` hosts them. The surface, layout, attach and
   prompt contracts live in `packages/plugin`.
 - `TestHost` has no virtual clock. Plugins use the real plug-rt timers, and
-  tests wait with bounded polls.
+  tests wait with bounded polls. A test-driven clock is not tractable without
+  changing production timing: bundled plug-rt time *is* Tokio's (the
+  `rt::time` types are re-exports, so plugins can hand them to Tokio APIs),
+  and Tokio's paused clock only works on a current-thread runtime, while a
+  dylib's table is bound once per process to TestHost's shared multi-thread
+  host runtime. Virtualizing it means wrapper time types in bundled builds
+  and a clock indirection behind the host table's `now_ns`/timer entries.
+- A *dylib provider* whose stream consumer refuses a frame loses its
+  instance: the native event port reports any attempted-but-failed delivery
+  as `FAILED` (`ports.rs` `emit_event`, deliberately never inferring
+  delivery), which marks the guest instance `cleanup_required`. Bundled
+  providers just fail the call. Fixing it needs a distinct native status for
+  a consumer refusal (the stream fails, the instance survives) on both sides
+  of the ports ABI.
+- Iroh-based plugins (connections, cluster) cannot load as dylibs: Iroh opens
+  its own UDP sockets and spawns onto the Tokio runtime of the image it runs
+  in, which a dylib does not have. Proxied sockets do not help unless Iroh is
+  given a custom transport; they stay `bundled_only`.
+- `block_in_place` and private executors have no plug-rt equivalent by
+  design: synchronous work goes to `rt::spawn_blocking` (or
+  `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.
