@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+mod index;
+use index::StyleIndex;
+
 /// Terminal color representation used by the structured grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Color {
@@ -110,18 +113,10 @@ impl Style {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StylePalette {
     styles: std::sync::Arc<Vec<Style>>,
-    /// Each style's id, for the styles up to `covered`: shared like the styles, and rebuilt for
-    /// any it does not yet cover (a deserialized or shared palette starts with none).
+    /// Each style's first id, derived from `styles` and rebuilt for any it does not yet cover
+    /// (a deserialized or shared palette starts with none); shared by clones until one inserts.
     #[serde(skip)]
-    index: std::sync::Arc<StyleIndex>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct StyleIndex {
-    /// Keyed by styles programs choose: a seeded hasher, but a fast one.
-    // simulation-safe: lookup only, never iterated
-    ids: std::collections::HashMap<Style, u32, foldhash::fast::RandomState>,
-    covered: usize,
+    index: StyleIndex,
 }
 
 impl PartialEq for StylePalette {
@@ -155,7 +150,7 @@ impl StylePalette {
         };
         Self {
             styles,
-            index: std::sync::Arc::default(),
+            index: StyleIndex::default(),
         }
     }
 
@@ -163,23 +158,18 @@ impl StylePalette {
     #[must_use]
     pub fn intern(&mut self, style: Style) -> StyleId {
         if self.index.covered < self.styles.len() {
-            let index = std::sync::Arc::make_mut(&mut self.index);
-            for (id, candidate) in self.styles.iter().enumerate().skip(index.covered) {
-                index
-                    .ids
-                    .entry(*candidate)
-                    .or_insert(u32::try_from(id).unwrap_or(u32::MAX));
-            }
-            index.covered = self.styles.len();
+            self.index.cover(&self.styles);
         }
-        if let Some(id) = self.index.ids.get(&style) {
-            return StyleId(*id);
+        let key = index::key(&style);
+        let lookup = self.index.find(&self.styles, key);
+        if lookup & index::MISSING == 0 {
+            #[allow(clippy::cast_possible_truncation)] // A found id is a u32.
+            return StyleId(lookup as u32);
         }
+        let vacancy = lookup & !index::MISSING;
         let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
         std::sync::Arc::make_mut(&mut self.styles).push(style);
-        let index = std::sync::Arc::make_mut(&mut self.index);
-        index.ids.insert(style, id);
-        index.covered = self.styles.len();
+        self.index.insert(&self.styles, key, vacancy);
         StyleId(id)
     }
 
@@ -283,6 +273,118 @@ mod tests {
         let mut words = Words::default();
         Style::default().hash(&mut words);
         assert_eq!(words.0, [0, 0]);
+    }
+
+    /// A fixed pseudo-random sequence, so the differential test replays exactly.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 24
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next()).unwrap() % n
+        }
+
+        fn byte(&mut self) -> u8 {
+            self.next().to_le_bytes()[0]
+        }
+
+        fn color(&mut self) -> Option<Color> {
+            match self.next() % 4 {
+                0 => None,
+                1 => Some(Color::Indexed(self.byte())),
+                _ => Some(Color::Rgb {
+                    r: self.byte(),
+                    g: self.byte(),
+                    b: self.byte(),
+                }),
+            }
+        }
+
+        fn style(&mut self) -> Style {
+            let flags = self.next();
+            Style {
+                fg: self.color(),
+                bg: self.color(),
+                bold: flags & 1 != 0,
+                italic: flags & 2 != 0,
+                underline: flags & 4 != 0,
+                inverse: flags & 8 != 0,
+                dim: flags & 16 != 0,
+                strike: flags & 32 != 0,
+                hidden: flags & 64 != 0,
+            }
+        }
+    }
+
+    /// What `intern` must return: a style's first id, or the next id for a new one.
+    fn reference(styles: &[Style], style: Style) -> StyleId {
+        let id = styles
+            .iter()
+            .position(|held| *held == style)
+            .unwrap_or(styles.len());
+        StyleId(u32::try_from(id).unwrap())
+    }
+
+    /// Interning matches a scan for the first id across repeated, alternating and mostly-new
+    /// styles, through clones (first lookup and insertion), replica appends (duplicates
+    /// included), rebuilt and deserialized palettes, at every palette size from inline to large
+    /// tables.
+    #[test]
+    fn interning_matches_first_id_scan_through_clones_appends_and_rebuilds() {
+        let mut lcg = Lcg(0x5eed);
+        for round in 0..24 {
+            // Small pools repeat and alternate; large ones are mostly new.
+            let pool: Vec<Style> = (0..[1, 3, 8, 9, 40, 700][round % 6])
+                .map(|_| lcg.style())
+                .collect();
+            let mut palette = StylePalette::default();
+            let mut clones = Vec::new();
+            for _ in 0..3000 {
+                match lcg.next() % 64 {
+                    0 => clones.push(palette.clone()),
+                    1 => {
+                        // Replica append, possibly duplicating an existing style.
+                        let style = if lcg.next().is_multiple_of(2) {
+                            palette.get(StyleId(u32::try_from(lcg.below(palette.len())).unwrap()))
+                        } else {
+                            lcg.style()
+                        };
+                        palette.push(style);
+                    }
+                    2 => palette = StylePalette::from_styles(palette.styles().to_vec()),
+                    3 => {
+                        let wire = serde_json::to_string(&palette).unwrap();
+                        palette = serde_json::from_str(&wire).unwrap();
+                    }
+                    4 => {
+                        if let Some(clone) = clones.pop() {
+                            palette = clone;
+                        }
+                    }
+                    _ => {
+                        let style = pool[lcg.below(pool.len())];
+                        let expected = reference(palette.styles(), style);
+                        assert_eq!(palette.intern(style), expected);
+                        assert_eq!(palette.get(expected), style);
+                    }
+                }
+            }
+            // Clones kept their own styles and still find each one's first id.
+            for mut clone in clones {
+                let styles = clone.styles().to_vec();
+                for style in styles.iter().rev() {
+                    assert_eq!(clone.intern(*style), reference(&styles, *style));
+                }
+                assert_eq!(clone.styles(), styles.as_slice());
+            }
+        }
     }
 
     /// Interning finds styles a palette was built or deserialized with, keeping a duplicated

@@ -863,7 +863,6 @@ dependencies = [
  "bmux_codec",
  "bmux_terminal_protocol",
  "bmux_unicode_segmentation",
- "foldhash",
  "memchr",
  "serde",
  "thiserror 2.0.21",

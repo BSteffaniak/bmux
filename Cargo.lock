@@ -6572,7 +6572,6 @@ dependencies = [
  "bmux_terminal_protocol",
  "bmux_tui",
  "bmux_unicode_segmentation",
- "foldhash",
  "memchr",
  "serde",
  "serde_json",
