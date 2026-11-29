@@ -125,7 +125,7 @@ impl RuntimeDriver {
                 "primary runtime ownership requires a multi-thread driver",
             ));
         }
-        let handle = runtime.handle().clone();
+        let handle = runtime.handle();
         let (keepalive, released) = std::sync::mpsc::channel();
         let (finished_tx, finished) = std::sync::mpsc::channel::<()>();
         let join = std::thread::Builder::new()

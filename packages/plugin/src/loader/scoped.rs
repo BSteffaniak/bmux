@@ -5589,7 +5589,7 @@ mod tests {
                 .create(PluginRuntimeScopeId::new(), ComponentRole::Backend, &[])
                 .unwrap();
             execution
-                .bind_callback_runtime_owner(runtime.handle().clone(), runtime.clone())
+                .bind_callback_runtime_owner(runtime.handle(), runtime.clone())
                 .unwrap();
             let activation = execution
                 .scope
@@ -5679,19 +5679,19 @@ mod tests {
                 .create(PluginRuntimeScopeId::new(), ComponentRole::Backend, &[])
                 .unwrap();
             execution
-                .bind_callback_runtime(owner.handle().clone())
+                .bind_callback_runtime(owner.handle())
                 .unwrap();
             assert!(
                 execution
-                    .bind_callback_runtime_owner(observer.handle().clone(), owner.clone())
+                    .bind_callback_runtime_owner(observer.handle(), owner.clone())
                     .is_err()
             );
             execution
-                .bind_callback_runtime_owner(owner.handle().clone(), owner.clone())
+                .bind_callback_runtime_owner(owner.handle(), owner.clone())
                 .unwrap();
             assert!(
                 execution
-                    .bind_callback_runtime_owner(owner.handle().clone(), owner.clone())
+                    .bind_callback_runtime_owner(owner.handle(), owner.clone())
                     .is_err()
             );
             let resource = execution.scope.register_resource(Arc::new(())).unwrap();

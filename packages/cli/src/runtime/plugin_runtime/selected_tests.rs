@@ -17,7 +17,6 @@ mod tests {
                         .expect("fixture runtime")
                 })
                 .handle()
-                .clone()
         })
     }
 
