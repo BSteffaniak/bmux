@@ -319,7 +319,7 @@ reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simu
 name = "getrandom"
 version = "^0.2"
 verdict = "restricted"
-reason = "OS randomness that cannot be redirected on the systems it supports (its custom backend is a fallback for other targets). Reached through rand 0.8's OsRng and thread_rng, which the shared rules forbid."
+reason = "OS randomness that cannot be redirected on the systems it supports (its custom backend is a fallback for other targets). Reached only through ring (the cluster plugin's TLS), which no run reaches."
 
 [[audit]]
 name = "getrandom"
@@ -803,21 +803,9 @@ reason = "Linked through tonic-types; none of it runs in a run: no line ran in 3
 
 [[audit]]
 name = "rand"
-version = "^0.8"
-verdict = "restricted"
-reason = "rand:: is forbidden by the shared rules; randomness comes from switchy_random."
-
-[[audit]]
-name = "rand"
 version = "^0.9"
 verdict = "restricted"
 reason = "rand:: is forbidden by the shared rules; randomness comes from switchy_random."
-
-[[audit]]
-name = "rand_chacha"
-version = "^0.3"
-verdict = "restricted"
-reason = "Reached only through rand, which the shared rules forbid."
 
 [[audit]]
 name = "rand_chacha"
@@ -828,12 +816,6 @@ reason = "Reached only through rand, which the shared rules forbid."
 [[audit]]
 name = "rand_core"
 version = "^0.10"
-verdict = "restricted"
-reason = "Reached only through rand, which the shared rules forbid."
-
-[[audit]]
-name = "rand_core"
-version = "^0.6"
 verdict = "restricted"
 reason = "Reached only through rand, which the shared rules forbid."
 
@@ -1234,12 +1216,6 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
-name = "tempfile"
-version = "^3"
-verdict = "restricted"
-reason = "Creates host files; tempfile:: is forbidden by the shared rules (switchy_fs::tempdir instead)."
-
-[[audit]]
 name = "termcolor"
 version = "^1"
 verdict = "not-run"
@@ -1447,7 +1423,7 @@ reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simu
 name = "uuid"
 version = "^1"
 verdict = "restricted"
-reason = "Uuid::new_v4 draws from getrandom, which simulation builds redirect to the run's seed; the shared rules still forbid it, so ids come from switchy_uuid or a crate's seeded ids module."
+reason = "No simulation builds it: only switchy_uuid's `uuid-compat` feature names it, which cargo metadata's feature union counts. Ids come from switchy_uuid or a crate's seeded ids module; native generation is forbidden by the shared rules."
 
 [[audit]]
 name = "want"
