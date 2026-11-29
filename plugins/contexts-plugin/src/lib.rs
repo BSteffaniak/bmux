@@ -23,47 +23,37 @@ pub mod declaration {
 pub mod context_state;
 pub use context_state::ContextState;
 
-use bmux_clients_plugin_api::clients_state::{
-    self as clients_state, ClientQueryError, ClientSummary,
-};
+use bmux_clients_plugin_api::clients_state;
 use bmux_context_state::{
     ContextSelector as PrimitiveContextSelector, ContextStateHandle, ContextStateReader,
     ContextStateSnapshot, ContextStateWriter, ContextSummary as PrimitiveContextSummary,
     RuntimeContext,
 };
-use bmux_contexts_plugin_api::contexts_activation_v1::{self, ContextsActivationV1Service};
-use bmux_contexts_plugin_api::contexts_client_selection_v1::{
-    self, ContextsClientSelectionV1Service,
-};
 use bmux_contexts_plugin_api::contexts_commands::{
-    self, CloseContextError, ContextAck, ContextsCommandsService, CreateContextError,
-    RenameContextError, SelectContextError, SetContextAttributesError,
+    self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
+    SelectContextError, SetContextAttributesError,
 };
 use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
 use bmux_contexts_plugin_api::contexts_selection_events::{self, ClientSelectionEvent};
 use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector as StateContextSelector, ContextSummary,
-    ContextsStateService,
 };
-use bmux_contexts_plugin_api::contexts_visits_v1::{self, ContextsVisitsV1Service};
-use bmux_plugin::{
-    EventBus, HostRuntimeApi, PluginStateRegistry, ServiceCaller, TypedServiceCaller,
+use bmux_contexts_plugin_api::{
+    contexts_activation_v1, contexts_client_selection_v1, contexts_spawn_v1, contexts_visits_v1,
 };
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin::{EventBus, PluginStateRegistry};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
-    PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
-    StatefulPluginResult, StatefulPluginSnapshot, TypedServiceRegistrationContext,
-    TypedServiceRegistry,
+    PluginEventKind, ServiceKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
+    StatefulPluginResult, StatefulPluginSnapshot,
 };
 use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_commands::{self, RenameSessionError};
 use bmux_sessions_plugin_api::sessions_state::SessionSelector;
 use bmux_snapshot_runtime::StatefulPluginRegistry;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use tracing::instrument;
 use uuid::Uuid;
@@ -372,55 +362,16 @@ fn decode_contexts_snapshot(
     })
 }
 
-// ── Argument records (wire) ─────────────────────────────────────────
+// ── Service selectors ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CreateContextArgs {
-    #[serde(default)]
-    name: Option<String>,
-    attributes: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SelectorArgs {
-    selector: WireSelector,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CloseContextArgs {
-    selector: WireSelector,
-    force: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SetContextAttributesArgs {
-    selector: WireSelector,
-    attributes: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RenameContextArgs {
-    selector: WireSelector,
-    name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct WireSelector {
-    #[serde(default)]
-    id: Option<::uuid::Uuid>,
-    #[serde(default)]
-    name: Option<String>,
-}
-
-impl WireSelector {
-    fn to_primitive(&self) -> Option<PrimitiveContextSelector> {
-        if let Some(id) = self.id {
-            return Some(PrimitiveContextSelector::ById(id));
-        }
-        self.name
-            .as_ref()
-            .map(|name| PrimitiveContextSelector::ByName(name.clone()))
+fn primitive_selector(selector: &StateContextSelector) -> Option<PrimitiveContextSelector> {
+    if let Some(id) = selector.id {
+        return Some(PrimitiveContextSelector::ById(id));
     }
+    selector
+        .name
+        .as_ref()
+        .map(|name| PrimitiveContextSelector::ByName(name.clone()))
 }
 
 // ── Plugin entrypoint ────────────────────────────────────────────────
@@ -496,6 +447,51 @@ impl ContextsPlugin {
             .map(|events| events.clone())
             .unwrap_or_default()
     }
+
+    /// Serve one service invocation through the generated dispatchers, the
+    /// way the host serves an activated instance, for hosts and tests that
+    /// compose the plugin directly (see [`Self::with_host_state`]). Onward
+    /// calls use the context's host services; the caller's client is the
+    /// context's.
+    pub async fn serve(&self, context: NativeServiceContext) -> ServiceResponse {
+        let call = Call::from_service(
+            bmux_plugin_sdk::PluginCallContext {
+                callback_execution: None,
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: context.host_service_port.clone(),
+            },
+            &context,
+        );
+        let interface = context.request.service.interface_id.clone();
+        let served = match interface.as_str() {
+            id if id == contexts_visits_v1::INTERFACE_ID.as_str() => {
+                contexts_visits_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == contexts_state::INTERFACE_ID.as_str() => {
+                contexts_state::v1::dispatch(self, call, context).await
+            }
+            id if id == contexts_commands::INTERFACE_ID.as_str() => {
+                contexts_commands::v1::dispatch(self, call, context).await
+            }
+            id if id == contexts_activation_v1::INTERFACE_ID.as_str() => {
+                contexts_activation_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == contexts_client_selection_v1::INTERFACE_ID.as_str() => {
+                contexts_client_selection_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == contexts_spawn_v1::INTERFACE_ID.as_str() => {
+                contexts_spawn_v1::v1::dispatch(self, call, context).await
+            }
+            other => {
+                return ServiceResponse::error(
+                    "unsupported_service_interface",
+                    format!("interface '{other}' is not served by bmux.contexts"),
+                );
+            }
+        };
+        served.unwrap_or_else(|error| author::error_response(&error))
+    }
 }
 
 fn slot_mut<T>(
@@ -507,20 +503,24 @@ fn slot_mut<T>(
 
 impl Plugin for ContextsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn contexts_visits_v1::v1::ContextsVisitsV1>()
+            .provide::<dyn contexts_state::v1::ContextsState>()
+            .provide::<dyn contexts_commands::v1::ContextsCommands>()
+            .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
+            .provide::<dyn contexts_client_selection_v1::v1::ContextsClientSelectionV1>()
+            .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>();
+    }
+
+    // Activation only registers state and channels; nothing to await.
+    fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
+        std::future::ready(self.activate_with(&cx.native_with_capabilities()))
     }
 }
 
 impl ContextsPlugin {
-    fn activate(
+    fn activate_with(
         &self,
         context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
         *slot_mut(&self.events)? = ContextEvents::new(
             bmux_plugin::activation_event_bus(context),
@@ -571,124 +571,202 @@ impl ContextsPlugin {
         }
         Ok(())
     }
+}
 
-    /// Serve one hand-routed service invocation (synchronous body).
-    pub fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "contexts-visits-v1", "list-visits" => |_req: (), ctx| {
-                Ok(list_visits_local(&self.events(), ctx, ctx.caller_client_id))
-            },
-            "contexts-state", "list-contexts" => |_req: (), ctx| {
-                list_contexts_local(&self.events(), ctx)
-                    .map_err(|e| ServiceResponse::error("list_failed", e))
-            },
-            "contexts-state", "get-context" => |req: SelectorArgs, ctx| {
-                get_context_local(&self.events(), ctx, &req.selector)
-                    .map_err(|e| ServiceResponse::error("get_failed", e))
-            },
-            "contexts-state", "current-context" => |_req: (), ctx| {
-                current_context_local(&self.events(), ctx, ctx.caller_client_id)
-                    .map_err(|e| ServiceResponse::error("current_failed", e))
-            },
-            "contexts-spawn-v1", "create-context" => |req: bmux_contexts_plugin_api::contexts_spawn_v1::client::CreateContextRequest, ctx| {
-                Ok::<_, ServiceResponse>(create_context_with_options(&self.events(), ctx, ctx.caller_client_id, req.name, req.attributes, Some(req.options)))
-            },
-            "contexts-commands", "create-context" => |req: CreateContextArgs, ctx| {
-                Ok::<Result<ContextAck, CreateContextError>, ServiceResponse>(
-                    create_context_local(&self.events(), ctx, ctx.caller_client_id, req.name, req.attributes)
-                )
-            },
-            "contexts-activation-v1", "activate" => |req: contexts_activation_v1::client::ActivateRequest, ctx| {
-                Ok::<Result<ContextAck, SelectContextError>, ServiceResponse>(activate_context_exact(&self.events(), ctx, ctx.caller_client_id, req.context_id))
-            },
-            "contexts-client-selection-v1", "select-for-client" => |req: contexts_client_selection_v1::client::SelectForClientRequest, _ctx| {
-                Ok::<Result<ContextAck, SelectContextError>, ServiceResponse>(select_context_for_client(&self.events(), ClientId(req.client_id), req.context_id))
-            },
-            "contexts-client-selection-v1", "clear-for-client" => |req: contexts_client_selection_v1::client::ClearForClientRequest, _ctx| {
-                Ok::<Result<bool, SelectContextError>, ServiceResponse>(clear_selection_for_client(&self.events(), ClientId(req.client_id)))
-            },
-            "contexts-commands", "select-context" => |req: SelectorArgs, ctx| {
-                Ok::<Result<ContextAck, SelectContextError>, ServiceResponse>(
-                    select_context_local(&self.events(), ctx, ctx.caller_client_id, &req.selector)
-                )
-            },
-            "contexts-commands", "close-context" => |req: CloseContextArgs, ctx| {
-                Ok::<Result<ContextAck, CloseContextError>, ServiceResponse>(
-                    close_context_local(&self.events(), ctx, ctx.caller_client_id, &req.selector, req.force)
-                )
-            },
-            "contexts-commands", "rename-context" => |req: RenameContextArgs, ctx| {
-                Ok::<Result<ContextAck, RenameContextError>, ServiceResponse>(
-                    rename_context_local(&self.events(), ctx, &req.selector, &req.name)
-                )
-            },
-            "contexts-commands", "set-context-attributes" => |req: SetContextAttributesArgs, _ctx| {
-                Ok::<Result<ContextAck, SetContextAttributesError>, ServiceResponse>(
-                    set_context_attributes_local(&self.events(), &req.selector, req.attributes)
-                )
-            },
-        })
+// ── Generated providers ──────────────────────────────────────────────
+//
+// Each provider method runs inside its invocation's callback entry, so the
+// onward calls it awaits carry the invocation as their call-chain parent.
+// Calls through the bundled direct fast path carry no caller client and
+// resolve it through `clients-state`, as host-routed calls without one do.
+
+impl contexts_visits_v1::v1::ContextsVisitsV1 for ContextsPlugin {
+    async fn list_visits(&self, cx: &Call) -> author::Result<Result<Vec<Uuid>, String>> {
+        Ok(list_visits_local(&self.events(), cx, cx.caller_client_id()).await)
     }
+}
 
-    fn register_typed_services(
+impl contexts_state::v1::ContextsState for ContextsPlugin {
+    fn list_contexts(
         &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let caller = Arc::new(TypedServiceCaller::from_registration_context(context));
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<ContextSummary>>> + Send {
+        std::future::ready(list_contexts_local(&self.events()).map_err(author::Error::failed))
+    }
 
-        let visits: Arc<dyn ContextsVisitsV1Service + Send + Sync> =
-            Arc::new(ContextsStateHandle::new(Arc::clone(&caller), self.events()));
-        let _ = contexts_visits_v1::register_provider(registry, visits);
-        let state: Arc<dyn ContextsStateService + Send + Sync> =
-            Arc::new(ContextsStateHandle::new(Arc::clone(&caller), self.events()));
-        let _ = contexts_state::register_provider(registry, state);
+    fn get_context(
+        &self,
+        _cx: &Call,
+        selector: StateContextSelector,
+    ) -> impl Future<Output = author::Result<Result<ContextSummary, ContextQueryError>>> + Send
+    {
+        std::future::ready(
+            get_context_local(&self.events(), &selector).map_err(author::Error::failed),
+        )
+    }
 
-        let activation: Arc<dyn ContextsActivationV1Service + Send + Sync> =
-            Arc::new(ContextsCommandsHandle::new(caller.clone(), self.events()));
-        let _ = contexts_activation_v1::register_provider(registry, activation);
-        let client_selection: Arc<dyn ContextsClientSelectionV1Service + Send + Sync> =
-            Arc::new(ContextsCommandsHandle::new(caller.clone(), self.events()));
-        let _ = contexts_client_selection_v1::register_provider(registry, client_selection);
-        let spawn: Arc<
-            dyn bmux_contexts_plugin_api::contexts_spawn_v1::ContextsSpawnV1Service + Send + Sync,
-        > = Arc::new(ContextsCommandsHandle::new(
-            Arc::clone(&caller),
-            self.events(),
-        ));
-        let _ = bmux_contexts_plugin_api::contexts_spawn_v1::register_provider(registry, spawn);
-        let commands: Arc<dyn ContextsCommandsService + Send + Sync> =
-            Arc::new(ContextsCommandsHandle::new(caller, self.events()));
-        let _ = contexts_commands::register_provider(registry, commands);
+    async fn current_context(&self, cx: &Call) -> author::Result<Option<ContextSummary>> {
+        current_context_local(&self.events(), cx, cx.caller_client_id())
+            .await
+            .map_err(author::Error::failed)
     }
 }
 
-// ── Plugin-local state helpers ───────────────────────────────────────
-
-const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
-    caller: &C,
-) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
+impl contexts_spawn_v1::v1::ContextsSpawnV1 for ContextsPlugin {
+    async fn create_context(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+        attributes: BTreeMap<String, String>,
+        options: contexts_spawn_v1::InitialShellOptions,
+    ) -> author::Result<Result<ContextAck, CreateContextError>> {
+        Ok(create_context_with_options(
+            &self.events(),
+            cx,
+            cx.caller_client_id(),
+            name,
+            attributes,
+            Some(options),
+        )
+        .await)
+    }
 }
 
-/// Resolve the caller's `ClientId` from the `NativeServiceContext`.
-/// Falls back to a typed `clients-state::current-client` query when
-/// the context did not carry a client id (e.g. legacy IPC paths that
-/// haven't been updated yet).
-fn resolve_caller_client_id(
-    caller: &impl ServiceCaller,
+impl contexts_commands::v1::ContextsCommands for ContextsPlugin {
+    async fn create_context(
+        &self,
+        cx: &Call,
+        name: Option<String>,
+        attributes: BTreeMap<String, String>,
+    ) -> author::Result<Result<ContextAck, CreateContextError>> {
+        Ok(create_context_local(&self.events(), cx, cx.caller_client_id(), name, attributes).await)
+    }
+
+    async fn select_context(
+        &self,
+        cx: &Call,
+        selector: StateContextSelector,
+    ) -> author::Result<Result<ContextAck, SelectContextError>> {
+        Ok(select_context_local(&self.events(), cx, cx.caller_client_id(), &selector).await)
+    }
+
+    async fn close_context(
+        &self,
+        cx: &Call,
+        selector: StateContextSelector,
+        force: bool,
+    ) -> author::Result<Result<ContextAck, CloseContextError>> {
+        Ok(close_context_local(&self.events(), cx, cx.caller_client_id(), &selector, force).await)
+    }
+
+    async fn rename_context(
+        &self,
+        cx: &Call,
+        selector: StateContextSelector,
+        name: String,
+    ) -> author::Result<Result<ContextAck, RenameContextError>> {
+        Ok(rename_context_local(&self.events(), cx, &selector, &name).await)
+    }
+
+    fn set_context_attributes(
+        &self,
+        _cx: &Call,
+        selector: StateContextSelector,
+        attributes: BTreeMap<String, String>,
+    ) -> impl Future<Output = author::Result<Result<ContextAck, SetContextAttributesError>>> + Send
+    {
+        std::future::ready(Ok(set_context_attributes_local(
+            &self.events(),
+            &selector,
+            attributes,
+        )))
+    }
+}
+
+impl contexts_activation_v1::v1::ContextsActivationV1 for ContextsPlugin {
+    async fn activate(
+        &self,
+        cx: &Call,
+        context_id: Uuid,
+    ) -> author::Result<Result<ContextAck, SelectContextError>> {
+        Ok(activate_context_exact(&self.events(), cx, cx.caller_client_id(), context_id).await)
+    }
+}
+
+impl contexts_client_selection_v1::v1::ContextsClientSelectionV1 for ContextsPlugin {
+    fn select_for_client(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+        context_id: Uuid,
+    ) -> impl Future<Output = author::Result<Result<ContextAck, SelectContextError>>> + Send {
+        std::future::ready(Ok(select_context_for_client(
+            &self.events(),
+            ClientId(client_id),
+            context_id,
+        )))
+    }
+
+    fn clear_for_client(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+    ) -> impl Future<Output = author::Result<Result<bool, SelectContextError>>> + Send {
+        std::future::ready(Ok(clear_selection_for_client(
+            &self.events(),
+            ClientId(client_id),
+        )))
+    }
+}
+
+// ── Onward calls ─────────────────────────────────────────────────────
+
+/// Host services for onward calls, or why the call carries none.
+fn onward_host(cx: &Call, operation: &str) -> Result<PluginHostServices, String> {
+    cx.require_host(operation)
+        .cloned()
+        .map_err(|error| error.to_string())
+}
+
+/// Best-effort warning through the host's log service: a failure to log is
+/// never surfaced, so it cannot corrupt a TUI or fail the operation.
+async fn log_warn(cx: &Call, message: String) {
+    let Some(host) = cx.host() else {
+        return;
+    };
+    let Ok(payload) = bmux_plugin_sdk::encode_service_message(&bmux_plugin_sdk::LogWriteRequest {
+        level: bmux_plugin_sdk::LogWriteLevel::Warn,
+        message,
+        target: Some("bmux.contexts".to_string()),
+    }) else {
+        return;
+    };
+    let _ = host
+        .call_service_async(bmux_plugin_sdk::HostServiceOwnedRequest {
+            capability: "bmux.logs.write".to_string(),
+            kind: ServiceKind::Command,
+            interface: "logging-command/v1".to_string(),
+            operation: "write".to_string(),
+            payload,
+        })
+        .await;
+}
+
+/// Resolve the caller's `ClientId` from the invocation. Falls back to a
+/// typed `clients-state::current-client` query when the call did not
+/// carry a client id (e.g. the bundled direct fast path).
+async fn resolve_caller_client_id(
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
 ) -> Result<ClientId, String> {
     if let Some(id) = caller_client_id {
         return Ok(ClientId(id));
     }
-    match caller.call_service::<(), std::result::Result<ClientSummary, ClientQueryError>>(
-        bmux_clients_plugin_api::capabilities::CLIENTS_READ.as_str(),
-        ServiceKind::Query,
-        clients_state::INTERFACE_ID.as_str(),
-        "current-client",
-        &(),
-    ) {
+    let host = onward_host(cx, "clients-state/current-client")?;
+    match clients_state::v1::Client::remote(host)
+        .current_client()
+        .await
+    {
         Ok(Ok(summary)) => Ok(ClientId(summary.id)),
         Ok(Err(err)) => Err(format!("current-client query failed: {err:?}")),
         Err(err) => Err(err.to_string()),
@@ -697,10 +775,7 @@ fn resolve_caller_client_id(
 
 // ── Read handlers (state-local) ──────────────────────────────────────
 
-fn list_contexts_local(
-    events: &ContextEvents,
-    _caller: &impl ServiceCaller,
-) -> Result<Vec<ContextSummary>, String> {
+fn list_contexts_local(events: &ContextEvents) -> Result<Vec<ContextSummary>, String> {
     let state = events.local_state()?;
     let guard = state
         .read()
@@ -711,10 +786,9 @@ fn list_contexts_local(
 #[allow(clippy::significant_drop_tightening)]
 fn get_context_local(
     events: &ContextEvents,
-    _caller: &impl ServiceCaller,
-    selector: &WireSelector,
+    selector: &StateContextSelector,
 ) -> Result<Result<ContextSummary, ContextQueryError>, String> {
-    let Some(context_selector) = selector.to_primitive() else {
+    let Some(context_selector) = primitive_selector(selector) else {
         return Ok(Err(ContextQueryError::InvalidSelector {
             reason: "selector must specify either id or name".to_string(),
         }));
@@ -734,12 +808,12 @@ fn get_context_local(
     }))
 }
 
-fn current_context_local(
+async fn current_context_local(
     events: &ContextEvents,
-    caller: &impl ServiceCaller,
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
 ) -> Result<Option<ContextSummary>, String> {
-    let client_id = resolve_caller_client_id(caller, caller_client_id)?;
+    let client_id = resolve_caller_client_id(cx, caller_client_id).await?;
     let state = events.local_state()?;
     let guard = state
         .read()
@@ -747,6 +821,20 @@ fn current_context_local(
     Ok(guard
         .current_for_client(client_id)
         .map(ipc_summary_to_typed))
+}
+
+async fn list_visits_local(
+    events: &ContextEvents,
+    cx: &Call,
+    caller_client_id: Option<Uuid>,
+) -> Result<Vec<Uuid>, String> {
+    let client = resolve_caller_client_id(cx, caller_client_id).await?;
+    let state = events.local_state()?;
+    let guard = state.read().map_err(|_| "context state lock poisoned")?;
+    Ok(guard
+        .visited_by_client
+        .get(&client)
+        .map_or_else(Vec::new, |history| history.iter().copied().collect()))
 }
 
 // ── Write handlers (state-local + cross-plugin orchestration) ────────
@@ -762,28 +850,29 @@ fn current_context_local(
         session_id = tracing::field::Empty,
     ),
 )]
-fn create_context_local(
+async fn create_context_local(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
     name: Option<String>,
     attributes: BTreeMap<String, String>,
 ) -> Result<ContextAck, CreateContextError> {
-    create_context_with_options(events, caller, caller_client_id, name, attributes, None)
+    create_context_with_options(events, cx, caller_client_id, name, attributes, None).await
 }
 
-fn create_context_with_options(
+async fn create_context_with_options(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
     name: Option<String>,
     mut attributes: BTreeMap<String, String>,
-    options: Option<bmux_contexts_plugin_api::contexts_spawn_v1::InitialShellOptions>,
+    options: Option<contexts_spawn_v1::InitialShellOptions>,
 ) -> Result<ContextAck, CreateContextError> {
     attributes
         .entry("workspace".to_string())
         .or_insert_with(|| "default".to_string());
-    let client_id = resolve_caller_client_id(caller, caller_client_id)
+    let client_id = resolve_caller_client_id(cx, caller_client_id)
+        .await
         .map_err(|reason| CreateContextError::Failed { reason })?;
     // Pair this entry log with the `ContextState::create` debug log
     // emitted from the state layer. The entry log proves a plugin
@@ -804,43 +893,49 @@ fn create_context_with_options(
     // `sessions-commands`.
     let fresh_creation = options.is_some();
     let session_id = if let Some(options) = options {
-        let mut client = dispatch_client(caller);
-        let ack = bmux_plugin::block_on_typed_dispatch(
-            bmux_sessions_plugin_api::sessions_spawn_v1::client::new_session(
-                &mut client,
+        let host = onward_host(cx, "sessions-spawn-v1/new-session")
+            .map_err(|reason| CreateContextError::Failed { reason })?;
+        let ack = bmux_sessions_plugin_api::sessions_spawn_v1::v1::Client::remote(host)
+            .new_session(
                 name.clone(),
                 bmux_sessions_plugin_api::sessions_spawn_v1::InitialShellOptions {
                     cwd: options.cwd,
                 },
-            ),
-        )
-        .map_err(|error| CreateContextError::Failed {
-            reason: error.to_string(),
-        })?
-        .map_err(|error| CreateContextError::Failed {
-            reason: format!("{error:?}"),
-        })?;
+            )
+            .await
+            .map_err(|error| CreateContextError::Failed {
+                reason: error.to_string(),
+            })?
+            .map_err(|error| CreateContextError::Failed {
+                reason: format!("{error:?}"),
+            })?;
         SessionId(ack.id)
     } else {
-        create_session_via_sessions_plugin(caller, name.clone())?
+        create_session_via_sessions_plugin(cx, name.clone()).await?
     };
 
     // Fresh creation must not publish a context whose execution could not be
     // selected. The legacy interface retains its historical best-effort behavior.
-    if fresh_creation {
-        require_created_session_selection(try_select_session_via_sessions_plugin(
-            caller, session_id,
-        ))
-        .map_err(|reason| {
-            compensate_created_session(caller, session_id, CreateContextError::Failed { reason })
-        })?;
+    if fresh_creation
+        && let Err(reason) = require_created_session_selection(
+            try_select_session_via_sessions_plugin(cx, session_id).await,
+        )
+    {
+        return Err(compensate_created_session(
+            cx,
+            session_id,
+            CreateContextError::Failed { reason },
+        )
+        .await);
     }
 
     // Local state mutation: construct the context, bind it to the
     // freshly-created session, and emit the lifecycle event.
     let context_summary =
-        mutate_state_create(events, client_id, name.clone(), attributes, session_id)
-            .map_err(|error| compensate_created_session(caller, session_id, error))?;
+        match mutate_state_create(events, client_id, name.clone(), attributes, session_id) {
+            Ok(summary) => summary,
+            Err(error) => return Err(compensate_created_session(cx, session_id, error).await),
+        };
 
     // Cross-plugin orchestration: atomic create-and-select. The
     // sessions-plugin tracks each client's selected session
@@ -848,18 +943,19 @@ fn create_context_with_options(
     // there too. Without this, followers / multi-client attach views
     // can see the new context in listings but cannot retarget to its
     // pane runtime.
-    if !fresh_creation && let Err(reason) = select_session_via_sessions_plugin(caller, session_id) {
+    if !fresh_creation && let Err(reason) = select_session_via_sessions_plugin(cx, session_id).await
+    {
         // Session select is best-effort; failing should not unwind
         // the context creation. Log through the host so the error is
         // observable without corrupting a TUI.
-        let _ = caller.log_write(&bmux_plugin_sdk::LogWriteRequest {
-            level: bmux_plugin_sdk::LogWriteLevel::Warn,
-            message: format!(
+        log_warn(
+            cx,
+            format!(
                 "contexts.create_context: failed to select created session (context_id={} session_id={}): {reason}",
                 context_summary.id, session_id.0,
             ),
-            target: Some("bmux.contexts".to_string()),
-        });
+        )
+        .await;
     }
 
     // Record the freshly-minted ids on the instrumentation span so
@@ -894,12 +990,12 @@ fn create_context_with_options(
 
 // Only call with the session allocated by this creation attempt, never a
 // caller-supplied or previously bound execution.
-fn compensate_created_session(
-    caller: &(impl ServiceCaller + Sync),
+async fn compensate_created_session(
+    cx: &Call,
     session_id: SessionId,
     original: CreateContextError,
 ) -> CreateContextError {
-    match kill_session_via_sessions_plugin(caller, session_id, false) {
+    match kill_session_via_sessions_plugin(cx, session_id, false).await {
         Ok(()) => original,
         Err(cleanup) => CreateContextError::Failed {
             reason: format!("{original:?}; created-session cleanup failed: {cleanup}"),
@@ -935,23 +1031,24 @@ fn mutate_state_create(
         session_id = tracing::field::Empty,
     ),
 )]
-fn activate_context_exact(
+async fn activate_context_exact(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     caller_client_id: Option<Uuid>,
     context_id: Uuid,
 ) -> Result<ContextAck, SelectContextError> {
-    let client_id = resolve_caller_client_id(caller, caller_client_id)
+    let client_id = resolve_caller_client_id(cx, caller_client_id)
+        .await
         .map_err(|reason| SelectContextError::Denied { reason })?;
     let state = events
         .local_state()
         .map_err(|reason| SelectContextError::Denied { reason })?;
-    activate_context_exact_in_state(events, caller, &state, client_id, context_id)
+    activate_context_exact_in_state(events, cx, &state, client_id, context_id).await
 }
 
-fn activate_context_exact_in_state(
+async fn activate_context_exact_in_state(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     state: &RwLock<ContextState>,
     client_id: ClientId,
     context_id: Uuid,
@@ -971,7 +1068,8 @@ fn activate_context_exact_in_state(
                 reason: "context execution unavailable; explicit recovery required".into(),
             })?
     };
-    if !try_select_session_via_sessions_plugin(caller, session_id)
+    if !try_select_session_via_sessions_plugin(cx, session_id)
+        .await
         .map_err(|reason| SelectContextError::Denied { reason })?
     {
         return Err(SelectContextError::Denied {
@@ -1070,18 +1168,19 @@ fn clear_selection_for_client(
     Ok(had_selection)
 }
 
-fn select_context_local(
+async fn select_context_local(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
-    selector: &WireSelector,
+    selector: &StateContextSelector,
 ) -> Result<ContextAck, SelectContextError> {
-    let Some(context_selector) = selector.to_primitive() else {
+    let Some(context_selector) = primitive_selector(selector) else {
         return Err(SelectContextError::Denied {
             reason: "selector must specify either id or name".to_string(),
         });
     };
-    let client_id = resolve_caller_client_id(caller, caller_client_id)
+    let client_id = resolve_caller_client_id(cx, caller_client_id)
+        .await
         .map_err(|reason| SelectContextError::Denied { reason })?;
 
     let (context, mut session_after_select) = resolve_selection_target(events, &context_selector)?;
@@ -1098,27 +1197,28 @@ fn select_context_local(
     // by creating a replacement runtime session and rebinding the existing
     // context id instead of deleting the tab.
     if let Some(session_id) = session_after_select {
-        match try_select_session_via_sessions_plugin(caller, session_id) {
+        match try_select_session_via_sessions_plugin(cx, session_id).await {
             Ok(true) => {}
             Ok(false) => {
                 let replacement_session_id =
-                    create_session_for_select_repair(caller, context.name.clone())?;
+                    create_session_for_select_repair(cx, context.name.clone()).await?;
                 bind_context_session_for_select_repair(events, context.id, replacement_session_id)?;
-                try_select_session_via_sessions_plugin(caller, replacement_session_id)
+                try_select_session_via_sessions_plugin(cx, replacement_session_id)
+                    .await
                     .map_err(|reason| SelectContextError::Denied { reason })?;
                 session_after_select = Some(replacement_session_id);
                 tracing::Span::current().record(
                     "session_id",
                     tracing::field::display(replacement_session_id.0),
                 );
-                let _ = caller.log_write(&bmux_plugin_sdk::LogWriteRequest {
-                    level: bmux_plugin_sdk::LogWriteLevel::Warn,
-                    message: format!(
+                log_warn(
+                    cx,
+                    format!(
                         "contexts.select_context: repaired stale session binding (context_id={} old_session_id={} new_session_id={})",
                         context.id, session_id.0, replacement_session_id.0,
                     ),
-                    target: Some("bmux.contexts".to_string()),
-                });
+                )
+                .await;
             }
             Err(reason) => return Err(SelectContextError::Denied { reason }),
         }
@@ -1210,31 +1310,32 @@ fn resolve_selection_target(
         replacement_session_id = tracing::field::Empty,
     ),
 )]
-fn close_context_local(
+async fn close_context_local(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
+    cx: &Call,
     caller_client_id: Option<::uuid::Uuid>,
-    selector: &WireSelector,
+    selector: &StateContextSelector,
     force: bool,
 ) -> Result<ContextAck, CloseContextError> {
-    let Some(context_selector) = selector.to_primitive() else {
+    let Some(context_selector) = primitive_selector(selector) else {
         return Err(CloseContextError::Failed {
             reason: "selector must specify either id or name".to_string(),
         });
     };
-    let client_id = resolve_caller_client_id(caller, caller_client_id)
+    let client_id = resolve_caller_client_id(cx, caller_client_id)
+        .await
         .map_err(|reason| CloseContextError::Failed { reason })?;
 
     let (target_id, bound_session_id) = resolve_close_target(events, &context_selector)?;
     if let Some(session_id) = bound_session_id {
-        kill_session_via_sessions_plugin(caller, session_id, force).map_err(|reason| {
-            CloseContextError::Failed {
+        kill_session_via_sessions_plugin(cx, session_id, force)
+            .await
+            .map_err(|reason| CloseContextError::Failed {
                 reason: format!(
                     "terminating session {} of context {target_id} failed; the context was kept: {reason}",
                     session_id.0
                 ),
-            }
-        })?;
+            })?;
     }
 
     let CloseOutcome {
@@ -1270,16 +1371,16 @@ fn close_context_local(
     // deterministically.
     if let Some((replacement_context_id, replacement_session_id)) = replacement {
         if let Some(session_id) = replacement_session_id
-            && let Err(reason) = select_session_via_sessions_plugin(caller, session_id)
+            && let Err(reason) = select_session_via_sessions_plugin(cx, session_id).await
         {
-            let _ = caller.log_write(&bmux_plugin_sdk::LogWriteRequest {
-                level: bmux_plugin_sdk::LogWriteLevel::Warn,
-                message: format!(
+            log_warn(
+                cx,
+                format!(
                     "contexts.close_context: failed to select sibling session (context_id={replacement_context_id} session_id={}): {reason}",
                     session_id.0,
                 ),
-                target: Some("bmux.contexts".to_string()),
-            });
+            )
+            .await;
         }
         events.emit(ContextEvent::Selected {
             context_id: replacement_context_id,
@@ -1319,10 +1420,10 @@ fn validate_context_rename_name(name: &str) -> Result<String, RenameContextError
 
 fn set_context_attributes_local(
     events: &ContextEvents,
-    selector: &WireSelector,
+    selector: &StateContextSelector,
     attributes: BTreeMap<String, String>,
 ) -> Result<ContextAck, SetContextAttributesError> {
-    let Some(context_selector) = selector.to_primitive() else {
+    let Some(context_selector) = primitive_selector(selector) else {
         return Err(SetContextAttributesError::Denied {
             reason: "selector must specify either id or name".to_string(),
         });
@@ -1356,13 +1457,13 @@ fn set_context_attributes_local(
         name = %name,
     ),
 )]
-fn rename_context_local(
+async fn rename_context_local(
     events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
-    selector: &WireSelector,
+    cx: &Call,
+    selector: &StateContextSelector,
     name: &str,
 ) -> Result<ContextAck, RenameContextError> {
-    let Some(context_selector) = selector.to_primitive() else {
+    let Some(context_selector) = primitive_selector(selector) else {
         return Err(RenameContextError::Denied {
             reason: "selector must specify either id or name".to_string(),
         });
@@ -1377,7 +1478,8 @@ fn rename_context_local(
     tracing::Span::current().record("context_id", tracing::field::display(context_id));
     if let Some(session_id) = session_id {
         tracing::Span::current().record("session_id", tracing::field::display(session_id.0));
-        if let Err(reason) = rename_session_via_sessions_plugin(caller, session_id, name.clone()) {
+        if let Err(reason) = rename_session_via_sessions_plugin(cx, session_id, name.clone()).await
+        {
             rollback_context_rename(events, context_id, old_name);
             return Err(RenameContextError::Failed { reason });
         }
@@ -1437,22 +1539,20 @@ fn rollback_context_rename(events: &ContextEvents, context_id: Uuid, old_name: O
     }
 }
 
-fn rename_session_via_sessions_plugin(
-    caller: &(impl ServiceCaller + Sync),
+async fn rename_session_via_sessions_plugin(
+    cx: &Call,
     session_id: SessionId,
     name: String,
 ) -> Result<(), String> {
-    let mut client = dispatch_client(caller);
     let selector = SessionSelector {
         id: Some(session_id.0),
         name: None,
     };
-    let result = bmux_plugin::block_on_typed_dispatch(sessions_commands::client::rename_session(
-        &mut client,
-        selector,
-        name,
-    ))
-    .map_err(|err| format!("sessions-commands/rename-session failed: {err}"))?;
+    let result = sessions_commands_client(cx, "rename-session")
+        .map_err(|err| format!("sessions-commands/rename-session failed: {err}"))?
+        .rename_session(selector, name)
+        .await
+        .map_err(|err| format!("sessions-commands/rename-session failed: {err}"))?;
     result.map(|_| ()).map_err(|err| match err {
         RenameSessionError::NotFound => "session not found".to_string(),
         RenameSessionError::InvalidName { reason } | RenameSessionError::Failed { reason } => {
@@ -1514,20 +1614,29 @@ fn mutate_state_close(
 
 // ── Cross-plugin helpers: sessions-commands typed dispatch ───────────
 
-fn create_session_via_sessions_plugin(
-    caller: &(impl ServiceCaller + Sync),
+/// The generated `sessions-commands` client over this call's host services.
+fn sessions_commands_client(
+    cx: &Call,
+    operation: &str,
+) -> Result<sessions_commands::v1::Client, String> {
+    onward_host(cx, &format!("sessions-commands/{operation}"))
+        .map(sessions_commands::v1::Client::remote)
+}
+
+async fn create_session_via_sessions_plugin(
+    cx: &Call,
     name: Option<String>,
 ) -> Result<SessionId, CreateContextError> {
-    use bmux_sessions_plugin_api::sessions_commands::{self, NewSessionError};
+    use bmux_sessions_plugin_api::sessions_commands::NewSessionError;
 
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(sessions_commands::client::new_session(
-        &mut client,
-        name,
-    ))
-    .map_err(|err| CreateContextError::Failed {
+    let failed = |err: String| CreateContextError::Failed {
         reason: format!("sessions-commands:new-session failed: {err}"),
-    })?;
+    };
+    let result = sessions_commands_client(cx, "new-session")
+        .map_err(failed)?
+        .new_session(name)
+        .await
+        .map_err(|err| failed(err.to_string()))?;
     match result {
         Ok(ack) => Ok(SessionId(ack.id)),
         Err(NewSessionError::InvalidName { reason }) => {
@@ -1537,46 +1646,46 @@ fn create_session_via_sessions_plugin(
     }
 }
 
-fn kill_session_via_sessions_plugin(
-    caller: &(impl ServiceCaller + Sync),
+async fn kill_session_via_sessions_plugin(
+    cx: &Call,
     session_id: SessionId,
     force_local: bool,
 ) -> Result<(), String> {
-    use bmux_sessions_plugin_api::sessions_commands::{self, KillSessionError};
-    use bmux_sessions_plugin_api::sessions_state::SessionSelector;
+    use bmux_sessions_plugin_api::sessions_commands::KillSessionError;
 
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(sessions_commands::client::kill_session(
-        &mut client,
-        SessionSelector {
-            id: Some(session_id.0),
-            name: None,
-        },
-        force_local,
-    ))
-    .map_err(|err| format!("sessions-commands:kill-session failed: {err}"))?;
+    let failed = |err: String| format!("sessions-commands:kill-session failed: {err}");
+    let result = sessions_commands_client(cx, "kill-session")
+        .map_err(failed)?
+        .kill_session(
+            SessionSelector {
+                id: Some(session_id.0),
+                name: None,
+            },
+            force_local,
+        )
+        .await
+        .map_err(|err| failed(err.to_string()))?;
     match result {
         Ok(_) | Err(KillSessionError::NotFound) => Ok(()),
         Err(KillSessionError::Failed { reason }) => Err(reason),
     }
 }
 
-fn try_select_session_via_sessions_plugin(
-    caller: &(impl ServiceCaller + Sync),
+async fn try_select_session_via_sessions_plugin(
+    cx: &Call,
     session_id: SessionId,
 ) -> Result<bool, String> {
-    use bmux_sessions_plugin_api::sessions_commands::{self, SelectSessionError};
-    use bmux_sessions_plugin_api::sessions_state::SessionSelector;
+    use bmux_sessions_plugin_api::sessions_commands::SelectSessionError;
 
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(sessions_commands::client::select_session(
-        &mut client,
-        SessionSelector {
+    let failed = |err: String| format!("sessions-commands:select-session failed: {err}");
+    let result = sessions_commands_client(cx, "select-session")
+        .map_err(failed)?
+        .select_session(SessionSelector {
             id: Some(session_id.0),
             name: None,
-        },
-    ))
-    .map_err(|err| format!("sessions-commands:select-session failed: {err}"))?;
+        })
+        .await
+        .map_err(|err| failed(err.to_string()))?;
     match result {
         Ok(_) => Ok(true),
         Err(SelectSessionError::NotFound) => Ok(false),
@@ -1584,18 +1693,19 @@ fn try_select_session_via_sessions_plugin(
     }
 }
 
-fn create_session_for_select_repair(
-    caller: &(impl ServiceCaller + Sync),
+async fn create_session_for_select_repair(
+    cx: &Call,
     name: Option<String>,
 ) -> Result<SessionId, SelectContextError> {
-    create_session_via_sessions_plugin(caller, name).map_err(|error| {
-        let reason = match error {
-            CreateContextError::InvalidName { reason } | CreateContextError::Failed { reason } => {
-                reason
-            }
-        };
-        SelectContextError::Denied { reason }
-    })
+    create_session_via_sessions_plugin(cx, name)
+        .await
+        .map_err(|error| {
+            let reason = match error {
+                CreateContextError::InvalidName { reason }
+                | CreateContextError::Failed { reason } => reason,
+            };
+            SelectContextError::Denied { reason }
+        })
 }
 
 fn bind_context_session_for_select_repair(
@@ -1624,231 +1734,13 @@ fn require_created_session_selection(result: Result<bool, String>) -> Result<(),
     }
 }
 
-fn select_session_via_sessions_plugin(
-    caller: &(impl ServiceCaller + Sync),
+async fn select_session_via_sessions_plugin(
+    cx: &Call,
     session_id: SessionId,
 ) -> Result<(), String> {
-    try_select_session_via_sessions_plugin(caller, session_id).map(|_| ())
-}
-
-// ── Typed state handle (consumed by other plugins) ───────────────────
-
-pub struct ContextsStateHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: ContextEvents,
-}
-
-impl ContextsStateHandle {
-    const fn new(caller: Arc<TypedServiceCaller>, events: ContextEvents) -> Self {
-        Self { caller, events }
-    }
-}
-
-fn list_visits_local(
-    events: &ContextEvents,
-    caller: &(impl ServiceCaller + Sync),
-    caller_client_id: Option<Uuid>,
-) -> Result<Vec<Uuid>, String> {
-    let client = resolve_caller_client_id(caller, caller_client_id)?;
-    let state = events.local_state()?;
-    let guard = state.read().map_err(|_| "context state lock poisoned")?;
-    Ok(guard
-        .visited_by_client
-        .get(&client)
-        .map_or_else(Vec::new, |history| history.iter().copied().collect()))
-}
-
-impl ContextsVisitsV1Service for ContextsStateHandle {
-    fn list_visits<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Uuid>, String>> + Send + 'a>> {
-        Box::pin(async move { list_visits_local(&self.events, self.caller.as_ref(), None) })
-    }
-}
-
-impl ContextsStateService for ContextsStateHandle {
-    fn list_contexts<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Vec<ContextSummary>> + Send + 'a>> {
-        Box::pin(async move {
-            list_contexts_local(&self.events, self.caller.as_ref()).unwrap_or_default()
-        })
-    }
-
-    fn get_context<'a>(
-        &'a self,
-        selector: StateContextSelector,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = std::result::Result<ContextSummary, ContextQueryError>> + Send + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            match get_context_local(&self.events, self.caller.as_ref(), &wire) {
-                Ok(result) => result,
-                Err(reason) => Err(ContextQueryError::InvalidSelector { reason }),
-            }
-        })
-    }
-
-    fn current_context<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Option<ContextSummary>> + Send + 'a>> {
-        Box::pin(async move {
-            current_context_local(&self.events, self.caller.as_ref(), None)
-                .ok()
-                .flatten()
-        })
-    }
-}
-
-// ── Typed commands handle ────────────────────────────────────────────
-
-pub struct ContextsCommandsHandle {
-    caller: Arc<TypedServiceCaller>,
-    events: ContextEvents,
-}
-
-impl ContextsCommandsHandle {
-    const fn new(caller: Arc<TypedServiceCaller>, events: ContextEvents) -> Self {
-        Self { caller, events }
-    }
-}
-
-impl ContextsActivationV1Service for ContextsCommandsHandle {
-    fn activate<'a>(
-        &'a self,
-        context_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<ContextAck, SelectContextError>> + Send + 'a>> {
-        Box::pin(async move {
-            activate_context_exact(&self.events, self.caller.as_ref(), None, context_id)
-        })
-    }
-}
-
-impl ContextsClientSelectionV1Service for ContextsCommandsHandle {
-    fn select_for_client<'a>(
-        &'a self,
-        client_id: Uuid,
-        context_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<ContextAck, SelectContextError>> + Send + 'a>> {
-        Box::pin(
-            async move { select_context_for_client(&self.events, ClientId(client_id), context_id) },
-        )
-    }
-
-    fn clear_for_client<'a>(
-        &'a self,
-        client_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<bool, SelectContextError>> + Send + 'a>> {
-        Box::pin(async move { clear_selection_for_client(&self.events, ClientId(client_id)) })
-    }
-}
-
-impl bmux_contexts_plugin_api::contexts_spawn_v1::ContextsSpawnV1Service
-    for ContextsCommandsHandle
-{
-    fn create_context<'a>(
-        &'a self,
-        name: Option<String>,
-        attributes: BTreeMap<String, String>,
-        options: bmux_contexts_plugin_api::contexts_spawn_v1::InitialShellOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<ContextAck, CreateContextError>> + Send + 'a>> {
-        Box::pin(async move {
-            create_context_with_options(
-                &self.events,
-                self.caller.as_ref(),
-                None,
-                name,
-                attributes,
-                Some(options),
-            )
-        })
-    }
-}
-
-impl ContextsCommandsService for ContextsCommandsHandle {
-    fn create_context<'a>(
-        &'a self,
-        name: Option<String>,
-        attributes: BTreeMap<String, String>,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<ContextAck, CreateContextError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            create_context_local(&self.events, self.caller.as_ref(), None, name, attributes)
-        })
-    }
-
-    fn select_context<'a>(
-        &'a self,
-        selector: StateContextSelector,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<ContextAck, SelectContextError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            select_context_local(&self.events, self.caller.as_ref(), None, &wire)
-        })
-    }
-
-    fn close_context<'a>(
-        &'a self,
-        selector: StateContextSelector,
-        force: bool,
-    ) -> Pin<Box<dyn Future<Output = std::result::Result<ContextAck, CloseContextError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            close_context_local(&self.events, self.caller.as_ref(), None, &wire, force)
-        })
-    }
-
-    fn rename_context<'a>(
-        &'a self,
-        selector: StateContextSelector,
-        name: String,
-    ) -> Pin<
-        Box<dyn Future<Output = std::result::Result<ContextAck, RenameContextError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            rename_context_local(&self.events, self.caller.as_ref(), &wire, &name)
-        })
-    }
-
-    fn set_context_attributes<'a>(
-        &'a self,
-        selector: StateContextSelector,
-        attributes: BTreeMap<String, String>,
-    ) -> Pin<
-        Box<
-            dyn Future<Output = std::result::Result<ContextAck, SetContextAttributesError>>
-                + Send
-                + 'a,
-        >,
-    > {
-        Box::pin(async move {
-            let wire = WireSelector {
-                id: selector.id,
-                name: selector.name,
-            };
-            set_context_attributes_local(&self.events, &wire, attributes)
-        })
-    }
+    try_select_session_via_sessions_plugin(cx, session_id)
+        .await
+        .map(|_| ())
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -1892,6 +1784,33 @@ mod tests {
                 request.payload.to_vec(),
             )
         }
+
+        // Generated clients call through the asynchronous host route.
+        fn invoke_async(
+            &self,
+            _: &bmux_plugin_runtime::InvocationScope,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            let (router, caller, plugin) = (self.router.clone(), self.caller, self.plugin);
+            Box::pin(async move {
+                router(
+                    plugin,
+                    caller,
+                    &request.capability,
+                    request.kind,
+                    &request.interface,
+                    &request.operation,
+                    request.payload,
+                )
+            })
+        }
+    }
+
+    /// A provider call carrying `host`'s services for `client`, as the
+    /// bundled direct path binds them.
+    fn test_call(host: &InvocationTestHost, client: Uuid) -> Call {
+        Call::detached().with_bound_host(Some(host.port("bmux.contexts", Some(client))))
     }
 
     impl InvocationTestHost {
@@ -1949,38 +1868,16 @@ mod tests {
         )
     }
 
-    struct FailedFreshSelection {
+    /// A sessions host that allocates `session` but cannot select it,
+    /// recording each cleanup kill.
+    fn failed_fresh_selection_host(
         session: Uuid,
-        cleanup: std::sync::Mutex<Vec<Uuid>>,
-    }
-
-    impl ServiceCaller for FailedFreshSelection {
-        fn execute_kernel_request(
-            &self,
-            _: bmux_ipc::Request,
-        ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
-            panic!("fresh creation must use generated services")
-        }
-
-        fn call_service_raw(
-            &self,
-            _: &str,
-            _: ServiceKind,
-            interface: &str,
-            operation: &str,
-            payload: Vec<u8>,
-        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-            let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
-            let payload = if checked {
-                let contract = <bmux_sessions_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface).expect("generated mock contract");
-                bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)?
-                    .to_vec()
-            } else {
-                payload
-            };
-            // This mock preserves the ServiceCaller error ABI by value.
+        cleanup: Arc<std::sync::Mutex<Vec<Uuid>>>,
+    ) -> InvocationTestHost {
+        let router: bmux_plugin::test_support::TestServiceRouter = Arc::new(
+            // The test router ABI returns PluginError by value.
             #[allow(clippy::result_large_err)]
-            let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
+            move |_, _, _, _, interface, operation, payload| {
                 use bmux_sessions_plugin_api::{sessions_commands, sessions_spawn_v1};
                 match (interface, operation) {
                     ("sessions-spawn-v1", "new-session") => {
@@ -1991,13 +1888,13 @@ mod tests {
                             _,
                             sessions_commands::NewSessionError,
                         >(
-                            sessions_commands::SessionAck { id: self.session },
+                            sessions_commands::SessionAck { id: session },
                         ))
                     }
                     ("sessions-commands", "select-session") => {
                         let request: sessions_commands::client::SelectSessionRequest =
                             bmux_plugin_sdk::decode_service_message(&payload)?;
-                        assert_eq!(request.selector.id, Some(self.session));
+                        assert_eq!(request.selector.id, Some(session));
                         bmux_plugin_sdk::encode_service_message(&Err::<
                             sessions_commands::SessionAck,
                             _,
@@ -2008,8 +1905,8 @@ mod tests {
                     ("sessions-commands", "kill-session") => {
                         let request: sessions_commands::client::KillSessionRequest =
                             bmux_plugin_sdk::decode_service_message(&payload)?;
-                        assert_eq!(request.selector.id, Some(self.session));
-                        self.cleanup.lock().unwrap().push(self.session);
+                        assert_eq!(request.selector.id, Some(session));
+                        cleanup.lock().unwrap().push(session);
                         bmux_plugin_sdk::encode_service_message(&Err::<
                             sessions_commands::SessionAck,
                             _,
@@ -2019,26 +1916,21 @@ mod tests {
                     }
                     _ => panic!("unexpected service {interface}/{operation}"),
                 }
-            };
-            let response = mock_response()?;
-            Ok(if checked {
-                bmux_plugin_sdk::service_contract::encode_response(&response)
-            } else {
-                response
-            })
-        }
+            },
+        );
+        InvocationTestHost(checked_test_router(router))
     }
 
-    #[test]
-    fn fresh_context_missing_selection_compensates_exact_new_session_before_state_mutation() {
-        let caller = FailedFreshSelection {
-            session: Uuid::new_v4(),
-            cleanup: std::sync::Mutex::new(Vec::new()),
-        };
+    #[tokio::test]
+    async fn fresh_context_missing_selection_compensates_exact_new_session_before_state_mutation() {
+        let session = Uuid::new_v4();
+        let cleanup = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let client = Uuid::new_v4();
+        let host = failed_fresh_selection_host(session, Arc::clone(&cleanup));
         let error = create_context_with_options(
             &ContextEvents::default(),
-            &caller,
-            Some(Uuid::new_v4()),
+            &test_call(&host, client),
+            Some(client),
             None,
             BTreeMap::new(),
             Some(
@@ -2047,11 +1939,12 @@ mod tests {
                 },
             ),
         )
+        .await
         .unwrap_err();
         assert!(
             matches!(error, CreateContextError::Failed { reason } if reason.contains("disappeared"))
         );
-        assert_eq!(*caller.cleanup.lock().unwrap(), vec![caller.session]);
+        assert_eq!(*cleanup.lock().unwrap(), vec![session]);
     }
 
     #[test]
@@ -2088,30 +1981,13 @@ mod tests {
     use bmux_plugin_sdk::{ServiceKind as SdkServiceKind, encode_service_message};
     use std::collections::BTreeMap;
 
-    struct ExistingSession {
-        id: SessionId,
-        available: bool,
-    }
-    impl ServiceCaller for ExistingSession {
-        fn call_service_raw(
-            &self,
-            _: &str,
-            _: SdkServiceKind,
-            interface: &str,
-            operation: &str,
-            payload: Vec<u8>,
-        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-            let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
-            let _payload = if checked {
-                let contract = <bmux_sessions_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(interface).expect("generated mock contract");
-                bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)?
-                    .to_vec()
-            } else {
-                payload
-            };
-            // This mock preserves the ServiceCaller error ABI by value.
+    /// A sessions host whose `select-session` finds `id` only while
+    /// `available`.
+    fn existing_session_host(id: SessionId, available: bool) -> InvocationTestHost {
+        let router: bmux_plugin::test_support::TestServiceRouter = Arc::new(
+            // The test router ABI returns PluginError by value.
             #[allow(clippy::result_large_err)]
-            let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
+            move |_, _, _, _, interface, operation, _payload| {
                 assert_eq!(
                     (interface, operation),
                     ("sessions-commands", "select-session")
@@ -2119,30 +1995,19 @@ mod tests {
                 let result: Result<
                     bmux_sessions_plugin_api::sessions_commands::SessionAck,
                     bmux_sessions_plugin_api::sessions_commands::SelectSessionError,
-                > = if self.available {
-                    Ok(bmux_sessions_plugin_api::sessions_commands::SessionAck { id: self.id.0 })
+                > = if available {
+                    Ok(bmux_sessions_plugin_api::sessions_commands::SessionAck { id: id.0 })
                 } else {
                     Err(bmux_sessions_plugin_api::sessions_commands::SelectSessionError::NotFound)
                 };
                 encode_service_message(&result)
-            };
-            let response = mock_response()?;
-            Ok(if checked {
-                bmux_plugin_sdk::service_contract::encode_response(&response)
-            } else {
-                response
-            })
-        }
-        fn execute_kernel_request(
-            &self,
-            _: bmux_ipc::Request,
-        ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
-            panic!("no kernel calls")
-        }
+            },
+        );
+        InvocationTestHost(checked_test_router(router))
     }
 
-    #[test]
-    fn restored_non_default_context_activates_without_creating_replacement() {
+    #[tokio::test]
+    async fn restored_non_default_context_activates_without_creating_replacement() {
         let client = ClientId::new();
         let session = SessionId::new();
         let workspace = Uuid::new_v4();
@@ -2170,26 +2035,22 @@ mod tests {
         assert_eq!(adapter.context_for_session(session), Some(target.id));
         let missing = activate_context_exact_in_state(
             &ContextEvents::default(),
-            &ExistingSession {
-                id: session,
-                available: false,
-            },
-            &restored,
-            client,
-            target.id,
-        );
-        assert!(missing.is_err());
-        assert_eq!(adapter.current_for_client(client).unwrap().id, default.id);
-        let ack = activate_context_exact_in_state(
-            &ContextEvents::default(),
-            &ExistingSession {
-                id: session,
-                available: true,
-            },
+            &test_call(&existing_session_host(session, false), client.0),
             &restored,
             client,
             target.id,
         )
+        .await;
+        assert!(missing.is_err());
+        assert_eq!(adapter.current_for_client(client).unwrap().id, default.id);
+        let ack = activate_context_exact_in_state(
+            &ContextEvents::default(),
+            &test_call(&existing_session_host(session, true), client.0),
+            &restored,
+            client,
+            target.id,
+        )
+        .await
         .unwrap();
         assert_eq!(ack.session_id, Some(session.0));
         assert_eq!(
@@ -2424,8 +2285,8 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[test]
-    fn invocation_hosts_keep_generated_client_routes_isolated() {
+    #[tokio::test]
+    async fn invocation_hosts_keep_generated_client_routes_isolated() {
         let first = Uuid::from_u128(501);
         let second = Uuid::from_u128(502);
         let first_host = install_contexts_test_router(first);
@@ -2433,17 +2294,44 @@ mod tests {
         for (host, caller, expected) in
             [(&first_host, second, first), (&second_host, first, second)]
         {
-            let mut context = test_service_context(host, expected);
-            // Serialized caller changes must not replace the selected host port.
-            context.caller_client_id = Some(caller);
-            let mut client = bmux_plugin::ServiceCallerDispatchClient::new(&context);
-            let summary = bmux_plugin::block_on_typed_dispatch(
-                bmux_clients_plugin_api::clients_state::client::current_client(&mut client),
-            )
-            .unwrap()
-            .unwrap();
-            assert_eq!(summary.id, expected);
+            // A port bound for another caller must not replace the selected
+            // host's answer.
+            let resolved = resolve_caller_client_id(&test_call(host, caller), None)
+                .await
+                .unwrap();
+            assert_eq!(resolved.0, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn served_create_context_decodes_the_generated_request_for_the_service_caller() {
+        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let states = Arc::new(PluginStateRegistry::new());
+        let _existing = states.register::<ContextState>(&state_handle);
+        let client = Uuid::new_v4();
+        let host = install_contexts_test_router(Uuid::new_v4());
+        let mut context = test_service_context(&host, client);
+        context.request.payload =
+            encode_service_message(&contexts_commands::client::CreateContextRequest {
+                name: Some("served".into()),
+                attributes: BTreeMap::new(),
+            })
+            .unwrap();
+
+        let response = ContextsPlugin::with_host_state(states).serve(context).await;
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let ack: Result<ContextAck, CreateContextError> =
+            bmux_plugin_sdk::decode_service_message(&response.payload).unwrap();
+        let ack = ack.unwrap();
+        let state = state_handle.read().unwrap();
+        assert_eq!(state.contexts[&ack.id].name.as_deref(), Some("served"));
+        // The service context's caller, not a current-client lookup, owns
+        // the selection.
+        assert_eq!(
+            state.selected_by_client.get(&ClientId(client)),
+            Some(&ack.id)
+        );
+        drop(state);
     }
 
     /// Minimal `NativeServiceContext` bound to the explicit host above.
@@ -2586,8 +2474,8 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[test]
-    fn close_terminates_the_session_before_forgetting_and_keeps_the_tab_on_failure() {
+    #[tokio::test]
+    async fn close_terminates_the_session_before_forgetting_and_keeps_the_tab_on_failure() {
         let client = ClientId::new();
         let first_session = SessionId::new();
         let second_session = SessionId::new();
@@ -2620,14 +2508,15 @@ mod tests {
         let kills = KillLog::default();
         let host = install_kill_session_router(Arc::clone(&fail), Arc::clone(&kills));
         let events_rx = subscribe_events(&bus);
-        let ctx = test_service_context(&host, client.0);
-        let target = WireSelector {
+        let ctx = test_call(&host, client.0);
+        let target = StateContextSelector {
             id: Some(first),
             name: None,
         };
 
         // Termination failure is surfaced; the tab stays whole and selected.
         let error = close_context_local(&events, &ctx, Some(client.0), &target, true)
+            .await
             .expect_err("a failed session termination must fail the close");
         assert!(
             matches!(&error, CloseContextError::Failed { reason } if reason.contains("session refused to stop")),
@@ -2648,6 +2537,7 @@ mod tests {
         // Retry succeeds once the session can be terminated.
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         let ack = close_context_local(&events, &ctx, Some(client.0), &target, false)
+            .await
             .expect("retried close should succeed");
         assert_eq!(ack.id, first);
         assert_eq!(ack.session_id, Some(first_session.0));
@@ -2674,7 +2564,7 @@ mod tests {
 
         // Closing what is already gone is reported, not silently accepted.
         assert!(matches!(
-            close_context_local(&events, &ctx, Some(client.0), &target, false),
+            close_context_local(&events, &ctx, Some(client.0), &target, false).await,
             Err(CloseContextError::NotFound)
         ));
     }
@@ -2897,8 +2787,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn create_context_emits_created_selected_and_session_active_change_in_order() {
+    #[tokio::test]
+    async fn create_context_emits_created_selected_and_session_active_change_in_order() {
         // Ensure `ContextState` is registered for this test thread;
         // the plugin's `activate` normally does this during startup.
         let state_handle = std::sync::Arc::new(std::sync::RwLock::new(ContextState::default()));
@@ -2913,7 +2803,7 @@ mod tests {
         let client_id = Uuid::new_v4();
         let router_guard = install_contexts_test_router(client_id);
         let events_rx = subscribe_events(&bus);
-        let ctx = test_service_context(&router_guard, client_id);
+        let ctx = test_call(&router_guard, client_id);
 
         let ack = create_context_local(
             &events,
@@ -2922,6 +2812,7 @@ mod tests {
             Some("test-context".to_string()),
             BTreeMap::new(),
         )
+        .await
         .expect("create-context should succeed");
         let created = state_handle
             .read()

@@ -20,15 +20,14 @@ bmux_plugin_sdk           = { workspace = true }
 bmux_session_models       = { workspace = true, features = ["serde"] }
 bmux_sessions_plugin_api  = { workspace = true }
 bmux_snapshot_runtime     = { workspace = true }
-serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
 tracing                   = { workspace = true, features = ["attributes"] }
 uuid                      = { workspace = true, features = ["serde", "std"] }
 
 [dev-dependencies]
-bmux_ipc            = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
-tokio               = { workspace = true, features = ["macros", "rt"] }
+bmux_plugin_test    = { workspace = true }
+tokio               = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

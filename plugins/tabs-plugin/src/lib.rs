@@ -8160,6 +8160,27 @@ mod tests {
             .collect()
     }
 
+    /// Serve one contexts invocation with a real contexts plugin over
+    /// `states`. Routers run synchronously, so the plugin's async provider
+    /// runs on a runtime of its own.
+    fn serve_contexts(
+        states: &Arc<bmux_plugin::PluginStateRegistry>,
+        context: NativeServiceContext,
+    ) -> bmux_plugin_sdk::ServiceResponse {
+        let plugin = bmux_contexts_plugin::ContextsPlugin::with_host_state(Arc::clone(states));
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .expect("contexts runtime")
+                        .block_on(plugin.serve(context))
+                })
+                .join()
+                .expect("contexts service thread")
+        })
+    }
+
     #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
     fn real_context_router() -> (
         InvocationTestHost,
@@ -8184,10 +8205,7 @@ mod tests {
                         service_test_context(None, interface, operation, payload, capability, kind);
                     context.plugin_id = "bmux.contexts".into();
                     context.caller_client_id = Some(client.0);
-                    let response = bmux_contexts_plugin::ContextsPlugin::with_host_state(
-                        Arc::clone(&context_states),
-                    )
-                    .invoke_service(&context);
+                    let response = serve_contexts(&context_states, context);
                     assert!(response.error.is_none(), "{:?}", response.error);
                     Ok(response.payload)
                 } else if interface == "storage-query/v1" {
@@ -9127,10 +9145,7 @@ mod tests {
                         service_test_context(None, interface, operation, payload, capability, kind);
                     context.plugin_id = "bmux.contexts".into();
                     context.caller_client_id = caller_client;
-                    let response = bmux_contexts_plugin::ContextsPlugin::with_host_state(
-                        Arc::clone(&context_states),
-                    )
-                    .invoke_service(&context);
+                    let response = serve_contexts(&context_states, context);
                     assert!(response.error.is_none(), "{:?}", response.error);
                     Ok(response.payload)
                 } else if interface == "storage-query/v1" {
