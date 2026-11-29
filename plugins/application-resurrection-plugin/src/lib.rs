@@ -23,12 +23,56 @@ mod recovery;
 #[cfg(unix)]
 pub mod shell;
 
-#[cfg(unix)]
-use bmux_application_resurrection_plugin_api::{resurrection_host_v1, resurrection_launch_v1};
+/// Elsewhere no host is ever active, so its operations never run; this
+/// stand-in only keeps the provider bodies shared.
+#[cfg(not(unix))]
+mod host {
+    use bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch;
+
+    pub enum Host {}
+
+    pub enum IdentityCheck<'a> {
+        Expected(Option<&'a str>),
+    }
+
+    impl Host {
+        pub fn prepare(&self, _: &str, _: bool, _: bool, _: bool) -> Result<String, String> {
+            match *self {}
+        }
+        pub fn prepare_checked(
+            &self,
+            _: &str,
+            _: bool,
+            _: bool,
+            _: bool,
+            _: IdentityCheck<'_>,
+        ) -> Result<PreparedLaunch, String> {
+            match *self {}
+        }
+        pub fn bind(&self, _: &str, _: &str, _: u32) -> Result<bool, String> {
+            match *self {}
+        }
+        pub fn boundary(&self, _: &str, _: &str, _: bool) -> Result<bool, String> {
+            match *self {}
+        }
+        pub fn boundary_identity(&self, _: &str, _: &str, _: bool) -> Result<String, String> {
+            match *self {}
+        }
+        pub fn take_replay(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+            match *self {}
+        }
+        pub fn close(&self, _: &str, _: &str) -> Result<bool, String> {
+            match *self {}
+        }
+    }
+}
+
+use bmux_application_resurrection_plugin_api::resurrection_host_v1::HostStatus;
+use bmux_application_resurrection_plugin_api::resurrection_launch_v1::HostError;
+use bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
-use bmux_plugin_sdk::{
-    NativeLifecycleContext, NativeServiceContext, PluginCommandError, ServiceResponse,
-};
+use bmux_plugin_sdk::{NativeLifecycleContext, PluginCommandError};
+use declaration::provides::{resurrection_host_v1, resurrection_launch_v1, resurrection_launch_v2};
 
 /// Statically bundleable, independently disableable host adapter.
 #[derive(Default)]
@@ -39,7 +83,9 @@ pub struct ApplicationResurrectionPlugin {
 
 impl Plugin for ApplicationResurrectionPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.native_services(Self::invoke);
+        d.provide::<dyn resurrection_host_v1::v1::ResurrectionHostV1>()
+            .provide::<dyn resurrection_launch_v1::v1::ResurrectionLaunchV1>()
+            .provide::<dyn resurrection_launch_v2::v1::ResurrectionLaunchV2>();
     }
 
     fn activate(
@@ -102,77 +148,40 @@ impl ApplicationResurrectionPlugin {
         Ok(())
     }
 
+    /// Run one host operation against the active host. A cancelled call
+    /// fails as a provider failure; an inactive host is the domain error
+    /// `host unavailable`, and a host failure carries its message.
     // The resurrection host is Unix-only; elsewhere this keeps the shared signature.
     #[cfg_attr(not(unix), allow(clippy::unused_self))]
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
+    fn with_host<T>(
+        &self,
+        cx: &Call,
+        operation: impl FnOnce(&host::Host) -> Result<T, String>,
+    ) -> author::Result<Result<T, HostError>> {
+        Self::check_cancelled(cx)?;
         #[cfg(unix)]
         {
-            let Ok(host) = self.host.read() else {
-                return ServiceResponse::error(
-                    "host_unavailable",
-                    "resurrection host lock poisoned",
-                );
-            };
-            let host = host.as_ref();
-            let unavailable = || resurrection_launch_v1::HostError::Failed {
-                message: "host unavailable".into(),
-            };
-            bmux_plugin_sdk::route_service!(context, {
-                resurrection_host_v1::client::StatusEndpoint => |_request, _context| {
-                    Ok(resurrection_host_v1::HostStatus { protocol: "application-resurrection/1".into(), available: host.is_some(), reason: None })
-                },
-                resurrection_launch_v1::client::PrepareEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.prepare(&request.key, request.restored, request.shell, request.replay).map_err(host_error)))
-                },
-                bmux_application_resurrection_plugin_api::resurrection_launch_v2::client::PrepareEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.prepare_checked(&request.key, request.restored, request.shell, request.replay, host::IdentityCheck::Expected(request.expected_invocation.as_deref())).map_err(host_error)))
-                },
-                bmux_application_resurrection_plugin_api::resurrection_launch_v2::client::BoundaryEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.boundary_identity(&request.key, &request.endpoint, request.prompt).map_err(host_error)))
-                },
-                bmux_application_resurrection_plugin_api::resurrection_launch_v2::client::TakeReplayEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.take_replay(&request.key, &request.endpoint).map_err(host_error)))
-                },
-                resurrection_launch_v1::client::BindEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.bind(&request.key, &request.endpoint, request.pid).map_err(host_error)))
-                },
-                resurrection_launch_v1::client::BoundaryEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.boundary(&request.key, &request.endpoint, request.prompt).map_err(host_error)))
-                },
-                resurrection_launch_v1::client::CloseEndpoint => |request, _context| {
-                    Ok(host.ok_or_else(unavailable).and_then(|host| host.close(&request.key, &request.endpoint).map_err(host_error)))
-                },
-            })
+            let host = self
+                .host
+                .read()
+                .map_err(|_| PluginCommandError::failed("resurrection host lock poisoned"))?;
+            Ok(host
+                .as_ref()
+                .ok_or_else(|| HostError::Failed {
+                    message: "host unavailable".into(),
+                })
+                .and_then(|host| operation(host).map_err(|message| HostError::Failed { message })))
         }
         #[cfg(not(unix))]
         {
-            let _ = context;
-            ServiceResponse::error("unsupported", "local transport unavailable")
+            let _ = operation;
+            Err(PluginCommandError::unavailable(
+                "local transport unavailable",
+            ))
         }
     }
-}
 
-#[cfg(unix)]
-fn host_error(message: String) -> resurrection_launch_v1::HostError {
-    resurrection_launch_v1::HostError::Failed { message }
-}
-
-impl ApplicationResurrectionPlugin {
-    /// Every resurrection call is checked: the generated contract frames the
-    /// request and the response around the hand-routed body.
-    fn invoke(
-        &self,
-        cx: &Call,
-        context: NativeServiceContext,
-    ) -> std::future::Ready<author::Result<ServiceResponse>> {
-        std::future::ready(self.invoke_now(cx, context))
-    }
-
-    fn invoke_now(
-        &self,
-        cx: &Call,
-        context: NativeServiceContext,
-    ) -> author::Result<ServiceResponse> {
+    fn check_cancelled(cx: &Call) -> author::Result<()> {
         if cx
             .cancellation()
             .is_some_and(bmux_plugin_sdk::ServiceCancellation::is_cancelled)
@@ -181,10 +190,121 @@ impl ApplicationResurrectionPlugin {
                 "resurrection invocation cancelled",
             ));
         }
-        bmux_plugin_sdk::typed_dispatch::invoke_checked_service_body::<
-            bmux_application_resurrection_plugin_api::Contract,
-        >(context, |context| self.service(&context))
-        .map_err(|error| PluginCommandError::failed(error.to_string()))
+        Ok(())
+    }
+}
+
+// Every body is a short, synchronous host-state step; none suspends.
+impl resurrection_host_v1::v1::ResurrectionHostV1 for ApplicationResurrectionPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn status(&self, cx: &Call) -> author::Result<HostStatus> {
+        Self::check_cancelled(cx)?;
+        #[cfg(unix)]
+        {
+            let host = self
+                .host
+                .read()
+                .map_err(|_| PluginCommandError::failed("resurrection host lock poisoned"))?;
+            Ok(HostStatus {
+                protocol: "application-resurrection/1".into(),
+                available: host.is_some(),
+                reason: None,
+            })
+        }
+        #[cfg(not(unix))]
+        Err(PluginCommandError::unavailable(
+            "local transport unavailable",
+        ))
+    }
+}
+
+impl resurrection_launch_v1::v1::ResurrectionLaunchV1 for ApplicationResurrectionPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn prepare(
+        &self,
+        cx: &Call,
+        key: String,
+        restored: bool,
+        shell: bool,
+        replay: bool,
+    ) -> author::Result<Result<String, HostError>> {
+        self.with_host(cx, |host| host.prepare(&key, restored, shell, replay))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn bind(
+        &self,
+        cx: &Call,
+        key: String,
+        endpoint: String,
+        pid: u32,
+    ) -> author::Result<Result<bool, HostError>> {
+        self.with_host(cx, |host| host.bind(&key, &endpoint, pid))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn boundary(
+        &self,
+        cx: &Call,
+        key: String,
+        endpoint: String,
+        prompt: bool,
+    ) -> author::Result<Result<bool, HostError>> {
+        self.with_host(cx, |host| host.boundary(&key, &endpoint, prompt))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn close(
+        &self,
+        cx: &Call,
+        key: String,
+        endpoint: String,
+    ) -> author::Result<Result<bool, HostError>> {
+        self.with_host(cx, |host| host.close(&key, &endpoint))
+    }
+}
+
+impl resurrection_launch_v2::v1::ResurrectionLaunchV2 for ApplicationResurrectionPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn take_replay(
+        &self,
+        cx: &Call,
+        key: String,
+        endpoint: String,
+    ) -> author::Result<Result<Option<String>, HostError>> {
+        self.with_host(cx, |host| host.take_replay(&key, &endpoint))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn boundary(
+        &self,
+        cx: &Call,
+        key: String,
+        endpoint: String,
+        prompt: bool,
+    ) -> author::Result<Result<String, HostError>> {
+        self.with_host(cx, |host| host.boundary_identity(&key, &endpoint, prompt))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn prepare(
+        &self,
+        cx: &Call,
+        key: String,
+        restored: bool,
+        shell: bool,
+        replay: bool,
+        expected_invocation: Option<String>,
+    ) -> author::Result<Result<PreparedLaunch, HostError>> {
+        self.with_host(cx, |host| {
+            host.prepare_checked(
+                &key,
+                restored,
+                shell,
+                replay,
+                host::IdentityCheck::Expected(expected_invocation.as_deref()),
+            )
+        })
     }
 }
 
