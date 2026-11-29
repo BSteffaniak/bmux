@@ -699,6 +699,7 @@ impl DefinitionArtifact {
             _bundled_executable: self.bundled_executable.clone(),
             control: AtomicBool::new(false),
             operation_admissions: AtomicUsize::new(0),
+            acknowledgement_window: AtomicBool::new(false),
             kernel_dispatch: Mutex::new(None),
             host_dispatch: Mutex::new(None),
             host_state: Mutex::new(None),
@@ -806,6 +807,9 @@ pub struct LoadedExecution {
     _bundled_executable: Option<Arc<BundledExecutableArtifact>>,
     control: AtomicBool,
     operation_admissions: AtomicUsize,
+    /// Open while deactivation, holding lifecycle control, waits for callers
+    /// to collect the outcomes of the ordinary work it cancelled and drained.
+    acknowledgement_window: AtomicBool,
     kernel_dispatch: Mutex<Option<Arc<dyn crate::InvocationKernelDispatch>>>,
     host_dispatch: Mutex<Option<Arc<dyn bmux_plugin_sdk::HostServiceDispatch>>>,
     host_state: Mutex<Option<Arc<crate::PluginStateRegistry>>>,
@@ -1770,7 +1774,11 @@ impl LoadedExecution {
         // Drained work has finished, but a caller may not have collected its
         // outcome yet (its observer runs on another, possibly busy, thread): wait
         // for it within the teardown bound. Only retained lifecycle failure
-        // outcomes may remain.
+        // outcomes may remain. This transition holds lifecycle control, which
+        // refuses ordinary admission, so open the window in which those
+        // callers' acknowledgements proceed (they wait for it, not fail).
+        self.acknowledgement_window.store(true, Ordering::SeqCst);
+        let window = ControlGuard(&self.acknowledgement_window);
         loop {
             let calls = self
                 .state
@@ -1799,6 +1807,7 @@ impl LoadedExecution {
             }
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
+        drop(window);
         // The native adapter requires its terminal activation operation to be
         // acknowledged before cleanup can start. Keep the host-owned failure
         // outcome retained until acknowledge_repaired_cleanup; only dispose the
@@ -2326,6 +2335,36 @@ impl LoadedExecution {
             ));
         }
         Ok(guard)
+    }
+
+    /// Admission for retiring an ordinary outcome. A lifecycle transition in
+    /// progress does not refuse it: the acknowledgement waits, bounded by the
+    /// teardown timeout, until that transition releases control or (as
+    /// deactivation does once it has cancelled and drained ordinary work)
+    /// opens the acknowledgement window and waits for these outcomes to be
+    /// collected. Refusing instead would strand an outcome its caller already
+    /// observed, and deactivation would then wait for it until its deadline.
+    /// Inside the window no admission is counted: the deactivation holding
+    /// control is waiting for exactly this retirement.
+    async fn acknowledgement_control(&self) -> Result<Option<OperationControlGuard<'_>>> {
+        let deadline = bmux_plugin_runtime::teardown_deadline();
+        loop {
+            if self.acknowledgement_window.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            match self.operation_control() {
+                Ok(guard) => return Ok(Some(guard)),
+                Err(error) if !self.control.load(Ordering::SeqCst) => return Err(error),
+                Err(error) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                }
+            }
+            // Runtime-agnostic: synchronous observers drive this future with
+            // their own waker, outside any timer-providing runtime.
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Synchronous lifecycle control (the pre-activation binds, activation and
@@ -3138,7 +3177,7 @@ impl LoadedExecution {
             None
         };
         let _operation = if call.lifecycle.is_none() {
-            Some(self.operation_control()?)
+            self.acknowledgement_control().await?
         } else {
             None
         };
@@ -4058,6 +4097,52 @@ mod tests {
         assert!(execution.operation_control().is_err());
         drop(control);
         assert!(execution.operation_control().is_ok());
+    }
+
+    /// Deactivation cancels ordinary work in flight and then, still holding
+    /// lifecycle control, waits for its callers to collect those outcomes; the
+    /// caller's acknowledgement must not be refused by that same control.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn deactivation_lets_callers_acknowledge_the_work_it_cancelled() {
+        let execution = fixture();
+        let invocation = execution.begin_invocation_scope().unwrap();
+        let operation = execution
+            .begin_with_dispatch(
+                NativeOperation::Extension {
+                    invocation_id: PluginInvocationId::new(),
+                    contract: "test".into(),
+                    payload: vec![],
+                },
+                ServiceCancellation::new(),
+                invocation,
+                None,
+                None,
+            )
+            .unwrap();
+        let deactivation = execution.begin_deactivation(lifecycle_fixture());
+        tokio::pin!(deactivation);
+        // Deactivation claims lifecycle control before the caller observes.
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(deactivation.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert!(execution.control.load(Ordering::SeqCst));
+        let caller = async {
+            observe_activation(&execution, operation).await;
+            execution.acknowledge(operation).await
+        };
+        let (cleanup, acknowledged) = tokio::join!(deactivation, caller);
+        acknowledged.unwrap();
+        let cleanup = cleanup.unwrap();
+        assert!(execution.call(operation).is_err());
+        assert!(matches!(
+            observe_activation(&execution, cleanup).await,
+            NativeOutcome::Unit
+        ));
+        execution.acknowledge(cleanup).await.unwrap();
+        execution.destroy().await.unwrap();
     }
 
     #[test]
