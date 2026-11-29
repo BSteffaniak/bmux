@@ -115,7 +115,7 @@ markers; nothing in it is product specific:
 | `provide::<dyn I>()`                        | `I::DESCRIPTOR` plus the generated `dispatch`, `dispatch_streaming`, `register` and `portable` functions. Does not compile unless `P: I`.                                     |
 | `require::<C>()`                            | The client's descriptor; `Activation::service::<C>()` refuses undeclared requirements.                                                                                        |
 | `command(decl, handler)`                    | A BPDL command with typed arguments; `handler` is a free `async fn(&Call, Args) -> Result<()>`, with no provider receiver.                                                    |
-| `commands::<dyn declaration::Commands>()`   | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance, inside its callback entry.                   |
+| `commands::<dyn declaration::Commands>()`   | Every manifest command through the generated handler trait (see below): one `async fn(&self, ..)` per command, on this instance.                                              |
 | `native_command(name, handler)`             | A command still declared by hand in `plugin.toml`, handled with the raw `NativeCommandContext` (`native-plugin` uses it).                                                     |
 | `extend::<E>(data)`                         | A contribution to extension point `E` with `P` implementing its `Behavior`.                                                                                                   |
 | `emits::<E>()`                              | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                                          |
@@ -182,7 +182,12 @@ impl Plugin for Sessions {
   holds by construction. A typed command's arguments are parsed with its
   generated `CommandArgs` first; a parse failure is the command's error.
 - Handlers run on the plugin instance (unlike `command(decl, free_fn)`,
-  which runs in a fresh CLI instance with no provider state).
+  which runs in a fresh CLI instance with no provider state), outside an
+  author callback entry like `native_command` bodies: their host calls take
+  the command's own selected dispatch. Holding an entry across a packaged
+  plugin's command body stalled its nested host calls, so commands do not;
+  a nested plugin command (`plugin_command_run`) still needs a blocking
+  body's entry.
 - **Outcome metadata.** The thread-local `record_command_outcome_metadata`
   capture does not survive an `.await`, so async handlers record through
   their `Call`: `cx.record_outcome(key, value)` and
@@ -196,17 +201,17 @@ impl Plugin for Sessions {
 
 ## Async bodies and the callback entry
 
-Generated provider bodies (`provide::<dyn I>()`) and generated command
-handlers (`commands::<dyn Commands>()`) hold the invocation's callback
-entry for the whole async body, as `blocking_*` bodies do on the blocking
-pool. Onward calls through `cx.host()` (services, kernel requests run with
+Generated provider bodies (`provide::<dyn I>()`) hold the invocation's
+callback entry for the whole async body, as `blocking_*` bodies do on the
+blocking pool. Onward calls through `cx.host()` (services, kernel requests run
+with
 `author::blocking`, nested plugin commands) therefore carry the entry as
 their call-chain parent: a same-instance re-entry is admitted only for a
 provider query its BPDL marks `@reentrant`, and any other recursion is
 refused, exactly as for the blocking bodies they replace. Host calls made
 from detached work (spawned tasks) do not carry it. The legacy async forms
 (`native_services`, `native_command`, `on_event`) keep running without an
-entry; prefer the generated forms.
+entry, and so do generated command handlers (see above).
 
 The provider-bound base call that registered typed handles use (the
 bundled direct fast path, `Client::from_handle`) carries the activation's
@@ -545,10 +550,11 @@ their paths (`owns_paths`); `plugin.toml` may add paths, never remove them.
   an author callback entry; its calls take the host's selected dispatch
   for that command's own invocation (same plugin attribution, declared
   capability checks and issuing route), and calls made while an entry is
-  held keep the entry's ancestry. Generated providers and command handlers
-  hold their entry (see [Async bodies and the callback entry](#async-bodies-and-the-callback-entry)).
-  A nested plugin command (`plugin_command_run`) still needs a live entry,
-  and an entry cannot be held across an await.
+  held keep the entry's ancestry. Generated provider bodies hold their
+  entry (see [Async bodies and the callback entry](#async-bodies-and-the-callback-entry));
+  generated command handlers do not. A nested plugin command
+  (`plugin_command_run`) still needs a live entry, and an entry cannot be
+  held across an await.
 - Contribution data lives in `declare()`, and hosts read it from an
   instance's registrations once the instance is activated. BPDL
   `contribute alias.point@N { .. }` parses and validates but is not yet

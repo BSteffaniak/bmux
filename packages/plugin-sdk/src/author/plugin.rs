@@ -338,8 +338,9 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// commands take their generated `*Args`, hand-declared commands take
     /// the raw [`NativeCommandContext`]. It does not compile unless `P`
     /// implements every handler. Handlers run on this instance (not a fresh
-    /// CLI instance) inside the command's callback entry, and record outcome
-    /// metadata with [`Call::record_outcome`].
+    /// CLI instance), like `native_command` bodies outside an author callback
+    /// entry (their host calls take the command's own selected dispatch), and
+    /// record outcome metadata with [`Call::record_outcome`].
     pub fn commands<C: ?Sized + HandlesCommands<P>>(&mut self) -> &mut Self {
         for name in C::NAMES {
             self.commands.push(Command {
@@ -1147,22 +1148,21 @@ impl<P: Plugin> DeclaredInstance<P> {
     }
 
     /// Run one instance-bound async command with an outcome sink and return
-    /// its outcome with the recorded metadata. Generated handler sets run
-    /// inside the command's callback entry (`entered`), as blocking bodies
-    /// do; `native_command` bodies keep running without one.
+    /// its outcome with the recorded metadata.
+    ///
+    /// Async command bodies run outside an author callback entry: their host
+    /// calls take the command's own selected dispatch. (Holding an entry
+    /// across a packaged plugin's command body stalled its nested host
+    /// calls in the native plugin identity integration test.)
     async fn run_command<'a>(
         &'a self,
         call: PluginCallContext,
-        entered: bool,
         run: impl FnOnce(&'a P, Call) -> BoxFuture<'a, Result<i32>>,
     ) -> CommandOutcome {
-        let execution = call.callback_execution.clone().filter(|_| entered);
         let cx = Call::from_invocation(call)
             .with_events(self.emitter())
             .with_outcome();
-        let result = self
-            .within_entry(execution.as_ref(), run(&self.plugin, cx.clone()))
-            .await;
+        let result = run(&self.plugin, cx.clone()).await;
         let mut outcome = CommandOutcome::from(result);
         outcome.metadata = cx.outcome_metadata();
         outcome
@@ -1289,13 +1289,13 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
             match &command.run {
                 CommandRun::Cli(run) => run_cli(run, call, context).await,
                 CommandRun::Async(run) => {
-                    self.run_command(call, false, |plugin, cx| run(plugin, cx, context))
+                    self.run_command(call, |plugin, cx| run(plugin, cx, context))
                         .await
                 }
                 CommandRun::Typed(dispatch) => {
                     let dispatch = *dispatch;
                     let name = context.command.clone();
-                    self.run_command(call, true, move |plugin, cx| {
+                    self.run_command(call, move |plugin, cx| {
                         Box::pin(async move {
                             match dispatch(plugin, &cx, &name, context) {
                                 Some(run) => run.await,

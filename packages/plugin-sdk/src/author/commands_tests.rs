@@ -1,6 +1,5 @@
 //! Generated command handler sets (`commands::<dyn Commands>()`): typed and
-//! hand-declared commands, outcome metadata, and the callback entry async
-//! bodies hold.
+//! hand-declared commands and outcome metadata.
 use super::{
     BoxFuture, Call, CommandArgParser, CommandArgs, CommandSet, Declarations, DeclaredInstance,
     HandlesCommands, Plugin, Result,
@@ -222,7 +221,7 @@ fn a_handler_set_declares_every_manifest_command() {
 }
 
 #[tokio::test]
-async fn typed_handler_parses_arguments_and_records_outcome_metadata_inside_its_entry() {
+async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_entry() {
     let live = Arc::new(AtomicUsize::new(0));
     let instance = instance(live.clone());
     let authority = Authority {
@@ -266,24 +265,4 @@ async fn hand_declared_handler_returns_its_exit_code_and_captured_metadata() {
         outcome.metadata.get("legacy"),
         Some(&serde_json::json!("status"))
     );
-}
-
-#[tokio::test]
-async fn a_refused_entry_fails_the_command_without_running_it() {
-    let live = Arc::new(AtomicUsize::new(0));
-    let instance = instance(live.clone());
-    let outcome = instance
-        .command(
-            call(Some(execution(Authority { live, refuse: true }))),
-            command("greet", &["--name", "ada"]),
-        )
-        .await;
-    assert_ne!(outcome.exit_code, 0);
-    assert!(
-        outcome
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("recursive callback dependency rejected"))
-    );
-    assert_eq!(instance.plugin().seen.load(Ordering::SeqCst), usize::MAX);
 }
