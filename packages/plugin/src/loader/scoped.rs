@@ -1777,37 +1777,7 @@ impl LoadedExecution {
         // outcomes may remain. This transition holds lifecycle control, which
         // refuses ordinary admission, so open the window in which those
         // callers' acknowledgements proceed (they wait for it, not fail).
-        self.acknowledgement_window.store(true, Ordering::SeqCst);
-        let window = ControlGuard(&self.acknowledgement_window);
-        loop {
-            let calls = self
-                .state
-                .lock()
-                .map_err(|_| failure("execution state poisoned"))?
-                .calls
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut outstanding = false;
-            for call in calls {
-                if !matches!(&*call.state.lock().map_err(|_| failure("operation state poisoned"))?,
-                    CallState::Ready(outcome) if call.lifecycle.is_some() && !matches!(outcome, NativeOutcome::Unit))
-                {
-                    outstanding = true;
-                    break;
-                }
-            }
-            if !outstanding {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(failure(
-                    "acknowledge outstanding outcomes before deactivation",
-                ));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-        drop(window);
+        self.await_collected_outcomes(deadline).await?;
         // The native adapter requires its terminal activation operation to be
         // acknowledged before cleanup can start. Keep the host-owned failure
         // outcome retained until acknowledge_repaired_cleanup; only dispose the
@@ -2335,6 +2305,89 @@ impl LoadedExecution {
             ));
         }
         Ok(guard)
+    }
+
+    /// Deactivation's wait, under lifecycle control, for callers to collect the
+    /// outcomes of the ordinary work it cancelled and drained; their
+    /// acknowledgements proceed while the window is open.
+    async fn await_collected_outcomes(&self, deadline: tokio::time::Instant) -> Result<()> {
+        self.acknowledgement_window.store(true, Ordering::SeqCst);
+        let _window = ControlGuard(&self.acknowledgement_window);
+        loop {
+            let calls = self
+                .state
+                .lock()
+                .map_err(|_| failure("execution state poisoned"))?
+                .calls
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut outstanding = false;
+            for call in calls {
+                if !matches!(&*call.state.lock().map_err(|_| failure("operation state poisoned"))?,
+                    CallState::Ready(outcome) if call.lifecycle.is_some() && !matches!(outcome, NativeOutcome::Unit))
+                {
+                    outstanding = true;
+                    break;
+                }
+            }
+            if !outstanding {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(failure(format!(
+                    "acknowledge outstanding outcomes before deactivation: {}",
+                    self.outstanding_calls()?
+                )));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        Ok(())
+    }
+
+    /// The calls deactivation is still waiting for, for its diagnostic.
+    fn outstanding_calls(&self) -> Result<String> {
+        let calls = self
+            .state
+            .lock()
+            .map_err(|_| failure("execution state poisoned"))?
+            .calls
+            .iter()
+            .map(|(id, call)| (*id, call.clone()))
+            .collect::<Vec<_>>();
+        let mut described = Vec::new();
+        for (id, call) in &calls {
+            let outcome = match &*call
+                .state
+                .lock()
+                .map_err(|_| failure("operation state poisoned"))?
+            {
+                CallState::Pending { .. } => "pending".to_string(),
+                CallState::Polling => "polling".to_string(),
+                CallState::Ready(NativeOutcome::Unit) => "ready (unit)".to_string(),
+                CallState::Ready(_) => "ready".to_string(),
+                CallState::Failed(error) => format!("failed ({error})"),
+            };
+            let kind = match call.lifecycle {
+                None => "ordinary",
+                Some(true) => "activation",
+                Some(false) => "deactivation",
+            };
+            described.push(format!(
+                "call {id} {kind} {outcome}{}{}",
+                if call.acknowledging.load(Ordering::Acquire) {
+                    ", acknowledging"
+                } else {
+                    ""
+                },
+                if call.cancellation.is_cancelled() {
+                    ", cancelled"
+                } else {
+                    ""
+                },
+            ));
+        }
+        Ok(described.join("; "))
     }
 
     /// Admission for retiring an ordinary outcome. A lifecycle transition in
