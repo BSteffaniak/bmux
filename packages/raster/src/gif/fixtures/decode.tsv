@@ -1,0 +1,1152 @@
+# fixture	mutation (- for none)	first frame, roomy budget	first frame, tight budget (= if the same)	all frames
+# from gif 0.14.2 via tools/codec-reference (`gif freeze`)
+animated-background.gif	-	ok 24 18 22560fb97acf	=	5 94a49f6c6de3 end
+animated-background.gif	0	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+animated-background.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-background.gif	2	ok 24 18 22560fb97acf	=	5 94a49f6c6de3 end
+animated-background.gif	3	ok 24 18 22560fb97acf	=	1 35f8ec4bf384 err image truncated
+animated-background.gif	4	ok 24 18 22560fb97acf	=	5 fa19ff30b7c7 end
+animated-background.gif	5	ok 24 18 22560fb97acf	=	5 7ef194ecce38 end
+animated-background.gif	6	ok 24 18 22560fb97acf	=	2 cd2091833d1c err invalid code in LZW stream
+animated-background.gif	7	ok 24 18 22560fb97acf	=	5 94a49f6c6de3 end
+animated-background.gif	8	ok 24 18 22560fb97acf	=	4 85ed7a623706 err invalid code in LZW stream
+animated-background.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-background.gif	10	ok 24 18 22560fb97acf	=	5 e29af7ff2127 end
+animated-background.gif	11	ok 24 18 22560fb97acf	=	4 85ed7a623706 err unknown block type encountered
+animated-background.gif	12	ok 24 18 22560fb97acf	=	5 96d9083c9f57 end
+animated-background.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-background.gif	14	ok 24 18 22560fb97acf	=	4 85ed7a623706 err invalid code in LZW stream
+animated-background.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+animated-background.gif	16	ok 24 18 22560fb97acf	=	5 90e872697dbe end
+animated-background.gif	17	ok 24 18 22560fb97acf	=	5 01ea6369de40 end
+animated-background.gif	18	ok 24 18 22560fb97acf	=	4 85ed7a623706 err invalid code in LZW stream
+animated-background.gif	19	ok 24 18 22560fb97acf	=	4 85ed7a623706 err Unexpected End of File
+animated-background.gif	20	ok 24 18 22560fb97acf	=	5 79e9011213d9 end
+animated-background.gif	21	ok 24 18 22560fb97acf	=	1 35f8ec4bf384 err unknown block type encountered
+animated-background.gif	22	ok 24 18 22560fb97acf	=	2 cd2091833d1c err image truncated
+animated-background.gif	23	ok 24 18 22560fb97acf	=	3 50bf5dbb0bea err Unexpected End of File
+animated-interlaced.gif	-	ok 24 18 22560fb97acf	=	5 b149c10ea3e0 end
+animated-interlaced.gif	0	ok 24 18 22560fb97acf	=	5 ccf228fdc36d end
+animated-interlaced.gif	1	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err Unexpected End of File
+animated-interlaced.gif	2	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err invalid code in LZW stream
+animated-interlaced.gif	3	ok 24 18 22560fb97acf	=	5 d274976ed668 end
+animated-interlaced.gif	4	ok 24 18 22560fb97acf	=	5 f8a4e6e3d540 end
+animated-interlaced.gif	5	ok 24 18 22560fb97acf	=	2 9040af4f6288 err image truncated
+animated-interlaced.gif	6	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err image truncated
+animated-interlaced.gif	7	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err image truncated
+animated-interlaced.gif	8	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+animated-interlaced.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-interlaced.gif	10	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err invalid code in LZW stream
+animated-interlaced.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+animated-interlaced.gif	12	ok 24 18 22560fb97acf	=	5 361e2e0c9dfc end
+animated-interlaced.gif	13	ok 24 18 22560fb97acf	=	3 24ad80216606 err Unexpected End of File
+animated-interlaced.gif	14	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err image truncated
+animated-interlaced.gif	15	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+animated-interlaced.gif	16	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err unknown block type encountered
+animated-interlaced.gif	17	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err invalid code in LZW stream
+animated-interlaced.gif	18	ok 24 18 22560fb97acf	=	1 1a52c921ea07 err image truncated
+animated-interlaced.gif	19	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err Unexpected End of File
+animated-interlaced.gif	20	ok 24 18 22560fb97acf	=	1 1a52c921ea07 err image truncated
+animated-interlaced.gif	21	ok 24 18 22560fb97acf	=	4 d7036ea9d769 err invalid code in LZW stream
+animated-interlaced.gif	22	ok 24 18 22560fb97acf	=	5 7a4e1b089d50 end
+animated-interlaced.gif	23	ok 24 18 22560fb97acf	=	1 1a52c921ea07 err Unexpected End of File
+animated-transparent.gif	-	ok 24 18 f24f57514567	=	5 d44e6990f5ab end
+animated-transparent.gif	0	ok 24 18 f24f57514567	=	5 d8fb423728c5 end
+animated-transparent.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-transparent.gif	2	ok 24 18 f24f57514567	=	4 441c8e0ab86d err image truncated
+animated-transparent.gif	3	ok 24 18 f24f57514567	=	3 6774c635ce2c err control extension has wrong length
+animated-transparent.gif	4	ok 24 18 f24f57514567	=	5 78e21c19a5e8 end
+animated-transparent.gif	5	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+animated-transparent.gif	6	ok 24 18 f24f57514567	=	4 441c8e0ab86d err image truncated
+animated-transparent.gif	7	err image truncated	=	0 e3b0c44298fc err image truncated
+animated-transparent.gif	8	ok 24 18 f24f57514567	=	3 6774c635ce2c err Unexpected End of File
+animated-transparent.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-transparent.gif	10	ok 24 18 f24f57514567	=	5 d44e6990f5ab end
+animated-transparent.gif	11	ok 24 18 f24f57514567	=	5 dc001c6e6c93 end
+animated-transparent.gif	12	ok 24 18 f24f57514567	=	3 6774c635ce2c err image truncated
+animated-transparent.gif	13	ok 24 18 f24f57514567	=	3 6774c635ce2c err Unexpected End of File
+animated-transparent.gif	14	ok 24 18 f24f57514567	=	3 6774c635ce2c err unknown block type encountered
+animated-transparent.gif	15	ok 24 18 f24f57514567	=	5 6dab9c610fe6 end
+animated-transparent.gif	16	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+animated-transparent.gif	17	ok 24 18 f24f57514567	=	5 d44e6990f5ab end
+animated-transparent.gif	18	err image truncated	=	0 e3b0c44298fc err image truncated
+animated-transparent.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated-transparent.gif	20	ok 24 18 f24f57514567	=	5 d44e6990f5ab end
+animated-transparent.gif	21	ok 24 18 f24f57514567	=	5 d44e6990f5ab end
+animated-transparent.gif	22	ok 24 18 f24f57514567	=	4 441c8e0ab86d err image truncated
+animated-transparent.gif	23	ok 24 18 f24f57514567	=	3 6774c635ce2c err Unexpected End of File
+animated.gif	-	ok 24 18 22560fb97acf	=	5 9c4035f986f3 end
+animated.gif	0	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+animated.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+animated.gif	2	ok 24 18 22560fb97acf	=	5 d61c869a05d4 end
+animated.gif	3	ok 24 18 22560fb97acf	=	4 44ee5846690e err invalid code in LZW stream
+animated.gif	4	ok 24 18 22560fb97acf	=	5 cedb0c4d6021 end
+animated.gif	5	ok 24 18 22560fb97acf	=	3 b1da594f9cbb err image truncated
+animated.gif	6	ok 24 18 22560fb97acf	=	1 347c0ae657f5 err image truncated
+animated.gif	7	ok 24 18 22560fb97acf	=	2 24ae81c9f4e7 err image truncated
+animated.gif	8	ok 24 18 22560fb97acf	=	4 44ee5846690e err invalid code in LZW stream
+animated.gif	9	ok 24 18 22560fb97acf	=	1 347c0ae657f5 err Unexpected End of File
+animated.gif	10	err image truncated	=	0 e3b0c44298fc err image truncated
+animated.gif	11	ok 24 18 22560fb97acf	=	4 44ee5846690e err image truncated
+animated.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+animated.gif	13	ok 24 18 22560fb97acf	=	4 44ee5846690e err Unexpected End of File
+animated.gif	14	ok 24 18 22560fb97acf	=	4 44ee5846690e err Unexpected End of File
+animated.gif	15	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+animated.gif	16	ok 24 18 22560fb97acf	=	4 44ee5846690e err invalid code in LZW stream
+animated.gif	17	ok 24 18 22560fb97acf	=	3 b1da594f9cbb err image truncated
+animated.gif	18	ok 24 18 22560fb97acf	=	5 cb40481e5d6e end
+animated.gif	19	ok 24 18 22560fb97acf	=	4 44ee5846690e err Unexpected End of File
+animated.gif	20	err image truncated	=	0 e3b0c44298fc err image truncated
+animated.gif	21	ok 24 18 22560fb97acf	=	5 9c4035f986f3 end
+animated.gif	22	ok 24 18 22560fb97acf	=	5 7644876e767d end
+animated.gif	23	ok 24 18 22560fb97acf	=	2 24ae81c9f4e7 err Unexpected End of File
+colors-128.gif	-	ok 40 30 5ae8c8cb6566	=	1 c98222b60173 end
+colors-128.gif	0	ok 40 30 8ba2a22c1bf5	=	1 173e2c2aac5d end
+colors-128.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-128.gif	2	ok 40 30 f2e6ad95f602	=	1 e509a1a2a7b6 end
+colors-128.gif	3	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-128.gif	4	ok 40 30 fb26fe1c7c51	=	1 44e65eb86288 end
+colors-128.gif	5	ok 40 30 5ae8c8cb6566	=	1 c98222b60173 end
+colors-128.gif	6	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-128.gif	7	ok 40 30 1b13f8fa0beb	=	1 7ae545ea7abb end
+colors-128.gif	8	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-128.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-128.gif	10	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-128.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-128.gif	12	ok 40 30 531237b9ac83	=	1 6f78289d0082 end
+colors-128.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-128.gif	14	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-128.gif	15	ok 40 30 5ae8c8cb6566	=	1 c98222b60173 end
+colors-128.gif	16	ok 40 30 8cbb77b6ba29	=	1 20fab460356a end
+colors-128.gif	17	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-128.gif	18	ok 40 30 5ae8c8cb6566	=	1 c98222b60173 end
+colors-128.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-128.gif	20	ok 40 30 ffea5222dcba	=	1 ca7ed5d3441e end
+colors-128.gif	21	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-128.gif	22	ok 40 30 5ae8c8cb6566	=	1 c98222b60173 end
+colors-128.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-16.gif	-	ok 40 30 e8a170677a0b	=	1 e9e4d9838fca end
+colors-16.gif	0	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-16.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-16.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+colors-16.gif	3	ok 40 30 be3f1a9b6193	=	1 43f78913e730 end
+colors-16.gif	4	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-16.gif	5	ok 40 30 35a9807100e4	=	1 c10935ed52b8 end
+colors-16.gif	6	ok 40 30 9b0340717a6b	=	1 e67522274e7e end
+colors-16.gif	7	ok 40 30 947b495c1ca9	=	1 0b5200aea9b8 end
+colors-16.gif	8	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-16.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-16.gif	10	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-16.gif	11	ok 40 30 e8a170677a0b	=	1 e9e4d9838fca end
+colors-16.gif	12	ok 40 30 c376fb13e00a	=	1 977c769ed39d end
+colors-16.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-16.gif	14	ok 40 30 823fad135a3d	=	1 b048509c9ee1 end
+colors-16.gif	15	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-16.gif	16	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-16.gif	17	ok 40 30 f49ee87430da	=	1 260dee5443a2 end
+colors-16.gif	18	ok 40 30 e51e6cae422c	=	1 f377c074c9a2 end
+colors-16.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-16.gif	20	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-16.gif	21	ok 40 30 5c2f000235f0	=	1 7336364ae8d7 end
+colors-16.gif	22	ok 40 30 7becdd01c187	=	1 825447058277 end
+colors-16.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-2.gif	-	ok 40 30 74c95311d273	=	1 19b6d0faac61 end
+colors-2.gif	0	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-2.gif	2	ok 40 30 24ddaa471048	err GIF frame exceeds allocation limit	1 8ddb3d133971 end
+colors-2.gif	3	ok 40 22 0193106193e0	err GIF frame exceeds allocation limit	1 19b6d0faac61 end
+colors-2.gif	4	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	5	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-2.gif	6	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+colors-2.gif	7	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-2.gif	8	ok 42 30 59dcad962b32	err image exceeds allocation limit	1 19b6d0faac61 end
+colors-2.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-2.gif	10	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	11	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-2.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-2.gif	14	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-2.gif	15	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	16	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-2.gif	17	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	18	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+colors-2.gif	19	ok 40 30 74c95311d273	=	1 19b6d0faac61 err Unexpected End of File
+colors-2.gif	20	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+colors-2.gif	21	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-2.gif	22	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+colors-2.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-256.gif	-	ok 40 30 94a60e6623a5	=	1 4c49e1d47240 end
+colors-256.gif	0	ok 40 30 9428b0b41507	=	1 11619753ee1c end
+colors-256.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-256.gif	2	ok 40 30 6f3c395b739c	=	1 7acdc39a7f6a end
+colors-256.gif	3	ok 40 30 c3d1c5c4210e	=	1 3499f67bb898 end
+colors-256.gif	4	ok 40 30 94a60e6623a5	=	1 4c49e1d47240 end
+colors-256.gif	5	ok 40 30 cfcee23c915a	=	1 21c7bfc399eb end
+colors-256.gif	6	ok 40 30 94a60e6623a5	=	1 4c49e1d47240 end
+colors-256.gif	7	ok 40 30 086f345ed2ce	=	1 021e2fb80f7f end
+colors-256.gif	8	ok 40 30 62c8df5e1f2e	=	1 7e6cd4367a53 end
+colors-256.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-256.gif	10	ok 40 30 1c8190a301fa	=	1 e503150e341c end
+colors-256.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-256.gif	12	ok 40 30 80ce9564b6b7	=	1 92036daee31c end
+colors-256.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-256.gif	14	ok 40 30 07fe26253b73	=	1 f08c2f7e87f1 end
+colors-256.gif	15	ok 40 30 ce5cfde05a78	=	1 fbc06f311f94 end
+colors-256.gif	16	ok 40 30 209b46332b68	=	1 c2a676091df5 end
+colors-256.gif	17	ok 40 30 20692aeb5f18	=	1 14201c54f581 end
+colors-256.gif	18	ok 40 30 ce02eac844b8	=	1 e7a5f051ba12 end
+colors-256.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-256.gif	20	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-256.gif	21	ok 40 30 d98c710bc5e6	=	1 c15be0418fa5 end
+colors-256.gif	22	ok 40 30 2072ab7937e9	=	1 f1ed08209f93 end
+colors-256.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-32.gif	-	ok 40 30 003a038d334a	=	1 de60f4a0a528 end
+colors-32.gif	0	ok 40 30 4a93651f5b53	=	1 4d1e6a712ee1 end
+colors-32.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-32.gif	2	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-32.gif	3	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-32.gif	4	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-32.gif	5	ok 40 30 44f72246f769	=	1 8fff0e157df8 end
+colors-32.gif	6	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-32.gif	7	ok 40 30 45efb4f09707	=	1 f09fb7369115 end
+colors-32.gif	8	ok 40 30 953413adf34e	=	1 866b5eabb98d end
+colors-32.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-32.gif	10	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+colors-32.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-32.gif	12	ok 40 30 5e1e7860c61e	=	1 b590ee61c735 end
+colors-32.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-32.gif	14	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-32.gif	15	ok 40 30 df2fd8a93881	=	1 ae51f573bb0f end
+colors-32.gif	16	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-32.gif	17	ok 40 30 9f317411adc1	=	1 360fb4e1042b end
+colors-32.gif	18	ok 40 30 d99fab6b4d93	=	1 062c0deb200e end
+colors-32.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-32.gif	20	ok 40 30 a8e3de11f7eb	=	1 650f45bfa125 end
+colors-32.gif	21	ok 50472 30 0b9904269bb7	err image exceeds allocation limit	1 de60f4a0a528 end
+colors-32.gif	22	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-32.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-4.gif	-	ok 40 30 907e71a99245	=	1 c18e1dd96d6f end
+colors-4.gif	0	ok 40 30 451901a9cea1	=	1 85f86b599a11 end
+colors-4.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-4.gif	2	ok 40 30 4f5a2eeb1d96	=	1 22d5afdbbafd end
+colors-4.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+colors-4.gif	4	ok 40 30 e29532f5f553	err GIF frame exceeds allocation limit	1 0009bb13db25 end
+colors-4.gif	5	ok 40 30 8ac32e613839	=	1 3662f45f07c1 end
+colors-4.gif	6	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-4.gif	7	ok 40 30 907e71a99245	=	1 dde84739e363 end
+colors-4.gif	8	ok 40 30 907e71a99245	=	1 0c85f9271110 end
+colors-4.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-4.gif	10	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-4.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-4.gif	12	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-4.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-4.gif	14	ok 40 30 907e71a99245	=	1 c18e1dd96d6f err Unexpected End of File
+colors-4.gif	15	ok 40 30 907e71a99245	=	1 c18e1dd96d6f end
+colors-4.gif	16	ok 40 30 56a922867879	=	1 383f2b5b3d8a end
+colors-4.gif	17	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-4.gif	18	ok 40 30 7dbcd19762f0	=	1 820a01d1bad5 end
+colors-4.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-4.gif	20	ok 40 30 31b7121d2727	=	1 9d0ff1ff9684 end
+colors-4.gif	21	ok 40 30 907e71a99245	=	1 c18e1dd96d6f err Unexpected End of File
+colors-4.gif	22	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-4.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-64.gif	-	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+colors-64.gif	0	ok 40 30 0190651331e6	=	1 b02f2e792b9c end
+colors-64.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-64.gif	2	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-64.gif	3	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-64.gif	4	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-64.gif	5	ok 40 30 ef5bab69dcdb	=	1 0e41d3beb6f8 end
+colors-64.gif	6	ok 40 30 38e7fa9cc24b	=	1 a75dcded65f9 end
+colors-64.gif	7	ok 40 30 1a6cae6858ba	=	1 3e03dd888117 end
+colors-64.gif	8	ok 40 30 9ecfcd53916f	=	1 7278e7514eda end
+colors-64.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-64.gif	10	ok 40 30 5632bf034b5f	=	1 557bcb36e49a end
+colors-64.gif	11	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+colors-64.gif	12	ok 40 30 060b55330d66	=	1 97057be3ecc6 end
+colors-64.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-64.gif	14	ok 40 30 5bff1ac90a5d	=	1 43ad0d7e83b0 end
+colors-64.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+colors-64.gif	16	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-64.gif	17	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+colors-64.gif	18	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+colors-64.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-64.gif	20	ok 40 30 5cf1293075d6	=	1 fab0357d5220 end
+colors-64.gif	21	ok 40 30 0ba4c9d4435c	=	1 60a6805ca59e end
+colors-64.gif	22	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-64.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-8.gif	-	ok 40 30 bfd51957fc03	=	1 b54793ac7733 end
+colors-8.gif	0	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-8.gif	2	ok 40 30 bfd51957fc03	=	1 b54793ac7733 end
+colors-8.gif	3	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	4	ok 40 30 d2f4591a76b6	=	1 1694718ae8c5 end
+colors-8.gif	5	ok 40 30 62a2a5b49793	=	1 4048452519d4 end
+colors-8.gif	6	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	7	ok 40 30 0fd416e2230d	=	1 d49986e05982 end
+colors-8.gif	8	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-8.gif	10	ok 40 30 0861e28749a1	=	1 f07ae2eb8d7b end
+colors-8.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-8.gif	14	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	15	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-8.gif	16	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+colors-8.gif	17	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+colors-8.gif	18	ok 40 30 bfd51957fc03	=	1 b54793ac7733 end
+colors-8.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+colors-8.gif	20	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	21	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+colors-8.gif	22	err image truncated	=	0 e3b0c44298fc err image truncated
+colors-8.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+interlaced.gif	-	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+interlaced.gif	0	ok 40 30 51d2b5f59543	=	1 62958a759fc8 end
+interlaced.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+interlaced.gif	2	ok 40 30 99e97189fba8	=	1 616270f64cfd end
+interlaced.gif	3	err image truncated	=	0 e3b0c44298fc err image truncated
+interlaced.gif	4	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+interlaced.gif	5	err image truncated	=	0 e3b0c44298fc err image truncated
+interlaced.gif	6	err image truncated	=	0 e3b0c44298fc err image truncated
+interlaced.gif	7	ok 40 30 0be943de451f	=	1 e6dcfbd5c2da end
+interlaced.gif	8	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+interlaced.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+interlaced.gif	10	ok 40 30 d7dbf74c7d7e	=	1 41d25316ba4a end
+interlaced.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+interlaced.gif	12	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+interlaced.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+interlaced.gif	14	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+interlaced.gif	15	ok 40 30 7151ff5f557a	=	1 60d8c9836680 end
+interlaced.gif	16	err image truncated	=	0 e3b0c44298fc err image truncated
+interlaced.gif	17	ok 40 30 e0c7493840d8	=	1 7f68e13e40b7 end
+interlaced.gif	18	ok 40 30 32f9fcf32c3d	=	1 ec60145cee1c end
+interlaced.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+interlaced.gif	20	ok 40 30 561fac93e6e4	=	1 76cb808053cb end
+interlaced.gif	21	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+interlaced.gif	22	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+interlaced.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-after-end.gif	-	ok 6 4 677b67d50e96	=	1 f21ff4baa609 end
+synth-after-end.gif	0	ok 6 4 d37b3a2276b6	=	1 9cca1b10f6d2 end
+synth-after-end.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-after-end.gif	2	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-after-end.gif	3	ok 6 4 677b67d50e96	=	1 f21ff4baa609 end
+synth-after-end.gif	4	ok 6 4 677b67d50e96	=	1 f21ff4baa609 end
+synth-after-end.gif	5	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-after-end.gif	6	ok 6 4 0b3d9a325ac9	=	1 d405897387a7 end
+synth-after-end.gif	7	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+synth-after-end.gif	8	ok 4 4 1a307e0a6d89	=	1 f21ff4baa609 end
+synth-after-end.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-after-end.gif	10	ok 6 4 56590b1fdefd	=	1 39b975bf41a8 end
+synth-after-end.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-after-end.gif	12	ok 6 4 100599b4ac7c	=	1 1c343c012a4f end
+synth-after-end.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-after-end.gif	14	ok 6 4 677b67d50e96	=	1 f21ff4baa609 end
+synth-after-end.gif	15	ok 6 4 6737c8e1b4f4	=	1 a85600bb08c6 end
+synth-after-end.gif	16	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-after-end.gif	17	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-after-end.gif	18	ok 6 4 89fe4ca746b7	=	1 123cc82b4747 end
+synth-after-end.gif	19	ok 6 4 677b67d50e96	=	1 f21ff4baa609 err Unexpected End of File
+synth-after-end.gif	20	ok 6 4 0771722908a8	=	1 1d9d89eb863d end
+synth-after-end.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-after-end.gif	22	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-after-end.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-bad-magic.gif	-	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	0	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	1	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	4	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	5	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	6	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	8	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	9	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	10	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	11	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	12	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-bad-magic.gif	14	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	16	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	17	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	18	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	19	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	20	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	22	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-bad-magic.gif	23	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-beyond-palette.gif	-	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	0	ok 7 3 792e5b66313b	=	1 21a0c1af2335 end
+synth-beyond-palette.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-beyond-palette.gif	2	ok 7 3 4fea5e6a3ec5	=	1 0b0474c46361 end
+synth-beyond-palette.gif	3	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-beyond-palette.gif	4	ok 7 3 4fea5e6a3ec5	=	1 eafd117f52ce end
+synth-beyond-palette.gif	5	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	6	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+synth-beyond-palette.gif	7	ok 7 35 f09ede5c36c0	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	8	ok 7 3 4fea5e6a3ec5	=	1 cd9c0058df76 end
+synth-beyond-palette.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-beyond-palette.gif	10	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+synth-beyond-palette.gif	11	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 err Unexpected End of File
+synth-beyond-palette.gif	12	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-beyond-palette.gif	14	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	15	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-beyond-palette.gif	16	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-beyond-palette.gif	17	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-beyond-palette.gif	18	ok 7 3 b57e4972ab95	=	1 83cb99dc90d9 end
+synth-beyond-palette.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-beyond-palette.gif	20	ok 7 3 deca2b394229	=	1 9e5d2d9171f7 end
+synth-beyond-palette.gif	21	ok 7 3 4fea5e6a3ec5	=	1 5e1f79e9bcd3 end
+synth-beyond-palette.gif	22	ok 7 3 ed8c0aade972	=	1 52241be83207 end
+synth-beyond-palette.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-byte-sub-blocks.gif	-	ok 64 64 1233dcaade5b	err image exceeds allocation limit	1 ddc67efe0cb9 end
+synth-byte-sub-blocks.gif	0	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	1	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-byte-sub-blocks.gif	2	ok 64 64 aa9c9ca8ce51	err image exceeds allocation limit	1 120c0cb9ed79 end
+synth-byte-sub-blocks.gif	3	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	4	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	5	ok 64 64 375382acce86	err image exceeds allocation limit	1 6e6d7986811b end
+synth-byte-sub-blocks.gif	6	ok 64 64 8079188e20ee	err image exceeds allocation limit	1 9b79db57bd3e end
+synth-byte-sub-blocks.gif	7	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-byte-sub-blocks.gif	8	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	9	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-byte-sub-blocks.gif	10	ok 64 64 f964863326f4	err image exceeds allocation limit	1 a71570e9a175 end
+synth-byte-sub-blocks.gif	11	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-byte-sub-blocks.gif	12	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	13	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-byte-sub-blocks.gif	14	ok 64 64 b3e7369a2374	err image exceeds allocation limit	1 d9179d28f658 end
+synth-byte-sub-blocks.gif	15	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	16	ok 64 64 8755e7fb1568	err image exceeds allocation limit	1 5f29cebdb977 end
+synth-byte-sub-blocks.gif	17	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	18	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	19	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-byte-sub-blocks.gif	20	ok 64 64 287cc30b70a6	err image exceeds allocation limit	1 ffca9a53f1e8 end
+synth-byte-sub-blocks.gif	21	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	22	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-byte-sub-blocks.gif	23	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	-	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	0	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-control-bad-length.gif	3	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	4	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	5	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	6	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-control-bad-length.gif	7	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	8	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-control-bad-length.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	10	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	11	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	12	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	14	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	15	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	16	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	17	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	18	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-control-bad-length.gif	20	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-control-bad-length.gif	21	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	22	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-control-bad-length.gif	23	err control extension has wrong length	=	0 e3b0c44298fc err control extension has wrong length
+synth-deferred-clear.gif	-	ok 96 80 ce1dad1b21da	err image exceeds allocation limit	1 c734622e0117 end
+synth-deferred-clear.gif	0	ok 96 80 dd7d8c00574c	err image exceeds allocation limit	1 fa83360dd84c end
+synth-deferred-clear.gif	1	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-deferred-clear.gif	2	ok 96 80 17f27c594867	err image exceeds allocation limit	1 7ea7ca845f5a end
+synth-deferred-clear.gif	3	ok 96 80 5ef6cd114d1c	err image exceeds allocation limit	1 2a8b028f4717 end
+synth-deferred-clear.gif	4	ok 96 80 bcbd652fa071	err image exceeds allocation limit	1 fa7ee9069a60 end
+synth-deferred-clear.gif	5	ok 96 80 dd93d25d005e	err image exceeds allocation limit	1 d86322b1d368 end
+synth-deferred-clear.gif	6	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+synth-deferred-clear.gif	7	ok 96 80 82f28a9cbe9e	err image exceeds allocation limit	1 66928c71416f end
+synth-deferred-clear.gif	8	ok 96 80 f4975ed74084	err image exceeds allocation limit	1 f641c40972ff end
+synth-deferred-clear.gif	9	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-deferred-clear.gif	10	ok 96 80 96a74dce3d26	err image exceeds allocation limit	1 a843aa848591 end
+synth-deferred-clear.gif	11	ok 96 80 670726e5b21b	err image exceeds allocation limit	1 a2948d13a524 end
+synth-deferred-clear.gif	12	ok 96 80 2dadfc4b68fc	err image exceeds allocation limit	1 9ad2e2962541 end
+synth-deferred-clear.gif	13	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-deferred-clear.gif	14	ok 96 80 c3469f756a83	err image exceeds allocation limit	1 f2ce1bf95e37 end
+synth-deferred-clear.gif	15	ok 96 80 3ecec9e7e64a	err image exceeds allocation limit	1 d49e64721d52 end
+synth-deferred-clear.gif	16	ok 96 80 ed4a4af3dbfe	err image exceeds allocation limit	1 0dfc59510ab3 end
+synth-deferred-clear.gif	17	ok 96 80 41d57390df76	err image exceeds allocation limit	1 fd80a38d6cd3 end
+synth-deferred-clear.gif	18	ok 96 80 c58c4abc9bf6	err image exceeds allocation limit	1 aea85f7eae90 end
+synth-deferred-clear.gif	19	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-deferred-clear.gif	20	ok 96 80 a147c9a02c48	err image exceeds allocation limit	1 f0ee9ffe71cb end
+synth-deferred-clear.gif	21	ok 96 80 7284ef5ddad6	err image exceeds allocation limit	1 2a87a9160a34 end
+synth-deferred-clear.gif	22	ok 96 80 74f56391c35d	err image exceeds allocation limit	1 f99ffb2cca28 end
+synth-deferred-clear.gif	23	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+synth-early-end.gif	-	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	0	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-early-end.gif	2	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-early-end.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-early-end.gif	4	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-early-end.gif	5	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	6	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-early-end.gif	8	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-early-end.gif	10	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-early-end.gif	14	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-early-end.gif	16	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-early-end.gif	17	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	18	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-early-end.gif	20	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	21	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	22	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-early-end.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-extensions.gif	-	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	0	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-extensions.gif	2	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	3	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	4	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	5	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	6	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	7	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	8	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-extensions.gif	10	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	11	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	12	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-extensions.gif	14	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	15	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	16	ok 6 4 2ea9ab9198d1	=	2 356e43d59cc3 end
+synth-extensions.gif	17	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	18	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-extensions.gif	20	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	21	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	22	ok 6 4 baf0caad354f	=	2 80a6ac33e396 end
+synth-extensions.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-gif87a.gif	-	ok 5 3 12399853dbdb	=	1 aaff5f7ec194 end
+synth-gif87a.gif	0	ok 5 3 6bfb21ec0fb4	=	1 d2372dcaa522 end
+synth-gif87a.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-gif87a.gif	2	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-gif87a.gif	3	ok 5 3 12399853dbdb	=	1 aaff5f7ec194 end
+synth-gif87a.gif	4	ok 5 3 ad4c81d15bcb	=	1 3dccddbb6199 end
+synth-gif87a.gif	5	ok 5 3 4a4ae396d373	=	1 f36a3c9f50c1 end
+synth-gif87a.gif	6	ok 5 3 5dcc1b5872dd	=	1 5be9a2185237 end
+synth-gif87a.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-gif87a.gif	8	ok 5 3 0674eff245ff	=	1 6ee63cb33ab0 end
+synth-gif87a.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-gif87a.gif	10	ok 5 1027 43504efa50d1	err image exceeds allocation limit	1 aaff5f7ec194 end
+synth-gif87a.gif	11	ok 5 3 c9004f8637bf	=	1 0ccf19ff65ab end
+synth-gif87a.gif	12	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-gif87a.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-gif87a.gif	14	ok 5 3 5dcc1b5872dd	=	1 08ba0d5067a5 end
+synth-gif87a.gif	15	ok 5 3 d18a3ff5b66c	=	1 ba8718b465ec end
+synth-gif87a.gif	16	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-gif87a.gif	17	ok 5 3 9fa8f69c2338	=	1 33e1147d19c5 err Unexpected End of File
+synth-gif87a.gif	18	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-gif87a.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-gif87a.gif	20	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-gif87a.gif	21	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-gif87a.gif	22	ok 5 3 12399853dbdb	=	1 aaff5f7ec194 end
+synth-gif87a.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-frame.gif	-	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	0	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-frame.gif	2	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	3	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	4	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	5	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-huge-frame.gif	6	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-huge-frame.gif	7	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	8	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-frame.gif	10	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	11	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	12	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-frame.gif	14	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	15	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	16	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	17	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	18	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-huge-frame.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-frame.gif	20	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	21	err GIF frame exceeds allocation limit	err image exceeds allocation limit	0 e3b0c44298fc err Out of Memory
+synth-huge-frame.gif	22	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-huge-frame.gif	23	err GIF frame exceeds allocation limit	=	0 e3b0c44298fc err Out of Memory
+synth-huge-screen.gif	-	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	0	err image exceeds allocation limit	=	1 c093b5095850 end
+synth-huge-screen.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-screen.gif	2	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	3	err image exceeds allocation limit	=	1 c3a8b9e51c6c end
+synth-huge-screen.gif	4	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	5	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	6	err image exceeds allocation limit	=	0 e3b0c44298fc err unknown block type encountered
+synth-huge-screen.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-huge-screen.gif	8	err image exceeds allocation limit	=	1 30d01e1c7d75 end
+synth-huge-screen.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-screen.gif	10	err image exceeds allocation limit	=	1 2ef8ce2dc2b9 end
+synth-huge-screen.gif	11	err image exceeds allocation limit	=	0 e3b0c44298fc err image truncated
+synth-huge-screen.gif	12	err image exceeds allocation limit	=	0 e3b0c44298fc err image truncated
+synth-huge-screen.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-screen.gif	14	err image exceeds allocation limit	=	1 c22265b35cc8 end
+synth-huge-screen.gif	15	err image exceeds allocation limit	=	1 007c29b0f41d end
+synth-huge-screen.gif	16	err image exceeds allocation limit	=	0 e3b0c44298fc err unknown block type encountered
+synth-huge-screen.gif	17	err image exceeds allocation limit	=	1 361fcd3ac857 err Unexpected End of File
+synth-huge-screen.gif	18	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-huge-screen.gif	20	err image exceeds allocation limit	=	0 e3b0c44298fc err image truncated
+synth-huge-screen.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-huge-screen.gif	22	err image exceeds allocation limit	=	1 361fcd3ac857 end
+synth-huge-screen.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	-	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	0	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	2	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	3	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	4	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	5	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-invalid-code.gif	6	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-invalid-code.gif	7	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	8	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-invalid-code.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	10	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	11	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	12	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	14	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-invalid-code.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-invalid-code.gif	16	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	17	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	18	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-invalid-code.gif	20	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	21	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-invalid-code.gif	22	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-invalid-code.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-local-only.gif	-	ok 7 3 0827bf0159b0	=	1 fce8272991f4 end
+synth-local-only.gif	0	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-local-only.gif	2	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-local-only.gif	3	ok 7 3 19fe2b8a43d4	=	1 3b7e7dbd235b end
+synth-local-only.gif	4	ok 7 3 d5b17dbce387	=	1 141e90f9fc21 end
+synth-local-only.gif	5	ok 7 3 0827bf0159b0	=	1 fce8272991f4 err Unexpected End of File
+synth-local-only.gif	6	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-local-only.gif	7	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-local-only.gif	8	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-local-only.gif	10	ok 7 3 9cbd9f904af9	=	1 603322e52f4b end
+synth-local-only.gif	11	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-local-only.gif	12	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-local-only.gif	14	ok 7 3 99fd27ae81e9	=	1 6ab097e539a6 end
+synth-local-only.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	16	ok 7 3 247c23efa360	=	1 2fa2753cb670 end
+synth-local-only.gif	17	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	18	ok 7 3 4fea5e6a3ec5	=	1 b4093e8772a9 end
+synth-local-only.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-local-only.gif	20	ok 7 3 1c50feb349c1	=	1 a9c054c42afd end
+synth-local-only.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-local-only.gif	22	ok 7 3 6b95a8488237	=	1 f231d7f7413e end
+synth-local-only.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	-	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	0	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-min-code-1.gif	3	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	4	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	5	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	6	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-min-code-1.gif	7	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	8	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	10	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	11	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	14	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	15	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	16	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	17	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	18	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-1.gif	20	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-min-code-1.gif	21	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	22	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-min-code-1.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-11.gif	-	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	0	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-11.gif	2	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	3	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	4	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	5	ok 12 10 42c08ae0f6ea	=	1 1fb56e874dbe end
+synth-min-code-11.gif	6	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	7	ok 12 10 a354695c838f	=	1 4a54e5c0da28 end
+synth-min-code-11.gif	8	ok 12 10 b385b3ccf8ec	=	1 8f6d67789c28 end
+synth-min-code-11.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-11.gif	10	ok 12 10 85cebd327088	=	1 50bb414ed858 end
+synth-min-code-11.gif	11	ok 12 10 2894881038a3	=	1 8a7fac2fa9cb end
+synth-min-code-11.gif	12	ok 12 10 92f30d5f922a	=	1 9a17e26ba0d6 end
+synth-min-code-11.gif	13	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 err Unexpected End of File
+synth-min-code-11.gif	14	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	15	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	16	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	17	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	18	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-11.gif	20	ok 12 10 9873a66ba11c	=	1 41993edd1a2d end
+synth-min-code-11.gif	21	ok 12 10 2e32d48b6a0a	=	1 dfcb8becb467 end
+synth-min-code-11.gif	22	ok 12 10 61e5692d9e5b	=	1 40b11e176d03 end
+synth-min-code-11.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-12.gif	-	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	0	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-12.gif	2	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	3	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	4	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	5	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	6	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	7	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	8	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-12.gif	10	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	11	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	12	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	13	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	14	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	15	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	16	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	17	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	18	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-min-code-12.gif	20	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	21	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	22	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-min-code-12.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-end-code.gif	-	ok 9 7 e25889049ceb	=	1 1db26d34bd92 end
+synth-no-end-code.gif	0	ok 9 7 a267fa6ab989	=	1 5a48d1172091 end
+synth-no-end-code.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-end-code.gif	2	ok 9 7 913c6e2c32d9	=	1 6f6dad76d0ba end
+synth-no-end-code.gif	3	ok 9 7 629a8ac35ded	=	1 bb9c9222a12f end
+synth-no-end-code.gif	4	ok 9 7 e25889049ceb	=	1 1db26d34bd92 end
+synth-no-end-code.gif	5	ok 9 7 f69c0a1700c5	=	1 291a6b8fddac end
+synth-no-end-code.gif	6	ok 9 7 e25889049ceb	=	1 1db26d34bd92 err Unexpected End of File
+synth-no-end-code.gif	7	ok 9 7 95be19ca24c5	=	1 3b6c9fb4492e end
+synth-no-end-code.gif	8	ok 9 7 4726091a50b7	=	1 0bd037b0fa10 end
+synth-no-end-code.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-end-code.gif	10	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-no-end-code.gif	11	ok 9 7 0a1030383c77	=	1 d6f8cb4fc9c7 end
+synth-no-end-code.gif	12	ok 9 7 d90b87eee3c3	=	1 2a9a9ade8739 end
+synth-no-end-code.gif	13	ok 9 7 e25889049ceb	=	1 1db26d34bd92 err Unexpected End of File
+synth-no-end-code.gif	14	ok 9 7 c1051d5f57da	=	1 8ee0216388ad end
+synth-no-end-code.gif	15	ok 9 7 dc47afd2d7e7	=	1 72b7e008a870 end
+synth-no-end-code.gif	16	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-no-end-code.gif	17	ok 9 7 f77e4209600e	=	1 6b45351ef1df end
+synth-no-end-code.gif	18	ok 9 7 a54fbdf92bb1	=	1 6c458c799364 end
+synth-no-end-code.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-end-code.gif	20	ok 9 7 e7b9e33a2d80	=	1 3c6e6d723175 end
+synth-no-end-code.gif	21	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-no-end-code.gif	22	ok 9 7 4c6666ba1cd8	=	1 52f706f2d042 end
+synth-no-end-code.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-leading-clear.gif	-	ok 9 7 e25889049ceb	=	1 1db26d34bd92 end
+synth-no-leading-clear.gif	0	ok 9 7 57a4a182c9e5	=	1 96b292d0ced8 end
+synth-no-leading-clear.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-leading-clear.gif	2	ok 9 7 913c6e2c32d9	=	1 6f6dad76d0ba end
+synth-no-leading-clear.gif	3	ok 9 7 629a8ac35ded	=	1 bb9c9222a12f end
+synth-no-leading-clear.gif	4	ok 9 7 e25889049ceb	=	1 1db26d34bd92 end
+synth-no-leading-clear.gif	5	ok 9 7 cb5bebe7b681	=	1 f2a8fe315748 end
+synth-no-leading-clear.gif	6	ok 9 7 e25889049ceb	=	1 1db26d34bd92 err Unexpected End of File
+synth-no-leading-clear.gif	7	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+synth-no-leading-clear.gif	8	ok 9 7 4726091a50b7	=	1 0bd037b0fa10 end
+synth-no-leading-clear.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-leading-clear.gif	10	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-no-leading-clear.gif	11	ok 9 7 88bdca8e7cf9	=	1 a12c53c72fb8 end
+synth-no-leading-clear.gif	12	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+synth-no-leading-clear.gif	13	ok 9 7 e25889049ceb	=	1 1db26d34bd92 err Unexpected End of File
+synth-no-leading-clear.gif	14	ok 9 7 c1051d5f57da	=	1 8ee0216388ad end
+synth-no-leading-clear.gif	15	ok 9 7 5d3346b9d839	=	1 367f91124bcb end
+synth-no-leading-clear.gif	16	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-no-leading-clear.gif	17	ok 9 7 177ae5f900c9	=	1 18be1c99bf0c end
+synth-no-leading-clear.gif	18	ok 9 7 a54fbdf92bb1	=	1 6c458c799364 end
+synth-no-leading-clear.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-leading-clear.gif	20	ok 9 7 e7b9e33a2d80	=	1 3c6e6d723175 end
+synth-no-leading-clear.gif	21	ok 9 7 d6219b28503b	=	1 4eb423e726ec end
+synth-no-leading-clear.gif	22	ok 9 7 4c6666ba1cd8	=	1 52f706f2d042 end
+synth-no-leading-clear.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-palette.gif	-	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	0	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-palette.gif	2	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	3	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	4	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	5	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	6	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	7	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	8	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	9	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	10	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	11	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	12	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-palette.gif	14	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-no-palette.gif	15	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	16	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-no-palette.gif	17	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	18	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-no-palette.gif	20	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	21	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	22	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-no-palette.gif	23	err no color table available for current frame	=	0 e3b0c44298fc err no color table available for current frame
+synth-offscreen-far.gif	-	ok 8 6 5d89f0568650	=	2 ae0ff9997a76 end
+synth-offscreen-far.gif	0	ok 8 6 5d89f0568650	=	2 d4796a3f2658 end
+synth-offscreen-far.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-far.gif	2	ok 8 6 5d89f0568650	=	2 49ac06c6184f end
+synth-offscreen-far.gif	3	ok 8 6 5d89f0568650	=	2 550a8a5e1663 end
+synth-offscreen-far.gif	4	ok 8 6 5d89f0568650	=	1 a96207230ab0 err invalid code in LZW stream
+synth-offscreen-far.gif	5	ok 8 6 5d89f0568650	=	1 a96207230ab0 err image truncated
+synth-offscreen-far.gif	6	ok 8 6 5d89f0568650	=	1 a96207230ab0 err invalid code in LZW stream
+synth-offscreen-far.gif	7	ok 8 6 5d89f0568650	=	1 a96207230ab0 err image truncated
+synth-offscreen-far.gif	8	ok 8 6 5d89f0568650	=	1 a96207230ab0 err invalid minimal code size
+synth-offscreen-far.gif	9	ok 8 6 5d89f0568650	=	1 a96207230ab0 err Unexpected End of File
+synth-offscreen-far.gif	10	ok 8 6 5d89f0568650	=	2 638abe15456c end
+synth-offscreen-far.gif	11	ok 8 6 5d89f0568650	=	2 2572d98ede45 end
+synth-offscreen-far.gif	12	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-offscreen-far.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-far.gif	14	ok 8 6 5d89f0568650	=	2 c8a46521d4f6 end
+synth-offscreen-far.gif	15	ok 520 6 3cca6d8861b4	err image exceeds allocation limit	2 ae0ff9997a76 end
+synth-offscreen-far.gif	16	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-far.gif	17	ok 8 6 5d89f0568650	=	1 a96207230ab0 err unknown block type encountered
+synth-offscreen-far.gif	18	ok 8 6 5d89f0568650	=	2 ae0ff9997a76 end
+synth-offscreen-far.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-far.gif	20	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-far.gif	21	ok 8 6 5d89f0568650	=	1 a96207230ab0 err image truncated
+synth-offscreen-far.gif	22	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-far.gif	23	ok 8 6 5d89f0568650	=	1 a96207230ab0 err Unexpected End of File
+synth-offscreen-partial.gif	-	ok 8 6 10869fd4be82	=	2 84ba50d286d8 end
+synth-offscreen-partial.gif	0	ok 8 6 10869fd4be82	=	2 9dd8a97f31e9 end
+synth-offscreen-partial.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-partial.gif	2	ok 8 6 10869fd4be82	=	1 bf32b6da5b46 err invalid code in LZW stream
+synth-offscreen-partial.gif	3	ok 8 6 10869fd4be82	=	2 5c6ddb076dad end
+synth-offscreen-partial.gif	4	ok 8 6 966feb9b2a77	=	2 57b440b5e79e end
+synth-offscreen-partial.gif	5	ok 8 6 84a4e70f20e7	=	2 e8ac31fb66f0 end
+synth-offscreen-partial.gif	6	ok 8 6 10869fd4be82	=	2 2d9cb7379bb0 end
+synth-offscreen-partial.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-partial.gif	8	ok 8 6 20b83c7f80bb	=	2 ba1d7e7902fb end
+synth-offscreen-partial.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-partial.gif	10	ok 8 1030 4e0bd4d8b4f6	err image exceeds allocation limit	2 84ba50d286d8 end
+synth-offscreen-partial.gif	11	ok 8 6 10869fd4be82	=	2 87df13d757ce end
+synth-offscreen-partial.gif	12	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-partial.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-partial.gif	14	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-partial.gif	15	ok 8 6 10869fd4be82	=	2 b674b406e591 end
+synth-offscreen-partial.gif	16	ok 8 6 10869fd4be82	=	1 bf32b6da5b46 err image truncated
+synth-offscreen-partial.gif	17	ok 8 6 e814d2a5e453	=	2 bf73184a5b27 end
+synth-offscreen-partial.gif	18	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offscreen-partial.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offscreen-partial.gif	20	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-offscreen-partial.gif	21	ok 8 6 10869fd4be82	=	1 bf32b6da5b46 err invalid code in LZW stream
+synth-offscreen-partial.gif	22	ok 8 6 10869fd4be82	=	1 bf32b6da5b46 err unknown block type encountered
+synth-offscreen-partial.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	-	ok 8 6 00d021da8308	=	2 e76bae39ca45 end
+synth-offset-full-width.gif	0	ok 8 6 00d021da8308	=	2 ca62c51c1ea8 end
+synth-offset-full-width.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	2	ok 8 6 00d021da8308	=	1 31fc50dba510 err invalid code in LZW stream
+synth-offset-full-width.gif	3	ok 8 6 00d021da8308	=	2 cfa535c7f80d end
+synth-offset-full-width.gif	4	ok 8 6 4f09b2f7f464	=	2 ae874858889a end
+synth-offset-full-width.gif	5	ok 8 6 856b89a8540b	=	2 ad84d60ad94f end
+synth-offset-full-width.gif	6	ok 8 6 00d021da8308	=	2 9155bed63fee end
+synth-offset-full-width.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offset-full-width.gif	8	ok 8 6 0d5c1198f9fd	=	2 7c3a1a272137 end
+synth-offset-full-width.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	10	ok 8 1030 f92ef711d4b6	err image exceeds allocation limit	2 e76bae39ca45 end
+synth-offset-full-width.gif	11	ok 8 6 00d021da8308	=	2 f0a3615c9d9a end
+synth-offset-full-width.gif	12	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offset-full-width.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	14	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	15	ok 8 6 00d021da8308	=	2 e1922afe6f14 end
+synth-offset-full-width.gif	16	ok 8 6 00d021da8308	=	1 31fc50dba510 err image truncated
+synth-offset-full-width.gif	17	ok 8 6 5d89f0568650	=	2 c8cc7062c248 end
+synth-offset-full-width.gif	18	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-offset-full-width.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-offset-full-width.gif	20	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-offset-full-width.gif	21	ok 8 6 00d021da8308	=	1 31fc50dba510 err invalid code in LZW stream
+synth-offset-full-width.gif	22	ok 8 6 00d021da8308	=	1 31fc50dba510 err unknown block type encountered
+synth-offset-full-width.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-overrun.gif	-	ok 6 4 677b67d50e96	=	1 f21ff4baa609 end
+synth-overrun.gif	0	ok 6 4 9339b25b393f	=	1 53f4c86529cc end
+synth-overrun.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-overrun.gif	2	ok 6 4 f944c4ce397a	=	1 84ca3667accc end
+synth-overrun.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-overrun.gif	4	ok 6 4 80f3cfdb0009	=	1 d60db7571c42 end
+synth-overrun.gif	5	ok 6 4 ba4310128b53	=	1 d108bd995357 end
+synth-overrun.gif	6	ok 6 4 62946147d497	=	1 a32464dc2c29 end
+synth-overrun.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-overrun.gif	8	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-overrun.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-overrun.gif	10	ok 6 4 bbbc0ddbcee4	=	1 6a35eb9970f3 end
+synth-overrun.gif	11	ok 6 4 2ea9ab9198d1	=	1 2932e9dd024a end
+synth-overrun.gif	12	ok 6 20 8bdb5a8a8da7	=	1 f21ff4baa609 end
+synth-overrun.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-overrun.gif	14	ok 6 4 27a289134372	=	1 1a3925ed3790 end
+synth-overrun.gif	15	ok 6 4 10d0ef4d1134	=	1 0165da1d556f end
+synth-overrun.gif	16	ok 6 4 bcb48078a576	=	1 31275aab87b5 end
+synth-overrun.gif	17	ok 6 4 2ea9ab9198d1	=	1 98193f3da302 end
+synth-overrun.gif	18	ok 6 4 677b67d50e96	=	1 f21ff4baa609 err Unexpected End of File
+synth-overrun.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-overrun.gif	20	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-overrun.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-overrun.gif	22	ok 6 4 ea4745079c76	=	1 b23881571198 end
+synth-overrun.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-taller.gif	-	ok 8 6 2af74e3e7843	=	2 6c9ac05920cd end
+synth-taller.gif	0	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err image truncated
+synth-taller.gif	1	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err Unexpected End of File
+synth-taller.gif	2	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err Unexpected End of File
+synth-taller.gif	3	ok 8 6 72e9f8d2b415	=	2 3ec8f0b42d5f end
+synth-taller.gif	4	ok 8 6 2af74e3e7843	=	2 6c9ac05920cd end
+synth-taller.gif	5	ok 8 6 2af74e3e7843	=	2 dca2767f3164 end
+synth-taller.gif	6	ok 8 6 a1739c96377c	=	2 86b912b9f4ff end
+synth-taller.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-taller.gif	8	ok 8 6 c2c3ead8e491	=	2 a93325568402 end
+synth-taller.gif	9	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err Unexpected End of File
+synth-taller.gif	10	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-taller.gif	11	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err image truncated
+synth-taller.gif	12	ok 8 22 1e365a0b6eb3	=	2 6c9ac05920cd end
+synth-taller.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-taller.gif	14	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err image truncated
+synth-taller.gif	15	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err image truncated
+synth-taller.gif	16	ok 8 6 2af74e3e7843	=	2 a450aab1c9bd end
+synth-taller.gif	17	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err image truncated
+synth-taller.gif	18	ok 8 6 5d89f0568650	=	2 431d43fe53de end
+synth-taller.gif	19	ok 8 6 2af74e3e7843	=	1 ecd8ae0c24ab err Unexpected End of File
+synth-taller.gif	20	ok 8 6 2af74e3e7843	=	2 6d19a64cd35f end
+synth-taller.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-taller.gif	22	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-taller.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	-	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	0	err GIF has no frames	err image exceeds allocation limit	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only-padded.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only-padded.gif	4	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	5	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only-padded.gif	6	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	7	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	8	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	10	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	11	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only-padded.gif	12	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	14	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	15	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only-padded.gif	16	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-trailer-only-padded.gif	17	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	18	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	20	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	21	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only-padded.gif	22	err GIF has no frames	=	0 e3b0c44298fc end
+synth-trailer-only-padded.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	-	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	0	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	2	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only.gif	3	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	4	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	5	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	6	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-trailer-only.gif	8	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	10	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	11	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	12	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	14	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	15	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	16	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	17	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	18	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-trailer-only.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	20	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	21	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	22	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-trailer-only.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-unknown-extension.gif	-	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	0	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	1	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	2	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	3	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-unknown-extension.gif	4	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	5	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	6	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	7	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-unknown-extension.gif	8	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-unknown-extension.gif	9	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	10	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	11	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	12	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-unknown-extension.gif	14	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	15	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	16	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	17	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	18	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-unknown-extension.gif	20	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	21	err malformed GIF header	=	0 e3b0c44298fc err malformed GIF header
+synth-unknown-extension.gif	22	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-unknown-extension.gif	23	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-wider.gif	-	ok 8 6 25a618c400ed	=	2 d38b13fd5f11 end
+synth-wider.gif	0	ok 8 6 303dfabaaec2	=	2 27895b73de7f end
+synth-wider.gif	1	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-wider.gif	2	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err invalid code in LZW stream
+synth-wider.gif	3	ok 8 6 5d89f0568650	=	2 6789f8a935d2 end
+synth-wider.gif	4	ok 8 6 5d89f0568650	=	2 e0baebcb2e00 end
+synth-wider.gif	5	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err invalid code in LZW stream
+synth-wider.gif	6	err unknown extension block encountered	=	0 e3b0c44298fc err unknown extension block encountered
+synth-wider.gif	7	ok 8 6 25a618c400ed	=	2 c56a49151e20 end
+synth-wider.gif	8	ok 8 6 25a618c400ed	=	2 d38b13fd5f11 err Unexpected End of File
+synth-wider.gif	9	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-wider.gif	10	err image truncated	=	0 e3b0c44298fc err image truncated
+synth-wider.gif	11	err image truncated	err GIF frame exceeds allocation limit	0 e3b0c44298fc err image truncated
+synth-wider.gif	12	ok 8 6 b6a888992469	=	2 062b09d367b1 end
+synth-wider.gif	13	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-wider.gif	14	ok 8 6 25a618c400ed	=	2 b7a0183abe59 end
+synth-wider.gif	15	ok 8 6 25a618c400ed	=	2 d38b13fd5f11 end
+synth-wider.gif	16	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err image truncated
+synth-wider.gif	17	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-wider.gif	18	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-wider.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-wider.gif	20	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-wider.gif	21	ok 8 6 25a618c400ed	=	2 d38b13fd5f11 err Unexpected End of File
+synth-wider.gif	22	ok 8 6 1c60a5bdec42	=	2 7c495afa23ca end
+synth-wider.gif	23	ok 8 6 25a618c400ed	=	1 cb9b6c32079c err Unexpected End of File
+synth-zero-height-interlaced.gif	-	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	0	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-height-interlaced.gif	2	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	3	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	4	ok 5 4 5b6fb58e61fa	=	1 65565d6d252a end
+synth-zero-height-interlaced.gif	5	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-zero-height-interlaced.gif	6	ok 5893 4 76765aa00479	err image exceeds allocation limit	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	7	ok 5 4 5b6fb58e61fa	=	1 9c200bd4251a end
+synth-zero-height-interlaced.gif	8	ok 5 4 5b6fb58e61fa	=	1 64ed1627cdeb end
+synth-zero-height-interlaced.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-height-interlaced.gif	10	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-zero-height-interlaced.gif	11	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	12	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-height-interlaced.gif	14	ok 5 4 5b6fb58e61fa	=	1 6d8ffed1c102 end
+synth-zero-height-interlaced.gif	15	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 err Unexpected End of File
+synth-zero-height-interlaced.gif	16	ok 36869 4 c2e04937ff26	err image exceeds allocation limit	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	17	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	18	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-height-interlaced.gif	20	ok 5 4 5b6fb58e61fa	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	21	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-height-interlaced.gif	22	ok 113 4 285d27b52114	=	1 53719c695cd3 end
+synth-zero-height-interlaced.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	-	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	0	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	2	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	3	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	4	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	5	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-zero-width-interlaced.gif	6	err odd-sized buffer	err image exceeds allocation limit	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	7	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	8	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	10	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-zero-width-interlaced.gif	11	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	12	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	14	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	15	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	16	err odd-sized buffer	err image exceeds allocation limit	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	17	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	18	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	20	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	21	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width-interlaced.gif	22	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width-interlaced.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	-	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	0	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	2	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	3	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	4	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	5	err invalid minimal code size	=	0 e3b0c44298fc err invalid minimal code size
+synth-zero-width.gif	6	err odd-sized buffer	err image exceeds allocation limit	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	7	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	8	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	10	err unknown block type encountered	=	0 e3b0c44298fc err unknown block type encountered
+synth-zero-width.gif	11	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	12	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	14	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	15	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	16	err odd-sized buffer	err image exceeds allocation limit	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	17	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	18	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	20	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	21	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+synth-zero-width.gif	22	err odd-sized buffer	=	0 e3b0c44298fc err odd-sized buffer
+synth-zero-width.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+table-full.gif	-	ok 160 120 f2ddbec9fb51	err image exceeds allocation limit	1 9837d3804657 end
+table-full.gif	0	ok 160 120 1e7c431caaa9	err image exceeds allocation limit	1 6450e864ab0d end
+table-full.gif	1	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+table-full.gif	2	ok 160 120 e06127c078f5	err image exceeds allocation limit	1 46070a4d895e end
+table-full.gif	3	ok 160 120 66031027f39c	err image exceeds allocation limit	1 46eb32e468a6 end
+table-full.gif	4	ok 160 120 f699cb0045ed	err image exceeds allocation limit	1 b47612c74302 end
+table-full.gif	5	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+table-full.gif	6	ok 160 120 4ab63765e025	err image exceeds allocation limit	1 e362a0052fb8 end
+table-full.gif	7	ok 160 120 e977289e9266	err image exceeds allocation limit	1 a15f27c904a5 end
+table-full.gif	8	ok 160 120 f8a0b0ed3b99	err image exceeds allocation limit	1 938136802214 end
+table-full.gif	9	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+table-full.gif	10	ok 160 120 307ce4404abe	err image exceeds allocation limit	1 ad897c044ef4 end
+table-full.gif	11	ok 160 120 c63bbbf59c8e	err image exceeds allocation limit	1 c3b0ac25d86a end
+table-full.gif	12	ok 160 120 247d9a078f4d	err image exceeds allocation limit	1 ac2610f7db29 end
+table-full.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+table-full.gif	14	ok 160 120 ab5103157713	err image exceeds allocation limit	1 2bc512b87b32 end
+table-full.gif	15	ok 160 120 763ec0e4366f	err image exceeds allocation limit	1 b7f860f62e5e end
+table-full.gif	16	err image truncated	err image exceeds allocation limit	0 e3b0c44298fc err image truncated
+table-full.gif	17	ok 160 120 9588e2a3f851	err image exceeds allocation limit	1 add53082ab6f end
+table-full.gif	18	ok 160 120 0885677ac7c5	err image exceeds allocation limit	1 048393022696 end
+table-full.gif	19	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+table-full.gif	20	ok 160 120 4068e2e1a467	err image exceeds allocation limit	1 d9cf89d37694 end
+table-full.gif	21	ok 160 120 10a7cb14f83e	err image exceeds allocation limit	1 d3ca2442ad26 end
+table-full.gif	22	err invalid code in LZW stream	err image exceeds allocation limit	0 e3b0c44298fc err invalid code in LZW stream
+table-full.gif	23	err Unexpected End of File	err image exceeds allocation limit	0 e3b0c44298fc err Unexpected End of File
+transparent.gif	-	ok 40 30 cce650703ae0	=	1 7b1ab94e649b end
+transparent.gif	0	ok 40 30 055d44013b29	=	1 14692261dcbf end
+transparent.gif	1	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+transparent.gif	2	err image truncated	=	0 e3b0c44298fc err image truncated
+transparent.gif	3	ok 40 30 2a687ac88031	=	1 81b8da425ac6 end
+transparent.gif	4	ok 40 30 ee8b432fad02	=	1 3fd91f8cbf16 end
+transparent.gif	5	err invalid code in LZW stream	=	0 e3b0c44298fc err invalid code in LZW stream
+transparent.gif	6	ok 40 30 cce650703ae0	=	1 7b1ab94e649b end
+transparent.gif	7	ok 40 30 d487ecef3a1f	=	1 bb73fe1aade2 end
+transparent.gif	8	ok 40 30 cce650703ae0	=	1 7b1ab94e649b end
+transparent.gif	9	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+transparent.gif	10	ok 40 30 b82adcc5a715	=	1 e1c0b3093a9a end
+transparent.gif	11	ok 40 30 28129647b107	=	1 2d0eac84db78 end
+transparent.gif	12	err image truncated	=	0 e3b0c44298fc err image truncated
+transparent.gif	13	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+transparent.gif	14	ok 40 30 d4ca2a830113	=	1 60cc6660f30b end
+transparent.gif	15	ok 40 30 cce650703ae0	=	1 7b1ab94e649b err Unexpected End of File
+transparent.gif	16	ok 40 30 77bb1eb6c730	=	1 81188a4006fc end
+transparent.gif	17	ok 40 30 f97d5962cd47	=	1 1a1fe5e62a4b end
+transparent.gif	18	ok 40 30 8e794deeebb3	=	1 f113d5116fb9 end
+transparent.gif	19	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File
+transparent.gif	20	err image truncated	=	0 e3b0c44298fc err image truncated
+transparent.gif	21	err image truncated	=	0 e3b0c44298fc err image truncated
+transparent.gif	22	ok 40 30 719a881d2670	=	1 fd47e5ef40ad end
+transparent.gif	23	err Unexpected End of File	=	0 e3b0c44298fc err Unexpected End of File

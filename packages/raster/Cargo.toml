@@ -25,3 +25,5 @@ sha2 = { workspace = true }
 default          = []
 fail-on-warnings = []
 formats          = ["dep:gif", "dep:zune-core", "dep:zune-jpeg"]
+# GIF decoding (every frame, with its placement and disposal) and encoding.
+gif = []

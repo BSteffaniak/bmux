@@ -3,6 +3,8 @@
 
 #[cfg(feature = "formats")]
 mod formats;
+#[cfg(feature = "gif")]
+pub mod gif;
 pub mod png;
 pub mod transforms;
 
