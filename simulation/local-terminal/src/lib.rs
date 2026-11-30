@@ -28,7 +28,7 @@ use switchy_pty::{
     PtySize,
     simulator::{self, Config, Faults, Personality, Process},
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 
 /// The invariants a run checks (see the crate documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -394,7 +394,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
     for attachment in 0..attachments {
         let last = attachment + 1 == attachments;
         attach_event(attachment);
-        let (mut client, mut server) = tokio::io::duplex(4096);
+        let (mut client, mut server) = switchy_async::io::duplex(4096);
         let mut server_slot = slot.take();
         let server_task = switchy_async::task::spawn(async move {
             let result = serve_attachment(&mut server, "/bin/sh", &mut server_slot).await;

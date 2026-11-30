@@ -12,12 +12,11 @@ bmux_local_terminal = { workspace = true, features = ["simulator"] }
 bmux_simvar_tui     = { workspace = true }
 sim_support         = { workspace = true }
 simvar              = { workspace = true, features = ["random", "thread", "time"] }
-switchy_async       = { workspace = true, features = ["thread-simulator", "time"] }
+switchy_async       = { workspace = true, features = ["io", "sync", "thread-simulator", "time"] }
 switchy_pty         = { workspace = true, features = ["simulator"] }
 switchy_simulation  = { workspace = true }
 switchy_thread      = { workspace = true, features = ["simulator"] }
 switchy_time        = { workspace = true, features = ["simulator"] }
-tokio               = { workspace = true, features = ["io-util"] }
 
 [features]
 default = []

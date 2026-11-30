@@ -140,7 +140,7 @@ pub struct Shared {
     /// generator, which no seed decides.)
     generation: AtomicU64,
     /// One exclusive action at a time.
-    exclusive: tokio::sync::Mutex<()>,
+    exclusive: switchy_async::sync::Mutex<()>,
     /// Simulated time per unit of [`SETTLE`]: the profile's clock.
     settle: Duration,
 }
@@ -210,7 +210,7 @@ impl Shared {
             snapshot: records.with_extension("snapshot.json"),
             records,
             generation: AtomicU64::new(0),
-            exclusive: tokio::sync::Mutex::new(()),
+            exclusive: switchy_async::sync::Mutex::new(()),
             settle,
         })
     }

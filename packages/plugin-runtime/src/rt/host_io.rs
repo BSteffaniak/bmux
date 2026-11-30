@@ -47,7 +47,7 @@ enum Object {
 }
 
 struct Child {
-    child: switchy_async::process::Child,
+    child: switchy_async::os::process::Child,
     pid: Option<u32>,
     stdin: Option<u64>,
     stdout: Option<u64>,
@@ -58,9 +58,9 @@ enum Stream {
     Tcp(switchy_async::net::TcpStream),
     #[cfg(unix)]
     Unix(switchy_async::net::UnixStream),
-    Stdin(switchy_async::process::ChildStdin),
-    Stdout(switchy_async::process::ChildStdout),
-    Stderr(switchy_async::process::ChildStderr),
+    Stdin(switchy_async::os::process::ChildStdin),
+    Stdout(switchy_async::os::process::ChildStdout),
+    Stderr(switchy_async::os::process::ChildStderr),
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -271,7 +271,7 @@ impl PlugRtHost {
     }
 
     fn spawn_child(&self, scope: u64, request: &SpawnRequest) -> io::Result<Child> {
-        let mut command = switchy_async::process::Command::new(&request.program);
+        let mut command = switchy_async::os::process::Command::new(&request.program);
         command.args(&request.args);
         if request.env_clear {
             command.env_clear();

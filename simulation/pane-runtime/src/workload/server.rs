@@ -26,7 +26,7 @@ use crate::{invariants::Invariant, telemetry::Board};
 struct Paused<'a> {
     shared: &'a Shared,
     resumed: bool,
-    _one_at_a_time: tokio::sync::MutexGuard<'a, ()>,
+    _one_at_a_time: switchy_async::sync::MutexGuard<'a, ()>,
 }
 
 impl Paused<'_> {
