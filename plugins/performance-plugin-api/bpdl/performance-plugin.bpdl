@@ -214,7 +214,6 @@ component {
     name "bmux Performance";
     roles backend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command perf-status "Show current runtime performance telemetry settings" {

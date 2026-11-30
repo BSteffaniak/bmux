@@ -35,13 +35,14 @@ use bmux_performance_state::{
     PerformanceCaptureSettings, PerformanceRuntimeSettings, PerformanceSettingsHandle,
 };
 use bmux_plugin::{EventBus, PluginStateRegistry};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
 use bmux_presentation_state::{
     PresentationEntityRef, PresentationFact, PresentationFactHostService, PresentationFactRole,
     PresentationFactSnapshot,
 };
+use declaration::provides::performance_commands::v1::PerformanceCommands;
+use declaration::provides::performance_state::v1::PerformanceState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -174,7 +175,9 @@ impl PerformancePlugin {
             .map_err(PluginCommandError::failed)?;
         self.ensure_metrics_worker()
     }
-    fn stop_worker(&self) -> Result<(), PluginCommandError> {
+    /// Mark sampler cleanup as begun; a second cleanup while one is pending
+    /// (or after one failed) is refused.
+    fn begin_cleanup(&self) -> Result<(), PluginCommandError> {
         if self
             .cleanup_pending
             .swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -183,23 +186,41 @@ impl PerformancePlugin {
                 "metrics cleanup pending or failed; recovery required",
             ));
         }
-        stop_metrics_worker(&self.worker)?;
+        Ok(())
+    }
+
+    fn end_cleanup(&self) {
         self.cleanup_pending
             .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    fn stop_worker(&self) -> Result<(), PluginCommandError> {
+        self.begin_cleanup()?;
+        join_metrics_worker(take_metrics_worker(&self.worker)?)?;
+        self.end_cleanup();
         Ok(())
     }
 }
 
-fn stop_metrics_worker(slot: &Mutex<Option<MetricsWorker>>) -> Result<(), PluginCommandError> {
+/// Signal the sampler to stop and take its thread for joining.
+fn take_metrics_worker(
+    slot: &Mutex<Option<MetricsWorker>>,
+) -> Result<Option<MetricsWorker>, PluginCommandError> {
     let worker = slot
         .lock()
         .map_err(|_| PluginCommandError::failed("metrics worker lock poisoned"))?
         .take();
-    if let Some(worker) = worker {
+    if let Some(worker) = &worker {
         worker
             .stop
             .store(true, std::sync::atomic::Ordering::Release);
         worker.task.thread().unpark();
+    }
+    Ok(worker)
+}
+
+fn join_metrics_worker(worker: Option<MetricsWorker>) -> Result<(), PluginCommandError> {
+    if let Some(worker) = worker {
         worker
             .task
             .join()
@@ -210,101 +231,162 @@ fn stop_metrics_worker(slot: &Mutex<Option<MetricsWorker>>) -> Result<(), Plugin
 
 impl Plugin for PerformancePlugin {
     fn declare(d: &mut Declarations<Self>) {
-        for name in ["perf-status", "perf-on", "perf-off"] {
-            d.blocking_command(name, |plugin, context| {
-                if context.invocation_source.is_cli()
-                    && let Some(preflight) = plugin.client_preflight
-                {
-                    preflight()?;
-                }
-                cli::run(context)
-            });
+        d.provide::<dyn PerformanceState>()
+            .provide::<dyn PerformanceCommands>()
+            .commands::<dyn declaration::Commands>()
+            // `performance-theme-settings` is opaque: its one wire id serves a
+            // query and commands, which a BPDL interface (one service kind)
+            // cannot model, so it stays a hand-routed body.
+            .blocking_services(Self::invoke_theme_settings, None);
+    }
+
+    // `Plugin::activate` is async by signature; activation binds host
+    // mechanisms and starts the sampler thread, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let context = cx.native_with_capabilities();
+        self.adopt_activation_bus(|| bmux_plugin::activation_event_bus(&context));
+        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(&context)));
+        self.activate_owner()
+    }
+
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.begin_cleanup()?;
+        let worker = take_metrics_worker(&self.worker)?;
+        author::blocking("performance-stop-metrics", move || {
+            join_metrics_worker(worker)
+        })
+        .await??;
+        self.end_cleanup();
+        Ok(())
+    }
+}
+
+impl PerformanceState for PerformancePlugin {
+    // Provider methods are `async fn` by signature; these read plugin-owned
+    // state synchronously and await nothing.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn get_settings(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<performance_types::PerformanceRuntimeSettings> {
+        self.handle_get_settings().map(Into::into)
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn list_watches(&self, _cx: &Call) -> author::Result<Vec<MetricWatch>> {
+        Ok(self.handle_list_watches())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn get_snapshot(&self, _cx: &Call) -> author::Result<MetricsSnapshot> {
+        self.handle_get_snapshot()
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn get_metric_capabilities(&self, _cx: &Call) -> author::Result<Vec<MetricCapability>> {
+        Ok(Self::handle_get_metric_capabilities())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn get_theme_header_settings(&self, _cx: &Call) -> author::Result<ThemeHeaderSettings> {
+        Ok(self.handle_get_theme_header_settings())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn build_theme_header_settings_form(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<performance_types::PromptForm> {
+        Ok(self.handle_build_theme_header_settings_form().into())
+    }
+}
+
+impl PerformanceCommands for PerformancePlugin {
+    // Provider methods are `async fn` by signature; these update plugin-owned
+    // state synchronously and await nothing.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn reset_theme_header_settings(&self, _cx: &Call) -> author::Result<()> {
+        self.handle_set_theme_header_settings(ThemeHeaderSettings::default());
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn set_settings(
+        &self,
+        _cx: &Call,
+        settings: performance_types::PerformanceRuntimeSettings,
+    ) -> author::Result<performance_types::PerformanceRuntimeSettings> {
+        self.handle_set_settings(&settings.into()).map(Into::into)
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn start_watch(
+        &self,
+        _cx: &Call,
+        watch: MetricWatch,
+    ) -> author::Result<Vec<MetricWatch>> {
+        Ok(self.handle_start_watch(watch))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn stop_watch(&self, _cx: &Call, watch_id: String) -> author::Result<()> {
+        self.handle_stop_watch(&watch_id);
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn set_theme_header_settings(
+        &self,
+        _cx: &Call,
+        settings: ThemeHeaderSettings,
+    ) -> author::Result<ThemeHeaderSettings> {
+        Ok(self.handle_set_theme_header_settings(settings))
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn apply_theme_header_settings_form(
+        &self,
+        _cx: &Call,
+        values: BTreeMap<String, performance_types::PromptFormValue>,
+    ) -> author::Result<ThemeHeaderSettings> {
+        let values = values
+            .into_iter()
+            .map(|(key, value)| (key, value.into()))
+            .collect();
+        Ok(self.handle_apply_theme_header_settings_form(&values))
+    }
+}
+
+// The `perf` leaves run on this instance. They need no callback entry.
+impl declaration::Commands for PerformancePlugin {
+    async fn perf_status(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(cx, &context).await
+    }
+
+    async fn perf_on(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(cx, &context).await
+    }
+
+    async fn perf_off(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(cx, &context).await
+    }
+}
+
+impl PerformancePlugin {
+    async fn run_command(&self, cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+        if context.invocation_source.is_cli()
+            && let Some(preflight) = self.client_preflight
+        {
+            // Client-side maintenance (file system work) on the blocking pool.
+            author::blocking("perf-preflight", preflight).await??;
         }
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|_, context, registry| {
-                Self::register_typed_services(&context, registry);
-                Ok(())
-            });
-    }
-}
-
-impl PerformancePlugin {
-    fn activate(
-        &self,
-        context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.adopt_activation_bus(|| bmux_plugin::activation_event_bus(context));
-        self.adopt_activation_states(|| Some(bmux_plugin::activation_state_registry(context)));
-        self.activate_owner()?;
-        Ok(())
+        cli::run(cx, context).await
     }
 
-    fn deactivate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.stop_worker()?;
-        Ok(())
-    }
-
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        self.service(context)
-    }
-
-    fn register_typed_services(
-        _context: &TypedServiceRegistrationContext<'_>,
-        _registry: &mut TypedServiceRegistry,
-    ) {
-        // No typed Arc<dyn Trait> surface today — performance operations
-        // dispatch exclusively through the byte-service path.
-    }
-}
-
-impl PerformancePlugin {
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
+    /// Serve the opaque `performance-theme-settings` routes (synchronous body).
+    fn invoke_theme_settings(&self, context: &NativeServiceContext) -> ServiceResponse {
         bmux_plugin_sdk::route_service!(context, {
-            "performance-state", "get-settings" => |_req: (), _ctx| {
-                self.handle_get_settings().map(performance_types::PerformanceRuntimeSettings::from)
-            },
-            "performance-commands", "set-settings" => |req: SetSettingsRequest, _ctx| {
-                self.handle_set_settings(&req.settings.into()).map(performance_types::PerformanceRuntimeSettings::from)
-            },
-            "performance-state", "list-watches" => |_req: (), _ctx| {
-                Ok::<Vec<performance_types::MetricWatch>, ServiceResponse>(self.handle_list_watches())
-            },
-            "performance-commands", "start-watch" => |req: StartWatchRequest, _ctx| {
-                Ok::<Vec<performance_types::MetricWatch>, ServiceResponse>(self.handle_start_watch(req.watch))
-            },
-            "performance-commands", "stop-watch" => |req: StopWatchRequest, _ctx| {
-                self.handle_stop_watch(&req.watch_id);
-                Ok::<(), ServiceResponse>(())
-            },
-            "performance-state", "get-snapshot" => |_req: (), _ctx| {
-                self.handle_get_snapshot()
-            },
-            "performance-state", "get-metric-capabilities" => |_req: (), _ctx| {
-                Ok::<Vec<performance_types::MetricCapability>, ServiceResponse>(Self::handle_get_metric_capabilities())
-            },
-            "performance-state", "get-theme-header-settings" => |_req: (), _ctx| {
-                Ok::<performance_types::ThemeHeaderSettings, ServiceResponse>(self.handle_get_theme_header_settings())
-            },
-            "performance-commands", "reset-theme-header-settings" => |_req: (), _ctx| {
-                self.handle_set_theme_header_settings(ThemeHeaderSettings::default());
-                Ok::<(), ServiceResponse>(())
-            },
-            "performance-commands", "set-theme-header-settings" => |req: SetThemeHeaderSettingsRequest, _ctx| {
-                Ok::<performance_types::ThemeHeaderSettings, ServiceResponse>(self.handle_set_theme_header_settings(req.settings))
-            },
-            "performance-state", "build-theme-header-settings-form" => |_req: (), _ctx| {
-                Ok::<performance_types::PromptForm, ServiceResponse>(self.handle_build_theme_header_settings_form().into())
-            },
-            "performance-commands", "apply-theme-header-settings-form" => |req: ApplyThemeHeaderSettingsFormRequest, _ctx| {
-                let values = req.values.into_iter().map(|(key, value)| (key, value.into())).collect();
-                Ok::<performance_types::ThemeHeaderSettings, ServiceResponse>(self.handle_apply_theme_header_settings_form(&values))
-            },
             "performance-theme-settings", "build-form" => |defaults: ThemeSettingsPayload, _ctx| {
                 Ok::<bmux_plugin_sdk::PromptRequest, ServiceResponse>(self.handle_build_theme_header_settings_form_with_defaults(defaults))
             },
@@ -316,31 +398,6 @@ impl PerformancePlugin {
             },
         })
     }
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StopWatchRequest {
-    watch_id: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct SetSettingsRequest {
-    settings: performance_types::PerformanceRuntimeSettings,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StartWatchRequest {
-    watch: performance_types::MetricWatch,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct SetThemeHeaderSettingsRequest {
-    settings: performance_types::ThemeHeaderSettings,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct ApplyThemeHeaderSettingsFormRequest {
-    values: BTreeMap<String, performance_types::PromptFormValue>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -387,17 +444,18 @@ impl PerformancePlugin {
         }
     }
 
-    fn handle_get_snapshot(&self) -> Result<MetricsSnapshot, ServiceResponse> {
-        let error = self.worker_error.lock().map_err(|_| {
-            ServiceResponse::error("metrics_unavailable", "worker error lock poisoned")
-        })?;
+    fn handle_get_snapshot(&self) -> Result<MetricsSnapshot, PluginCommandError> {
+        let error = self
+            .worker_error
+            .lock()
+            .map_err(|_| PluginCommandError::unavailable("worker error lock poisoned"))?;
         if let Some(error) = error.as_ref() {
-            return Err(ServiceResponse::error("metrics_unavailable", error.clone()));
+            return Err(PluginCommandError::unavailable(error.clone()));
         }
         self.metrics
             .lock()
             .map(|state| state.snapshot.clone())
-            .map_err(|_| ServiceResponse::error("metrics_unavailable", "metrics lock poisoned"))
+            .map_err(|_| PluginCommandError::unavailable("metrics lock poisoned"))
     }
 
     fn handle_get_metric_capabilities() -> Vec<MetricCapability> {
@@ -781,18 +839,18 @@ fn metric_from_form_value(value: &str) -> Option<ThemeHeaderMetric> {
 }
 
 impl PerformancePlugin {
-    fn handle_get_settings(&self) -> Result<PerformanceRuntimeSettings, ServiceResponse> {
+    fn handle_get_settings(&self) -> Result<PerformanceRuntimeSettings, PluginCommandError> {
         self.host
             .settings()
-            .map_err(|error| ServiceResponse::error("settings_unavailable", error))
+            .map_err(PluginCommandError::unavailable)
     }
     fn handle_set_settings(
         &self,
         requested: &PerformanceRuntimeSettings,
-    ) -> Result<PerformanceRuntimeSettings, ServiceResponse> {
+    ) -> Result<PerformanceRuntimeSettings, PluginCommandError> {
         self.host
             .set_settings(requested)
-            .map_err(|error| ServiceResponse::error("settings_failed", error))
+            .map_err(PluginCommandError::failed)
     }
     fn ensure_metrics_worker(&self) -> Result<(), PluginCommandError> {
         if self
@@ -1273,6 +1331,47 @@ mod tests {
             Ok(())
         }
     }
+    // The interfaces' generated providers, called the way the generated
+    // dispatchers call them. (`TestHost` routes one service kind per
+    // interface id, so the opaque `performance-theme-settings` query and
+    // command routes keep the plugin out of a both-modes host test.)
+    #[switchy_async::test]
+    async fn generated_providers_serve_plugin_owned_state() {
+        let plugin = PerformancePlugin::with_host(Arc::new(Host));
+        let cx = Call::detached();
+        assert!(plugin.get_settings(&cx).await.is_err());
+        assert_eq!(plugin.list_watches(&cx).await.unwrap().len(), 1);
+        assert_eq!(
+            plugin.get_metric_capabilities(&cx).await.unwrap(),
+            metric_capabilities()
+        );
+        let applied = plugin
+            .set_theme_header_settings(
+                &cx,
+                ThemeHeaderSettings {
+                    sample_interval_ms: 1,
+                    ..ThemeHeaderSettings::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(applied.sample_interval_ms, 500);
+        assert_eq!(
+            plugin.get_theme_header_settings(&cx).await.unwrap(),
+            applied
+        );
+        let watch = MetricWatch::default().normalized().id;
+        plugin.stop_watch(&cx, watch.clone()).await.unwrap();
+        assert!(
+            !plugin
+                .list_watches(&cx)
+                .await
+                .unwrap()
+                .iter()
+                .any(|listed| listed.id == watch)
+        );
+    }
+
     #[test]
     fn selected_host_failure_is_not_default_settings() {
         let plugin = PerformancePlugin::with_host(Arc::new(Host));

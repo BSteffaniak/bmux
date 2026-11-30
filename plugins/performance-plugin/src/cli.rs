@@ -1,6 +1,7 @@
 //! Command-line policy; runtime settings remain authoritative at the selected service.
 use bmux_performance_plugin_api::{performance_commands, performance_state};
 use bmux_performance_state::{PerformanceRecordingLevel, PerformanceRuntimeSettings};
+use bmux_plugin_sdk::author::Call;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use clap::{Parser, Subcommand};
 
@@ -73,7 +74,7 @@ fn print_performance_settings(settings: &PerformanceRuntimeSettings) {
     );
 }
 
-pub fn run(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+pub async fn run(cx: &Call, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
     let leaf = context
         .command
         .strip_prefix("perf-")
@@ -89,18 +90,20 @@ pub fn run(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         PerfCommand::On { profile, json } => (Some(profile_to_level(profile)), json),
         PerfCommand::Off { json } => (Some(PerformanceRecordingLevel::Off), json),
     };
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
+    let host = cx.require_host(&context.command)?.clone();
     let mut settings: PerformanceRuntimeSettings =
-        bmux_plugin::block_on_typed_dispatch(performance_state::client::get_settings(&mut client))
+        performance_state::v1::Client::remote(host.clone())
+            .get_settings()
+            .await
             .map_err(|error| PluginCommandError::failed(error.to_string()))?
             .into();
     if let Some(level) = level {
         settings.recording_level = level;
-        settings = bmux_plugin::block_on_typed_dispatch(
-            performance_commands::client::set_settings(&mut client, settings.into()),
-        )
-        .map_err(|error| PluginCommandError::failed(error.to_string()))?
-        .into();
+        settings = performance_commands::v1::Client::remote(host)
+            .set_settings(settings.into())
+            .await
+            .map_err(|error| PluginCommandError::failed(error.to_string()))?
+            .into();
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&settings)?);
