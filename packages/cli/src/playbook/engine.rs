@@ -743,6 +743,19 @@ fn spawn_diagnosed_attach(
     })
 }
 
+/// Where and as which generation a managed run publishes its attach frames.
+fn managed_export_identity(managed: bool) -> Result<Option<(PathBuf, u64)>> {
+    if !managed {
+        return Ok(None);
+    }
+    Ok(Some((
+        PathBuf::from(
+            std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").context("managed root missing")?,
+        ),
+        std::env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?.parse::<u64>()?,
+    )))
+}
+
 async fn start_cli_attach_runtime(
     attach_client: BmuxClient,
     session_id: Uuid,
@@ -772,16 +785,7 @@ async fn start_cli_attach_runtime(
     let (publisher, observer) = crate::runtime::attach::observer::attach_observer_channel();
     let retained_observer = managed.then_some(observer);
     let mut export = retained_observer.clone();
-    let export_identity = if managed {
-        Some((
-            PathBuf::from(
-                std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").context("managed root missing")?,
-            ),
-            std::env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?.parse::<u64>()?,
-        ))
-    } else {
-        None
-    };
+    let export_identity = managed_export_identity(managed)?;
     let mut terminal = PlaybookAttachTerminal {
         inner,
         events: event_rx,

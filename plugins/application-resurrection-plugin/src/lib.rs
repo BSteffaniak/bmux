@@ -31,6 +31,10 @@ mod host {
     pub enum Host {}
 
     pub enum IdentityCheck<'a> {
+        #[allow(
+            dead_code,
+            reason = "shared provider code builds it; only the Unix host reads it"
+        )]
         Expected(Option<&'a str>),
     }
 

@@ -1206,10 +1206,6 @@ mod async_tests {
     #[cfg(all(target_os = "linux", feature = "image-kitty", feature = "terminal-io"))]
     #[switchy_async::test]
     #[expect(
-        clippy::too_many_lines,
-        reason = "single PTY owns probe/upload/timeout teardown sequence end to end"
-    )]
-    #[expect(
         clippy::items_after_statements,
         reason = "fixture-local PTY writer and parsers stay beside their setup and never escape test"
     )]

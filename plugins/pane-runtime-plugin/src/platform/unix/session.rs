@@ -298,7 +298,10 @@ mod tests {
         // An older record naming no server, its session alive: left alone too.
         std::fs::write(
             &path,
-            format!(r#"{{"version":1,"sid":{pid},"leader_start":[{},{}]}}"#, start.0, start.1),
+            format!(
+                r#"{{"version":1,"sid":{pid},"leader_start":[{},{}]}}"#,
+                start.0, start.1
+            ),
         )
         .unwrap();
         assert_eq!(
@@ -319,7 +322,10 @@ mod tests {
         // With its session gone, an older record has nothing left to sweep.
         std::fs::write(
             &path,
-            format!(r#"{{"version":1,"sid":{pid},"leader_start":[{},{}]}}"#, start.0, start.1),
+            format!(
+                r#"{{"version":1,"sid":{pid},"leader_start":[{},{}]}}"#,
+                start.0, start.1
+            ),
         )
         .unwrap();
         assert_eq!(

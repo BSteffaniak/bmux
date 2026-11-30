@@ -232,7 +232,10 @@ mod tests {
 
     #[switchy_async::test]
     async fn server_pipe_is_owned_by_and_private_to_the_current_user() {
-        let name = format!(r"\\.\pipe\bmux-private-test-{}", switchy_uuid::Uuid::new_v4());
+        let name = format!(
+            r"\\.\pipe\bmux-private-test-{}",
+            switchy_uuid::Uuid::new_v4()
+        );
         let server = create_server(&name, true).unwrap();
         let user = CurrentUser::query().unwrap();
 

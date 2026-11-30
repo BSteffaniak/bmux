@@ -247,7 +247,12 @@ fn deadline_decisions_never_infer_exit_from_elapsed_time() {
 async fn live_process_at_expired_deadline_is_not_success() {
     let process = ProcessObservation::open(std::process::id()).unwrap();
     assert!(!process.exited().unwrap());
-    assert!(!process.wait(switchy_async::time::Instant::now()).await.unwrap());
+    assert!(
+        !process
+            .wait(switchy_async::time::Instant::now())
+            .await
+            .unwrap()
+    );
     assert!(!process.exited().unwrap());
 }
 

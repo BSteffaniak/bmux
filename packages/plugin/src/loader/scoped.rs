@@ -5687,9 +5687,7 @@ mod tests {
             let execution = fixture_artifact()
                 .create(PluginRuntimeScopeId::new(), ComponentRole::Backend, &[])
                 .unwrap();
-            execution
-                .bind_callback_runtime(owner.handle())
-                .unwrap();
+            execution.bind_callback_runtime(owner.handle()).unwrap();
             assert!(
                 execution
                     .bind_callback_runtime_owner(observer.handle(), owner.clone())

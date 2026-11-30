@@ -2807,10 +2807,11 @@ mod admission_tests {
         .await
         .unwrap();
         loop {
-            let envelope = switchy_async::time::timeout(Duration::from_secs(5), peer.recv_envelope())
-                .await
-                .expect("response in time")
-                .unwrap();
+            let envelope =
+                switchy_async::time::timeout(Duration::from_secs(5), peer.recv_envelope())
+                    .await
+                    .expect("response in time")
+                    .unwrap();
             if envelope.kind == EnvelopeKind::Response {
                 assert_eq!(envelope.request_id, id);
                 return decode(&envelope.payload).unwrap();
@@ -3141,7 +3142,10 @@ mod admission_tests {
         let listener =
             LocalIpcListener::bind_with_policy(&endpoint, ConfigPaths::local_ipc_policy()).unwrap();
         let running = server.clone();
-        let run = switchy_async::task::spawn(async move { running.run_with_listener(listener, None).await });
+        let run =
+            switchy_async::task::spawn(
+                async move { running.run_with_listener(listener, None).await },
+            );
 
         let ingress = StreamIngressHandle::from_host_registry(&server.state.plugin_states).unwrap();
         let subject = Uuid::new_v4();
@@ -4144,9 +4148,15 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn finish_writer(mut task: switchy_async::task::JoinHandle<()>, timeout: std::time::Duration) {
+async fn finish_writer(
+    mut task: switchy_async::task::JoinHandle<()>,
+    timeout: std::time::Duration,
+) {
     let _abort = AbortOnDrop(task.abort_handle());
-    if switchy_async::time::timeout(timeout, &mut task).await.is_err() {
+    if switchy_async::time::timeout(timeout, &mut task)
+        .await
+        .is_err()
+    {
         task.abort();
         let _ = task.await;
     }
@@ -5677,7 +5687,13 @@ mod tests {
             let stream = listener.accept().await.unwrap();
             let permit = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
             let (state, stop) = (Arc::clone(&server.state), server.shutdown_tx.clone());
-            let task = switchy_async::task::spawn(handle_connection(state, stop, stream.into(), None, permit));
+            let task = switchy_async::task::spawn(handle_connection(
+                state,
+                stop,
+                stream.into(),
+                None,
+                permit,
+            ));
             aborts.push(AbortOnDrop(task.abort_handle()));
             tasks.push(task);
             let principal = Uuid::new_v4();
@@ -5884,10 +5900,11 @@ mod tests {
         }
 
         async fn reply(&mut self) -> (u64, Response) {
-            let envelope = switchy_async::time::timeout(Duration::from_secs(5), self.peer.recv_envelope())
-                .await
-                .expect("a reply")
-                .unwrap();
+            let envelope =
+                switchy_async::time::timeout(Duration::from_secs(5), self.peer.recv_envelope())
+                    .await
+                    .expect("a reply")
+                    .unwrap();
             assert_eq!(envelope.kind, EnvelopeKind::Response);
             (envelope.request_id, decode(&envelope.payload).unwrap())
         }
@@ -6074,7 +6091,9 @@ mod tests {
             .host_service_context()
             .with_host_dispatch_context(Arc::new(Marker(41)));
         assert!(context.host_dispatch_context::<String>().is_err());
-        let moved = switchy_async::task::spawn_blocking(move || context).await.unwrap();
+        let moved = switchy_async::task::spawn_blocking(move || context)
+            .await
+            .unwrap();
         switchy_async::task::yield_now().await;
         assert_eq!(
             moved.host_dispatch_context::<Marker>().unwrap().unwrap().0,

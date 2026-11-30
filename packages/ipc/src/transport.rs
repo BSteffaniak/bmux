@@ -23,8 +23,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
-use thiserror::Error;
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use thiserror::Error;
 
 #[cfg(windows)]
 use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};

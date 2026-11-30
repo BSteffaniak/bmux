@@ -219,13 +219,14 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
             .take()
             .map(|pipe| ChildStderr(Pipe::Stderr(pipe))),
         pid: child.id(),
-        inner: ChildInner::Local(child),
+        inner: ChildInner::Local(Box::new(child)),
     })
 }
 
 enum ChildInner {
+    // A Windows process child dwarfs a remote object handle.
     #[cfg(not(bmux_plugin_dylib))]
-    Local(switchy_async::os::process::Child),
+    Local(Box<switchy_async::os::process::Child>),
     Remote(RemoteObject),
 }
 

@@ -40,7 +40,8 @@ pub(crate) fn bounded_probe_output(
     use std::process::Stdio;
     // Process-wide bound on concurrent OS subprocess probes (threads and pipes
     // shared by every activation in this process).
-    static SLOTS: std::sync::OnceLock<Arc<switchy_async::sync::Semaphore>> = std::sync::OnceLock::new();
+    static SLOTS: std::sync::OnceLock<Arc<switchy_async::sync::Semaphore>> =
+        std::sync::OnceLock::new();
     let permit = Arc::clone(SLOTS.get_or_init(|| Arc::new(switchy_async::sync::Semaphore::new(4))))
         .try_acquire_owned()
         .map_err(|_| std::io::Error::other("inspection reapers busy"))?;

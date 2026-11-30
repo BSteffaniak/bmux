@@ -366,7 +366,8 @@ where
             }
             // Only a probe is bounded. A slow or unresponsive probe cannot prevent
             // checking child exit, printing diagnostics, or cancelling the wait.
-            if let Ok(result) = switchy_async::time::timeout(super::SERVER_STATUS_TIMEOUT, probe()).await
+            if let Ok(result) =
+                switchy_async::time::timeout(super::SERVER_STATUS_TIMEOUT, probe()).await
                 && result?
             {
                 return Ok(true);
@@ -1653,8 +1654,14 @@ mod tests {
 
     #[test]
     fn command_logs_reach_stderr_only_as_warnings_unless_a_level_is_asked_for() {
-        assert_eq!(stderr_log_level(false, false, Level::INFO), Some(Level::WARN));
-        assert_eq!(stderr_log_level(false, true, Level::DEBUG), Some(Level::DEBUG));
+        assert_eq!(
+            stderr_log_level(false, false, Level::INFO),
+            Some(Level::WARN)
+        );
+        assert_eq!(
+            stderr_log_level(false, true, Level::DEBUG),
+            Some(Level::DEBUG)
+        );
         assert_eq!(stderr_log_level(true, true, Level::DEBUG), None);
         assert_eq!(stderr_log_level(true, false, Level::INFO), None);
     }
@@ -1666,14 +1673,20 @@ mod tests {
                 .map(std::ffi::OsString::from)
                 .collect::<Vec<_>>()
         };
-        assert!(!log_level_requested(args(&["bmux", "remote", "status"]), None));
+        assert!(!log_level_requested(
+            args(&["bmux", "remote", "status"]),
+            None
+        ));
         assert!(!log_level_requested(args(&["bmux"]), Some("".into())));
         assert!(log_level_requested(args(&["bmux"]), Some("debug".into())));
         assert!(log_level_requested(
             args(&["bmux", "--log-level", "info", "remote", "status"]),
             None
         ));
-        assert!(log_level_requested(args(&["bmux", "--log-level=trace"]), None));
+        assert!(log_level_requested(
+            args(&["bmux", "--log-level=trace"]),
+            None
+        ));
         assert!(log_level_requested(args(&["bmux", "-v", "list"]), None));
         assert!(log_level_requested(args(&["bmux", "--verbose"]), None));
     }

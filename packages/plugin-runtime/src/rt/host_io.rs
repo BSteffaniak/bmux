@@ -43,7 +43,8 @@ enum Object {
     TcpListener(switchy_async::net::TcpListener),
     #[cfg(unix)]
     UnixListener(switchy_async::net::UnixListener),
-    Child(Child),
+    // A Windows process child dwarfs the stream variants.
+    Child(Box<Child>),
 }
 
 struct Child {
@@ -263,7 +264,7 @@ impl PlugRtHost {
             OpenRequest::Spawn(request) => {
                 let child = self.spawn_child(scope, &request).map_err(io_error)?;
                 Ok((
-                    self.insert_io(scope, State::Open(Box::new(Object::Child(child)))),
+                    self.insert_io(scope, State::Open(Box::new(Object::Child(Box::new(child))))),
                     true,
                 ))
             }
@@ -637,7 +638,7 @@ pub(crate) unsafe extern "C" fn host_io_shutdown(
 
 fn child(object: &mut Object) -> io::Result<&mut Child> {
     match object {
-        Object::Child(child) => Ok(child),
+        Object::Child(child) => Ok(child.as_mut()),
         _ => Err(unsupported("process control")),
     }
 }

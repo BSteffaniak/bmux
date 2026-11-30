@@ -498,7 +498,9 @@ async fn exercise_attached(
         .await
         {
             Ok(Ok(client)) => break client,
-            _ if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(25)).await,
+            _ if Instant::now() < until => {
+                switchy_async::time::sleep(Duration::from_millis(25)).await
+            }
             _ => bail!("owned daemon handshake deadline expired"),
         }
     };

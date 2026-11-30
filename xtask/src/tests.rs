@@ -321,7 +321,8 @@ fn windows_activation_replaces_a_running_copy_and_retires_it() {
     assert_eq!(leftovers(".bmux-retired-"), 0);
     assert_eq!(leftovers(".bmux-new-"), 0);
 
-    let unix_root = switchy_fs::standard::temp_dir::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let unix_root =
+        switchy_fs::standard::temp_dir::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let unix_stage = staged(unix_root.path());
     assert!(artifacts::activate(&unix_stage, &prefix, "unix").is_err());
     assert!(!prefix.join("lib/bmux/versions/unix").exists());

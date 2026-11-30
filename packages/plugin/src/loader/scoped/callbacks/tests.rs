@@ -476,10 +476,11 @@ fn callback_workers_use_the_selected_reactor_not_the_observers() {
                     .unwrap();
                 switchy_async::runtime::Handle::current().block_on(async move {
                     switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
-                    let actual =
-                        switchy_async::task::spawn(async { std::thread::current().name().unwrap().to_owned() })
-                            .await
-                            .unwrap();
+                    let actual = switchy_async::task::spawn(async {
+                        std::thread::current().name().unwrap().to_owned()
+                    })
+                    .await
+                    .unwrap();
                     assert_eq!(actual, name);
                 });
                 Ok(())

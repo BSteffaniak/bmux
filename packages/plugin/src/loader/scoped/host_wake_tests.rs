@@ -294,9 +294,10 @@ async fn static_operation_completes_from_its_own_wake_without_repolling() {
     let execution = static_execution();
     let id = extension(&execution, "delayed");
     let started = Instant::now();
-    let (outcome, polls) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, id))
-        .await
-        .expect("operation is woken");
+    let (outcome, polls) =
+        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, id))
+            .await
+            .expect("operation is woken");
     assert!(started.elapsed() >= DELAY);
     assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"delayed"));
     // Pending, woken once by the author future, then settlement: no interval.
