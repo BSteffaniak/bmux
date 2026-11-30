@@ -5,6 +5,8 @@
 mod formats;
 #[cfg(feature = "gif")]
 pub mod gif;
+#[cfg(feature = "jpeg")]
+pub mod jpeg;
 pub mod png;
 pub mod transforms;
 
