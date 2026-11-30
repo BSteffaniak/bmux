@@ -56,7 +56,7 @@ impl Presenter<App> for Output {
     }
 
     fn restore(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> {
-        futures_util::future::lazy(move |_| {
+        switchy_async::future::lazy(move |_| {
             self.log.lock().unwrap().push("restore");
             if self.fail_restore {
                 Err("restore")
@@ -67,7 +67,7 @@ impl Presenter<App> for Output {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn finalization_preserves_original_and_cleanup_errors_and_ownership() {
     for (program_error, presentation_error, restore_error) in [
         (false, false, false),
@@ -155,7 +155,7 @@ fn inline_consumer_runs_on_a_512_kib_thread_stack() {
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(|| {
-            let executor = tokio::runtime::Builder::new_current_thread()
+            let executor = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
@@ -193,7 +193,7 @@ impl Drop for Output {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dropping_pending_runtime_releases_both_owners_and_closes_admission() {
     use std::future::Future;
     let log = Log::default();

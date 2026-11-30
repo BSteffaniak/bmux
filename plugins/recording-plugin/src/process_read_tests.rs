@@ -4,22 +4,22 @@ mod tests {
     use bmux_recording_protocol::{
         RecordingEventEnvelope, RecordingEventKind, RecordingPayload, write_frame,
     };
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 1)]
     async fn synchronous_process_dispatch_hands_off_original_runtime_timer_driver() {
         // A single worker makes scheduler handoff necessary, not probabilistic.
         // Run dispatch on that worker (rather than the test's block_on thread).
-        let owner = tokio::runtime::Handle::current();
-        tokio::spawn(async move {
+        let owner = switchy_async::runtime::Handle::current();
+        switchy_async::task::spawn(async move {
             let progressed = drive_process_operation(move || async move {
-                let (sender, receiver) = tokio::sync::oneshot::channel();
+                let (sender, receiver) = switchy_async::sync::oneshot::channel();
                 let timer = owner.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    switchy_async::time::sleep(std::time::Duration::from_millis(20)).await;
                     let _ = sender.send(());
                 });
                 // This watchdog uses the independent dispatch runtime. Without
                 // handoff the original runtime cannot drive the timer; the test
                 // fails in bounded time instead of hanging like the CLI fixture.
-                let progressed = tokio::time::timeout(std::time::Duration::from_secs(2), receiver)
+                let progressed = switchy_async::time::timeout(std::time::Duration::from_secs(2), receiver)
                     .await
                     .is_ok_and(|result| result.is_ok());
                 timer.abort();
@@ -35,16 +35,16 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[switchy_async::test(flavor = "current_thread")]
     async fn synchronous_process_dispatch_accepts_current_thread_caller() {
         let caller_thread = std::thread::current().id();
         let result = drive_process_operation(move || async move {
             assert_ne!(std::thread::current().id(), caller_thread);
             assert_eq!(
-                tokio::runtime::Handle::current().runtime_flavor(),
-                tokio::runtime::RuntimeFlavor::CurrentThread,
+                switchy_async::runtime::Handle::current().runtime_flavor(),
+                switchy_async::RuntimeFlavor::CurrentThread,
             );
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
             42
         })
         .unwrap();
@@ -53,11 +53,11 @@ mod tests {
 
     #[test]
     fn synchronous_process_dispatch_accepts_no_runtime_caller_and_reports_panic() {
-        assert!(tokio::runtime::Handle::try_current().is_err());
+        assert!(switchy_async::runtime::Handle::try_current().is_err());
         let caller_thread = std::thread::current().id();
         let result = drive_process_operation(move || async move {
             assert_ne!(std::thread::current().id(), caller_thread);
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
             42
         })
         .unwrap();
@@ -72,7 +72,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn durable_writer_ack_survives_stop_without_changing_original_closure() {
         let root = std::env::temp_dir().join(format!("bmux-writer-ack-{}", Uuid::new_v4()));
         let mut runtime = crate::recording_runtime::RecordingRuntime::new(root.clone(), 64, 30);
@@ -99,7 +99,7 @@ mod tests {
         crate::recording_runtime::writer_ack::wait_for_watermark(
             acknowledgment.clone(),
             7,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+            switchy_async::time::Instant::now() + std::time::Duration::from_secs(2),
         )
         .await
         .unwrap();
@@ -116,7 +116,7 @@ mod tests {
         crate::recording_runtime::writer_ack::wait_for_watermark(
             runtime.writer_ack(summary.id).unwrap(),
             7,
-            tokio::time::Instant::now(),
+            switchy_async::time::Instant::now(),
         )
         .await
         .unwrap();
@@ -345,7 +345,7 @@ mod tests {
             spool_generation: Uuid::new_v4(),
             offset: 0,
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();

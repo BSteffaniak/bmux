@@ -15,6 +15,7 @@ name = "bterm"
 path = "src/main.rs"
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 anyhow = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
 bmux_cli = { workspace = true, features = ["kitty-keyboard"] }
@@ -38,12 +39,6 @@ clap = { workspace = true, features = [
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tokio = { workspace = true, features = [
-    "rt-multi-thread",
-    "sync",
-    "time",
-    "macros",
-] }
 toml = { workspace = true }
 uuid = { workspace = true }
 
@@ -56,3 +51,11 @@ libc = { workspace = true }
 [features]
 default          = []
 fail-on-warnings = []
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

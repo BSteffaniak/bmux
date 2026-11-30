@@ -41,7 +41,7 @@ type TabResult = Result<
     bmux_tabs_plugin_api::tabs_commands::TabAck,
     bmux_tabs_plugin_api::tabs_commands::TabError,
 >;
-#[tokio::test]
+#[switchy_async::test]
 async fn real_group_move_keeps_server_responsive() {
     let mut server = support::ServerEnv::new("group-move");
     server.start();
@@ -105,7 +105,7 @@ async fn real_group_move_keeps_server_responsive() {
         bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), "group-probe")
             .await
             .unwrap();
-    let probing = tokio::spawn(async move {
+    let probing = switchy_async::task::spawn(async move {
         for _ in 0..40 {
             let response = probe
                 .invoke_service_raw(
@@ -124,7 +124,7 @@ async fn real_group_move_keeps_server_responsive() {
             if response.is_err() {
                 return false;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
         }
         true
     });

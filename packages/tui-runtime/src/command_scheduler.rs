@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tokio::task::{AbortHandle, JoinSet};
+use switchy_async::task::{AbortHandle, JoinSet};
 
 use crate::command::{Command, CommandFuture, CommandPolicy};
 use crate::ids::CommandKey;
@@ -310,7 +310,7 @@ impl<M: Send + 'static> CommandScheduler<M> {
 mod telemetry_tests {
     use super::*;
     use crate::mailbox::stats_snapshot;
-    use tokio::sync::oneshot;
+    use switchy_async::sync::oneshot;
 
     fn observations(stats: &Arc<Mutex<RuntimeStats>>) -> Option<u64> {
         stats_snapshot(stats)
@@ -318,7 +318,7 @@ mod telemetry_tests {
             .map(|histogram| histogram.buckets.iter().sum())
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn awaited_completion_records_some_and_none_once_before_message_filtering() {
         for detailed in [false, true] {
             for message in [Some(7_u64), None] {
@@ -333,7 +333,7 @@ mod telemetry_tests {
                 // select branch, with a future that cannot yet have completed.
                 {
                     let wait = scheduler.next_completion();
-                    tokio::pin!(wait);
+                    switchy_async::pin!(wait);
                     assert!(
                         std::future::poll_fn(|cx| {
                             std::task::Poll::Ready(wait.as_mut().poll(cx).is_pending())
@@ -353,7 +353,7 @@ mod telemetry_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn awaited_collection_counts_completed_stale_result_once_without_delivery() {
         for detailed in [false, true] {
             for message in [Some(9_u64), None] {
@@ -363,9 +363,9 @@ mod telemetry_tests {
                 scheduler.schedule(Command::start_if_idle(key.clone(), async move { message }));
                 // Complete through the real spawned command wrapper, then invalidate
                 // its generation before collecting. No fabricated completion/timestamp.
-                tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                switchy_async::time::timeout(std::time::Duration::from_secs(1), async {
                     while !scheduler.active_keyed[&key].abort.is_finished() {
-                        tokio::task::yield_now().await;
+                        switchy_async::task::yield_now().await;
                     }
                 })
                 .await

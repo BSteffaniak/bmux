@@ -84,7 +84,7 @@ pub(crate) async fn wait(
         let _ = credit.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             Some(value.saturating_add(millis).min(3_600_000))
         });
-        tokio::time::sleep(slice).await;
+        switchy_async::time::sleep(slice).await;
         elapsed += slice;
     }
 }
@@ -95,7 +95,7 @@ pub(crate) async fn deadline(base: Instant, credit: &AtomicU64) {
         if remaining.is_zero() {
             return;
         }
-        tokio::time::sleep(remaining).await;
+        switchy_async::time::sleep(remaining).await;
     }
 }
 
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(overhead(&credit), Duration::ZERO);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn standalone_instant_has_no_pacing_credit() {
         // Standalone instant never adds artificial latency.
         let credit = AtomicU64::new(0);
@@ -181,9 +181,9 @@ mod tests {
         assert_eq!(overhead(&credit), Duration::ZERO);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn virtual_clock_delay() {
-        let start = tokio::time::Instant::now();
+        let start = switchy_async::time::Instant::now();
         let credit = AtomicU64::new(0);
         wait(None, PlaybackSpeed::Normal, true, &credit)
             .await

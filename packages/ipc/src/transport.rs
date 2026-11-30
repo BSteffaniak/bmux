@@ -24,10 +24,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 #[cfg(windows)]
-use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
+use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 
 /// Local IPC listener abstraction.
 ///
@@ -46,13 +46,13 @@ pub struct LocalIpcListener {
 #[derive(Debug)]
 enum ListenerInner {
     #[cfg(unix)]
-    Unix(tokio::net::UnixListener),
+    Unix(switchy_async::net::UnixListener),
     #[cfg(windows)]
     WindowsNamedPipe {
         pipe_name: String,
         // Keep an instance open from bind through drop so another listener
         // cannot claim first-instance ownership between accepts.
-        pending: tokio::sync::Mutex<NamedPipeServer>,
+        pending: switchy_async::sync::Mutex<NamedPipeServer>,
     },
 }
 
@@ -85,7 +85,7 @@ impl std::fmt::Debug for ErasedIpcStream {
 #[derive(Debug)]
 enum StreamInner {
     #[cfg(unix)]
-    Unix(tokio::net::UnixStream),
+    Unix(switchy_async::net::UnixStream),
     #[cfg(windows)]
     WindowsServer(NamedPipeServer),
     #[cfg(windows)]
@@ -143,7 +143,7 @@ impl LocalIpcListener {
         {
             if let IpcEndpoint::UnixSocket(path) = endpoint {
                 unix_security::prepare_parent_with_policy(path, policy)?;
-                let listener = tokio::net::UnixListener::bind(path)?;
+                let listener = switchy_async::net::UnixListener::bind(path)?;
                 // The validated private parent prevents access before chmod.
                 // Never change the process-wide umask in a multithreaded host.
                 {
@@ -169,7 +169,7 @@ impl LocalIpcListener {
                 return Ok(Self {
                     inner: ListenerInner::WindowsNamedPipe {
                         pipe_name: pipe_name.clone(),
-                        pending: tokio::sync::Mutex::new(pending),
+                        pending: switchy_async::sync::Mutex::new(pending),
                     },
                 });
             }
@@ -203,7 +203,7 @@ impl LocalIpcListener {
                     // Keep policy mismatches as errors; never admit unchecked
                     // streams. Yield to bound work under repeated disconnects.
                     drop(stream);
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                     continue;
                 }
                 return Ok(LocalIpcStream {
@@ -230,7 +230,7 @@ impl LocalIpcListener {
 
 /// Write half of a split [`LocalIpcStream`].
 pub struct IpcStreamWriter {
-    inner: tokio::io::WriteHalf<LocalIpcStream>,
+    inner: switchy_async::io::WriteHalf<LocalIpcStream>,
     /// Optional frame compression codec, activated after capability negotiation.
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
 }
@@ -243,7 +243,7 @@ impl std::fmt::Debug for IpcStreamWriter {
 
 /// Write half of a split [`ErasedIpcStream`].
 pub struct ErasedIpcStreamWriter {
-    inner: tokio::io::WriteHalf<Box<dyn AsyncReadWrite>>,
+    inner: switchy_async::io::WriteHalf<Box<dyn AsyncReadWrite>>,
     /// Optional frame compression codec, activated after capability negotiation.
     frame_codec: Option<Arc<dyn crate::compression::CompressionCodec>>,
 }
@@ -256,7 +256,7 @@ impl std::fmt::Debug for ErasedIpcStreamWriter {
 
 /// Read half of a split [`LocalIpcStream`].
 pub struct IpcStreamReader {
-    inner: tokio::io::ReadHalf<LocalIpcStream>,
+    inner: switchy_async::io::ReadHalf<LocalIpcStream>,
     /// Whether to expect the compressed frame format (1-byte compression id
     /// prefix).  Activated after capability negotiation.
     compressed_frames: bool,
@@ -270,7 +270,7 @@ impl std::fmt::Debug for IpcStreamReader {
 
 /// Read half of a split [`ErasedIpcStream`].
 pub struct ErasedIpcStreamReader {
-    inner: tokio::io::ReadHalf<Box<dyn AsyncReadWrite>>,
+    inner: switchy_async::io::ReadHalf<Box<dyn AsyncReadWrite>>,
     /// Whether to expect the compressed frame format (1-byte compression id
     /// prefix). Activated after capability negotiation.
     compressed_frames: bool,
@@ -486,7 +486,7 @@ impl LocalIpcStream {
     /// request/response traffic.
     #[must_use]
     pub fn into_split(self) -> (IpcStreamReader, IpcStreamWriter) {
-        let (read_half, write_half) = tokio::io::split(self);
+        let (read_half, write_half) = switchy_async::io::split(self);
         (
             IpcStreamReader {
                 inner: read_half,
@@ -685,7 +685,7 @@ impl ErasedIpcStream {
     /// Split this stream into independent read and write halves.
     #[must_use]
     pub fn into_split(self) -> (ErasedIpcStreamReader, ErasedIpcStreamWriter) {
-        let (read_half, write_half) = tokio::io::split(self.inner);
+        let (read_half, write_half) = switchy_async::io::split(self.inner);
         (
             ErasedIpcStreamReader {
                 inner: read_half,
@@ -702,7 +702,7 @@ impl ErasedIpcStream {
 // ── AsyncRead + AsyncWrite delegation for raw I/O ────────────────────────────
 //
 // These impls allow `LocalIpcStream` to be used with `BufReader`, `BufWriter`,
-// `tokio::io::split()`, etc. — enabling line-based protocols (like the playbook
+// `switchy_async::io::split()`, etc. — enabling line-based protocols (like the playbook
 // interactive NDJSON protocol) on top of the cross-platform transport.
 //
 // Safety: all inner stream types (`UnixStream`, `NamedPipeServer`,
@@ -922,7 +922,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn private_directory_and_socket_modes_allow_same_user() {
         use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
@@ -944,9 +944,9 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn disconnected_readiness_probes_do_not_terminate_accept() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&path);
@@ -958,7 +958,7 @@ mod tests {
         client.write_all(&[42]).await.unwrap();
         // Some systems can still authenticate a closed peer; those accepted
         // streams are legitimate. Drain at most the probes plus the live client.
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
             for _ in 0..9 {
                 let mut stream = listener.accept().await.unwrap();
                 let mut byte = [0];
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn managed_directory_migration_preserves_live_endpoint_and_contents() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let directory = PrivateTestDir::new();
@@ -1046,7 +1046,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn insecure_parent_modes_are_rejected_without_repair() {
         use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
@@ -1068,7 +1068,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn symlink_parent_is_rejected_without_touching_target() {
         let directory = PrivateTestDir::new();
         let target = PrivateTestDir::new();
@@ -1086,7 +1086,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn writable_ancestor_is_rejected_before_child_creation() {
         use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
@@ -1100,7 +1100,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn drop_closes_only_owned_descriptor_and_preserves_pathname() {
         use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
         let directory = PrivateTestDir::new();
@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn old_listener_drop_preserves_replacement_endpoint() {
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
@@ -1143,7 +1143,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn drop_preserves_replacement_installed_after_construction() {
         // There is deliberately no identity-capture or pre-unlink phase to
         // inject into: generic drop performs no filesystem mutation at all.
@@ -1177,13 +1177,13 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn concurrent_binders_have_exactly_one_winner() {
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&path);
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let handle = tokio::runtime::Handle::current();
+        let handle = switchy_async::runtime::Handle::current();
         let (left, right) = std::thread::scope(|scope| {
             let bind = || {
                 let _entered = handle.enter();
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn bind_preserves_live_and_stale_socket_names() {
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
@@ -1223,7 +1223,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn bind_preserves_files_and_symlinks() {
         use std::os::unix::fs::symlink;
         let directory = PrivateTestDir::new();
@@ -1248,7 +1248,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn named_pipe_bind_claims_exclusive_ownership_before_accept() {
         let endpoint =
             IpcEndpoint::WindowsNamedPipe(format!(r"\\.\pipe\bmux-test-{}", Uuid::new_v4()));
@@ -1265,7 +1265,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unix_transport_roundtrip_between_client_and_server() {
         let directory = PrivateTestDir::new();
         let socket_path = directory.0.join("ipc.sock");
@@ -1273,7 +1273,7 @@ mod tests {
 
         let listener = LocalIpcListener::bind(&endpoint).expect("listener should bind");
 
-        let server_task = tokio::spawn(async move {
+        let server_task = switchy_async::task::spawn(async move {
             let mut server_stream = listener.accept().await.expect("accept should work");
             let envelope = server_stream
                 .recv_envelope()
@@ -1314,14 +1314,14 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn windows_transport_roundtrip_between_client_and_server() {
         let pipe_name = format!(r"\\.\pipe\bmux-ipc-{}", Uuid::new_v4());
         let endpoint = IpcEndpoint::windows_named_pipe(&pipe_name);
 
         let listener = LocalIpcListener::bind(&endpoint).expect("listener should bind");
 
-        let server_task = tokio::spawn(async move {
+        let server_task = switchy_async::task::spawn(async move {
             let mut server_stream = listener.accept().await.expect("accept should work");
             let envelope = server_stream
                 .recv_envelope()
@@ -1358,7 +1358,7 @@ mod tests {
         server_task.await.expect("server task should finish");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn connect_rejects_wrong_transport_for_platform() {
         #[cfg(unix)]
         let endpoint = IpcEndpoint::windows_named_pipe(r"\\.\pipe\bmux-test");

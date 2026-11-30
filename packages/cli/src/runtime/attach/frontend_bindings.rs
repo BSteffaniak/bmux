@@ -7,9 +7,9 @@ use bmux_plugin::{
     prompt::{AdmittedPrompt, PromptInbox, PromptPort},
 };
 use bmux_plugin_runtime::{ActivationScope, PluginInstanceId};
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use switchy_async::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
-use tokio::sync::mpsc;
+use switchy_async::sync::mpsc;
 
 struct OwnerInboxes {
     scope: ActivationScope,
@@ -18,13 +18,13 @@ struct OwnerInboxes {
 }
 /// Host-owned receiver; no process-global channels or alternate activation tree.
 pub struct FrontendBindings {
-    installs: mpsc::Receiver<OwnerInboxes>,
+    installs: mpsc::BoundedReceiver<OwnerInboxes>,
     owners: BTreeMap<PluginInstanceId, OwnerInboxes>,
 }
 /// Inject this registrar into the selected frontend's activation binder.
 #[derive(Clone)]
 pub struct FrontendBindingRegistrar {
-    installs: mpsc::Sender<OwnerInboxes>,
+    installs: mpsc::BoundedSender<OwnerInboxes>,
 }
 
 pub(super) enum FrontendEvent {
@@ -57,13 +57,13 @@ impl FrontendBindings {
                 for (id, inbox) in &mut self.owners {
                     let id = *id;
                     pending.push(async move {
-                        tokio::select! {
+                        switchy_async::select! {
                             prompt = inbox.prompts.recv() => prompt.map_or(FrontendEvent::OwnerClosed(id), |prompt| FrontendEvent::Prompt(Box::new(prompt))),
                             action = inbox.actions.recv() => action.map_or(FrontendEvent::OwnerClosed(id), FrontendEvent::Action),
                         }
                     });
                 }
-                tokio::select! {
+                switchy_async::select! {
                     installed = self.installs.recv(), if !self.installs.is_closed() || !self.installs.is_empty() => InboxWake::Installed(installed),
                     event = pending.next(), if !pending.is_empty() => InboxWake::Event(event),
                     else => std::future::pending().await,

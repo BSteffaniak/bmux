@@ -43,7 +43,7 @@ const HOST_CALLER_PLUGIN_ID: &str = "bmux.core";
 thread_local! {
     // A caller-process command can borrow the invoking transport through a
     // bounded request pump. Never substitute a fresh connection on this route.
-    static INVOKING_TRANSPORT: RefCell<Option<tokio::sync::mpsc::Sender<InvokingTransportRequest>>> = const { RefCell::new(None) };
+    static INVOKING_TRANSPORT: RefCell<Option<switchy_async::sync::mpsc::BoundedSender<InvokingTransportRequest>>> = const { RefCell::new(None) };
     static SERVICE_KERNEL_CONTEXT: RefCell<Option<ServiceInvokeContext>> = const { RefCell::new(None) };
     static HOST_KERNEL_CONNECTION: RefCell<Option<HostConnectionInfo>> = const { RefCell::new(None) };
     static HOST_KERNEL_CLIENT_FACTORY: RefCell<Option<KernelClientFactory>> = const { RefCell::new(None) };
@@ -347,10 +347,10 @@ fn call_host_kernel_via_client(connection: &HostConnectionInfo, payload: &[u8]) 
         let mut client = BmuxClient::connect_with_paths(&paths, &request_name).await?;
         client.request_raw(request.clone()).await
     };
-    let response: bmux_ipc::Response = if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(run()))
+    let response: bmux_ipc::Response = if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+        switchy_async::task::block_in_place(|| handle.block_on(run()))
     } else {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("failed creating kernel bridge runtime")?;
@@ -372,10 +372,10 @@ fn call_host_kernel_via_factory(factory: &KernelClientFactory, payload: &[u8]) -
             .await
             .context("remote kernel bridge request failed")
     };
-    let response: bmux_ipc::Response = if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(run()))
+    let response: bmux_ipc::Response = if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+        switchy_async::task::block_in_place(|| handle.block_on(run()))
     } else {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("failed creating kernel bridge runtime")?;
@@ -398,8 +398,8 @@ type CommandScopes = Arc<
 
 #[derive(Clone)]
 pub(in crate::runtime) struct CommandDispatch {
-    sender: tokio::sync::mpsc::Sender<CommandDispatchRequest>,
-    slots: Arc<tokio::sync::Semaphore>,
+    sender: switchy_async::sync::mpsc::BoundedSender<CommandDispatchRequest>,
+    slots: Arc<switchy_async::sync::Semaphore>,
     scopes: CommandScopes,
     state: Option<Arc<super::plugin_runtime::RuntimeCommandState>>,
     // Weak: the nested command that receives this route may retain it after
@@ -438,7 +438,7 @@ pub(in crate::runtime) struct CommandDispatchRequest {
     invocation: bmux_plugin_runtime::InvocationScope,
     scopes: CommandScopes,
     _parent: Option<bmux_plugin::CallbackEntryLease>,
-    _slot: tokio::sync::OwnedSemaphorePermit,
+    _slot: switchy_async::sync::OwnedSemaphorePermit,
     cancellation: bmux_plugin_sdk::ServiceCancellation,
 }
 impl Drop for CommandDispatchRequest {
@@ -475,7 +475,7 @@ impl CommandDispatchRequest {
 
     /// Consume the sole request owner into the queue. Its destructor cannot run
     /// on this stack after a successful handoff; rejection drops that same owner.
-    fn enqueue(mut self, sender: &tokio::sync::mpsc::Sender<Self>) -> bmux_plugin_sdk::Result<()> {
+    fn enqueue(mut self, sender: &switchy_async::sync::mpsc::BoundedSender<Self>) -> bmux_plugin_sdk::Result<()> {
         {
             let mut scopes = self
                 .scopes
@@ -562,15 +562,15 @@ impl CommandDispatch {
     pub(in crate::runtime) fn channel() -> (
         Self,
         CommandDispatchOwner,
-        tokio::sync::mpsc::Receiver<CommandDispatchRequest>,
+        switchy_async::sync::mpsc::BoundedReceiver<CommandDispatchRequest>,
     ) {
-        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        let (sender, receiver) = switchy_async::sync::mpsc::channel(8);
         let cancellation = bmux_plugin_sdk::ServiceCancellation::new();
         let scopes = Arc::new(Mutex::new(BTreeMap::new()));
         (
             Self {
                 sender,
-                slots: Arc::new(tokio::sync::Semaphore::new(8)),
+                slots: Arc::new(switchy_async::sync::Semaphore::new(8)),
                 scopes: scopes.clone(),
                 state: None,
                 parent: None,
@@ -703,13 +703,13 @@ impl Drop for InvokingTransportGuard {
 }
 
 pub(super) fn enter_invoking_transport(
-    sender: tokio::sync::mpsc::Sender<InvokingTransportRequest>,
+    sender: switchy_async::sync::mpsc::BoundedSender<InvokingTransportRequest>,
 ) -> InvokingTransportGuard {
     INVOKING_TRANSPORT.with(|slot| *slot.borrow_mut() = Some(sender));
     InvokingTransportGuard
 }
 
-tokio::task_local! {
+switchy_async::task_local! {
     // Set only by the selected host dispatch below, never decoded from requests.
     static SELECTED_PLUGIN_CALLER: String;
     // Marks selected work, which holds a selected slot while it runs: nothing it does may
@@ -735,7 +735,7 @@ pub(in crate::runtime) struct CallbackDependency {
 pub(in crate::runtime) struct AuthenticatedServiceInvocation {
     caller_plugin: Option<String>,
     context: bmux_server::ServiceInvokeContext,
-    runtime: tokio::runtime::Handle,
+    runtime: switchy_async::runtime::Handle,
     cancellation: bmux_plugin_sdk::ServiceCancellation,
 }
 
@@ -782,7 +782,7 @@ type SelectedRequestJob = Box<dyn FnOnce() + Send + 'static>;
 /// than fails.
 struct HostCallbackExecutor {
     sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
-    slots: Arc<tokio::sync::Semaphore>,
+    slots: Arc<switchy_async::sync::Semaphore>,
 }
 
 /// How long host work holding no slot may wait for a free one.
@@ -801,10 +801,10 @@ fn holds_host_slot() -> bool {
 /// a freed slot is handed over at once and in arrival order; this thread only blocks for the
 /// answer, which always comes within `wait`.
 fn wait_for_slot(
-    runtime: &tokio::runtime::Handle,
-    slots: &Arc<tokio::sync::Semaphore>,
+    runtime: &switchy_async::runtime::Handle,
+    slots: &Arc<switchy_async::sync::Semaphore>,
     wait: std::time::Duration,
-) -> Option<tokio::sync::OwnedSemaphorePermit> {
+) -> Option<switchy_async::sync::OwnedSemaphorePermit> {
     if let Ok(permit) = slots.clone().try_acquire_owned() {
         return Some(permit);
     }
@@ -814,7 +814,7 @@ fn wait_for_slot(
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let slots = slots.clone();
     runtime.spawn(async move {
-        let permit = tokio::time::timeout(wait, slots.acquire_owned())
+        let permit = switchy_async::time::timeout(wait, slots.acquire_owned())
             .await
             .ok()
             .and_then(Result::ok);
@@ -884,7 +884,7 @@ impl HostCallbackExecutor {
         }
         Ok(Self {
             sender,
-            slots: Arc::new(tokio::sync::Semaphore::new(workers)),
+            slots: Arc::new(switchy_async::sync::Semaphore::new(workers)),
         })
     }
 
@@ -892,7 +892,7 @@ impl HostCallbackExecutor {
     /// slot) on an overflow thread, else once a slot frees, waiting on `runtime` at most `wait`.
     async fn submit(
         &self,
-        runtime: &tokio::runtime::Handle,
+        runtime: &switchy_async::runtime::Handle,
         job: SelectedRequestJob,
         wait: std::time::Duration,
     ) -> bmux_plugin_sdk::Result<()> {
@@ -906,7 +906,7 @@ impl HostCallbackExecutor {
                 // runtime without a timer.
                 let slots = self.slots.clone();
                 runtime
-                    .spawn(async move { tokio::time::timeout(wait, slots.acquire_owned()).await })
+                    .spawn(async move { switchy_async::time::timeout(wait, slots.acquire_owned()).await })
                     .await
                     .map_err(|_| {
                         unavailable(
@@ -955,7 +955,7 @@ impl HostCallbackExecutor {
 /// response receiver. Dropping/timing out that receiver cannot cancel the job.
 /// The selected runtime must remain alive until its admitted jobs have drained.
 fn selected_effect_job(
-    runtime: tokio::runtime::Handle,
+    runtime: switchy_async::runtime::Handle,
     admission: Option<bmux_plugin_runtime::AdmissionGuard>,
     work: impl Future<Output = ()> + Send + 'static,
 ) -> SelectedRequestJob {
@@ -971,7 +971,7 @@ fn selected_effect_job(
 
 struct SelectedRequestExecutor {
     sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
-    slots: Arc<tokio::sync::Semaphore>,
+    slots: Arc<switchy_async::sync::Semaphore>,
 }
 
 impl SelectedRequestExecutor {
@@ -987,7 +987,7 @@ impl SelectedRequestExecutor {
                     .name("bmux-host-dispatch".into())
                     .spawn(move || {
                         while let Ok(job) = receiver.recv() {
-                            debug_assert!(tokio::runtime::Handle::try_current().is_err());
+                            debug_assert!(switchy_async::runtime::Handle::try_current().is_err());
                             // Losing a job response is explicitly uncertain, never a
                             // reason to kill the dispatcher or replay another effect.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
@@ -996,7 +996,7 @@ impl SelectedRequestExecutor {
                     .map_err(|error| format!("selected host executor startup failed: {error}"))?;
                 Ok(Self {
                     sender,
-                    slots: Arc::new(tokio::sync::Semaphore::new(CAPACITY)),
+                    slots: Arc::new(switchy_async::sync::Semaphore::new(CAPACITY)),
                 })
             })
             .as_ref()
@@ -1182,7 +1182,7 @@ impl AuthenticatedServiceInvocation {
         executor: &SelectedRequestExecutor,
         request: &[u8],
         in_runtime: bool,
-    ) -> bmux_plugin_sdk::Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+    ) -> bmux_plugin_sdk::Result<Option<switchy_async::sync::OwnedSemaphorePermit>> {
         let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
         Ok(match executor.slots.clone().try_acquire_owned() {
             Ok(permit) => Some(permit),
@@ -1193,7 +1193,7 @@ impl AuthenticatedServiceInvocation {
                 let wait = self.bounded_wait(HOST_SLOT_WAIT);
                 let take = || wait_for_slot(&self.runtime, &executor.slots, wait);
                 let permit = if in_runtime {
-                    tokio::task::block_in_place(take)
+                    switchy_async::task::block_in_place(take)
                 } else {
                     take()
                 };
@@ -1228,11 +1228,11 @@ impl AuthenticatedServiceInvocation {
         }
         // Validate placement before admission or dispatch. No worker marker can
         // prove that a thread is outside an active Tokio future poll.
-        let current = tokio::runtime::Handle::try_current().ok();
+        let current = switchy_async::runtime::Handle::try_current().ok();
         let host_thread = ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get);
         if !host_thread
             && current.as_ref().is_some_and(|handle| {
-                handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread
+                handle.runtime_flavor() != switchy_async::RuntimeFlavor::MultiThread
             })
         {
             return Err(protocol(
@@ -1316,7 +1316,7 @@ impl AuthenticatedServiceInvocation {
             })?
         };
         if current.is_some() && !host_thread {
-            tokio::task::block_in_place(wait)
+            switchy_async::task::block_in_place(wait)
         } else {
             wait()
         }
@@ -1336,7 +1336,7 @@ impl AuthenticatedServiceInvocation {
         Self {
             caller_plugin: None,
             context,
-            runtime: tokio::runtime::Handle::current(),
+            runtime: switchy_async::runtime::Handle::current(),
             cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
         }
     }
@@ -1349,7 +1349,7 @@ impl AuthenticatedServiceInvocation {
     /// taken from the polling thread: a plugin may poll host calls from its
     /// own short-lived runtime, and work scheduled there dies with it.
     pub(in crate::runtime) async fn dispatch_host_callback<T, F>(
-        runtime: tokio::runtime::Handle,
+        runtime: switchy_async::runtime::Handle,
         callback: F,
     ) -> bmux_plugin_sdk::Result<T>
     where
@@ -1361,7 +1361,7 @@ impl AuthenticatedServiceInvocation {
 
     /// [`Self::dispatch_host_callback`], waiting at most `wait` for a free callback slot.
     async fn dispatch_host_callback_within<T, F>(
-        runtime: tokio::runtime::Handle,
+        runtime: switchy_async::runtime::Handle,
         wait: std::time::Duration,
         callback: F,
     ) -> bmux_plugin_sdk::Result<T>
@@ -1371,7 +1371,7 @@ impl AuthenticatedServiceInvocation {
     {
         let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
         let executor = HostCallbackExecutor::get()?;
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
         let reactor = runtime.clone();
         let job: SelectedRequestJob = Box::new(move || {
             let _entered = runtime.enter();
@@ -1486,15 +1486,15 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
         return bmux_ipc::encode(&response).context("invalid invoking transport response");
     }
     if let Some(context) = SERVICE_KERNEL_CONTEXT.with(|slot| slot.borrow().clone()) {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-                return tokio::task::block_in_place(|| {
+        if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+            if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread {
+                return switchy_async::task::block_in_place(|| {
                     handle.block_on(async { context.execute_raw(payload.to_vec()).await })
                 });
             }
             let payload = payload.to_vec();
             return std::thread::spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
+                let runtime = switchy_async::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .context("failed creating retained bridge runtime")?;
@@ -1503,7 +1503,7 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
             .join()
             .map_err(|_| anyhow::anyhow!("retained bridge worker panicked"))?;
         }
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("failed creating kernel bridge runtime")?;
@@ -1852,8 +1852,8 @@ fn run_core_built_in_command(request: &bmux_plugin_sdk::CoreCliCommandRequest) -
         anyhow::anyhow!("core built-in command path did not resolve to a command")
     })?;
 
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| {
+    if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+        switchy_async::task::block_in_place(|| {
             handle.block_on(async {
                 Box::pin(dispatch_built_in_command(
                     &command,
@@ -1865,7 +1865,7 @@ fn run_core_built_in_command(request: &bmux_plugin_sdk::CoreCliCommandRequest) -
         })
         .map(i32::from)
     } else {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("failed creating runtime for core built-in command")?;
@@ -2494,16 +2494,16 @@ mod tests {
         // Dropping this drain observer must not drop accepted effect ownership.
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_effect_timeout_before_queue_start_retains_admission() {
         let (instance, activation, invocation) = selected_effect_scope();
         let admission = invocation.try_admit().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
         let (response, observer) = std::sync::mpsc::sync_channel(1);
-        let (settled, settlement) = tokio::sync::oneshot::channel();
+        let (settled, settlement) = switchy_async::sync::oneshot::channel();
         let job = selected_effect_job(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             Some(admission),
             async move {
                 called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2526,16 +2526,16 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_effect_observer_loss_and_cancellation_do_not_release_running_work() {
         let (instance, activation, invocation) = selected_effect_scope();
-        let (started, start) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel();
+        let (started, start) = switchy_async::sync::oneshot::channel();
+        let (release, released) = switchy_async::sync::oneshot::channel();
         let (response, observer) = std::sync::mpsc::sync_channel(1);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
         let job = selected_effect_job(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             Some(invocation.try_admit().unwrap()),
             async move {
                 started.send(()).unwrap();
@@ -2564,7 +2564,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_effect_closed_scope_rejects_before_queueing() {
         let (instance, activation, invocation) = selected_effect_scope();
         invocation.close().unwrap();
@@ -2584,14 +2584,14 @@ mod tests {
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_effect_success_preserves_the_single_actual_response() {
         let (instance, activation, invocation) = selected_effect_scope();
-        let (response, observer) = tokio::sync::oneshot::channel();
+        let (response, observer) = switchy_async::sync::oneshot::channel();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let called = calls.clone();
         let job = selected_effect_job(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             Some(invocation.try_admit().unwrap()),
             async move {
                 called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2604,7 +2604,7 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_effect_queue_rejection_releases_only_unused_admission() {
         for disconnected in [false, true] {
             let (instance, activation, invocation) = selected_effect_scope();
@@ -2615,7 +2615,7 @@ mod tests {
                 assert!(queue.try_send(Box::new(|| {})).is_ok());
                 // Keep this receiver alive through rejection below.
                 let job = selected_effect_job(
-                    tokio::runtime::Handle::current(),
+                    switchy_async::runtime::Handle::current(),
                     Some(invocation.try_admit().unwrap()),
                     async { panic!("rejected effect ran") },
                 );
@@ -2627,7 +2627,7 @@ mod tests {
                 continue;
             }
             let job = selected_effect_job(
-                tokio::runtime::Handle::current(),
+                switchy_async::runtime::Handle::current(),
                 Some(invocation.try_admit().unwrap()),
                 async { panic!("rejected effect ran") },
             );
@@ -2639,7 +2639,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_availability_closed_and_cancelled_invocations_are_errors() {
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             std::env::temp_dir().join("bmux-selected-availability-unit.sock"),
@@ -2673,12 +2673,12 @@ mod tests {
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn command_local_dispatch_retains_delayed_effect_after_owner_cancellation() {
         let (instance, activation, invocation) = selected_effect_scope();
         let (dispatch, owner, mut requests) = CommandDispatch::channel();
         let scope = invocation.clone();
-        let caller = tokio::task::spawn_blocking(move || {
+        let caller = switchy_async::task::spawn_blocking(move || {
             dispatch.invoke(
                 &scope,
                 None,
@@ -2710,12 +2710,12 @@ mod tests {
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn command_local_dispatch_predispatch_rejection_is_not_replayed_or_success() {
         let (instance, activation, invocation) = selected_effect_scope();
         let (dispatch, _owner, mut requests) = CommandDispatch::channel();
         let scope = invocation.clone();
-        let caller = tokio::task::spawn_blocking(move || {
+        let caller = switchy_async::task::spawn_blocking(move || {
             dispatch.invoke(
                 &scope,
                 None,
@@ -2737,12 +2737,12 @@ mod tests {
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn command_local_dispatch_unknown_transport_outcome_blocks_retirement() {
         let (instance, activation, invocation) = selected_effect_scope();
         let (dispatch, _owner, mut requests) = CommandDispatch::channel();
         let scope = invocation.clone();
-        let caller = tokio::task::spawn_blocking(move || {
+        let caller = switchy_async::task::spawn_blocking(move || {
             dispatch.invoke(
                 &scope,
                 None,
@@ -2880,7 +2880,7 @@ mod tests {
         directory
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn owned_host_bridge_is_in_process_isolated_and_revoked_on_drop() {
         let directory = private_scope_directory();
         // Neither server is started: any attempt to use transport would fail.
@@ -2905,7 +2905,7 @@ mod tests {
         let second = OwnedKernelContext::new(second.host_service_context()).unwrap();
         let first_bridge = first.bridge();
         let second_bridge = second.bridge();
-        tokio::task::spawn_blocking(move || {
+        switchy_async::task::spawn_blocking(move || {
             // A bound bridge must ignore a different ambient owner.
             let second_context = retained_kernel_contexts().lock().unwrap()
                 .get(&second_bridge.token().unwrap()).unwrap().context.clone();
@@ -2933,7 +2933,7 @@ mod tests {
         }).await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_plugin_origin_is_scoped_and_not_request_metadata() {
         assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
         SELECTED_PLUGIN_CALLER
@@ -2951,7 +2951,7 @@ mod tests {
         assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_host_dispatch_preserves_owner_and_restores_task_origin() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
@@ -2982,7 +2982,7 @@ mod tests {
         })
         .unwrap();
         let response = AuthenticatedServiceInvocation::dispatch_host_callback(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             move || authority.execute_response(&request),
         )
         .await
@@ -2993,7 +2993,7 @@ mod tests {
         assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn selected_kernel_scope_dispatch_does_not_require_cli_worker_tls() {
         use bmux_plugin::InvocationKernelDispatch;
         let directory = private_scope_directory();
@@ -3028,7 +3028,7 @@ mod tests {
             payload: vec![],
         })
         .unwrap();
-        tokio::task::spawn_blocking(move || {
+        switchy_async::task::spawn_blocking(move || {
             assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
             let result = authority.execute(&scope, &request).unwrap();
             assert!(
@@ -3044,7 +3044,7 @@ mod tests {
         retire_selected_effect_scope(instance, activation, invocation).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn synchronous_host_dispatch_rejects_current_thread_before_submission() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
@@ -3060,7 +3060,7 @@ mod tests {
         assert!(error.to_string().contains("current-thread runtime"));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn persistent_callback_dispatch_supports_selected_current_thread_runtime() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
@@ -3069,13 +3069,13 @@ mod tests {
         let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
         let request = bmux_ipc::encode(&bmux_ipc::Request::CurrentStreamProvenance).unwrap();
         let response = AuthenticatedServiceInvocation::dispatch_host_callback(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             move || {
                 assert!(ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get));
                 assert!(IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
                 assert_eq!(
-                    tokio::runtime::Handle::current().runtime_flavor(),
-                    tokio::runtime::RuntimeFlavor::CurrentThread
+                    switchy_async::runtime::Handle::current().runtime_flavor(),
+                    switchy_async::RuntimeFlavor::CurrentThread
                 );
                 authority.execute_response(&request)
             },
@@ -3091,7 +3091,7 @@ mod tests {
         assert!(!ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_service_called_from_a_callback_gets_a_callback_with_the_pool_full() {
         // A server restoring its panes: every slot but one is busy, and the last callback
         // synchronously invokes a service whose provider needs a callback of its own.
@@ -3107,7 +3107,7 @@ mod tests {
                 "read",
                 |_, _, _| async {
                     AuthenticatedServiceInvocation::dispatch_host_callback(
-                        tokio::runtime::Handle::current(),
+                        switchy_async::runtime::Handle::current(),
                         || Ok(vec![9]),
                     )
                     .await
@@ -3139,7 +3139,7 @@ mod tests {
         })
         .unwrap();
         let response = AuthenticatedServiceInvocation::dispatch_host_callback(
-            tokio::runtime::Handle::current(),
+            switchy_async::runtime::Handle::current(),
             move || authority.execute_response(&request),
         )
         .await;
@@ -3176,7 +3176,7 @@ mod tests {
                     let authority = AuthenticatedServiceInvocation::new(context.clone());
                     async move {
                         let response = AuthenticatedServiceInvocation::dispatch_host_callback(
-                            tokio::runtime::Handle::current(),
+                            switchy_async::runtime::Handle::current(),
                             move || {
                                 authority.execute_response(&service_request("test.leaf", "leaf/v1"))
                             },
@@ -3206,7 +3206,7 @@ mod tests {
     }
 
     /// Hold every selected slot but `left`.
-    fn hold_selected_slots(left: usize) -> Vec<tokio::sync::OwnedSemaphorePermit> {
+    fn hold_selected_slots(left: usize) -> Vec<switchy_async::sync::OwnedSemaphorePermit> {
         let slots = &SelectedRequestExecutor::get().unwrap().slots;
         let mut held = Vec::new();
         while slots.available_permits() > left {
@@ -3215,7 +3215,7 @@ mod tests {
         held
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn selected_work_gets_the_selected_requests_it_makes_with_the_pool_full() {
         // Restoring panes: selected work holds every slot, and the last one's provider makes
         // a selected request of its own from a callback.
@@ -3223,7 +3223,7 @@ mod tests {
         let server = chained_server(&directory);
         let held = hold_selected_slots(1);
         let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
-        let response = tokio::task::spawn_blocking(move || {
+        let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.chain", "chain/v1"))
         })
         .await
@@ -3235,16 +3235,16 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_selected_request_waits_for_a_slot_rather_than_fail() {
         let directory = private_scope_directory();
         let server = chained_server(&directory);
         let held = hold_selected_slots(0);
         let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
-        let request = tokio::task::spawn_blocking(move || {
+        let request = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.leaf", "leaf/v1"))
         });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
         drop(held);
         let response = request.await.unwrap();
         assert!(
@@ -3253,7 +3253,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_selected_request_stops_waiting_for_a_slot_at_the_deadline() {
         let directory = private_scope_directory();
         let server = chained_server(&directory);
@@ -3265,7 +3265,7 @@ mod tests {
                 .with_request_deadline(Some(deadline)),
         );
         let started = Instant::now();
-        let response = tokio::task::spawn_blocking(move || {
+        let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.leaf", "leaf/v1"))
         })
         .await
@@ -3283,13 +3283,13 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_nested_reply_wait_stops_soon_after_the_deadline() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
         ));
-        let (release, held) = tokio::sync::oneshot::channel::<()>();
+        let (release, held) = switchy_async::sync::oneshot::channel::<()>();
         let held = Arc::new(Mutex::new(Some(held)));
         server
             .register_service_handler(
@@ -3315,7 +3315,7 @@ mod tests {
                 .with_request_deadline(Some(deadline)),
         );
         let started = Instant::now();
-        let response = tokio::task::spawn_blocking(move || {
+        let response = switchy_async::task::spawn_blocking(move || {
             authority.execute_response(&service_request("test.hung", "hung/v1"))
         })
         .await
@@ -3331,27 +3331,27 @@ mod tests {
         drop(release);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn waiting_for_a_slot_takes_a_freed_one_at_once_or_gives_up_on_time() {
-        let runtime = tokio::runtime::Handle::current();
-        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let runtime = switchy_async::runtime::Handle::current();
+        let slots = Arc::new(switchy_async::sync::Semaphore::new(1));
         let held = slots.clone().try_acquire_owned().unwrap();
         let (waiter_runtime, waiter_slots) = (runtime.clone(), slots.clone());
         let started = Instant::now();
-        let waiter = tokio::task::spawn_blocking(move || {
+        let waiter = switchy_async::task::spawn_blocking(move || {
             wait_for_slot(
                 &waiter_runtime,
                 &waiter_slots,
                 std::time::Duration::from_secs(30),
             )
         });
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        switchy_async::time::sleep(std::time::Duration::from_millis(20)).await;
         drop(held);
         assert!(waiter.await.unwrap().is_some());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let _held = slots.clone().try_acquire_owned().unwrap();
         let (waiter_runtime, waiter_slots) = (runtime.clone(), slots.clone());
-        let none = tokio::task::spawn_blocking(move || {
+        let none = switchy_async::task::spawn_blocking(move || {
             wait_for_slot(
                 &waiter_runtime,
                 &waiter_slots,
@@ -3376,30 +3376,30 @@ mod tests {
         (pool, release)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_callback_waits_for_a_slot_rather_than_fail() {
         let (pool, release) = held_pool();
-        let (ran, done) = tokio::sync::oneshot::channel();
+        let (ran, done) = switchy_async::sync::oneshot::channel();
         let job: SelectedRequestJob = Box::new(move || {
             let _ = ran.send(ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get));
         });
-        let runtime = tokio::runtime::Handle::current();
+        let runtime = switchy_async::runtime::Handle::current();
         let submitted = pool.submit(&runtime, job, std::time::Duration::from_secs(30));
         let released = async move {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
             drop(release);
         };
-        let (submitted, ()) = tokio::join!(submitted, released);
+        let (submitted, ()) = switchy_async::join!(submitted, released);
         submitted.unwrap();
         assert!(done.await.unwrap());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_callback_fails_once_its_wait_for_a_slot_runs_out() {
         let (pool, _release) = held_pool();
         let error = pool
             .submit(
-                &tokio::runtime::Handle::current(),
+                &switchy_async::runtime::Handle::current(),
                 Box::new(|| {}),
                 std::time::Duration::from_millis(20),
             )
@@ -3408,12 +3408,12 @@ mod tests {
         assert!(error.to_string().contains("saturated"), "{error}");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_callback_from_work_holding_a_slot_never_waits_for_one() {
         // The pool's only slot is held by a callback waiting for this one (as selected work
         // holding a slot may be): waiting for a slot would wait forever.
         let (pool, release) = held_pool();
-        let (ran, done) = tokio::sync::oneshot::channel();
+        let (ran, done) = switchy_async::sync::oneshot::channel();
         let job: SelectedRequestJob = Box::new(move || {
             let _ = ran.send(ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get));
         });
@@ -3421,7 +3421,7 @@ mod tests {
             .scope(
                 (),
                 pool.submit(
-                    &tokio::runtime::Handle::current(),
+                    &switchy_async::runtime::Handle::current(),
                     job,
                     std::time::Duration::ZERO,
                 ),
@@ -3444,7 +3444,7 @@ mod tests {
             executor
                 .sender
                 .try_send(Box::new(move || {
-                    assert!(tokio::runtime::Handle::try_current().is_err());
+                    assert!(switchy_async::runtime::Handle::try_current().is_err());
                     assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
                     sender.send(std::thread::current().id()).unwrap();
                 }))
@@ -3486,7 +3486,7 @@ mod tests {
         assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
         let nested_context = context.clone();
         let nested_request = request.clone();
-        let nested = tokio::spawn(async move {
+        let nested = switchy_async::task::spawn(async move {
             assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
             let result = AuthenticatedServiceInvocation::new(nested_context)
                 .execute_response(&nested_request);
@@ -3521,7 +3521,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    let current_thread = tokio::runtime::Builder::new_current_thread()
+                    let current_thread = switchy_async::runtime::Builder::new_current_thread()
                         .build()
                         .unwrap();
                     let rejected =
@@ -3536,7 +3536,7 @@ mod tests {
         });
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn explicit_worker_kernel_dispatch_retains_server_context_without_tls() {
         use bmux_plugin::InvocationKernelDispatch;
         use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
@@ -3580,7 +3580,7 @@ mod tests {
             let authority = AuthenticatedServiceInvocation::new(server.host_service_context());
             let nested_authority = authority.clone();
             let nested_request = request.clone();
-            let nested = tokio::task::spawn_blocking(move || {
+            let nested = switchy_async::task::spawn_blocking(move || {
                 assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
                 let response = nested_authority.execute_response(&nested_request);
                 assert!(!IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
@@ -3604,7 +3604,7 @@ mod tests {
             let request = request.clone();
             let cancelled_authority = authority.clone();
             let cancelled_request = request.clone();
-            let output = tokio::task::spawn_blocking(move || {
+            let output = switchy_async::task::spawn_blocking(move || {
                 assert!(SERVICE_KERNEL_CONTEXT.with(|slot| slot.borrow().is_none()));
                 let _worker = BlockingPluginWorkerGuard::enter();
                 let result = authority.execute(&invocation, &request);
@@ -3634,7 +3634,7 @@ mod tests {
 
     // One end-to-end scenario; splitting it would scatter the scope setup.
     #[allow(clippy::too_many_lines)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nested_service_kernel_scope_restores_bound_parent() {
         // Nix's TMPDIR can be long; keep the socket name short enough for
         // macOS's sockaddr_un rather than appending a UUID to the full path.
@@ -3690,16 +3690,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut task = tokio::spawn(async move { server.run().await });
-        let mut peer = tokio::select! {
+        let mut task = switchy_async::task::spawn(async move { server.run().await });
+        let mut peer = switchy_async::select! {
             result = &mut task => panic!("scope test server stopped before connection: {result:?}"),
-            result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            result = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
                     match bmux_ipc::transport::LocalIpcStream::connect(&endpoint).await {
                         Ok(peer) => break peer,
                         Err(error) => {
                             assert!(matches!(&error, bmux_ipc::transport::IpcTransportError::Io(source) if matches!(source.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)), "scope test connection failed: {error}");
-                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
                         }
                     }
                 }
@@ -3744,7 +3744,7 @@ mod tests {
     // Keep the ordered capture/revoke/cancel/release lifecycle together so ownership
     // and identity assertions can be audited against the same two live streams.
     #[allow(clippy::too_many_lines)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn overlapping_retained_admitted_identities_remain_isolated() {
         use bmux_plugin::stream_admission::{
             StreamAdmissionBinding, StreamIngressHandle, StreamRevocation,
@@ -3786,7 +3786,7 @@ mod tests {
             .unwrap();
         let ingress =
             StreamIngressHandle::from_host_registry(&server.plugin_state_registry()).unwrap();
-        let (captured_tx, mut captured_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (captured_tx, mut captured_rx) = switchy_async::sync::mpsc::unbounded_channel();
         server
             .register_service_handler(
                 "test.overlap",
@@ -3813,11 +3813,11 @@ mod tests {
                 },
             )
             .unwrap();
-        let task = tokio::spawn(async move { server.run().await });
+        let task = switchy_async::task::spawn(async move { server.run().await });
         let mut peers = Vec::new();
         let mut captures = Vec::new();
         for binding in &bindings {
-            let (client, host) = tokio::io::duplex(1 << 16);
+            let (client, host) = switchy_async::io::duplex(1 << 16);
             ingress
                 .accept(
                     bmux_ipc::transport::ErasedIpcStream::new(Box::new(host)),
@@ -4087,14 +4087,14 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn command_route_attributes_service_calls_to_the_admitted_caller() {
         let (instance, activation, invocation) = selected_effect_scope();
         let (dispatch, _owner, mut requests) = CommandDispatch::channel();
         let caller = bmux_plugin::PluginId::new("example.native").unwrap();
         let worker = {
             let scope = invocation.clone();
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 dispatch.invoke(&scope, Some(&caller), &whoami_request())?;
                 dispatch.invoke(&scope, None, &whoami_request())
             })
@@ -4143,7 +4143,7 @@ mod tests {
         assert_eq!(bridge_response_payload(&forged), Err(2));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plugins_cannot_forge_identity_through_the_kernel_port() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
@@ -4161,7 +4161,7 @@ mod tests {
             payload: Vec::new(),
         })
         .unwrap();
-        let error = tokio::task::spawn_blocking(move || {
+        let error = switchy_async::task::spawn_blocking(move || {
             bmux_plugin::InvocationKernelDispatch::execute(&authority, &scope, &forged)
         })
         .await

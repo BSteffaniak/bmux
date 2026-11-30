@@ -5,12 +5,12 @@ mod tests {
 
     /// The selected host reactor for fixtures: the test's own runtime when
     /// there is one, otherwise a shared self-driving runtime.
-    fn test_runtime() -> tokio::runtime::Handle {
-        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
+    fn test_runtime() -> switchy_async::runtime::Handle {
+        static RUNTIME: std::sync::OnceLock<switchy_async::runtime::Runtime> = std::sync::OnceLock::new();
+        switchy_async::runtime::Handle::try_current().unwrap_or_else(|_| {
             RUNTIME
                 .get_or_init(|| {
-                    tokio::runtime::Builder::new_multi_thread()
+                    switchy_async::runtime::Builder::new_multi_thread()
                         .worker_threads(1)
                         .enable_all()
                         .build()
@@ -30,7 +30,7 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn lifecycle_observation_polls_author_off_worker_through_async_settlement() {
         use bmux_plugin_sdk::definition::{
             ComponentRole, PluginDefinition, PluginInstance, PluginLifecycleContext, PluginMetadata,
@@ -48,7 +48,7 @@ mod tests {
                 Box::pin(async move {
                     assert_ne!(std::thread::current().id(), self.observer);
                     self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                    switchy_async::time::sleep(std::time::Duration::from_millis(2)).await;
                     assert_ne!(std::thread::current().id(), self.observer);
                     self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -80,7 +80,7 @@ mod tests {
         // Production selects the host reactor before activation; observation
         // fails closed without it rather than borrowing the polling thread's.
         execution
-            .bind_callback_runtime(tokio::runtime::Handle::current())
+            .bind_callback_runtime(switchy_async::runtime::Handle::current())
             .unwrap();
         let native: NativeLifecycleContext = serde_json::from_value(serde_json::json!({
             "plugin_id": "example.owner", "host": crate::runtime::plugin_runtime::plugin_host_metadata(),
@@ -108,11 +108,11 @@ mod tests {
         execution.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn trusted_async_executor_moves_callback_off_observer_thread() {
         let result =
             crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::dispatch_host_callback(
-                tokio::runtime::Handle::current(),
+                switchy_async::runtime::Handle::current(),
                 || {
                     // The callback is executed by the trusted host, not by a caller
                     // declaring a marker in operation metadata.
@@ -124,7 +124,7 @@ mod tests {
         assert_ne!(result, std::thread::current().id());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn asynchronous_host_dispatch_rejects_another_instance_before_scheduling() {
         let owner = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
         let other = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
@@ -423,7 +423,7 @@ mod tests {
         owner.finish().unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn command_route_service_calls_carry_the_bound_declaration_identity() {
         let owner = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
         let activation = owner
@@ -447,7 +447,7 @@ mod tests {
             runtime: test_runtime(),
         };
         let scope = invocation.clone();
-        let worker = tokio::task::spawn_blocking(move || {
+        let worker = switchy_async::task::spawn_blocking(move || {
             port.invoke(
                 &scope,
                 bmux_plugin_sdk::HostServiceRequest {

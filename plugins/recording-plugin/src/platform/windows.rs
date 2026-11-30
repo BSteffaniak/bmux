@@ -2,7 +2,7 @@ use std::os::windows::ffi::OsStrExt;
 
 use anyhow::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
-use tokio::signal::windows::{
+use switchy_async::signal::windows::{
     CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close,
     ctrl_logoff, ctrl_shutdown,
 };
@@ -29,7 +29,7 @@ impl StopEvents {
     }
 
     pub(crate) async fn recv(&mut self) -> anyhow::Error {
-        let event = tokio::select! {
+        let event = switchy_async::select! {
             _ = self.interrupt.recv() => StopEvent::Interrupted,
             _ = self.terminate.recv() => StopEvent::Terminated,
             _ = self.close.recv() => StopEvent::Disconnected,

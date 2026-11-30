@@ -307,8 +307,8 @@ struct DecorationRuntime {
     scene_revisions: Arc<std::sync::atomic::AtomicU64>,
     recipient: Option<Uuid>,
     hook_scope: u64,
-    stopped: tokio::sync::watch::Sender<bool>,
-    subscription_generation: tokio::sync::watch::Sender<u64>,
+    stopped: switchy_async::sync::watch::Sender<bool>,
+    subscription_generation: switchy_async::sync::watch::Sender<u64>,
     #[cfg(test)]
     active_subscriptions: std::sync::atomic::AtomicUsize,
 }
@@ -330,8 +330,8 @@ impl Default for DecorationRuntime {
             scene_revisions: Arc::default(),
             recipient: None,
             hook_scope: next_hook_scope(),
-            stopped: tokio::sync::watch::channel(false).0,
-            subscription_generation: tokio::sync::watch::channel(0).0,
+            stopped: switchy_async::sync::watch::channel(false).0,
+            subscription_generation: switchy_async::sync::watch::channel(0).0,
             #[cfg(test)]
             active_subscriptions: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -2347,7 +2347,7 @@ fn spawn_script_state_subscription(
             if *subscription_generation.borrow() != generation {
                 break;
             }
-            tokio::select! {
+            switchy_async::select! {
                 _ = subscription_generation.changed() => break,
                 result = stopped.changed() => { if result.is_err() || *stopped.borrow() { break; } }
                 result = rx.changed() => { if result.is_err() { break; } }
@@ -2394,7 +2394,7 @@ fn spawn_script_broadcast_subscription(shared: SharedState, kind: &str, generati
             if *subscription_generation.borrow() != generation {
                 break;
             }
-            let event = tokio::select! {
+            let event = switchy_async::select! {
                 _ = subscription_generation.changed() => break,
                 result = stopped.changed() => { if result.is_err() || *stopped.borrow() { break; } continue; }
                 result = rx.recv() => { let Ok(event) = result else { break; }; event }
@@ -5502,7 +5502,7 @@ mod tests {
 
     // The subscriber runs on the host runtime through plug-rt; this test is
     // that host.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn event_bus_focus_change_updates_scene_paint_commands() {
         use bmux_attach_layout_protocol::attach_layout_protocol::{
             AttachLayoutSnapshot, AttachSurfaceSummary,

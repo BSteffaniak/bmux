@@ -30,7 +30,7 @@ use tracing::{debug, warn};
 #[derive(Default)]
 pub struct CommandPalettePlugin {
     binding: activation_ports::Binding,
-    task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: std::sync::Mutex<Option<switchy_async::task::JoinHandle<()>>>,
 }
 
 impl Drop for CommandPalettePlugin {
@@ -65,11 +65,11 @@ impl CommandPalettePlugin {
 
 fn show_command_palette(
     context: &NativeCommandContext,
-    task: &std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: &std::sync::Mutex<Option<switchy_async::task::JoinHandle<()>>>,
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) -> Result<i32, PluginCommandError> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+    let handle = switchy_async::runtime::Handle::try_current().map_err(|_| {
         PluginCommandError::unavailable("command palette requires a frontend async runtime")
     })?;
     let entries = build_palette_entries(context);
@@ -157,7 +157,7 @@ struct PaletteEntry {
 
 async fn handle_command_palette_response(
     entries: Vec<PaletteEntry>,
-    response: tokio::sync::oneshot::Receiver<PromptResponse>,
+    response: switchy_async::sync::oneshot::Receiver<PromptResponse>,
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) {
@@ -784,7 +784,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn argumentless_plugin_command_collects_no_arguments() {
         let command = PluginCommand::new("configure", "Open configurator");
 

@@ -403,8 +403,8 @@ fn snapshot_handle(
     })
 }
 
-fn tokio_handle() -> Result<tokio::runtime::Handle, snapshot_types::SnapshotError> {
-    tokio::runtime::Handle::try_current().map_err(|_| snapshot_types::SnapshotError::NoRuntime {
+fn tokio_handle() -> Result<switchy_async::runtime::Handle, snapshot_types::SnapshotError> {
+    switchy_async::runtime::Handle::try_current().map_err(|_| snapshot_types::SnapshotError::NoRuntime {
         message: "tokio runtime not available for snapshot dispatch".into(),
     })
 }
@@ -475,12 +475,12 @@ fn error_response(code: &str, err: &SnapshotOrchestratorError) -> snapshot_types
 /// Drive an async future to completion from a synchronous context
 /// when a tokio runtime is available. Bundled plugins share the host
 /// tokio runtime, so `block_in_place` is safe here.
-fn futures_block_on<F, T>(rt: &tokio::runtime::Handle, fut: F) -> T
+fn futures_block_on<F, T>(rt: &switchy_async::runtime::Handle, fut: F) -> T
 where
     F: std::future::Future<Output = T> + Send,
     T: Send,
 {
-    tokio::task::block_in_place(|| rt.block_on(fut))
+    switchy_async::task::block_in_place(|| rt.block_on(fut))
 }
 
 struct SnapshotShutdown(Arc<BmuxSnapshotOrchestrator>);
@@ -497,7 +497,7 @@ impl bmux_plugin_runtime::shutdown::ShutdownParticipant for SnapshotShutdown {
     {
         let orchestrator = Arc::clone(&self.0);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 orchestrator.stop_debounce()?;
                 bmux_snapshot_runtime::SnapshotOrchestrator::finalize(orchestrator.as_ref())
                     .map(|_| ())

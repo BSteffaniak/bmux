@@ -12,8 +12,8 @@ fn audience_player(prepared: crate::viewer::RemoteUpdate) -> crate::player::Play
     player.rich = prepared.rich;
     // Never copy privately scoped notes into the browser's player.
     player.remote = Some(crate::player::RemoteConnection {
-        actions: tokio::sync::mpsc::channel(1).0,
-        updates: tokio::sync::mpsc::channel(1).1,
+        actions: switchy_async::sync::mpsc::channel(1).0,
+        updates: switchy_async::sync::mpsc::channel(1).1,
         receive_only: true,
     });
     player
@@ -22,7 +22,7 @@ fn audience_player(prepared: crate::viewer::RemoteUpdate) -> crate::player::Play
 pub(crate) async fn run(
     mut connection: crate::viewer::Connection,
     mut browser: crate::web::Browser,
-    mut stop: tokio::sync::watch::Receiver<bool>,
+    mut stop: switchy_async::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let result = async {
         let mut cache = crate::viewer::PreparationCache::default();
@@ -32,13 +32,13 @@ pub(crate) async fn run(
         let mut player = audience_player(prepared);
         let mut width = 80;
         let mut height = 24;
-        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        let mut tick = switchy_async::time::interval(Duration::from_millis(300));
         if let Err(error) = browser.publish(&mut player, width, height) {
             eprintln!("Audience update rejected; committed scene retained: {error}");
         }
         loop {
-            let changed = tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
+            let changed = switchy_async::select! {
+                _ = switchy_async::signal::ctrl_c() => break,
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() { break; }
                     false
@@ -97,7 +97,7 @@ mod tests {
         Credential, Host, HostConfig, InteractionMode, PROTOCOL_VERSION, Scopes,
     };
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn private_host_projection_never_enters_browser_payload_or_action_authority() {
         let deck = DeckBuilder::new("host")
             .slide(

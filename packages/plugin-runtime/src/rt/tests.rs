@@ -46,7 +46,7 @@ fn counted<F: Future>(future: F) -> (Arc<AtomicUsize>, Counted<F>) {
 }
 
 fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
-    let host = PlugRtHost::new(tokio::runtime::Handle::current(), "test.plug-rt");
+    let host = PlugRtHost::new(switchy_async::runtime::Handle::current(), "test.plug-rt");
     host.assume_fingerprint_match(!shim);
     let client = unsafe { Client::adopt(host.table()) }.expect("valid host table");
     let client = if shim {
@@ -59,10 +59,10 @@ fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
 
 // ---- Bundled ----------------------------------------------------------------
 
-#[tokio::test]
+#[switchy_async::test]
 async fn bundled_spawn_timer_and_wake_without_repolling() {
     let tasks = BackgroundTasks::new();
-    let (sender, receiver) = tokio::sync::oneshot::channel::<u32>();
+    let (sender, receiver) = switchy_async::sync::oneshot::channel::<u32>();
     let (polls, future) = counted(async move { receiver.await.unwrap() + 1 });
     let handle = {
         let _scope = tasks.enter();
@@ -77,7 +77,7 @@ async fn bundled_spawn_timer_and_wake_without_repolling() {
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn bundled_teardown_aborts_raw_tasks_and_closes_admission() {
     let tasks = BackgroundTasks::new();
     let dropped = Arc::new(AtomicBool::new(false));
@@ -99,7 +99,7 @@ async fn bundled_teardown_aborts_raw_tasks_and_closes_admission() {
     assert!(late.await.unwrap_err().is_closed());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn bundled_panics_are_contained_and_blocking_jobs_are_owned() {
     let tasks = BackgroundTasks::new();
     let _scope = tasks.enter();
@@ -121,7 +121,7 @@ async fn dynamic_spawn_timer_and_wake(shim: bool) {
     let (host, client) = dynamic(shim);
     let tasks = BackgroundTasks::new();
     host.bind_scope(7, tasks.clone());
-    let (sender, receiver) = tokio::sync::oneshot::channel::<u32>();
+    let (sender, receiver) = switchy_async::sync::oneshot::channel::<u32>();
     let (polls, future) = counted(async move {
         let started = client.now();
         client
@@ -131,7 +131,7 @@ async fn dynamic_spawn_timer_and_wake(shim: bool) {
         receiver.await.unwrap() + 1
     });
     let handle = client.spawn(7, "waiter", future);
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    switchy_async::time::sleep(Duration::from_millis(40)).await;
     let idle = polls.load(Ordering::SeqCst);
     assert!(
         idle <= 2,
@@ -144,17 +144,17 @@ async fn dynamic_spawn_timer_and_wake(shim: bool) {
     host.unbind_scope(7);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_spawn_timer_and_wake_pass_through_wakers() {
     dynamic_spawn_timer_and_wake(false).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_spawn_timer_and_wake_through_waker_shim() {
     dynamic_spawn_timer_and_wake(true).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_teardown_drops_futures_through_the_plugin() {
     let (host, client) = dynamic(false);
     let tasks = BackgroundTasks::new();
@@ -165,7 +165,7 @@ async fn dynamic_teardown_drops_futures_through_the_plugin() {
         let _flag = flag;
         std::future::pending::<()>().await;
     });
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     assert_eq!(tasks.pending_names(), vec!["forever".to_string()]);
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
     assert!(dropped.load(Ordering::SeqCst));
@@ -188,7 +188,7 @@ async fn dynamic_teardown_drops_futures_through_the_plugin() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_abort_panic_and_blocking() {
     let (host, client) = dynamic(true);
     let tasks = BackgroundTasks::new();
@@ -213,7 +213,7 @@ async fn dynamic_abort_panic_and_blocking() {
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn closing_scope_refuses_plugin_work_but_runs_operation_owned_jobs() {
     let (host, client) = dynamic(false);
     let tasks = BackgroundTasks::new();
@@ -250,7 +250,7 @@ async fn closing_scope_refuses_plugin_work_but_runs_operation_owned_jobs() {
     host.unbind_scope(13);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_nested_spawns_inherit_the_scope() {
     let (host, client) = dynamic(false);
     let tasks = BackgroundTasks::new();
@@ -282,7 +282,7 @@ fn install_refuses_bundled_builds_and_reports_identity() {
 // ---- Serialized activation events ------------------------------------------
 
 type FakeChannels =
-    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::broadcast::Sender<Vec<u8>>>>;
+    std::sync::Mutex<std::collections::HashMap<String, switchy_async::sync::broadcast::Sender<Vec<u8>>>>;
 
 /// A host event port over one broadcast channel per kind.
 #[derive(Default)]
@@ -294,7 +294,7 @@ impl super::events::ScopeEvents for FakeEvents {
         self.channels
             .lock()
             .unwrap()
-            .insert(kind.into(), tokio::sync::broadcast::channel(8).0);
+            .insert(kind.into(), switchy_async::sync::broadcast::channel(8).0);
         Ok(())
     }
     fn publish(&self, kind: &str, payload: &[u8]) -> Result<(), super::events::EventPortError> {
@@ -318,7 +318,7 @@ impl super::events::ScopeEvents for FakeEvents {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope() {
     let (host, client) = dynamic(true);
     let events = client.events(21);
@@ -341,8 +341,8 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
         let second = subscription.next().await;
         (first, second, subscription)
     });
-    let waiter = tokio::spawn(next);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let waiter = switchy_async::task::spawn(next);
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert!(polls.load(Ordering::SeqCst) <= 1);
     events.publish("k", b"{\"n\":1}").unwrap();
     // Larger than the plugin's initial buffer: retained and copied after growth.
@@ -366,7 +366,7 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
 /// Echoes the request after the host releases it, recording host futures
 /// that were dropped before completing.
 struct EchoPorts {
-    release: Arc<tokio::sync::Notify>,
+    release: Arc<switchy_async::sync::Notify>,
     cancelled: Arc<AtomicUsize>,
 }
 impl super::services::PortServices for EchoPorts {
@@ -392,14 +392,14 @@ impl super::services::PortServices for EchoPorts {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scope() {
     let (host, client) = dynamic(false);
     let tasks = BackgroundTasks::new();
     host.bind_scope(31, tasks.clone());
     // No resolver installed: an explicit refusal, never a fallback.
     assert!(client.service_call(31, 1, b"x").await.is_err());
-    let release = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(switchy_async::sync::Notify::new());
     let cancelled = Arc::new(AtomicUsize::new(0));
     host.set_port_services(Arc::new(EchoPorts {
         release: Arc::clone(&release),
@@ -408,8 +408,8 @@ async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scop
     // Completion wakes the plugin; the outcome may exceed its first buffer.
     let large = vec![b'y'; 10_000];
     let (polls, call) = counted(client.service_call(31, 7, &large));
-    let waiter = tokio::spawn(call);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let waiter = switchy_async::task::spawn(call);
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert!(
         polls.load(Ordering::SeqCst) <= 1,
         "pending call is not repolled"
@@ -421,15 +421,15 @@ async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scop
     assert_eq!(host.service_call_count(), 0);
     // Dropping the plugin future cancels the call: the host future drops.
     let call = client.service_call(31, 8, b"never");
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     drop(call);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(host.service_call_count(), 0);
     // A call in flight at teardown is aborted with the scope.
     let pending = client.service_call(31, 9, b"teardown");
     // Let the host task start the call before teardown aborts it.
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
     assert_eq!(cancelled.load(Ordering::SeqCst), 2);
     host.unbind_scope(31);
@@ -442,7 +442,7 @@ async fn dynamic_service_calls_wake_on_completion_cancel_and_close_with_the_scop
 /// outcome; with `request[1] == 1` it waits for `release` first and counts
 /// futures dropped before finishing.
 struct StreamPorts {
-    release: Arc<tokio::sync::Notify>,
+    release: Arc<switchy_async::sync::Notify>,
     cancelled: Arc<AtomicUsize>,
     refusals: Arc<std::sync::Mutex<Vec<super::services::StreamRefused>>>,
 }
@@ -484,7 +484,7 @@ impl super::services::PortServices for StreamPorts {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome() {
     use super::services::{StreamItem, StreamRefused};
     let (host, client) = dynamic(true);
@@ -498,7 +498,7 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
             .await
             .is_err()
     );
-    let release = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(switchy_async::sync::Notify::new());
     let cancelled = Arc::new(AtomicUsize::new(0));
     let refusals = Arc::new(std::sync::Mutex::new(Vec::new()));
     host.set_port_services(Arc::new(StreamPorts {
@@ -547,8 +547,8 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
         let mut stream = client.service_stream(51, 1, &[0, 1], 8);
         stream.next().await
     });
-    let waiter = tokio::spawn(next);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let waiter = switchy_async::task::spawn(next);
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert!(
         polls.load(Ordering::SeqCst) <= 1,
         "a pending stream is not repolled"
@@ -561,16 +561,16 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
 
     // Dropping the plugin side cancels the host future.
     let mut stream = client.service_stream(51, 1, &[0, 1], 8);
-    let pending = tokio::time::timeout(Duration::from_millis(20), stream.next()).await;
+    let pending = switchy_async::time::timeout(Duration::from_millis(20), stream.next()).await;
     assert!(pending.is_err(), "still running");
     drop(stream);
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(host.service_stream_count(), 0);
 
     // Teardown closes a stream still in flight.
     let mut stream = client.service_stream(51, 1, &[0, 1], 8);
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     host.unbind_scope(51);
     assert!(stream.next().await.is_err());
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();

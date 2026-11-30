@@ -28,7 +28,7 @@ type Completion = Option<Result<(), String>>;
 #[derive(Default)]
 struct State {
     participants: Vec<Arc<dyn ShutdownParticipant>>,
-    completion: Option<tokio::sync::watch::Receiver<Completion>>,
+    completion: Option<switchy_async::sync::watch::Receiver<Completion>>,
 }
 
 /// Instance-scoped lifecycle registry, retained in the host state registry.
@@ -80,10 +80,10 @@ impl ShutdownRegistry {
             if let Some(receiver) = &state.completion {
                 receiver.clone()
             } else {
-                let (sender, receiver) = tokio::sync::watch::channel(None);
+                let (sender, receiver) = switchy_async::sync::watch::channel(None);
                 state.completion = Some(receiver.clone());
                 let participants = state.participants.clone();
-                tokio::spawn(async move {
+                switchy_async::task::spawn(async move {
                     let result = run_participants(participants, progress).await;
                     sender.send_replace(Some(result));
                 });
@@ -112,7 +112,7 @@ async fn run_participants(
         ShutdownPhase::Release,
         ShutdownPhase::Clear,
     ] {
-        let mut tasks = tokio::task::JoinSet::new();
+        let mut tasks = switchy_async::task::JoinSet::new();
         for participant in participants.iter().filter(|p| p.phase() == phase) {
             let participant = Arc::clone(participant);
             let progress = progress.clone();
@@ -120,10 +120,10 @@ async fn run_participants(
                 let start = Instant::now();
                 tracing::info!(participant = participant.id(), ?phase, "shutdown participant started");
                 let mut shutdown = participant.shutdown();
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+                let mut interval = switchy_async::time::interval(std::time::Duration::from_secs(5));
                 interval.tick().await;
                 let result = loop {
-                    tokio::select! {
+                    switchy_async::select! {
                         result = &mut shutdown => break result,
                         _ = interval.tick() => tracing::warn!(participant = participant.id(), ?phase, elapsed_ms = start.elapsed().as_millis(), "shutdown participant still pending; ownership retained"),
                     }
@@ -172,9 +172,9 @@ mod tests {
             })
         }
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn observer_cancellation_retains_owner_and_same_phase_runs_concurrently() {
-        struct BarrierParticipant(&'static str, Arc<tokio::sync::Barrier>);
+        struct BarrierParticipant(&'static str, Arc<switchy_async::sync::Barrier>);
         impl ShutdownParticipant for BarrierParticipant {
             fn id(&self) -> &str {
                 self.0
@@ -193,24 +193,24 @@ mod tests {
             }
         }
         let registry = ShutdownRegistry::default();
-        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let barrier = Arc::new(switchy_async::sync::Barrier::new(3));
         for id in ["first", "second"] {
             registry
                 .register(Arc::new(BarrierParticipant(id, Arc::clone(&barrier))))
                 .unwrap();
         }
         let observer_registry = registry.clone();
-        let observer = tokio::spawn(async move { observer_registry.run().await });
-        tokio::task::yield_now().await;
+        let observer = switchy_async::task::spawn(async move { observer_registry.run().await });
+        switchy_async::task::yield_now().await;
         observer.abort();
         let _ = observer.await;
-        tokio::time::timeout(std::time::Duration::from_secs(1), barrier.wait())
+        switchy_async::time::timeout(std::time::Duration::from_secs(1), barrier.wait())
             .await
             .unwrap();
         assert_eq!(registry.run().await, Ok(()));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn ordered_once_and_failure_does_not_skip_release() {
         let registry = ShutdownRegistry::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -228,7 +228,7 @@ mod tests {
                 }))
                 .unwrap();
         }
-        let (a, b) = tokio::join!(registry.run(), registry.run());
+        let (a, b) = switchy_async::join!(registry.run(), registry.run());
         assert_eq!(a, b);
         assert!(a.unwrap_err().contains("persist: injected"));
         assert_eq!(*calls.lock().unwrap(), ["persist", "release", "clear"]);

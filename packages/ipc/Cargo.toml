@@ -11,19 +11,13 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_attach_image_protocol = { workspace = true }
 bmux_codec = { workspace = true }
 lz4_flex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = [
-    "io-util",
-    "macros",
-    "net",
-    "rt",
-    "sync",
-] }
 uuid = { workspace = true, features = ["serde", "std", "v4"] }
 zstd = { workspace = true, optional = true }
 
@@ -49,7 +43,6 @@ compression-zstd = ["dep:zstd", "bmux_codec/compression-zstd"]
 bmux_performance_state  = { workspace = true }
 bmux_recording_protocol = { workspace = true }
 proptest                = { workspace = true }
-tokio                   = { workspace = true, features = ["time"] }
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
@@ -57,3 +50,11 @@ tokio                   = { workspace = true, features = ["time"] }
 # it, remove this table so the check scans it.
 runs = false
 reason = "IPC protocol models; the simulations call the pane runtime in-process, without IPC: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

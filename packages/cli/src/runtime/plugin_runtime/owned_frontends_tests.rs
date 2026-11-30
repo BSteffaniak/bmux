@@ -102,7 +102,7 @@ fn command_context(
 }
 
 fn with_runtime(test: impl FnOnce(crate::runtime_owner::RuntimeOwner, ConfigPaths)) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -148,7 +148,7 @@ fn owner_binds_actual_activation_once_and_releases_it_on_deactivation() {
         let worker_state = state.clone();
         let worker_id = plugin_id.clone();
         owner.handle().block_on(async move {
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 let _selected = SelectedCommandStateGuard::enter(&worker_state);
                 let plugin = worker_state.registry.get(&worker_id).unwrap();
                 let context = command_context(&worker_state, plugin);
@@ -205,7 +205,7 @@ fn missing_host_binding_fails_explicitly_and_backends_are_not_owned() {
         )
         .unwrap();
         owner.handle().block_on(async move {
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 // A command-local load has no host binder: activation fails
                 // explicitly instead of reaching any global channel.
                 let selected = SelectedCommandStateGuard::enter(&state);
@@ -229,7 +229,7 @@ fn missing_host_binding_fails_explicitly_and_backends_are_not_owned() {
                     &state,
                     &plugin.declaration,
                 );
-                tokio::runtime::Handle::current()
+                switchy_async::runtime::Handle::current()
                     .block_on(loaded.deactivate_async(&lifecycle))
                     .unwrap();
 
@@ -339,7 +339,7 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
         let worker_frontends = frontends.clone();
         let worker_state = state.clone();
         owner.handle().block_on(async move {
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 let _selected = SelectedCommandStateGuard::enter(&worker_state);
                 let plugin = worker_state.registry.get(&plugin_id).unwrap();
                 let context = command_context(&worker_state, plugin);

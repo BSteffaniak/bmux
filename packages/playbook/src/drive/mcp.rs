@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use switchy_async::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::cli;
 use super::{Driver, ScreenDetail};
@@ -24,8 +24,8 @@ assertions, `screenshot` to see colors and layout, `stop` to quit and check the 
 the terminal, and `script` to get a replayable regression test of the session.";
 
 pub async fn serve(driver: Driver) -> Result<()> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
+    let mut lines = BufReader::new(switchy_async::io::stdin()).lines();
+    let mut stdout = switchy_async::io::stdout();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -593,7 +593,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn initialize_and_list_respond_without_sessions() {
         let driver = Driver::new(std::path::PathBuf::from("bmux"));
         let init = handle(

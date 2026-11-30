@@ -37,7 +37,7 @@ fn host_construction_and_drop_never_acknowledge_an_output() {
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cloned_input_handles_observe_receiver_closure_for_both_send_paths() {
     let (handle, host) =
         NativeAttachHost::channel(80, 24, 1, |_| panic!("no composition has been requested"))
@@ -48,7 +48,7 @@ async fn cloned_input_handles_observe_receiver_closure_for_both_send_paths() {
     assert!(clone.send(NativeAttachEvent::Close).await.is_err());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn saturated_input_queue_applies_backpressure_and_drop_releases_waiter() {
     let (handle, host) = NativeAttachHost::channel(80, 24, 1, |_| {
         panic!("queue admission must not invoke presentation")
@@ -61,9 +61,9 @@ async fn saturated_input_queue_applies_backpressure_and_drop_releases_waiter() {
     }
     assert!(accepted > 0);
     let send = handle.send(NativeAttachEvent::Close);
-    tokio::pin!(send);
+    switchy_async::pin!(send);
     // A full queue must not silently drop or report successful delivery.
-    tokio::select! {
+    switchy_async::select! {
         biased;
         result = &mut send => panic!("full queue did not backpressure: {result:?}"),
         () = std::future::ready(()) => {}

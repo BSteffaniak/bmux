@@ -32,14 +32,14 @@ pub struct AfterHandshake {
 
 /// An unpaired peer with a fresh key.
 pub struct Peer {
-    runtime: tokio::runtime::Runtime,
+    runtime: switchy_async::runtime::Runtime,
     endpoint: Endpoint,
 }
 
 impl Peer {
     #[must_use]
     pub fn new() -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
@@ -71,7 +71,7 @@ impl Peer {
     ) -> Dial {
         self.runtime.block_on(async {
             let target = EndpointAddr::new(host).with_ip_addr(addr);
-            let connection = match tokio::time::timeout(
+            let connection = match switchy_async::time::timeout(
                 Duration::from_secs(15),
                 self.endpoint.connect(target, alpn),
             )
@@ -81,7 +81,7 @@ impl Peer {
                 Ok(Err(error)) => return Dial::Refused(error.to_string()),
                 Ok(Ok(connection)) => connection,
             };
-            let started = tokio::time::Instant::now();
+            let started = switchy_async::time::Instant::now();
             let mut reply_bytes = 0usize;
             let exchange = async {
                 let (mut send, mut recv) = connection.open_bi().await.ok()?;
@@ -94,8 +94,8 @@ impl Peer {
                 }
                 Some(())
             };
-            let _ = tokio::time::timeout(window, exchange).await;
-            let closed = tokio::time::timeout(
+            let _ = switchy_async::time::timeout(window, exchange).await;
+            let closed = switchy_async::time::timeout(
                 window.saturating_sub(started.elapsed()),
                 connection.closed(),
             )

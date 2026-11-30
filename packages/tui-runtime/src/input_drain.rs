@@ -4,7 +4,10 @@
 //! Decoded quiescence alone does not prove the operating-system/backend queue
 //! empty: a concrete backend fence and application admission fence are required.
 use bmux_tui::event::Event;
-use futures_util::{FutureExt, Stream, StreamExt};
+use switchy_async::{
+    future::FutureExt,
+    stream::{Stream, StreamExt},
+};
 use zeroize::Zeroize;
 
 /// Backend/admission owners must provide real fences, never configuration flags.
@@ -83,8 +86,8 @@ mod tests {
     #[test]
     fn paused_stream_discards_private_canary_before_application_fence() {
         let mut stream =
-            futures_util::stream::iter([Ok(Event::Paste("synthetic-private-canary".into()))])
-                .chain(futures_util::stream::pending());
+            switchy_async::stream::iter([Ok(Event::Paste("synthetic-private-canary".into()))])
+                .chain(switchy_async::stream::pending());
         let mut owner = Owner {
             raw: false,
             application: false,
@@ -94,7 +97,7 @@ mod tests {
     }
     #[test]
     fn bounded_drain_never_acknowledges_busy_or_failed_stream() {
-        let mut stream = futures_util::stream::repeat_with(|| Ok(Event::Paste("canary".into())));
+        let mut stream = switchy_async::stream::repeat_with(|| Ok(Event::Paste("canary".into())));
         let mut owner = Owner {
             raw: false,
             application: false,

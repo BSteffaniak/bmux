@@ -37,7 +37,7 @@ pub struct PublishedPaneScenes {
     registry: Arc<PluginSurfaceRegistry>,
     /// The registry's change counter, read once per frame: nothing is rebuilt
     /// while it stands still.
-    changes: std::sync::Mutex<tokio::sync::watch::Receiver<u64>>,
+    changes: std::sync::Mutex<switchy_async::sync::watch::Receiver<u64>>,
     layers: RwLock<BTreeMap<(Uuid, bool), Arc<PaneLayer>>>,
     /// Source of layer revisions: a layer keeps its revision while its content
     /// is unchanged, so the pipeline reuses its sample.

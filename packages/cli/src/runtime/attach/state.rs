@@ -681,7 +681,7 @@ pub struct AttachViewState {
     pub pane_scrollback: PaneScrollbackViews,
     pub(super) decoded_history: std::collections::BTreeMap<
         Uuid,
-        std::sync::Arc<tokio::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+        std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
     >,
     pub(super) scroll_started: std::collections::BTreeMap<Uuid, (Instant, Instant)>,
     pub(super) scroll_boundary: std::collections::BTreeMap<Uuid, super::scrollback_fetch::Boundary>,
@@ -1386,7 +1386,7 @@ impl AttachViewState {
     pub(super) fn history_cache_for(
         &mut self,
         pane: Uuid,
-    ) -> std::sync::Arc<tokio::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>> {
+    ) -> std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>> {
         const RESIDENT_ALLOWANCE: usize = 96 * 1024 * 1024;
         let mut charges = self
             .decoded_history

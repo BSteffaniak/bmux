@@ -714,7 +714,7 @@ impl BmuxClient {
         let envelope = Envelope::new(request_id, EnvelopeKind::Request, payload);
 
         let send_started = std::time::Instant::now();
-        let write_timing = tokio::time::timeout(
+        let write_timing = switchy_async::time::timeout(
             self.timeout,
             self.stream.send_envelope_with_timing(&envelope),
         )
@@ -741,7 +741,7 @@ impl BmuxClient {
         );
 
         let recv_started = std::time::Instant::now();
-        let response_envelope = tokio::time::timeout(self.timeout, self.stream.recv_envelope())
+        let response_envelope = switchy_async::time::timeout(self.timeout, self.stream.recv_envelope())
             .await
             .map_err(|_| {
                 warn!(
@@ -987,9 +987,9 @@ impl TypedDispatchClient for BmuxClient {
 
 /// Thread-safe map of in-flight request IDs to their response channels.
 type PendingMap =
-    Arc<tokio::sync::Mutex<BTreeMap<u64, tokio::sync::oneshot::Sender<Result<Response>>>>>;
+    Arc<switchy_async::sync::Mutex<BTreeMap<u64, switchy_async::sync::oneshot::Sender<Result<Response>>>>>;
 
-type TimedOutMap = Arc<tokio::sync::Mutex<BTreeMap<u64, TimedOutRequest>>>;
+type TimedOutMap = Arc<switchy_async::sync::Mutex<BTreeMap<u64, TimedOutRequest>>>;
 
 #[derive(Debug, Clone)]
 struct TimedOutRequest {
@@ -1079,11 +1079,11 @@ pub struct StreamingBmuxClient {
     negotiated_protocol: Option<NegotiatedProtocol>,
     pending: PendingMap,
     timed_out: TimedOutMap,
-    event_rx: tokio::sync::mpsc::UnboundedReceiver<ServerEvent>,
+    event_rx: switchy_async::sync::mpsc::UnboundedReceiver<ServerEvent>,
     disconnect_reason: Arc<StdMutex<Option<String>>>,
     transport_failure: TransportFailure,
     /// Reads the connection; it holds the read half, so it is ended with the client.
-    reader_task: tokio::task::JoinHandle<()>,
+    reader_task: switchy_async::task::JoinHandle<()>,
 }
 
 impl Drop for StreamingBmuxClient {
@@ -1189,16 +1189,16 @@ impl StreamingBmuxClient {
             reader.enable_frame_compression();
         }
 
-        let pending: PendingMap = Arc::new(tokio::sync::Mutex::new(BTreeMap::new()));
-        let timed_out: TimedOutMap = Arc::new(tokio::sync::Mutex::new(BTreeMap::new()));
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let pending: PendingMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
+        let timed_out: TimedOutMap = Arc::new(switchy_async::sync::Mutex::new(BTreeMap::new()));
+        let (event_tx, event_rx) = switchy_async::sync::mpsc::unbounded_channel();
         let disconnect_reason = Arc::new(StdMutex::new(None));
 
         let reader_pending = Arc::clone(&pending);
         let reader_timed_out = Arc::clone(&timed_out);
         let reader_disconnect_reason = Arc::clone(&disconnect_reason);
         let reader_failure = transport_failure.clone();
-        let reader_task = tokio::spawn(async move {
+        let reader_task = switchy_async::task::spawn(async move {
             Self::reader_loop(
                 reader,
                 reader_pending,
@@ -1255,7 +1255,7 @@ impl StreamingBmuxClient {
         mut reader: StreamingClientReader,
         pending: PendingMap,
         timed_out: TimedOutMap,
-        event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
+        event_tx: switchy_async::sync::mpsc::UnboundedSender<ServerEvent>,
         disconnect_reason: Arc<StdMutex<Option<String>>>,
         transport_failure: TransportFailure,
     ) {
@@ -1330,10 +1330,10 @@ impl StreamingBmuxClient {
         }
     }
 
-    /// Borrow the event receiver for use in `tokio::select!`.
+    /// Borrow the event receiver for use in `switchy_async::select!`.
     pub const fn event_receiver(
         &mut self,
-    ) -> &mut tokio::sync::mpsc::UnboundedReceiver<ServerEvent> {
+    ) -> &mut switchy_async::sync::mpsc::UnboundedReceiver<ServerEvent> {
         &mut self.event_rx
     }
 
@@ -1361,7 +1361,7 @@ impl StreamingBmuxClient {
     }
 
     async fn send_pending_request(&mut self, request_id: u64, envelope: &Envelope) -> Result<()> {
-        match tokio::time::timeout(self.timeout, self.writer.send_envelope(envelope)).await {
+        match switchy_async::time::timeout(self.timeout, self.writer.send_envelope(envelope)).await {
             Ok(Ok(())) => Ok(()),
             result => {
                 self.pending.lock().await.remove(&request_id);
@@ -1404,7 +1404,7 @@ impl StreamingBmuxClient {
         let envelope = Envelope::new(request_id, EnvelopeKind::Request, payload);
 
         // Register pending response before sending to avoid races.
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = switchy_async::sync::oneshot::channel();
         {
             let mut map = self.pending.lock().await;
             map.insert(request_id, tx);
@@ -1418,9 +1418,9 @@ impl StreamingBmuxClient {
         let pending = Arc::clone(&self.pending);
         let timed_out = Arc::clone(&self.timed_out);
         let transport_failure = self.transport_failure.clone();
-        let reply_task = tokio::spawn(async move {
+        let reply_task = switchy_async::task::spawn(async move {
             let recv_started = std::time::Instant::now();
-            let response = tokio::time::timeout(timeout, rx)
+            let response = switchy_async::time::timeout(timeout, rx)
                 .await
                 .map_err(|_| {
                     transport_failure.record(format!("request timed out after {timeout:?}"));
@@ -1433,7 +1433,7 @@ impl StreamingBmuxClient {
                         elapsed_ms,
                         "streaming_ipc.request.timeout"
                     );
-                    tokio::spawn(async move {
+                    switchy_async::task::spawn(async move {
                         pending.lock().await.remove(&request_id);
                         timed_out.lock().await.insert(
                             request_id,
@@ -2406,9 +2406,9 @@ mod tests {
         assert!(error.to_string().contains("invalid principal id"));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn request_timeout_can_be_scoped_and_restored_without_changing_identity() {
-        let (stream, _peer) = tokio::io::duplex(8192);
+        let (stream, _peer) = switchy_async::io::duplex(8192);
         let principal_id = Uuid::new_v4();
         let mut client = BmuxClient {
             stream: ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))),
@@ -2432,7 +2432,7 @@ mod tests {
         assert_eq!(client.next_request_id, 7);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn pooled_client_streaming_upgrade_holds_admission_until_drop() {
         let pool = EndpointConnectionPool::new(ConnectionPoolLimits {
             max_connections: 1,
@@ -2444,9 +2444,9 @@ mod tests {
         let stream = pool
             .acquire(
                 "synthetic",
-                tokio::time::Instant::now() + Duration::from_secs(1),
+                switchy_async::time::Instant::now() + Duration::from_secs(1),
                 || async move {
-                    let (bridge_stream, _peer_stream) = tokio::io::duplex(8 * 1024);
+                    let (bridge_stream, _peer_stream) = switchy_async::io::duplex(8 * 1024);
                     Ok::<_, std::convert::Infallible>(BmuxClient {
                         stream: ClientStream::Bridge(ErasedIpcStream::new(Box::new(bridge_stream))),
                         timeout: Duration::from_millis(500),
@@ -2469,7 +2469,7 @@ mod tests {
         let error = pool
             .acquire(
                 "synthetic",
-                tokio::time::Instant::now() + Duration::from_millis(10),
+                switchy_async::time::Instant::now() + Duration::from_millis(10),
                 || async { unreachable!("saturated pool must not connect") },
             )
             .await
@@ -2482,10 +2482,10 @@ mod tests {
         assert_eq!(pool.counts(), (0, 0, 0));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn replacement_connection_requires_v2_again_and_streaming_preserves_checked_mode() {
         let make_client = |capability: &str| {
-            let (stream, _peer) = tokio::io::duplex(8192);
+            let (stream, _peer) = switchy_async::io::duplex(8192);
             BmuxClient {
                 stream: ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))),
                 timeout: Duration::from_millis(500),
@@ -2513,9 +2513,9 @@ mod tests {
         assert!(bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&replacement));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn streaming_client_upgrade_accepts_bridge_stream() {
-        let (bridge_stream, _peer_stream) = tokio::io::duplex(8 * 1024);
+        let (bridge_stream, _peer_stream) = switchy_async::io::duplex(8 * 1024);
         let principal_id = Uuid::new_v4();
         let client = BmuxClient {
             stream: ClientStream::Bridge(ErasedIpcStream::new(Box::new(bridge_stream))),

@@ -130,7 +130,7 @@ where
 /// subscriber missed are skipped (broadcast semantics); a closed channel
 /// ends the stream.
 pub fn broadcast_stream<T, E>(
-    receiver: tokio::sync::broadcast::Receiver<T>,
+    receiver: switchy_async::sync::broadcast::Receiver<T>,
     encode: E,
 ) -> Box<dyn EventStream>
 where
@@ -138,12 +138,12 @@ where
     E: Fn(T) -> Option<Vec<u8>> + Send + 'static,
 {
     Box::new(Stepped {
-        step: |mut receiver: tokio::sync::broadcast::Receiver<T>| async move {
+        step: |mut receiver: switchy_async::sync::broadcast::Receiver<T>| async move {
             loop {
                 match receiver.recv().await {
                     Ok(item) => return (Some(item), receiver),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(switchy_async::sync::broadcast::error::RecvError::Closed) => {
                         return (None, receiver);
                     }
                 }
@@ -158,7 +158,7 @@ where
 /// Serve a watch receiver as an [`EventStream`]: the current value first,
 /// then every change. A closed channel ends the stream.
 pub fn watch_stream<T, E>(
-    receiver: tokio::sync::watch::Receiver<T>,
+    receiver: switchy_async::sync::watch::Receiver<T>,
     encode: E,
 ) -> Box<dyn EventStream>
 where
@@ -168,7 +168,7 @@ where
     let mut receiver = receiver;
     receiver.mark_changed();
     Box::new(Stepped {
-        step: |mut receiver: tokio::sync::watch::Receiver<T>| async move {
+        step: |mut receiver: switchy_async::sync::watch::Receiver<T>| async move {
             match receiver.changed().await {
                 Ok(()) => {
                     let value = receiver.borrow_and_update().clone();

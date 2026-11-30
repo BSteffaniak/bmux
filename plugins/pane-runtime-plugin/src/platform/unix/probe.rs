@@ -5,7 +5,7 @@ use switchy_time::Instant;
 
 struct InspectionChild {
     child: Option<std::process::Child>,
-    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
 }
 
 impl Drop for InspectionChild {
@@ -18,7 +18,7 @@ impl Drop for InspectionChild {
 
 fn retire_inspection_child(
     mut child: std::process::Child,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    permit: switchy_async::sync::OwnedSemaphorePermit,
 ) {
     let _ = child.kill();
     if matches!(child.try_wait(), Ok(Some(_))) {
@@ -40,8 +40,8 @@ pub(crate) fn bounded_probe_output(
     use std::process::Stdio;
     // Process-wide bound on concurrent OS subprocess probes (threads and pipes
     // shared by every activation in this process).
-    static SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    let permit = Arc::clone(SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))))
+    static SLOTS: std::sync::OnceLock<Arc<switchy_async::sync::Semaphore>> = std::sync::OnceLock::new();
+    let permit = Arc::clone(SLOTS.get_or_init(|| Arc::new(switchy_async::sync::Semaphore::new(4))))
         .try_acquire_owned()
         .map_err(|_| std::io::Error::other("inspection reapers busy"))?;
     let mut output = switchy_fs::standard::sync::tempfile()?.into_inner();

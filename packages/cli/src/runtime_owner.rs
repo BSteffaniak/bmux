@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub struct RuntimeOwner(Arc<RuntimePin>);
 #[derive(Debug)]
 struct RuntimePin {
-    handle: tokio::runtime::Handle,
+    handle: switchy_async::runtime::Handle,
     // The driver owns Runtime while any sender exists. Dropping the last sender
     // wakes the driver; Runtime is destroyed there, outside an async context.
     _keepalive: std::sync::mpsc::Sender<()>,
@@ -119,8 +119,8 @@ impl RuntimeDriver {
     /// No second runtime is constructed.
     /// # Errors
     /// Returns an error if the lifetime driver cannot be started.
-    pub fn new(runtime: tokio::runtime::Runtime) -> std::io::Result<Self> {
-        if runtime.handle().runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+    pub fn new(runtime: switchy_async::runtime::Runtime) -> std::io::Result<Self> {
+        if runtime.handle().runtime_flavor() != switchy_async::RuntimeFlavor::MultiThread {
             return Err(std::io::Error::other(
                 "primary runtime ownership requires a multi-thread driver",
             ));
@@ -213,7 +213,7 @@ impl RuntimeOwner {
         WeakRuntimeOwner(Arc::downgrade(&self.0))
     }
     #[must_use]
-    pub fn handle(&self) -> &tokio::runtime::Handle {
+    pub fn handle(&self) -> &switchy_async::runtime::Handle {
         &self.0.handle
     }
     #[must_use]

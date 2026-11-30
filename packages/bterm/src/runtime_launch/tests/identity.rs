@@ -153,7 +153,7 @@ fn retries_only_transport_disconnects_never_application_or_authentication_failur
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn startup_claim_symlink_is_rejected_without_launching() {
     let root = Root::new();
     let spec = root.spec();

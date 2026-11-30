@@ -186,7 +186,7 @@ fn identity_matches(uid: u32, policy: IdentityPolicy) -> bool {
 }
 
 pub(super) fn verify_peer_with_policy(
-    stream: &tokio::net::UnixStream,
+    stream: &switchy_async::net::UnixStream,
     policy: IdentityPolicy,
 ) -> io::Result<()> {
     if policy == IdentityPolicy::Unrestricted {

@@ -320,12 +320,12 @@ pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
 pub async fn stop_server(dir: &Path) -> Result<()> {
     let pid = server_pid(dir);
     if let Ok(mut client) = connect(dir).await {
-        let _ = tokio::time::timeout(Duration::from_secs(10), client.stop_server()).await;
+        let _ = switchy_async::time::timeout(Duration::from_secs(10), client.stop_server()).await;
     }
     // The server writes its last state while exiting: wait for the process.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while pid.is_some_and(process_alive) && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        switchy_async::time::sleep(Duration::from_millis(25)).await;
     }
     let mut attempt = 0;
     loop {
@@ -335,7 +335,7 @@ pub async fn stop_server(dir: &Path) -> Result<()> {
             Err(error) if attempt < 20 => {
                 attempt += 1;
                 tracing::debug!(%error, "retrying drive session removal");
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                switchy_async::time::sleep(Duration::from_millis(50)).await;
             }
             Err(error) => {
                 return Err(error)

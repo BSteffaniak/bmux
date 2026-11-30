@@ -167,18 +167,18 @@ impl Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
+    #[switchy_async::test]
     async fn capture_rejects_foreign_target_without_replacing_retained_view() {
-        use tokio::io::AsyncWriteExt;
+        use switchy_async::io::AsyncWriteExt;
         let expected = uuid::Uuid::new_v4();
         let foreign = uuid::Uuid::new_v4();
-        let (mut writer, reader) = tokio::io::duplex(64);
+        let (mut writer, reader) = switchy_async::io::duplex(64);
         let mut header = Vec::from(&b"BMAO\x01"[..]);
         header.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
         header.extend_from_slice(foreign.as_bytes());
         writer.write_all(&header).await.unwrap();
         drop(writer);
-        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let (sender, receiver) = switchy_async::sync::watch::channel(None);
         assert!(
             crate::playbook_capture::read_capture(reader, "test-owner".into(), 1, expected, sender)
                 .await

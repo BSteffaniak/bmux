@@ -292,7 +292,7 @@ impl<P: Program> HarnessBuilder<P> {
         render: impl FnMut(&mut P, &mut PaintCx<'_, '_>) + 'static,
     ) -> ProgramHarness<P> {
         let clock = ManualClock::new();
-        let tokio = tokio::runtime::Builder::new_current_thread()
+        let tokio = switchy_async::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
@@ -401,7 +401,7 @@ pub struct ProgramHarness<P: Program> {
     mode: PresentMode,
     settle_limit: usize,
     delivered: usize,
-    tokio: tokio::runtime::Runtime,
+    tokio: switchy_async::runtime::Runtime,
 }
 
 impl<P: Program> ProgramHarness<P> {
@@ -488,7 +488,7 @@ impl<P: Program> ProgramHarness<P> {
     /// steps. Commands blocked on Tokio sleeps become runnable at the next pump.
     pub fn advance(&mut self, delta: Duration) -> &mut Self {
         self.clock.advance(delta);
-        self.tokio.block_on(tokio::time::advance(delta));
+        self.tokio.block_on(switchy_async::time::advance(delta));
         self
     }
 
@@ -562,7 +562,7 @@ impl<P: Program> ProgramHarness<P> {
     pub fn pump(&mut self) -> &mut Self {
         self.tokio.block_on(async {
             for _ in 0..PUMP_TURNS {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         });
         self

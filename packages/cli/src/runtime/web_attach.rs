@@ -180,16 +180,16 @@ pub(super) async fn run(
             .await
         }
     };
-    tokio::pin!(attach);
+    switchy_async::pin!(attach);
     // Keep the signal receiver alive across select iterations. Recreating it
     // can discard an interrupt when another ready branch wins the same wake.
-    let interrupt = tokio::signal::ctrl_c();
-    tokio::pin!(interrupt);
+    let interrupt = switchy_async::signal::ctrl_c();
+    switchy_async::pin!(interrupt);
     let mut stopping = false;
-    let shutdown_deadline = tokio::time::sleep(std::time::Duration::from_secs(2));
-    tokio::pin!(shutdown_deadline);
+    let shutdown_deadline = switchy_async::time::sleep(std::time::Duration::from_secs(2));
+    switchy_async::pin!(shutdown_deadline);
     let outcome: Result<u8> = loop {
-        tokio::select! {
+        switchy_async::select! {
             result = &mut attach => break result.map(|outcome| outcome.status_code),
             changed = observer.changed() => {
                 if changed.is_err() {
@@ -213,7 +213,7 @@ pub(super) async fn run(
                 host.invalidate_view();
                 viewport.close();
                 shutdown_deadline.as_mut().reset(
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+                    switchy_async::time::Instant::now() + std::time::Duration::from_secs(2),
                 );
                 stopping = true;
             }

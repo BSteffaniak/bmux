@@ -454,7 +454,7 @@ struct RegistrationEntry {
 struct RegistrationState {
     owners: BTreeMap<PluginActivationId, ActivationScope>,
     // simulation-safe: activation registrations only (never in simulation)
-    changed: tokio::sync::watch::Sender<u64>,
+    changed: switchy_async::sync::watch::Sender<u64>,
     revision: u64,
     entries: BTreeMap<(PluginActivationId, RegistrationContract), RegistrationEntry>,
     updates: VecDeque<RegistrationUpdateBatch>,
@@ -468,7 +468,7 @@ impl Default for RegistrationState {
         Self {
             owners: BTreeMap::new(),
             // simulation-safe: created with a bare root, but never sent on or watched there
-            changed: tokio::sync::watch::channel(0).0,
+            changed: switchy_async::sync::watch::channel(0).0,
             revision: 0,
             entries: BTreeMap::new(),
             updates: VecDeque::new(),
@@ -538,7 +538,7 @@ pub struct RegistrationSubscription {
     registry: ActivationRegistrationRegistry,
     cursor: u64,
     // simulation-safe: activation registrations only (never in simulation)
-    changed: tokio::sync::watch::Receiver<u64>,
+    changed: switchy_async::sync::watch::Receiver<u64>,
     disconnected: bool,
 }
 
@@ -1347,7 +1347,7 @@ mod activation_registration_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn asynchronous_wait_observes_publication_and_close_without_lost_wake() {
         use std::{
             future::Future,
@@ -1380,7 +1380,7 @@ mod activation_registration_tests {
         scope.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn context_binding_is_host_local_and_cleanup_retires_empty_activation() {
         let a = ActivationRegistrationRegistry::new();
         let b = ActivationRegistrationRegistry::new();
@@ -1399,7 +1399,7 @@ mod activation_registration_tests {
         scope.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn registered_service_authorization_failure_precedes_provider_lookup() {
         let registry = ActivationRegistrationRegistry::new();
         let (scope, port) = owner(&registry);

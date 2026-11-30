@@ -24,7 +24,7 @@ pub struct HostWriter {
     buffer: Vec<u8>,
     sender: Option<mpsc::Sender<Vec<u8>>>,
     shared: Arc<Shared>,
-    caught_up: Arc<tokio::sync::Notify>,
+    caught_up: Arc<switchy_async::sync::Notify>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -55,7 +55,7 @@ impl HostWriter {
     pub fn spawn<W: Write + Send + 'static>(mut host: W) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel::<Vec<u8>>();
         let shared = Arc::new(Shared::default());
-        let caught_up = Arc::new(tokio::sync::Notify::new());
+        let caught_up = Arc::new(switchy_async::sync::Notify::new());
         let thread = {
             let shared = Arc::clone(&shared);
             let caught_up = Arc::clone(&caught_up);
@@ -99,7 +99,7 @@ impl HostWriter {
 
     /// Notified when the host has taken everything handed to it.
     #[must_use]
-    pub fn caught_up(&self) -> Arc<tokio::sync::Notify> {
+    pub fn caught_up(&self) -> Arc<switchy_async::sync::Notify> {
         Arc::clone(&self.caught_up)
     }
 
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn catching_up_wakes_a_waiter() {
-        use futures_util::FutureExt as _;
+        use switchy_async::future::FutureExt as _;
         let (mut writer, open, _) = gated(false);
         let caught_up = writer.caught_up();
         writer.write_all(b"frame").unwrap();

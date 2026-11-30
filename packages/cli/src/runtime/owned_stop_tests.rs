@@ -81,11 +81,11 @@ fn stale_failure_does_not_contaminate_another_generation() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     use std::process::Stdio;
     let root = tempfile::tempdir().unwrap();
-    let mut child = tokio::process::Command::new("/bin/sh")
+    let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -96,7 +96,7 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     let process = ProcessObservation::open(child.id().unwrap()).unwrap();
     let path = root.path().join("shutdown-progress.json");
     assert!(
-        tokio::time::timeout(
+        switchy_async::time::timeout(
             std::time::Duration::from_millis(120),
             wait_for_shutdown_progress(
                 &process,
@@ -115,7 +115,7 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     );
     drop(child.stdin.take());
     child.wait().await.unwrap();
-    tokio::time::timeout(
+    switchy_async::time::timeout(
         std::time::Duration::from_secs(2),
         wait_for_shutdown_progress(
             &process,
@@ -131,14 +131,14 @@ async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
     use std::process::Stdio;
     // A quiet server outlives the idle deadline (scaled down from
     // OWNED_STOP_TIMEOUT) and is still awaited until it exits within the bound.
     let idle = std::time::Duration::from_millis(200);
     let root = tempfile::tempdir().unwrap();
-    let mut child = tokio::process::Command::new("/bin/sleep")
+    let mut child = switchy_async::process::Command::new("/bin/sleep")
         .arg("1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -148,8 +148,8 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
     let process = ProcessObservation::open(child.id().unwrap()).unwrap();
     let path = root.path().join("shutdown-progress.json");
     let started = std::time::Instant::now();
-    let (observed, exited) = tokio::join!(
-        tokio::time::timeout(
+    let (observed, exited) = switchy_async::join!(
+        switchy_async::time::timeout(
             std::time::Duration::from_secs(10),
             wait_for_shutdown_progress(&process, None, &path, idle, OWNED_STOP_EXIT_BOUND)
         ),
@@ -161,11 +161,11 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn stuck_server_exit_is_bounded_and_unsignalled() {
     use std::process::Stdio;
     let root = tempfile::tempdir().unwrap();
-    let mut child = tokio::process::Command::new("/bin/sh")
+    let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -243,11 +243,11 @@ fn deadline_decisions_never_infer_exit_from_elapsed_time() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-#[tokio::test]
+#[switchy_async::test]
 async fn live_process_at_expired_deadline_is_not_success() {
     let process = ProcessObservation::open(std::process::id()).unwrap();
     assert!(!process.exited().unwrap());
-    assert!(!process.wait(tokio::time::Instant::now()).await.unwrap());
+    assert!(!process.wait(switchy_async::time::Instant::now()).await.unwrap());
     assert!(!process.exited().unwrap());
 }
 
@@ -273,7 +273,7 @@ fn remote_transport_loss_is_not_successful_completion() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-#[tokio::test]
+#[switchy_async::test]
 async fn owned_process_exit_remains_observed_after_reaping() {
     // Run only the test harness help, not a server or user runtime.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -286,7 +286,7 @@ async fn owned_process_exit_remains_observed_after_reaping() {
     assert!(child.wait().unwrap().success());
     assert!(
         observation
-            .wait(tokio::time::Instant::now() + std::time::Duration::from_secs(5))
+            .wait(switchy_async::time::Instant::now() + std::time::Duration::from_secs(5))
             .await
             .unwrap()
     );

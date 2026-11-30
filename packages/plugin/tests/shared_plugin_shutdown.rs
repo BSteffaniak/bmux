@@ -15,11 +15,11 @@ use std::{
 
 const DEADLINE: Duration = Duration::from_secs(2);
 
-#[tokio::test]
+#[switchy_async::test]
 async fn timed_out_drain_retains_work_and_closes_admission() {
     let tasks = BackgroundTasks::new();
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (started_tx, started_rx) = switchy_async::sync::oneshot::channel();
+    let (release_tx, release_rx) = switchy_async::sync::oneshot::channel();
     let finished = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&finished);
     tasks
@@ -31,7 +31,7 @@ async fn timed_out_drain_retains_work_and_closes_admission() {
             Ok(())
         })
         .unwrap();
-    tokio::time::timeout(DEADLINE, started_rx)
+    switchy_async::time::timeout(DEADLINE, started_rx)
         .await
         .unwrap()
         .unwrap();
@@ -44,16 +44,16 @@ async fn timed_out_drain_retains_work_and_closes_admission() {
     tasks.shutdown(DEADLINE).await.unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn admission_racing_cancellation_is_either_rejected_or_drained() {
     for _ in 0..64 {
         let tasks = BackgroundTasks::new();
         let clone = tasks.clone();
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(switchy_async::sync::Barrier::new(2));
         let other = Arc::clone(&barrier);
         let finished = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&finished);
-        let admission = tokio::spawn(async move {
+        let admission = switchy_async::task::spawn(async move {
             other.wait().await;
             clone.spawn("racer", |mut cancellation| async move {
                 cancellation.cancelled().await;
@@ -69,7 +69,7 @@ async fn admission_racing_cancellation_is_either_rejected_or_drained() {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn concurrent_drain_observers_do_not_lose_completion_wakeup() {
     let tasks = BackgroundTasks::new();
     tasks
@@ -78,12 +78,12 @@ async fn concurrent_drain_observers_do_not_lose_completion_wakeup() {
             Ok(())
         })
         .unwrap();
-    let (a, b) = tokio::join!(tasks.shutdown(DEADLINE), tasks.shutdown(DEADLINE));
+    let (a, b) = switchy_async::join!(tasks.shutdown(DEADLINE), tasks.shutdown(DEADLINE));
     a.unwrap();
     b.unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn failed_background_cleanup_is_retained_for_later_observers() {
     let tasks = BackgroundTasks::new();
     tasks
@@ -102,7 +102,7 @@ struct Participant {
     id: &'static str,
     phase: ShutdownPhase,
     log: Arc<Mutex<Vec<&'static str>>>,
-    wait: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    wait: Mutex<Option<switchy_async::sync::oneshot::Receiver<()>>>,
     failure: bool,
 }
 impl ShutdownParticipant for Participant {
@@ -130,11 +130,11 @@ impl ShutdownParticipant for Participant {
         })
     }
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn shutdown_observer_timeout_does_not_restart_or_discard_cleanup() {
     let registry = ShutdownRegistry::default();
     let log = Arc::new(Mutex::new(Vec::new()));
-    let (release, wait) = tokio::sync::oneshot::channel();
+    let (release, wait) = switchy_async::sync::oneshot::channel();
     registry
         .register(Arc::new(Participant {
             id: "persist",
@@ -163,7 +163,7 @@ async fn shutdown_observer_timeout_does_not_restart_or_discard_cleanup() {
         }))
         .unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(1), registry.run())
+        switchy_async::time::timeout(Duration::from_millis(1), registry.run())
             .await
             .is_err()
     );
@@ -180,7 +180,7 @@ async fn shutdown_observer_timeout_does_not_restart_or_discard_cleanup() {
             .is_err()
     );
     release.send(()).unwrap();
-    let result = tokio::time::timeout(DEADLINE, registry.run())
+    let result = switchy_async::time::timeout(DEADLINE, registry.run())
         .await
         .unwrap()
         .unwrap_err();

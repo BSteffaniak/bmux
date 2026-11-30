@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_clients_plugin_api         = { workspace = true }
 bmux_context_state              = { workspace = true }
 bmux_contexts_plugin_api        = { workspace = true }
@@ -20,7 +21,6 @@ bmux_plugin_schema_macros       = { workspace = true }
 bmux_plugin_sdk                 = { workspace = true }
 bmux_session_state              = { workspace = true }
 bmux_sessions_plugin_api        = { workspace = true }
-tokio                           = { workspace = true, features = ["sync"] }
 tracing                         = { workspace = true }
 
 [dev-dependencies]
@@ -42,3 +42,11 @@ fail-on-warnings = [
     "bmux_session_state/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
 ]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

@@ -113,7 +113,7 @@ fn detach_retirement(
         // Only now may the activation drain past this caller.
         drop(activation_admission);
     }
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+    if let Ok(runtime) = switchy_async::runtime::Handle::try_current() {
         runtime.spawn(retire(invocation, activation_admission));
         return;
     }

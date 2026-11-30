@@ -25,9 +25,9 @@ tracing                   = { workspace = true, features = ["attributes"] }
 uuid                      = { workspace = true, features = ["serde", "std"] }
 
 [dev-dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_plugin_runtime = { workspace = true }
 bmux_plugin_test    = { workspace = true }
-tokio               = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -45,3 +45,11 @@ fail-on-warnings = [
     "bmux_sessions_plugin_api/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
 ]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dev-dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

@@ -239,7 +239,7 @@ pub(super) async fn run_server_whoami_principal(
 pub(super) async fn latest_server_event_name(
     connection_context: ConnectionContext<'_>,
 ) -> Result<Option<&'static str>> {
-    let connect = tokio::time::timeout(
+    let connect = switchy_async::time::timeout(
         SERVER_STATUS_TIMEOUT,
         connect_raw_with_context("bmux-cli-status-events", connection_context),
     )
@@ -249,8 +249,8 @@ pub(super) async fn latest_server_event_name(
         return Ok(None);
     };
 
-    let _ = tokio::time::timeout(SERVER_STATUS_TIMEOUT, client.subscribe_events()).await;
-    let Ok(Ok(events)) = tokio::time::timeout(SERVER_STATUS_TIMEOUT, client.poll_events(1)).await
+    let _ = switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.subscribe_events()).await;
+    let Ok(Ok(events)) = switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.poll_events(1)).await
     else {
         return Ok(None);
     };
@@ -452,15 +452,15 @@ fn report_remote_completion() -> Result<u8> {
 
 #[allow(clippy::too_many_lines)] // Keep identity validation and the no-signal policy together.
 pub(super) async fn run_server_stop(connection_context: ConnectionContext<'_>) -> Result<u8> {
-    let mut notice = tokio::time::interval(std::time::Duration::from_secs(5));
+    let mut notice = switchy_async::time::interval(std::time::Duration::from_secs(5));
     notice.tick().await;
     let started = std::time::Instant::now();
     let stop = run_server_stop_inner(connection_context);
-    tokio::pin!(stop);
+    switchy_async::pin!(stop);
     loop {
-        tokio::select! {
+        switchy_async::select! {
             result = &mut stop => return result,
-            result = tokio::signal::ctrl_c() => {
+            result = switchy_async::signal::ctrl_c() => {
                 result.context("failed waiting for shutdown cancellation")?;
                 eprintln!("Stopped waiting for shutdown; an accepted shutdown continues. Run `bmux server stop` to observe it again.");
                 return Ok(130);
@@ -474,8 +474,8 @@ pub(super) async fn run_server_stop(connection_context: ConnectionContext<'_>) -
 
 #[allow(clippy::too_many_lines)] // Keep selected-instance identity checks and no-signal shutdown flow together.
 async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Result<u8> {
-    let deadline = tokio::time::Instant::now() + OWNED_STOP_TIMEOUT;
-    let target = tokio::time::timeout_at(
+    let deadline = switchy_async::time::Instant::now() + OWNED_STOP_TIMEOUT;
+    let target = switchy_async::time::timeout_at(
         deadline,
         crate::connection::StopTarget::resolve(connection_context),
     )
@@ -505,7 +505,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
             .runtime_dir
             .join("shutdown-result.json")
     });
-    let connected = tokio::time::timeout_at(deadline, target.connect("bmux-cli-stop")).await;
+    let connected = switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop")).await;
     let acknowledged = match connected {
         Ok(Ok(mut client)) => {
             if local {
@@ -514,7 +514,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
                     "server identity changed while connecting; retry for the selected runtime"
                 );
             }
-            match tokio::time::timeout_at(deadline, client.stop_server()).await {
+            match switchy_async::time::timeout_at(deadline, client.stop_server()).await {
                 Ok(Err(
                     bmux_client::ClientError::Transport(_) | bmux_client::ClientError::Timeout(_),
                 )) if local && process.is_some() => {
@@ -650,6 +650,6 @@ async fn wait_for_shutdown_progress(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error).context("cannot read shutdown progress observation"),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }

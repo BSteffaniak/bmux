@@ -49,12 +49,12 @@ pub(super) fn run_selected_with_target(
             _ => anyhow::bail!("selected attach executor received another command"),
         }
     };
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| handle.block_on(run)).map(i32::from)
+    match switchy_async::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
+            switchy_async::task::block_in_place(|| handle.block_on(run)).map(i32::from)
         }
         Ok(_) => anyhow::bail!("selected attach executor requires a blocking execution context"),
-        Err(_) => tokio::runtime::Builder::new_current_thread()
+        Err(_) => switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(run)

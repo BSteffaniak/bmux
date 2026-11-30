@@ -198,7 +198,7 @@ pub(super) enum Outcome {
 pub(super) struct Fetch {
     pub prefetch: bool,
     pub request: Request,
-    pub task: tokio::task::JoinHandle<Outcome>,
+    pub task: switchy_async::task::JoinHandle<Outcome>,
 }
 
 impl Drop for Fetch {
@@ -210,7 +210,7 @@ impl Drop for Fetch {
 pub(super) async fn fetch(
     client: bmux_plugin::AsyncServiceClient,
     request: Request,
-    cache: std::sync::Arc<tokio::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+    cache: std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
 ) -> Outcome {
     let mut client = client.with_backpressure();
     match fetch_with_client(&mut client, request, cache).await {
@@ -223,7 +223,7 @@ pub(super) async fn fetch(
 pub async fn fetch_with_client(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
-    cache: std::sync::Arc<tokio::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+    cache: std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
 ) -> Result<PaneScrollbackWindow, FetchError> {
     let original = {
         let mut resident = cache.lock().await;
@@ -520,9 +520,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unavailable_capture_never_falls_back_to_text_only_snapshot() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
         let client = bmux_plugin::AsyncServiceClient::bind(1, sender).unwrap();
         let request = Request {
             boundary: None,
@@ -543,12 +543,12 @@ mod tests {
             anchor: None,
             delta: 0,
         };
-        let cache = std::sync::Arc::new(tokio::sync::Mutex::new(
+        let cache = std::sync::Arc::new(switchy_async::sync::Mutex::new(
             crate::pane_runtime_client::CapturedHistoryCache::default(),
         ));
         let original = cache.lock().await.clone();
         let charge = original.retained_charge();
-        let result = tokio::time::timeout(
+        let result = switchy_async::time::timeout(
             std::time::Duration::from_secs(1),
             fetch(client, request, cache.clone()),
         )
@@ -563,9 +563,9 @@ mod tests {
         drop(resident);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn slow_history_service_does_not_block_the_caller_and_drop_cancels() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
         let client = bmux_plugin::AsyncServiceClient::bind(1, sender).unwrap();
         let request = Request {
             boundary: None,
@@ -579,7 +579,7 @@ mod tests {
             anchor: None,
             delta: 0,
         };
-        let cache = std::sync::Arc::new(tokio::sync::Mutex::new(
+        let cache = std::sync::Arc::new(switchy_async::sync::Mutex::new(
             crate::pane_runtime_client::CapturedHistoryCache::default(),
         ));
         let request = Request {
@@ -605,7 +605,7 @@ mod tests {
         let fetch = Fetch {
             prefetch: false,
             request,
-            task: tokio::spawn(fetch(client, request, cache.clone())),
+            task: switchy_async::task::spawn(fetch(client, request, cache.clone())),
         };
         let held_request = receiver.recv().await.unwrap();
         assert!(
@@ -614,7 +614,7 @@ mod tests {
         );
         assert!(!fetch.task.is_finished());
         drop(fetch);
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         assert!(held_request.is_cancelled());
         let mut resident = cache.lock().await;
         assert_eq!(resident.retained_charge(), charge);

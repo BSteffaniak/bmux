@@ -769,7 +769,7 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
 
     // A pane placed on the worker (node B) through the ingress (node A).
     let word = marker("worker");
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()

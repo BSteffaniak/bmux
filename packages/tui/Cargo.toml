@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_cell_geometry        = { workspace = true }
 bmux_color                = { workspace = true }
 bmux_keyboard             = { workspace = true, features = ["csi-u"] }
@@ -19,7 +20,6 @@ bmux_terminal             = { workspace = true, optional = true }
 bmux_terminal_protocol    = { workspace = true }
 bmux_text_edit            = { workspace = true, features = ["keyboard"] }
 bmux_unicode_segmentation = { workspace = true }
-futures-util              = { workspace = true, optional = true, features = ["std"] }
 serde                     = { workspace = true, optional = true, features = ["derive", "rc"] }
 serde_json                = { workspace = true }
 zeroize                   = { workspace = true, features = ["alloc"] }
@@ -39,9 +39,17 @@ fail-on-warnings = [
     "bmux_text_edit/fail-on-warnings",
 ]
 serde = ["dep:serde", "bmux_keyboard/serde", "bmux_text_edit/serde"]
-terminal-io = ["dep:bmux_terminal", "dep:futures-util"]
+terminal-io = ["dep:bmux_terminal",]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
 runs = false
 reason = "Native terminal UI for the dashboard and the client; never inside a run."
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

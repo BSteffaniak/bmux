@@ -40,7 +40,7 @@ async fn typed_new_session(client: &mut BmuxClient, name: Option<String>) -> Res
 const PROMPT_HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 const PROMPT_HOST_WAIT_POLL: Duration = Duration::from_millis(75);
 
-#[tokio::main]
+#[switchy_async::main]
 async fn main() -> Result<()> {
     let sandbox = SandboxHarness::start()
         .await
@@ -73,7 +73,7 @@ async fn run_showcase(sandbox: &SandboxHarness) -> Result<()> {
     println!("detach when done with: Ctrl+b then d");
     println!();
 
-    let prompt_task = tokio::spawn(async { run_prompt_sequence().await });
+    let prompt_task = switchy_async::task::spawn(async { run_prompt_sequence().await });
 
     let attach_outcome = attach::run_with_client(attach_client, Some(&target), None, false)
         .await
@@ -246,7 +246,7 @@ where
             Err(PromptSubmitError::HostUnavailable)
                 if started.elapsed() < PROMPT_HOST_WAIT_TIMEOUT =>
             {
-                tokio::time::sleep(PROMPT_HOST_WAIT_POLL).await;
+                switchy_async::time::sleep(PROMPT_HOST_WAIT_POLL).await;
             }
             Err(PromptSubmitError::HostUnavailable) => {
                 bail!("prompt host did not become available in time")

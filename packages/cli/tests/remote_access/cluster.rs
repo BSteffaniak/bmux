@@ -59,7 +59,7 @@ pub struct Nodes(pub Vec<BmuxClient>);
 
 async fn mutate(nodes: &mut Nodes, request: ControlCommandRequest) -> u64 {
     let command = command(request);
-    let deadline = tokio::time::Instant::now() + LAUNCH_DEADLINE;
+    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
     loop {
         for client in &mut nodes.0 {
             match cluster_control_command::client::mutate(client, command.clone())
@@ -75,17 +75,17 @@ async fn mutate(nodes: &mut Nodes, request: ControlCommandRequest) -> u64 {
                     return response.control_revision;
                 }
                 Err(error) => assert!(
-                    tokio::time::Instant::now() < deadline,
+                    switchy_async::time::Instant::now() < deadline,
                     "control mutation never reached a leader: {error:?}"
                 ),
             }
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        switchy_async::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
 async fn pane(nodes: &mut Nodes, pane_id: &LogicalPaneId) -> LogicalPaneRecord {
-    let deadline = tokio::time::Instant::now() + LAUNCH_DEADLINE;
+    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
     loop {
         for client in &mut nodes.0 {
             if let Ok(view) = cluster_control_state::client::read_linearizable(client)
@@ -100,10 +100,10 @@ async fn pane(nodes: &mut Nodes, pane_id: &LogicalPaneId) -> LogicalPaneRecord {
             }
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
+            switchy_async::time::Instant::now() < deadline,
             "no node answered a linearizable read"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        switchy_async::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -197,7 +197,7 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
         },
     )
     .await;
-    let deadline = tokio::time::Instant::now() + LAUNCH_DEADLINE;
+    let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
     loop {
         let record = pane(ingress, &pane_id).await;
         let current = record
@@ -208,11 +208,11 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
             return;
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
+            switchy_async::time::Instant::now() < deadline,
             "the worker did not run the pane in time: {:?} ({:?})",
             record.availability,
             record.availability_reason
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        switchy_async::time::sleep(Duration::from_millis(200)).await;
     }
 }

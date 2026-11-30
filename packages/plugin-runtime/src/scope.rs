@@ -21,7 +21,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 mod holders;
 pub use holders::{HolderKind, HolderSite, OutstandingHolder, OutstandingHolders, ScopeKey};
@@ -95,8 +95,8 @@ pub fn teardown_timeout() -> Duration {
 
 /// Deadline `teardown_timeout()` from now on the tokio clock.
 #[must_use]
-pub fn teardown_deadline() -> tokio::time::Instant {
-    tokio::time::Instant::now() + teardown_timeout()
+pub fn teardown_deadline() -> switchy_async::time::Instant {
+    switchy_async::time::Instant::now() + teardown_timeout()
 }
 
 /// Attribution of one live admission.
@@ -458,7 +458,7 @@ impl Scope {
         // Give aborted futures a moment to drop their admissions so the host
         // retains as little as possible; the result never becomes success.
         let mut changed = self.tree.changed.subscribe();
-        let _ = tokio::time::timeout(ABORT_GRACE, async {
+        let _ = switchy_async::time::timeout(ABORT_GRACE, async {
             loop {
                 let settled = self
                     .tree
@@ -511,7 +511,7 @@ impl Scope {
         Ok(())
     }
 
-    async fn drain(&self, deadline: Option<tokio::time::Instant>) -> Result<(), ScopeError> {
+    async fn drain(&self, deadline: Option<switchy_async::time::Instant>) -> Result<(), ScopeError> {
         self.close()?;
         let tasks = self
             .tree
@@ -524,7 +524,7 @@ impl Scope {
             None => tasks.shutdown_retained(None).await,
             Some(deadline) => {
                 if let Ok(outcome) =
-                    tokio::time::timeout_at(deadline, tasks.shutdown_retained(None)).await
+                    switchy_async::time::timeout_at(deadline, tasks.shutdown_retained(None)).await
                 {
                     outcome
                 } else {
@@ -557,7 +557,7 @@ impl Scope {
             match deadline {
                 None => changed.changed().await.map_err(|_| ScopeError::Closed)?,
                 Some(deadline) => {
-                    match tokio::time::timeout_at(deadline, changed.changed()).await {
+                    match switchy_async::time::timeout_at(deadline, changed.changed()).await {
                         Ok(changed) => changed.map_err(|_| ScopeError::Closed)?,
                         Err(_) => return Err(self.expire().await),
                     }
@@ -1190,7 +1190,7 @@ macro_rules! scope_api {
             /// Owners are abandoned (retained), never released or unloaded.
             pub async fn drain_until(
                 &self,
-                deadline: tokio::time::Instant,
+                deadline: switchy_async::time::Instant,
             ) -> Result<(), ScopeError> {
                 self.0.drain(Some(deadline)).await
             }

@@ -17,7 +17,7 @@ use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::mpsc;
+use switchy_async::sync::mpsc;
 use uuid::Uuid;
 
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{

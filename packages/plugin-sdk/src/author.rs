@@ -974,7 +974,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn subscriptions_decode_typed_events_and_skip_unset_state() {
         let source = Source::default();
         let mut changes =

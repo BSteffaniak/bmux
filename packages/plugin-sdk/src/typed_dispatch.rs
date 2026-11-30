@@ -831,7 +831,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn static_and_portable_selection_share_stream_and_terminal_semantics() {
         let mut registry = TypedServiceRegistry::new();
         let provider = Arc::new(StreamProvider);

@@ -250,7 +250,7 @@ fn recovery_v2_opens_lookup_capable_owner_through_bound_decorators() {
     assert_eq!(opens.load(Ordering::Acquire), 2);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reusable_scope_host_pins_code_through_entered_settlement_without_loaded_execution() {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Code(Arc<AtomicBool>);
@@ -266,7 +266,7 @@ async fn reusable_scope_host_pins_code_through_entered_settlement_without_loaded
     let host = LoaderCallbackHost::new(
         execution.scope.clone(),
         Arc::new(Code(released.clone())),
-        tokio::runtime::Handle::current(),
+        switchy_async::runtime::Handle::current(),
     );
     let binding = host
         .bind_root(&activation, invocation.clone(), ServiceCancellation::new())
@@ -274,7 +274,7 @@ async fn reusable_scope_host_pins_code_through_entered_settlement_without_loaded
     assert!(binding.execution().is_none());
     let context = binding.context();
     let entry = context.enter_adapter_entry(execution.scope.id()).unwrap();
-    let (started, observing) = tokio::sync::oneshot::channel();
+    let (started, observing) = switchy_async::sync::oneshot::channel();
     let (finish, waiting) = std::sync::mpsc::channel();
     let mut operation = context.execute_entered(
         execution.scope.id(),
@@ -300,13 +300,13 @@ async fn reusable_scope_host_pins_code_through_entered_settlement_without_loaded
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while !released.load(Ordering::Acquire) {
         assert!(std::time::Instant::now() < deadline);
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
     }
     invocation.close().unwrap();
     invocation.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn entered_executor_rejects_other_authority_without_using_active_entry() {
     let execution = crate::loader::scoped::tests::fixture();
     let binding = binding(&execution);
@@ -333,7 +333,7 @@ async fn entered_executor_rejects_other_authority_without_using_active_entry() {
         .unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn operation_cancel_wakes_prepared_callback_scope_without_settlement() {
     let execution = crate::loader::scoped::tests::fixture();
     let binding = binding(&execution);
@@ -363,7 +363,7 @@ async fn operation_cancel_wakes_prepared_callback_scope_without_settlement() {
     assert!(execution.call(id).is_ok());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dropping_queued_prepared_entry_never_executes_or_retains_admission() {
     let execution = crate::loader::scoped::tests::fixture();
     let binding = binding(&execution);
@@ -399,16 +399,16 @@ async fn dropping_queued_prepared_entry_never_executes_or_retains_admission() {
     drop(held);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn accepted_callback_survives_observer_loss_and_runs_off_executor_thread() {
     let execution = crate::loader::scoped::tests::fixture();
     let binding = binding(&execution);
     let context = binding.context();
     let entry = context.enter_adapter_entry(execution.scope.id()).unwrap();
     let origin = std::thread::current().id();
-    let (started, observed) = tokio::sync::oneshot::channel();
+    let (started, observed) = switchy_async::sync::oneshot::channel();
     let (resume, wait) = std::sync::mpsc::channel();
-    let (settled, complete) = tokio::sync::oneshot::channel();
+    let (settled, complete) = switchy_async::sync::oneshot::channel();
     let mut operation = context.execute_entered(
         execution.scope.id(),
         entry,
@@ -418,9 +418,9 @@ async fn accepted_callback_survives_observer_loss_and_runs_off_executor_thread()
             wait.recv().unwrap();
             // The retained worker still enters the selected reactor after its
             // observer is gone; the caller keeps driving that actual runtime.
-            tokio::runtime::Handle::current().block_on(async {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                tokio::spawn(async {}).await.unwrap();
+            switchy_async::runtime::Handle::current().block_on(async {
+                switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
+                switchy_async::task::spawn(async {}).await.unwrap();
             });
             let _ = settled.send(());
             Ok(())
@@ -440,12 +440,12 @@ async fn accepted_callback_survives_observer_loss_and_runs_off_executor_thread()
 
 #[test]
 fn callback_workers_use_the_selected_reactor_not_the_observers() {
-    let observer = tokio::runtime::Builder::new_current_thread()
+    let observer = switchy_async::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     for name in ["selected-first", "selected-second"] {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name(name)
             .enable_all()
@@ -474,10 +474,10 @@ fn callback_workers_use_the_selected_reactor_not_the_observers() {
                 assert_eq!(std::thread::current().name(), Some(name));
                 wait.recv_timeout(std::time::Duration::from_secs(5))
                     .unwrap();
-                tokio::runtime::Handle::current().block_on(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                switchy_async::runtime::Handle::current().block_on(async move {
+                    switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
                     let actual =
-                        tokio::spawn(async { std::thread::current().name().unwrap().to_owned() })
+                        switchy_async::task::spawn(async { std::thread::current().name().unwrap().to_owned() })
                             .await
                             .unwrap();
                     assert_eq!(actual, name);
@@ -486,9 +486,9 @@ fn callback_workers_use_the_selected_reactor_not_the_observers() {
             }),
         );
         observer.block_on(async {
-            let (result, ()) = tokio::join!(operation, async move {
+            let (result, ()) = switchy_async::join!(operation, async move {
                 // This reactor must progress while the selected worker waits.
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
                 resume.send(()).unwrap();
             });
             result.unwrap();
@@ -507,7 +507,7 @@ fn callback_without_selected_reactor_rejects_before_author_effects() {
     let binding = binding(&execution);
     let context = binding.context();
     let entry = context.enter_adapter_entry(execution.scope.id()).unwrap();
-    let observer = tokio::runtime::Builder::new_current_thread()
+    let observer = switchy_async::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -656,7 +656,7 @@ fn activation_dispatch_keeps_the_chosen_entry_route_when_the_author_leaves() {
 /// A synchronous author callback runs inside the instance's activation scope,
 /// so plug-rt work it spawns is owned by the activation and torn down with
 /// it instead of escaping as an untracked runtime task.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sync_callback_spawns_join_the_activation_scope() {
     // The fixture binds the current runtime as the selected callback runtime.
     let execution = crate::loader::scoped::tests::fixture();

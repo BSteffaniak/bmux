@@ -97,7 +97,7 @@ fn clean_stop_socket_owner_fixture() {
         root.join("data"),
         root.join("state"),
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -119,7 +119,7 @@ fn clean_stop_socket_owner_fixture() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
     let root = tempfile::tempdir().unwrap();
     let paths = paths(&root);
@@ -143,10 +143,10 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
     let second = StartupOwnership::acquire(&paths).unwrap();
     second.prepare_endpoint().await.unwrap();
     assert!(!paths.server_socket().exists());
-    let socket = tokio::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let socket = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
     second.record_bound_endpoint().unwrap();
     assert!(
-        tokio::net::UnixStream::connect(paths.server_socket())
+        switchy_async::net::UnixStream::connect(paths.server_socket())
             .await
             .is_ok()
     );
@@ -154,19 +154,19 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let paths = paths(&root);
     let first = StartupOwnership::acquire(&paths).unwrap();
-    let original = tokio::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let original = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
     first.record_bound_endpoint().unwrap();
     drop(first);
     let next = StartupOwnership::acquire(&paths).unwrap();
     assert!(next.prepare_endpoint().await.is_err()); // live even with receipt
     std::fs::remove_file(paths.server_socket()).unwrap();
-    let replacement = tokio::net::UnixListener::bind(paths.server_socket()).unwrap();
+    let replacement = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
     assert!(next.prepare_endpoint().await.is_err()); // new inode, not old receipt
     drop(replacement);
     assert!(next.prepare_endpoint().await.is_err()); // refused is not ownership
@@ -333,7 +333,7 @@ fn corrupt_and_future_receipts_fail_even_without_an_endpoint() {
     ] {
         std::fs::write(paths.runtime_dir.join(CLAIM_NAME), receipt).unwrap();
         let claim = StartupOwnership::acquire(&paths).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -342,9 +342,9 @@ fn corrupt_and_future_receipts_fail_even_without_an_endpoint() {
 }
 
 #[cfg(windows)]
-#[tokio::test]
+#[switchy_async::test]
 async fn windows_lifetime_claim_prevents_startup_and_pipe_name_remains_exclusive() {
-    use tokio::net::windows::named_pipe::ServerOptions;
+    use switchy_async::net::windows::named_pipe::ServerOptions;
     let root = tempfile::tempdir().unwrap();
     let paths = paths(&root);
     let claim = StartupOwnership::acquire(&paths).unwrap();

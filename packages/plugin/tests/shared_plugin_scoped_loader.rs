@@ -29,12 +29,12 @@ fn poll(execution: &LoadedExecution, id: u64) -> Poll<NativeOutcome> {
         .unwrap()
 }
 async fn outcome(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    switchy_async::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Poll::Ready(outcome) = poll(execution, id) {
                 break outcome;
             }
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         }
     })
     .await
@@ -134,7 +134,7 @@ async fn parity(artifact: DefinitionArtifact) {
     retire(&other).await;
     retire(&backend).await;
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn scoped_static_loader_creation_and_retained_outcome_parity() {
     parity(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
@@ -152,7 +152,7 @@ fn dynamic_artifact() -> DefinitionArtifact {
     assert_eq!(artifact.metadata().plugin_id, "acceptance.scoped-loader");
     artifact
 }
-#[tokio::test]
+#[switchy_async::test]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn scoped_dynamic_loader_buffer_growth_executes_mutation_once() {
     parity(dynamic_artifact()).await;
@@ -190,14 +190,14 @@ async fn pending_retirement(artifact: DefinitionArtifact) {
         "retirement releases intentional owner retention"
     );
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn scoped_static_pending_cancellation_retains_owner_until_retirement() {
     pending_retirement(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
     ))
     .await;
 }
-#[tokio::test]
+#[switchy_async::test]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn scoped_dynamic_pending_call_retains_library_after_observers_drop() {
     pending_retirement(dynamic_artifact()).await;
@@ -262,14 +262,14 @@ async fn evidence_rejection(artifact: DefinitionArtifact) {
     }
     retire(&execution).await;
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn static_loader_evidence_mismatches_do_not_execute_mutation() {
     evidence_rejection(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
     ))
     .await;
 }
-#[tokio::test]
+#[switchy_async::test]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn dynamic_loader_evidence_mismatches_do_not_execute_mutation() {
     evidence_rejection(dynamic_artifact()).await;
@@ -338,7 +338,7 @@ async fn runtime_parity(artifact: DefinitionArtifact) {
         let id = begin(&execution, contract);
         // Test guard only: a lost wake fails the test instead of hanging it.
         let (outcome, polls) =
-            tokio::time::timeout(Duration::from_secs(10), observe(&execution, id))
+            switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, id))
                 .await
                 .expect("operation is woken");
         assert!(
@@ -367,14 +367,14 @@ async fn runtime_parity(artifact: DefinitionArtifact) {
     // plugin before its scope registration settled.
     assert!(execution.pending_background_work().is_empty());
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scoped_static_runtime_spawn_timer_cancel_panic_and_wake() {
     runtime_parity(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
     ))
     .await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn scoped_dynamic_runtime_spawn_timer_cancel_panic_and_wake() {
     runtime_parity(dynamic_artifact()).await;
@@ -399,7 +399,7 @@ async fn event_parity(artifact: DefinitionArtifact) {
     assert_eq!(extension(&execution, "ev-register").await, b"registered");
     let mut from_plugin = bus.subscribe_json(&fixture::PLUGIN_EVENTS.into()).unwrap();
     assert_eq!(extension(&execution, "ev-publish").await, b"published");
-    let event = tokio::time::timeout(Duration::from_secs(10), from_plugin.recv())
+    let event = switchy_async::time::timeout(Duration::from_secs(10), from_plugin.recv())
         .await
         .expect("plugin event delivered")
         .unwrap();
@@ -415,7 +415,7 @@ async fn event_parity(artifact: DefinitionArtifact) {
         .unwrap()
     );
     let (outcome, polls) =
-        tokio::time::timeout(Duration::from_secs(10), observe(&execution, receive))
+        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, receive))
             .await
             .expect("host event delivered");
     assert!(
@@ -435,14 +435,14 @@ async fn event_parity(artifact: DefinitionArtifact) {
     assert_eq!(execution.event_port_subscriptions(), 0);
     assert_eq!(execution.pending_background_work(), Vec::<String>::new());
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scoped_static_event_bus_publish_subscribe_and_release() {
     event_parity(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
     ))
     .await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn scoped_dynamic_event_bus_publish_subscribe_and_release() {
     event_parity(dynamic_artifact()).await;
@@ -511,7 +511,7 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
     execution.acknowledge(id).await.unwrap();
 
     let call = begin(&execution, "svc-async");
-    let (reply, polls) = tokio::time::timeout(Duration::from_secs(10), observe(&execution, call))
+    let (reply, polls) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, call))
         .await
         .expect("asynchronous host call settles");
     assert!(
@@ -523,9 +523,9 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
 
     assert_eq!(extension(&execution, "svc-cancel").await, b"true");
     // The plugin dropped its call; the host's future is dropped with it.
-    tokio::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(Duration::from_secs(10), async {
         while cancelled.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         }
     })
     .await
@@ -540,7 +540,7 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
         bus.emit_json(&fixture::HOST_EVENTS.into(), &serde_json::json!({"n": 7}))
             .unwrap()
     );
-    let (event, _) = tokio::time::timeout(Duration::from_secs(10), observe(&execution, receive))
+    let (event, _) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, receive))
         .await
         .expect("host event delivered");
     assert!(
@@ -555,14 +555,14 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
     assert_eq!(execution.event_port_subscriptions(), 0);
     assert_eq!(execution.pending_background_work(), Vec::<String>::new());
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scoped_static_host_services_async_route_and_subscriptions() {
     host_service_parity(DefinitionArtifact::from_definition(
         fixture::plugin_definition(),
     ))
     .await;
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires explicitly built native fixture; run during integration with BMUX_ACCEPTANCE_NATIVE_ARTIFACT"]
 async fn scoped_dynamic_host_services_async_route_and_subscriptions() {
     host_service_parity(dynamic_artifact()).await;

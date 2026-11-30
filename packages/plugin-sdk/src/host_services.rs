@@ -546,7 +546,7 @@ mod async_host_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_capability_is_optional_and_never_invokes_sync_fallback() {
         let services = PluginHostServices::new(|_| panic!("no sync fallback"));
         assert!(services.call_service_async(request()).await.is_err());
@@ -566,7 +566,7 @@ mod async_host_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_bounds_precede_dispatch_and_oversized_responses_do_not_retry() {
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();

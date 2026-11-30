@@ -38,7 +38,7 @@ pub(crate) struct DemoEnvironment {
     pub approval: Approval,
     pub executable: PathBuf,
     pub attempts_root: PathBuf,
-    pub runtime: tokio::runtime::Handle,
+    pub runtime: switchy_async::runtime::Handle,
 }
 impl LiveDemos {
     pub fn prepare(deck: &Deck, environment: &DemoEnvironment) -> Result<Self, String> {
@@ -519,7 +519,7 @@ mod audience_tests {
     };
     use std::sync::Arc;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn full_terminal_keeps_corners_images_and_cursor_without_private_identity() {
         let fixture = reload_tests::Fixture::new();
         let mut demos =
@@ -769,7 +769,7 @@ mod owned_runtime_tests {
         assert!(green_cells >= 20);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn overlays_and_reload_leave_local_runtime_untouched() {
         let fixture = reload_tests::Fixture::new();
         let deck = reload_tests::deck("s", "old");

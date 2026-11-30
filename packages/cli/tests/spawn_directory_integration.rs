@@ -6,7 +6,7 @@ use bmux_pane_runtime_plugin_api::{pane_runtime_commands, pane_runtime_state};
 use bmux_tabs_plugin_api::tabs_commands;
 use std::time::{Duration, Instant};
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cli_directory_explanation_does_not_create_executions() {
     let mut server = support::ServerEnv::new("explain-directory");
     server.write_config("[general]\ndefault_shell = '/bin/bash'\n");
@@ -45,7 +45,7 @@ async fn cli_directory_explanation_does_not_create_executions() {
     assert_eq!(before.len(), after.len());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn absent_directory_settings_split_reaches_real_shell() {
     use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
 
@@ -127,7 +127,7 @@ async fn absent_directory_settings_split_reaches_real_shell() {
             "shell did not report CWD: {}",
             server.server_output()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(directory.is_absolute());
     assert!(directory.is_dir());
@@ -139,7 +139,7 @@ async fn absent_directory_settings_split_reaches_real_shell() {
     assert!(after.panes.iter().any(|entry| entry.id == pane));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn unsupported_directory_aware_split_preserves_existing_runtime() {
     let mut server = support::ServerEnv::new("spawn-directory");
     server.write_config(

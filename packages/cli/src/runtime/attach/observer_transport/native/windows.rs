@@ -1,7 +1,7 @@
 use std::{os::windows::io::AsRawHandle, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use switchy_async::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use windows_sys::Win32::{
     Storage::FileSystem::SECURITY_IDENTIFICATION, System::Pipes::GetNamedPipeServerProcessId,
 };
@@ -44,7 +44,7 @@ async fn connect_to_parent(path: &Path, expected: u32) -> Result<NamedPipeClient
             Ok(stream) => break stream,
             Err(error) if error.raw_os_error() == Some(231) /* ERROR_PIPE_BUSY */ => {
                 // The caller's existing connection deadline bounds all retries.
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             Err(error) => return Err(error).context("connect private observer pipe"),
         }
@@ -69,7 +69,7 @@ pub(in super::super) async fn connect(path: &Path) -> Result<NamedPipeClient> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::windows::named_pipe::ServerOptions;
+    use switchy_async::net::windows::named_pipe::ServerOptions;
 
     #[test]
     fn only_single_local_pipe_names_are_accepted() {
@@ -84,7 +84,7 @@ mod tests {
         assert!(validate_endpoint(Path::new(r"\\.\pipe\private-output-test")).is_ok());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn pipe_server_must_match_explicit_parent_authority() {
         let name = format!(r"\\.\pipe\bmux-output-test-{}", uuid::Uuid::new_v4());
         let server = ServerOptions::new()

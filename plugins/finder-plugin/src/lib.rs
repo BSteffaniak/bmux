@@ -40,7 +40,7 @@ pub struct FinderPlugin {
 #[derive(Default)]
 struct FinderTasks {
     open: Arc<AtomicBool>,
-    running: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    running: std::sync::Mutex<Vec<switchy_async::task::JoinHandle<()>>>,
 }
 
 /// Releases the open finder when its response is delivered or its task drops.
@@ -240,7 +240,7 @@ fn show_views(
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) -> Result<i32, PluginCommandError> {
-    let handle = tokio::runtime::Handle::try_current()
+    let handle = switchy_async::runtime::Handle::try_current()
         .map_err(|_| PluginCommandError::unavailable("finder requires a frontend async runtime"))?;
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
     let current = bmux_plugin::block_on_typed_dispatch(
@@ -343,7 +343,7 @@ fn show_finder(
     actions: action_dispatch::ActionDispatchPort,
     mode: FinderMode,
 ) -> Result<i32, PluginCommandError> {
-    let handle = tokio::runtime::Handle::try_current()
+    let handle = switchy_async::runtime::Handle::try_current()
         .map_err(|_| PluginCommandError::unavailable("finder requires a frontend async runtime"))?;
     let _workspace_contract = bmux_workspaces_plugin_api::workspaces_state::INTERFACE_ID.as_str();
     let settings =
@@ -732,7 +732,7 @@ fn build_entries(
 
 async fn handle_response(
     entries: Vec<FinderEntry>,
-    response: tokio::sync::oneshot::Receiver<PromptResponse>,
+    response: switchy_async::sync::oneshot::Receiver<PromptResponse>,
     actions: action_dispatch::ActionDispatchPort,
     open: OpenFinder,
     action: impl FnOnce(Uuid) -> String,
@@ -900,7 +900,7 @@ bmux_plugin_sdk::plugin!(
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finder_dispatches_one_exact_activation_action() {
         let instance = bmux_plugin_runtime::InstanceScope::new(
             bmux_plugin_runtime::PluginRuntimeScopeId::default(),
@@ -912,7 +912,7 @@ mod tests {
         let (actions, mut received) =
             action_dispatch::ActionDispatchPort::channel(owner, 1).unwrap();
         let id = Uuid::from_u128(42);
-        let (response, selection) = tokio::sync::oneshot::channel();
+        let (response, selection) = switchy_async::sync::oneshot::channel();
         response
             .send(PromptResponse::Submitted(PromptValue::Single(
                 id.to_string(),
@@ -938,13 +938,13 @@ mod tests {
             format!("plugin:bmux.workspaces:activate-tab {id}")
         );
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(10), received.recv())
+            switchy_async::time::timeout(std::time::Duration::from_millis(10), received.recv())
                 .await
                 .is_err()
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finder_closes_before_dispatching_its_switch() {
         let instance = bmux_plugin_runtime::InstanceScope::new(
             bmux_plugin_runtime::PluginRuntimeScopeId::default(),
@@ -956,9 +956,9 @@ mod tests {
         let (actions, mut received) =
             action_dispatch::ActionDispatchPort::channel(owner, 1).unwrap();
         let id = Uuid::from_u128(7);
-        let (response, selection) = tokio::sync::oneshot::channel();
+        let (response, selection) = switchy_async::sync::oneshot::channel();
         let open = Arc::new(AtomicBool::new(true));
-        let task = tokio::spawn(handle_response(
+        let task = switchy_async::task::spawn(handle_response(
             vec![FinderEntry {
                 context_id: id,
                 label: "other/tab".into(),
@@ -985,9 +985,9 @@ mod tests {
         task.await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn aborted_response_task_releases_the_finder() {
-        let (_response, selection) = tokio::sync::oneshot::channel::<PromptResponse>();
+        let (_response, selection) = switchy_async::sync::oneshot::channel::<PromptResponse>();
         let instance = bmux_plugin_runtime::InstanceScope::new(
             bmux_plugin_runtime::PluginRuntimeScopeId::default(),
         );
@@ -997,7 +997,7 @@ mod tests {
         owner.mark_active().unwrap();
         let (actions, _received) = action_dispatch::ActionDispatchPort::channel(owner, 1).unwrap();
         let open = Arc::new(AtomicBool::new(true));
-        let task = tokio::spawn(handle_response(
+        let task = switchy_async::task::spawn(handle_response(
             Vec::new(),
             selection,
             actions,

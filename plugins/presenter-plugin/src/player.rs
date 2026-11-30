@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub(crate) struct RemoteConnection {
-    pub actions: tokio::sync::mpsc::Sender<bmux_presenter_runtime::Action>,
-    pub updates: tokio::sync::mpsc::Receiver<Result<crate::viewer::RemoteUpdate, String>>,
+    pub actions: switchy_async::sync::mpsc::BoundedSender<bmux_presenter_runtime::Action>,
+    pub updates: switchy_async::sync::mpsc::BoundedReceiver<Result<crate::viewer::RemoteUpdate, String>>,
     pub receive_only: bool,
 }
 
@@ -204,7 +204,7 @@ pub(crate) struct Player {
     pub surfaces: Vec<bmux_presenter_runtime::mirror::MirrorFrame>,
     producer_run: Option<String>,
     producer_generation: u64,
-    reloads: Option<tokio::sync::mpsc::Receiver<Result<(Deck, crate::rich::RichAssets), String>>>,
+    reloads: Option<switchy_async::sync::mpsc::BoundedReceiver<Result<(Deck, crate::rich::RichAssets), String>>>,
     pub remote: Option<RemoteConnection>,
     pub deck: Deck,
     pub state: PresentationState,
@@ -214,7 +214,7 @@ pub(crate) struct Player {
     last_source: Option<std::time::SystemTime>,
     pub status: Option<String>,
     pub browser: Option<std::sync::Arc<std::sync::Mutex<crate::web::Browser>>>,
-    pub stop: Option<tokio::sync::watch::Receiver<bool>>,
+    pub stop: Option<switchy_async::sync::watch::Receiver<bool>>,
     browser_publication_error: Option<String>,
     audience_size: Size,
 }
@@ -927,8 +927,8 @@ impl Program for Player {
                         let Some(received) = received else { break };
                         let update = match received {
                             Ok(update) => update,
-                            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            Err(switchy_async::sync::mpsc::error::TryRecvError::Empty) => break,
+                            Err(switchy_async::sync::mpsc::error::TryRecvError::Disconnected) => {
                                 if self.browser.is_some() {
                                     return Ok(Update::exit());
                                 }
@@ -1856,17 +1856,17 @@ pub(crate) async fn run(player: Player) -> Result<()> {
     }
 }
 
-fn start_reloads(player: &mut Player) -> Option<tokio::task::JoinHandle<()>> {
+fn start_reloads(player: &mut Player) -> Option<switchy_async::task::JoinHandle<()>> {
     let mut reload_task = None;
     if let Some(source) = player.source.take() {
-        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, receiver) = switchy_async::sync::mpsc::channel(1);
         player.reloads = Some(receiver);
         let mut modified = player.last_source.take();
-        reload_task = Some(tokio::spawn(async move {
+        reload_task = Some(switchy_async::task::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                switchy_async::time::sleep(Duration::from_millis(300)).await;
                 let path = source.clone();
-                let result = tokio::task::spawn_blocking(move || {
+                let result = switchy_async::task::spawn_blocking(move || {
                     let next = std::fs::metadata(&path)
                         .and_then(|metadata| metadata.modified())
                         .ok();
@@ -1910,7 +1910,7 @@ pub(crate) async fn run_headless(
     let reload_task = start_reloads(&mut player);
     let mut width = 80;
     let mut height = 24;
-    let mut tick = tokio::time::interval(Duration::from_millis(300));
+    let mut tick = switchy_async::time::interval(Duration::from_millis(300));
     let mut publication_pending = match browser.publish(&mut player, width, height) {
         Ok(()) => false,
         Err(error) => {
@@ -1919,8 +1919,8 @@ pub(crate) async fn run_headless(
         }
     };
     let result = loop {
-        let changed = tokio::select! {
-            signal = tokio::signal::ctrl_c() => { break signal.map_err(anyhow::Error::from); }
+        let changed = switchy_async::select! {
+            signal = switchy_async::signal::ctrl_c() => { break signal.map_err(anyhow::Error::from); }
             request = browser.viewport_request() => {
                 if let Some(request) = request {
                     if browser.viewport_is_current(&request) {
@@ -2020,9 +2020,9 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
     let (runtime, handle) = Runtime::new(player, presenter, RuntimeConfig::default());
     let mut input = TerminalInput::start::<Player>(handle.clone(), Message::InputError);
     let tick_handle = handle.clone();
-    let tick = tokio::spawn(async move {
+    let tick = switchy_async::task::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            switchy_async::time::sleep(Duration::from_millis(300)).await;
             tick_handle.schedule_timer(
                 bmux_tui_runtime::TimerId::new("presentation.reload"),
                 Instant::now(),
@@ -2030,7 +2030,7 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
         }
     });
     let signal_handle = handle.clone();
-    let signals = tokio::spawn(async move {
+    let signals = switchy_async::task::spawn(async move {
         let external_stop = async {
             if let Some(mut stop) = stop {
                 while !*stop.borrow() {
@@ -2042,22 +2042,22 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
                 std::future::pending::<()>().await;
             }
         };
-        tokio::select! {
+        switchy_async::select! {
             _ = external_stop => (),
             _ = async {
         #[cfg(unix)]
         {
             if let Ok(mut terminate) =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::terminate())
             {
-                tokio::select! { _ = tokio::signal::ctrl_c() => (), _ = terminate.recv() => () }
+                switchy_async::select! { _ = switchy_async::signal::ctrl_c() => (), _ = terminate.recv() => () }
             } else {
-                let _ = tokio::signal::ctrl_c().await;
+                let _ = switchy_async::signal::ctrl_c().await;
             }
         }
         #[cfg(not(unix))]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            let _ = switchy_async::signal::ctrl_c().await;
         }
             } => (),
         }
@@ -2135,7 +2135,7 @@ async fn shutdown_local_demos(player: &mut Player) -> Result<()> {
     };
     // One deadline for all demos, not twenty seconds per failed controller.
     // The service remains authoritative for unresolved resources after UI exit.
-    match tokio::time::timeout(Duration::from_secs(30), demos.shutdown()).await {
+    match switchy_async::time::timeout(Duration::from_secs(30), demos.shutdown()).await {
         Ok(result) => result.map_err(anyhow::Error::msg),
         Err(_) => Err(anyhow::anyhow!(
             "Presenter closed; playbook cleanup is NOT acknowledged. Owned runner must reconcile; do not restart until settled."
@@ -2243,7 +2243,7 @@ mod tests {
             player.update(tick()).unwrap().invalidation,
             bmux_tui_runtime::Invalidation::None
         ));
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let (sender, receiver) = switchy_async::sync::mpsc::channel(4);
         player.reloads = Some(receiver);
         assert!(sender.try_send(Ok((deck, player.rich.clone()))).is_ok());
         assert!(matches!(
@@ -2273,8 +2273,8 @@ mod tests {
             .build()
             .unwrap();
         let mut player = Player::local(deck.clone(), None, true);
-        let (actions, _actions) = tokio::sync::mpsc::channel(4);
-        let (updates, receiver) = tokio::sync::mpsc::channel(4);
+        let (actions, _actions) = switchy_async::sync::mpsc::channel(4);
+        let (updates, receiver) = switchy_async::sync::mpsc::channel(4);
         player.remote = Some(RemoteConnection {
             actions,
             updates: receiver,
@@ -2342,7 +2342,7 @@ mod tests {
         assert_eq!(player.audience_epoch().0, 2);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn playbook_launcher_opens_with_unfocused_o_or_committed_button_click() {
         use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind};
         for presenter in [false, true] {
@@ -2423,7 +2423,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn managed_playbook_launcher_routes_unfocused_o_and_button_click_to_owner() {
         use bmux_presenter_runtime::{Owner, OwnerContext, SurfaceInput};
         use bmux_tui::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -2465,8 +2465,8 @@ mod tests {
                     .is_err()
             );
             let mut player = Player::local(deck, None, false);
-            let (send, mut actions) = tokio::sync::mpsc::channel(4);
-            let (_updates, receiver) = tokio::sync::mpsc::channel(4);
+            let (send, mut actions) = switchy_async::sync::mpsc::channel(4);
+            let (_updates, receiver) = switchy_async::sync::mpsc::channel(4);
             player.remote = Some(RemoteConnection {
                 actions: send,
                 updates: receiver,
@@ -2510,7 +2510,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn audience_demo_tracks_open_close_without_execution() {
         let fixture = crate::playbook_live::reload_tests::Fixture::new();
         let deck = crate::playbook_live::reload_tests::deck("s", "old");
@@ -2721,7 +2721,7 @@ mod tests {
     use bmux_keyboard::KeyStroke;
     use bmux_presenter::builder::{DeckBuilder, SlideBuilder};
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn local_reload_retains_active_controller_and_rejects_changed_approval_atomically() {
         use crate::playbook_live::reload_tests::{Fixture, deck, empty};
         let fixture = Fixture::new();
@@ -2735,7 +2735,7 @@ mod tests {
         let mut player = Player::local(deck("s", "old"), None, true);
         player.live_demos = Some(running.demos);
         player.local_view.focused_block = Some("demo".into());
-        let (updates, receiver) = tokio::sync::mpsc::channel(4);
+        let (updates, receiver) = switchy_async::sync::mpsc::channel(4);
         player.reloads = Some(receiver);
         updates
             .try_send(Ok((
@@ -2821,7 +2821,7 @@ mod tests {
         assert!(player.local_view.pending_layout.is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn presenter_playbook_overlay_can_cover_notes_without_resizing_audience() {
         let fixture = crate::playbook_live::reload_tests::Fixture::new();
         let deck = crate::playbook_live::reload_tests::deck("s", "demo");
@@ -2985,8 +2985,8 @@ mod tests {
             .local_view
             .mirror_geometry
             .push(("demo".into(), 4, "s".into(), placement));
-        let (sender, mut actions) = tokio::sync::mpsc::channel(2);
-        let (_, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut actions) = switchy_async::sync::mpsc::channel(2);
+        let (_, receiver) = switchy_async::sync::mpsc::channel(1);
         player.remote = Some(RemoteConnection {
             actions: sender,
             updates: receiver,
@@ -3068,8 +3068,8 @@ mod tests {
         };
         let placement = surface.placement(10, 5);
         player.surfaces.push(surface);
-        let (sender, mut actions) = tokio::sync::mpsc::channel(2);
-        let (_, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut actions) = switchy_async::sync::mpsc::channel(2);
+        let (_, receiver) = switchy_async::sync::mpsc::channel(1);
         player.remote = Some(RemoteConnection {
             actions: sender,
             updates: receiver,
@@ -3326,8 +3326,8 @@ mod tests {
         )
         .unwrap();
         player.surfaces = opened.surfaces;
-        let (sender, mut actions) = tokio::sync::mpsc::channel(2);
-        let (_, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut actions) = switchy_async::sync::mpsc::channel(2);
+        let (_, receiver) = switchy_async::sync::mpsc::channel(1);
         player.remote = Some(RemoteConnection {
             actions: sender,
             updates: receiver,
@@ -3484,8 +3484,8 @@ mod tests {
             player.focus_targets(&player.registry()),
             vec![bmux_presenter::BlockId::new("count")]
         );
-        let (sender, _) = tokio::sync::mpsc::channel(1);
-        let (_, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, _) = switchy_async::sync::mpsc::channel(1);
+        let (_, receiver) = switchy_async::sync::mpsc::channel(1);
         player.remote = Some(RemoteConnection {
             actions: sender,
             updates: receiver,
@@ -3925,8 +3925,8 @@ mod tests {
                 .contains("PRIVATESECRET")
         );
         player.remote = Some(RemoteConnection {
-            actions: tokio::sync::mpsc::channel(1).0,
-            updates: tokio::sync::mpsc::channel(1).1,
+            actions: switchy_async::sync::mpsc::channel(1).0,
+            updates: switchy_async::sync::mpsc::channel(1).1,
             receive_only: true,
         });
         player.notes = None;

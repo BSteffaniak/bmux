@@ -151,7 +151,7 @@ fn native_approval_matches_explicit_component_but_issues_no_grant() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn identical_metadata_without_selected_loader_receipt_cannot_bind_native_grant() {
     struct Inert;
     impl bmux_plugin_sdk::definition::PluginInstance for Inert {}

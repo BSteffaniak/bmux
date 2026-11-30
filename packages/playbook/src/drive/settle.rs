@@ -141,7 +141,7 @@ pub async fn settle(
         if !is_running(&status) {
             // Give the last output a moment to reach the screen.
             if !status.output_drained {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
                 let status = session::status(client, record).await?;
                 return Ok(exited_from_status(&status, start.elapsed()));
             }
@@ -181,7 +181,7 @@ pub async fn settle(
                 reason: reason.to_owned(),
             });
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        switchy_async::time::sleep(Duration::from_millis(15)).await;
     }
 }
 

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bmux_client::BmuxClient;
-use tokio::sync::oneshot;
+use switchy_async::sync::oneshot;
 
 pub use crate::runtime::attach::frontend_bindings::{FrontendBindingRegistrar, FrontendBindings};
 
@@ -82,7 +82,7 @@ pub fn submit_prompt_with_events(
 ) -> std::result::Result<
     (
         oneshot::Receiver<PromptResponse>,
-        tokio::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
     ),
     PromptSubmitError,
 > {
@@ -108,7 +108,7 @@ pub async fn request_prompt_with_events(
 ) -> std::result::Result<
     (
         PromptResponse,
-        tokio::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
     ),
     PromptSubmitError,
 > {

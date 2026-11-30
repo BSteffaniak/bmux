@@ -4,9 +4,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-fn fixture(task: tokio::task::JoinHandle<Result<()>>) -> NativePreparation {
-    let (committed, _receiver) = tokio::sync::oneshot::channel();
-    let (abandoned, _abandonment) = tokio::sync::oneshot::channel();
+fn fixture(task: switchy_async::task::JoinHandle<Result<()>>) -> NativePreparation {
+    let (committed, _receiver) = switchy_async::sync::oneshot::channel();
+    let (abandoned, _abandonment) = switchy_async::sync::oneshot::channel();
     NativePreparation {
         task,
         committed: Some(committed),
@@ -14,11 +14,11 @@ fn fixture(task: tokio::task::JoinHandle<Result<()>>) -> NativePreparation {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn lost_preparation_never_polls_or_replays_attachment() {
-    let task = tokio::spawn(async { anyhow::bail!("lease lost") });
+    let task = switchy_async::task::spawn(async { anyhow::bail!("lease lost") });
     while !task.is_finished() {
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
     }
     let effects = Arc::new(AtomicUsize::new(0));
     let observed = effects.clone();
@@ -32,9 +32,9 @@ async fn lost_preparation_never_polls_or_replays_attachment() {
     assert_eq!(effects.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn released_preparation_allows_exactly_one_attachment_future() {
-    let task = tokio::spawn(async { Ok(()) });
+    let task = switchy_async::task::spawn(async { Ok(()) });
     let effects = Arc::new(AtomicUsize::new(0));
     let observed = effects.clone();
     fixture(task)
@@ -47,12 +47,12 @@ async fn released_preparation_allows_exactly_one_attachment_future() {
     assert_eq!(effects.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn drop_requests_abandonment_and_commit_is_one_shot() {
-    let (committed, receiver) = tokio::sync::oneshot::channel();
-    let (abandoned, abandonment) = tokio::sync::oneshot::channel();
+    let (committed, receiver) = switchy_async::sync::oneshot::channel();
+    let (abandoned, abandonment) = switchy_async::sync::oneshot::channel();
     let mut preparation = NativePreparation {
-        task: tokio::spawn(async { std::future::pending().await }),
+        task: switchy_async::task::spawn(async { std::future::pending().await }),
         committed: Some(committed),
         abandoned: Some(abandoned),
     };

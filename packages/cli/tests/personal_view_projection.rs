@@ -177,7 +177,7 @@ async fn connect_as(paths: &ConfigPaths, principal: Uuid) -> Result<BmuxClient> 
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
             Err(error) => return Err(error.into()),
         }
     }
@@ -230,7 +230,7 @@ async fn wait_bar(frame: &Frame, label: &str, names: &[&str], hidden: &[&str]) -
             "view {label} never showed tabs {names:?} without {hidden:?}; frame: {:#?}",
             frame.lock().map(|rows| rows.clone()).unwrap_or_default()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -278,9 +278,9 @@ impl WireAttachment {
 
     /// Drain delivered events for a moment.
     async fn drain(&mut self) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        let deadline = switchy_async::time::Instant::now() + Duration::from_millis(100);
         loop {
-            match tokio::time::timeout_at(deadline, self.client.event_receiver().recv()).await {
+            match switchy_async::time::timeout_at(deadline, self.client.event_receiver().recv()).await {
                 Ok(Some(ServerEvent::PluginBusEvent { kind, payload }))
                     if kind == STATE_KIND.as_str() =>
                 {
@@ -416,7 +416,7 @@ async fn exercise() -> Result<()> {
                     "principal one's arrangement reached principal two's tab bar: {:#?}",
                     frame_b.lock().map(|rows| rows.clone()).unwrap_or_default()
                 );
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
             }
             // Restore one's order, then check projections at the wire.
             let current = views::client::default_view(&mut editor)
@@ -444,8 +444,8 @@ async fn exercise() -> Result<()> {
         Ok::<(), anyhow::Error>(())
     };
     let target = alpha_session.to_string();
-    let (outcome_a, outcome_b, checks) = tokio::time::timeout(Duration::from_secs(400), async {
-        tokio::join!(
+    let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(400), async {
+        switchy_async::join!(
             run_native_with_client(client_a, &target, config.clone(), host_a),
             run_native_with_client(client_b, &target, config.clone(), host_b),
             controller,
@@ -561,7 +561,7 @@ fn each_attachment_receives_only_its_own_personal_view() -> Result<()> {
         .try_init();
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    tokio::runtime::Builder::new_multi_thread()
+    switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

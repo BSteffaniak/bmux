@@ -202,7 +202,7 @@ async fn target(
             Instant::now() < until,
             "committed zoom target timeout: point={point:?} scale={scale}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -220,7 +220,7 @@ async fn connect(paths: &ConfigPaths) -> Result<bmux_client::BmuxClient> {
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
             Err(error) => return Err(error.into()),
         }
     }
@@ -316,7 +316,7 @@ async fn captured_history_keyboard_zoom(
             Instant::now() < until,
             "native history workload did not reach complete output"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
     // Explicit insert-mode binding routes the real EnterScrollMode action.
     // No synthetic pin or reconstructed frozen snapshot is installed by the test.
@@ -370,7 +370,7 @@ async fn captured_history_keyboard_zoom(
             Instant::now() < until,
             "EnterScrollMode did not commit captured-history grid"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     };
     let frozen = target(handle, None, 1000).await?;
     handle.try_send(NativeAttachEvent::SetPaneZoom {
@@ -432,7 +432,7 @@ async fn captured_history_keyboard_zoom(
             Instant::now() < until,
             "captured-history zoom fetch did not converge: initial={baseline:?} target={current:?}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
     target(other_view, None, 1000).await?;
     Ok(())
@@ -464,11 +464,11 @@ async fn set_scale(handle: &NativeAttachHandle, scale: u16) -> Result<()> {
             let receipt = handle.try_set_pane_zoom(target, scale)?;
             while receipt.status() == NativePaneZoomRequestStatus::Pending {
                 ensure!(Instant::now() < until, "scale request settlement timeout");
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
         }
         ensure!(Instant::now() < until, "scale convergence timeout: {scale}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -524,7 +524,7 @@ async fn positioned_transition_sizing(
                 Instant::now() < until,
                 "zoom-before-launch positioned geometry did not converge"
             );
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
         ensure!(sent, "transition did not exercise authorized resize");
         type_command(handle, "size").await?;
@@ -563,7 +563,7 @@ async fn positioned_transition_sizing(
                 break;
             }
             ensure!(Instant::now() < until, "PTY size probe absent");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
         set_scale(handle, 1000).await?;
         type_command(handle, "normal").await?;
@@ -585,7 +585,7 @@ async fn positioned_transition_sizing(
                 break;
             }
             ensure!(Instant::now() < until, "alternate exit timeout");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
         set_scale(handle, 750).await?;
     }
@@ -690,7 +690,7 @@ async fn exercise() -> Result<()> {
                     break;
                 }
                 ensure!(Instant::now() < until, "source workload readiness timeout");
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
             let before_first = canonical(&mut control, session, first).await?;
             let before_second = canonical(&mut control, session, second).await?;
@@ -722,7 +722,7 @@ async fn exercise() -> Result<()> {
                     break;
                 }
                 ensure!(Instant::now() < until, "failed output was not exercised");
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
             ensure!(
                 receipt.status() == NativePaneZoomRequestStatus::Applied,
@@ -749,7 +749,7 @@ async fn exercise() -> Result<()> {
             let until = Instant::now() + LIMIT;
             while foreign.status() == NativePaneZoomRequestStatus::Pending {
                 ensure!(Instant::now() < until, "foreign token did not settle");
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
             ensure!(
                 foreign.status() == NativePaneZoomRequestStatus::Rejected,
@@ -808,8 +808,8 @@ async fn exercise() -> Result<()> {
         Ok::<(), anyhow::Error>(())
     };
     let session_target = session.to_string();
-    let (outcome_a, outcome_b, checks) = tokio::time::timeout(Duration::from_secs(90), async {
-        tokio::join!(
+    let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(90), async {
+        switchy_async::join!(
             async {
                 let result =
                     run_native_with_client(client_a, &session_target, config.clone(), host_a).await;
@@ -843,7 +843,7 @@ fn two_panes_two_views_normal_zoom_and_failed_output_preserve_source_authority()
         .try_init();
     // Run in this integration-test process only. Native plugin configuration is
     // process-global/thread-local; neither attach future migrates across threads.
-    tokio::runtime::Builder::new_multi_thread()
+    switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

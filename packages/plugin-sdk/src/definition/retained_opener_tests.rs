@@ -41,7 +41,7 @@ fn recovery_v2_selected_rejection_survives_clone_and_decorators() {
     assert_ne!(bound, rebound);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn from_bound_preserves_selected_v2_and_origin_admission_without_v1_fallback() {
     use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
     struct Selected(Arc<AtomicUsize>);

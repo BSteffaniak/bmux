@@ -72,7 +72,7 @@ fn plugin_side_crates() -> Vec<PathBuf> {
 const RUNTIME_CONSTRUCTION: [&str; 3] = [
     "Builder::new_current_thread(",
     "Builder::new_multi_thread(",
-    "tokio::runtime::Runtime::new(",
+    "switchy_async::runtime::Runtime::new(",
 ];
 
 /// Remaining legacy executors built by synchronous command and service bridges in
@@ -127,12 +127,12 @@ fn plugin_code_never_builds_a_runtime() {
 /// Tokio APIs that need a runtime context in the calling image. Inside a
 /// dynamic library they find none and panic.
 const RUNTIME_BOUND_TOKIO: [&str; 10] = [
-    "tokio::spawn(",
-    "tokio::time::",
-    "tokio::task::spawn",
-    "tokio::task::block_in_place",
-    "tokio::net::",
-    "tokio::process::",
+    "switchy_async::task::spawn(",
+    "switchy_async::time::",
+    "switchy_async::task::spawn",
+    "switchy_async::task::block_in_place",
+    "switchy_async::net::",
+    "switchy_async::process::",
     "Handle::current()",
     "Handle::try_current()",
     "Builder::new_current_thread(",

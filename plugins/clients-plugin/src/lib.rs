@@ -1451,20 +1451,20 @@ fn spawn_follow_observer(
     host: PluginHostServices,
 ) -> std::result::Result<(), PluginCommandError> {
     use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
-    use tokio::sync::broadcast::error::RecvError;
+    use switchy_async::sync::broadcast::error::RecvError;
     tasks
         .spawn_background(
             "clients-follow-observer",
             move |mut cancellation| async move {
                 let kind = contexts_events::EVENT_KIND;
-                let mut receiver = tokio::select! {
+                let mut receiver = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<ContextEvent>(&kind) => {
                         ready.map_err(|error| error.to_string())?
                     }
                 };
                 loop {
-                    let event = tokio::select! {
+                    let event = switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         event = receiver.recv() => event,
                     };

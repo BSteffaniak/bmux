@@ -11,23 +11,14 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = [
-    "io-util",
-    "macros",
-    "net",
-    "process",
-    "rt",
-    "sync",
-    "time",
-] }
 tracing = { workspace = true, features = ["std"] }
 uuid = { workspace = true, features = ["serde", "std", "v4"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
 default = []
@@ -36,3 +27,11 @@ default = []
 [package.metadata.switchy.simulation]
 # The pane runtime simulation runs only the shutdown progress tracker.
 only = ["shutdown_progress.rs"]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 ab_glyph = { workspace = true, optional = true }
 bmux_appearance = { workspace = true, optional = true }
 bmux_attach_layout_protocol = { workspace = true, optional = true }
@@ -49,16 +50,6 @@ clap = { workspace = true, optional = true, features = [
 fontdb = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = [
-    "fs",
-    "io-std",
-    "io-util",
-    "signal",
-    "macros",
-    "rt",
-    "sync",
-    "time",
-] }
 
 bmux_unicode_segmentation = { workspace = true, optional = true }
 
@@ -72,7 +63,6 @@ uuid    = { workspace = true, features = ["serde", "std", "v4"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio    = { workspace = true, features = ["test-util"] }
 
 [features]
 default = []
@@ -135,5 +125,12 @@ runtime = [
     "dep:bmux_terminal_grid",
     "dep:bmux_terminal",
     "dep:serde_json",
-    "dep:tokio",
 ]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

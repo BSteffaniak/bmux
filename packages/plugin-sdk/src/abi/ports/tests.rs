@@ -696,7 +696,7 @@ mod availability_v1 {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn negotiated_lookup_retains_reads_and_acks_without_reexecution() {
         for presence in [
             SelectedServiceAvailability::Present,
@@ -724,7 +724,7 @@ mod availability_v1 {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn settled_activation_lookup_uses_retained_host_scope_and_drains() {
         let lookup = Box::new(Lookup::new(SelectedServiceAvailability::Present));
         let mut table = lookup_table(&lookup);
@@ -751,7 +751,7 @@ mod availability_v1 {
         assert_eq!(lookup.begins.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn legacy_and_default_ports_report_unsupported_not_absent() {
         let lookup = Box::new(Lookup::new(SelectedServiceAvailability::Absent));
         for version in [PORTS_VERSION, PORTS_VERSION_V3] {
@@ -816,7 +816,7 @@ mod availability_v1 {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unsupported_version_and_host_failure_never_become_absent() {
         let mut lookup = Box::new(Lookup::new(SelectedServiceAvailability::Absent));
         lookup.unsupported = true;
@@ -955,7 +955,7 @@ mod availability_v1 {
         assert_eq!(SCOPED_CAPABILITIES_V3_RETAINED_V1, 511);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn invalid_and_cancelled_queries_do_not_reach_host() {
         let lookup = Box::new(Lookup::new(SelectedServiceAvailability::Present));
         let table = lookup_table(&lookup);

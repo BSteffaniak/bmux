@@ -116,13 +116,13 @@ struct KernelServices {
     builtins: Arc<std::sync::OnceLock<Arc<bmux_plugin::InvocationHostBuiltins>>>,
     command_route: Option<crate::runtime::plugin_kernel::CommandDispatch>,
     /// The instance's selected host reactor, never the polling thread's.
-    runtime: tokio::runtime::Handle,
+    runtime: switchy_async::runtime::Handle,
 }
 
 /// The host reactor explicitly selected for a scoped instance's callbacks.
 fn host_runtime(
     execution: &bmux_plugin::LoadedExecution,
-) -> bmux_plugin_sdk::Result<tokio::runtime::Handle> {
+) -> bmux_plugin_sdk::Result<switchy_async::runtime::Handle> {
     execution
         .callback_runtime()
         .ok_or_else(|| failure("selected callback runtime is not bound"))
@@ -523,7 +523,7 @@ impl ProductionPlugin {
                         owner.runtime,
                         &capabilities,
                         definition.clone(),
-                        tokio::runtime::Handle::current(),
+                        switchy_async::runtime::Handle::current(),
                         owner.cli_command,
                     )
                 } else {
@@ -531,7 +531,7 @@ impl ProductionPlugin {
                         &selected,
                         owner.runtime,
                         &capabilities,
-                        tokio::runtime::Handle::current(),
+                        switchy_async::runtime::Handle::current(),
                         owner.cli_command,
                     )
                 }

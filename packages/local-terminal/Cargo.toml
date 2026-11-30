@@ -13,15 +13,12 @@ version     = { workspace = true }
 [dependencies]
 anyhow        = { workspace = true }
 bmux_pty      = { workspace = true }
-switchy_async = { workspace = true, features = ["macros", "time"] }
-tokio         = { workspace = true, features = ["io-util"] }
-
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 [dev-dependencies]
 switchy_async = { workspace = true, features = [
     "macros",
     "rt-multi-thread",
     "time",
-    "tokio",
 ] }
 
 [features]
@@ -30,6 +27,14 @@ default = ["native"]
 fail-on-warnings = ["bmux_pty/fail-on-warnings"]
 
 # Real pseudo-terminals and tokio.
-native = ["bmux_pty/native", "switchy_async/tokio"]
+native = ["bmux_pty/native"]
 # Simulated terminals, processes, threads and executor, for deterministic simulation.
 simulator = ["bmux_pty/simulator", "switchy_async/thread-simulator"]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

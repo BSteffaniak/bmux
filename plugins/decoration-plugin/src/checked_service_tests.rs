@@ -54,7 +54,7 @@ impl PluginCallbackExecution for TestExecutor {
     ) -> PluginCallbackSettlement {
         Box::pin(async move {
             entry.validate_for(&authority, instance)?;
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 entry.validate_for(&authority, instance)?;
                 let result = callback();
                 drop(entry);
@@ -120,7 +120,7 @@ fn invocation(context: &NativeServiceContext) -> PluginCallContext {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn wrong_schema_has_no_effect_and_checked_apply_executes_once() {
     let counted = CountedDecoration::default();
     let effects = counted.effects.clone();
@@ -153,7 +153,7 @@ async fn wrong_schema_has_no_effect_and_checked_apply_executes_once() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn selected_definition_uses_the_same_checked_boundary() {
     let definition = crate::plugin_definition();
     let instance = definition

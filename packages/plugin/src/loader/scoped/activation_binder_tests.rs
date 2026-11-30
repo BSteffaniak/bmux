@@ -70,20 +70,20 @@ fn execution(observed: &Arc<Mutex<Observed>>) -> Arc<LoadedExecution> {
         )
         .unwrap();
     execution
-        .bind_callback_runtime(tokio::runtime::Handle::current())
+        .bind_callback_runtime(switchy_async::runtime::Handle::current())
         .unwrap();
     execution
 }
 
 async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(Duration::from_secs(10), async {
         loop {
             let polled = execution
                 .poll(id, &mut Context::from_waker(std::task::Waker::noop()))
                 .unwrap();
             match polled {
                 Poll::Ready(outcome) => break outcome,
-                Poll::Pending => tokio::time::sleep(Duration::from_millis(1)).await,
+                Poll::Pending => switchy_async::time::sleep(Duration::from_millis(1)).await,
             }
         }
     })
@@ -112,7 +112,7 @@ fn lifecycle_context() -> NativeLifecycleContext {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binder_receives_actual_scope_and_its_values_are_released_on_deactivation() {
     let observed = Arc::new(Mutex::new(Observed::default()));
     let execution = execution(&observed);
@@ -187,7 +187,7 @@ async fn binder_receives_actual_scope_and_its_values_are_released_on_deactivatio
     execution.destroy().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_binder_fails_activation_explicitly() {
     let observed = Arc::new(Mutex::new(Observed::default()));
     let execution = execution(&observed);
@@ -203,7 +203,7 @@ async fn missing_binder_fails_activation_explicitly() {
     assert!(observed.lock().unwrap().port.is_none());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failing_binder_rejects_activation_before_author_entry() {
     let observed = Arc::new(Mutex::new(Observed::default()));
     let execution = execution(&observed);
@@ -225,7 +225,7 @@ async fn failing_binder_rejects_activation_before_author_entry() {
     assert!(observed.lock().unwrap().activation.is_none());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_artifact_is_refused_an_activation_binder() {
     // SAFETY: the descriptor is this test binary's own in-process adapter,
     // owned by the process handle for the artifact's whole lifetime.

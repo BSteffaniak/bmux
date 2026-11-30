@@ -327,7 +327,7 @@ pub async fn run_inherited_sandbox_control(target: &str, stop: bool) -> Result<u
             }
             return Ok(exit_code_to_u8(status.code().unwrap_or(1)));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 

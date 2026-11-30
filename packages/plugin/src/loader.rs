@@ -1986,7 +1986,7 @@ impl NativePluginLoader {
         selected: &crate::SelectedPluginCandidate,
         runtime: bmux_plugin_runtime::PluginRuntimeScopeId,
         available_capabilities: &[String],
-        callback_runtime: tokio::runtime::Handle,
+        callback_runtime: switchy_async::runtime::Handle,
     ) -> Result<Arc<scoped::LoadedExecution>> {
         let artifact = unsafe { scoped::DefinitionArtifact::load_selected(selected) }?;
         let execution = artifact.create(runtime, selected.role(), available_capabilities)?;
@@ -2009,7 +2009,7 @@ impl NativePluginLoader {
         selected: &crate::SelectedPluginCandidate,
         runtime: bmux_plugin_runtime::PluginRuntimeScopeId,
         available_capabilities: &[String],
-        callback_runtime: tokio::runtime::Handle,
+        callback_runtime: switchy_async::runtime::Handle,
         cli_command: Option<&str>,
     ) -> Result<Arc<scoped::LoadedExecution>> {
         let artifact = unsafe {
@@ -2044,7 +2044,7 @@ impl NativePluginLoader {
         runtime: bmux_plugin_runtime::PluginRuntimeScopeId,
         available_capabilities: &[String],
         definition: bmux_plugin_sdk::definition::PluginDefinition,
-        callback_runtime: tokio::runtime::Handle,
+        callback_runtime: switchy_async::runtime::Handle,
         cli_command: Option<&str>,
     ) -> Result<Arc<scoped::LoadedExecution>> {
         let artifact = unsafe {

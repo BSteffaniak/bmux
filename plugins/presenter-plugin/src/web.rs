@@ -909,7 +909,7 @@ mod tests {
     }
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn document_listener_does_not_bypass_broadcast_raster_preparation() {
         let root =
             std::env::temp_dir().join(format!("bmux-broadcast-test-{}", uuid::Uuid::new_v4()));
@@ -966,7 +966,7 @@ mod tests {
         audience.shutdown().await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn audience_without_listener_has_no_viewport_lease_and_retains_scene() {
         let area = Rect::new(0, 0, 80, 24);
         let mut audience = Browser {
@@ -986,7 +986,7 @@ mod tests {
         };
         assert!(audience.broadcast_only());
         assert!(
-            tokio::time::timeout(
+            switchy_async::time::timeout(
                 std::time::Duration::from_millis(1),
                 audience.viewport_request()
             )
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(config.presenter.web.assets.is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn rejected_resize_retains_scene_and_next_update_recovers() {
         let directory =
             std::env::temp_dir().join(format!("bmux-presenter-web-{}", uuid::Uuid::new_v4()));

@@ -9,7 +9,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, Notify};
+use switchy_async::sync::{Mutex, Notify};
 
 #[derive(Clone)]
 pub(crate) enum ExecutionConnection {
@@ -249,7 +249,7 @@ impl OwnedRuntime {
         }
         let paths = state.paths.clone().ok_or("owned service paths missing")?;
         // Child is stored before awaiting: cancellation never abandons its ownership.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(5);
         let mut retry_delay = Duration::from_millis(50);
         let mut last_error = "owned service socket not ready".to_owned();
         loop {
@@ -267,7 +267,7 @@ impl OwnedRuntime {
                 ));
             }
             if paths.server_pid_file().exists()
-                && let Ok(Ok(mut client)) = tokio::time::timeout(
+                && let Ok(Ok(mut client)) = switchy_async::time::timeout(
                     Duration::from_millis(250),
                     bmux_client::BmuxClient::connect_with_paths(
                         &paths,
@@ -277,7 +277,7 @@ impl OwnedRuntime {
                 .await
             {
                 // Typed service availability, not just a listening socket.
-                let readiness = tokio::time::timeout(
+                let readiness = switchy_async::time::timeout(
                     Duration::from_millis(250),
                     bmux_playbook_plugin_api::playbook_state::client::lookup_preparation(
                         &mut client,
@@ -301,7 +301,7 @@ impl OwnedRuntime {
                     Ok(Ok(Ok(_))) => unreachable!("successful readiness returned above"),
                 };
             }
-            if tokio::time::Instant::now() >= deadline {
+            if switchy_async::time::Instant::now() >= deadline {
                 return Err(format!(
                     "owned presenter service startup timed out ({last_error}); child retained; diagnostics: {}; no fallback",
                     self.root.join("server.stderr.log").display()
@@ -309,8 +309,8 @@ impl OwnedRuntime {
             }
             // Readiness probes are observations, not preparation retries. Bound
             // missing/incompatible-provider traffic without abandoning the child.
-            tokio::time::sleep(
-                retry_delay.min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+            switchy_async::time::sleep(
+                retry_delay.min(deadline.saturating_duration_since(switchy_async::time::Instant::now())),
             )
             .await;
             retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(1));
@@ -329,14 +329,14 @@ impl OwnedRuntime {
         let runtime = Arc::clone(self);
         // Service ownership survives a UI timeout. Only settled worker guards
         // trigger this continuation; it never aborts the enclosing owner task.
-        tokio::spawn(async move {
+        switchy_async::task::spawn(async move {
             if let Err(error) = runtime.shutdown().await {
                 eprintln!("Presenter owned service shutdown NOT acknowledged: {error}");
             }
         });
     }
     pub async fn shutdown(&self) -> Result<(), String> {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        switchy_async::time::timeout(Duration::from_secs(20), async {
             while self.workers.load(Ordering::SeqCst) != 0 {
                 self.settled.notified().await;
             }
@@ -374,7 +374,7 @@ impl OwnedRuntime {
         }
         if !state.closed {
             let paths = state.paths.as_ref().ok_or("owned service paths missing")?;
-            let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let result = switchy_async::time::timeout(Duration::from_secs(2), async {
                 let mut client = bmux_client::BmuxClient::connect_with_paths(
                     paths,
                     "presenter owned service shutdown",
@@ -389,7 +389,7 @@ impl OwnedRuntime {
             state.stop_acknowledged = true;
             state.closed = true;
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(3);
         loop {
             if state
                 .child
@@ -405,10 +405,10 @@ impl OwnedRuntime {
                 })?;
                 return Ok(());
             }
-            if tokio::time::Instant::now() >= deadline {
+            if switchy_async::time::Instant::now() >= deadline {
                 return Err("owned service exit not confirmed; child retained".into());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
         }
     }
 }
@@ -458,7 +458,7 @@ mod tests {
         );
         assert!(!root.exists());
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn inert_shutdown_never_creates_service_root() {
         let root =
             std::env::temp_dir().join(format!("presenter-never-started-{}", uuid::Uuid::new_v4()));
@@ -477,7 +477,7 @@ mod tests {
         assert!(!root.exists());
     }
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn long_macos_state_path_uses_private_short_socket_and_acknowledged_cleanup() {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
         let state_root = tempfile::tempdir().unwrap();
@@ -533,7 +533,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unacknowledged_exit_preserves_short_runtime_and_diagnostics() {
         let root = tempfile::tempdir().unwrap();
         let runtime =

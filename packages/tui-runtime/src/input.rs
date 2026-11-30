@@ -7,8 +7,8 @@
 
 use bmux_tui::event::Event;
 use bmux_tui::terminal_io::TerminalEventStream;
-use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use switchy_async::sync::{mpsc, watch};
+use switchy_async::task::JoinHandle;
 
 use crate::program::Program;
 use crate::runtime::RuntimeHandle;
@@ -105,7 +105,7 @@ impl RawReader {
     async fn shutdown(&mut self) {
         self.request_stop();
         if let Some(thread) = self.thread.take() {
-            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+            let _ = switchy_async::task::spawn_blocking(move || thread.join()).await;
         }
     }
 }
@@ -123,7 +123,7 @@ impl Drop for RawReader {
 /// Decoded terminal events from the stdout tty through a [`RawReader`].
 #[cfg(unix)]
 struct RawEventStream {
-    receiver: mpsc::Receiver<Result<Event, std::io::Error>>,
+    receiver: mpsc::BoundedReceiver<Result<Event, std::io::Error>>,
     _reader: Option<RawReader>,
 }
 
@@ -186,7 +186,7 @@ fn observe_colors(colors: &TerminalColorState, frame: &[u8]) -> bool {
 }
 
 #[cfg(unix)]
-impl futures_util::Stream for RawEventStream {
+impl switchy_async::stream::Stream for RawEventStream {
     type Item = Result<Event, std::io::Error>;
 
     fn poll_next(
@@ -262,7 +262,7 @@ impl OpaqueInputQueue {
 /// Bounded opt-in packet reader. No shared `bmux_terminal` reader is constructed on this path.
 #[cfg(unix)]
 pub struct ManagedRawInput {
-    receiver: mpsc::Receiver<std::io::Result<RawInputPacket>>,
+    receiver: mpsc::BoundedReceiver<std::io::Result<RawInputPacket>>,
     reader: Option<RawReader>,
 }
 #[cfg(unix)]
@@ -311,7 +311,7 @@ impl Drop for ManagedRawInput {
 
 /// Managed bounded terminal event stream.
 pub struct ManagedTerminalInput {
-    receiver: mpsc::Receiver<Result<Event, std::io::Error>>,
+    receiver: mpsc::BoundedReceiver<Result<Event, std::io::Error>>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
     colors: TerminalColorState,
@@ -359,13 +359,13 @@ impl ManagedTerminalInput {
 
     fn start_stream<S>(capacity: usize, mut events: S, colors: TerminalColorState) -> Self
     where
-        S: futures_util::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
     {
         let (sender, receiver) = mpsc::channel(capacity.max(1));
         let (shutdown, mut shutdown_receiver) = watch::channel(false);
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             loop {
-                let result = tokio::select! {
+                let result = switchy_async::select! {
                     biased;
                     changed = shutdown_receiver.changed() => {
                         if changed.is_err() || *shutdown_receiver.borrow() {
@@ -373,13 +373,13 @@ impl ManagedTerminalInput {
                         }
                         continue;
                     }
-                    result = futures_util::StreamExt::next(&mut events) => match result {
+                    result = switchy_async::stream::StreamExt::next(&mut events) => match result {
                         Some(result) => result,
                         None => break,
                     },
                 };
                 let terminal = result.is_err();
-                let sent = tokio::select! {
+                let sent = switchy_async::select! {
                     biased;
                     changed = shutdown_receiver.changed() => {
                         if changed.is_err() || *shutdown_receiver.borrow() {
@@ -559,7 +559,7 @@ impl TerminalInput {
     ) -> Self
     where
         P: Program,
-        S: futures_util::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
     {
         Self::start_routed_stream::<P, S>(handle, map_error, events, None)
     }
@@ -572,12 +572,12 @@ impl TerminalInput {
     ) -> Self
     where
         P: Program,
-        S: futures_util::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
+        S: switchy_async::stream::Stream<Item = Result<Event, std::io::Error>> + Send + Unpin + 'static,
     {
         let (shutdown, mut shutdown_receiver) = watch::channel(false);
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             loop {
-                let event = tokio::select! {
+                let event = switchy_async::select! {
                     biased;
                     changed = shutdown_receiver.changed() => {
                         if changed.is_err() || *shutdown_receiver.borrow() {
@@ -585,7 +585,7 @@ impl TerminalInput {
                         }
                         continue;
                     }
-                    result = futures_util::StreamExt::next(&mut events) => match result {
+                    result = switchy_async::stream::StreamExt::next(&mut events) => match result {
                         Some(Ok(event)) => event,
                         Some(Err(error)) => {
                             let message = map_error(error);
@@ -622,7 +622,7 @@ impl TerminalInput {
                     }
                     continue;
                 }
-                let admitted = tokio::select! {
+                let admitted = switchy_async::select! {
                     biased;
                     changed = shutdown_receiver.changed() => {
                         !(changed.is_err() || *shutdown_receiver.borrow())
@@ -689,13 +689,13 @@ mod tests {
 
     use bmux_keyboard::{KeyCode, KeyStroke};
     use bmux_tui::event::Event;
-    use futures_util::StreamExt;
+    use switchy_async::stream::StreamExt;
 
     use crate::{HeadlessPresenter, Program, Runtime, RuntimeConfig, RuntimeEvent, Update};
 
     use super::{ManagedTerminalInput, TerminalInput};
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn terminal_input_forwards_key_events_into_runtime() {
         struct ExitProgram;
 
@@ -726,11 +726,11 @@ mod tests {
             RuntimeConfig::default(),
         );
         let events =
-            futures_util::stream::iter([Ok(Event::Key(KeyStroke::simple(KeyCode::Char('q'))))])
-                .chain(futures_util::stream::pending());
+            switchy_async::stream::iter([Ok(Event::Key(KeyStroke::simple(KeyCode::Char('q'))))])
+                .chain(switchy_async::stream::pending());
         let mut input = TerminalInput::start_stream::<ExitProgram, _>(handle, |_| (), events);
 
-        let output = tokio::time::timeout(Duration::from_secs(1), runtime.run())
+        let output = switchy_async::time::timeout(Duration::from_secs(1), runtime.run())
             .await
             .expect("key event should exit runtime")
             .unwrap_or_else(|_| panic!("infallible runtime failed"));
@@ -739,7 +739,7 @@ mod tests {
         assert!(output.stats.updates_completed >= 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn terminal_input_shutdown_cancels_pending_event_wait() {
         let (runtime, handle) = Runtime::new(
             ExitNeverProgram,
@@ -749,10 +749,10 @@ mod tests {
         let mut input = TerminalInput::start_stream::<ExitNeverProgram, _>(
             handle,
             |_| (),
-            futures_util::stream::pending(),
+            switchy_async::stream::pending(),
         );
 
-        tokio::time::timeout(Duration::from_secs(1), input.shutdown())
+        switchy_async::time::timeout(Duration::from_secs(1), input.shutdown())
             .await
             .expect("shutdown should cancel pending event wait");
         drop(runtime);

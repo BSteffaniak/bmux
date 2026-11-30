@@ -37,13 +37,13 @@ pub struct LocalRelay {
     recorder: Arc<Recorder>,
     // Dropped first: it shuts the server down on the runtime below.
     server: Option<Server>,
-    runtime: tokio::runtime::Runtime,
+    runtime: switchy_async::runtime::Runtime,
 }
 
 impl LocalRelay {
     #[must_use]
     pub fn start() -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()

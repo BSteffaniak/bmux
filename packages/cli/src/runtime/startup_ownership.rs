@@ -491,9 +491,9 @@ impl StartupOwnership {
                 receipt.trim_end(),
                 expected.trim_end(),
             );
-            match tokio::time::timeout(
+            match switchy_async::time::timeout(
                 std::time::Duration::from_millis(500),
-                tokio::net::UnixStream::connect(&self.socket),
+                switchy_async::net::UnixStream::connect(&self.socket),
             )
             .await
             {
@@ -524,8 +524,8 @@ impl StartupOwnership {
     pub(super) async fn prepare_endpoint(&self) -> Result<()> {
         self.validate_windows_claim()?;
         let pipe_name = self.pipe_name.clone();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
+        switchy_async::task::spawn_blocking(move || -> Result<()> {
+            match switchy_async::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(error) => {
                     Err(error).context("named pipe is busy or uncertain; refusing replacement")

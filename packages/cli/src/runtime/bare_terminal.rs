@@ -14,7 +14,7 @@ use std::{
     path::PathBuf,
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 use bmux_local_terminal::{HELLO, LIMIT, serve_attachment};
 
@@ -90,14 +90,14 @@ pub(super) async fn attach(
     stream.write_all(HELLO).await?;
     stream.write_all(&dimensions()?).await?;
     let mut ack = [0; 8];
-    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut ack)).await??;
+    switchy_async::time::timeout(Duration::from_secs(5), stream.read_exact(&mut ack)).await??;
     ensure!(&ack == HELLO, "incompatible local terminal server");
-    let mut resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    let mut resize = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::window_change())?;
+    let mut terminate = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::terminate())?;
+    let mut hangup = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::hangup())?;
     terminal::enable_raw_mode()?;
     let guard = RawMode;
-    let (mut read, mut write) = tokio::io::split(stream);
+    let (mut read, mut write) = switchy_async::io::split(stream);
     let output = async {
         loop {
             let len = usize::try_from(read.read_u32().await?)?;
@@ -112,9 +112,9 @@ pub(super) async fn attach(
     };
     let input = async {
         let mut buf = [0; 4096];
-        let mut tick = tokio::time::interval(Duration::from_millis(8));
+        let mut tick = switchy_async::time::interval(Duration::from_millis(8));
         loop {
-            tokio::select! {
+            switchy_async::select! {
                 _ = resize.recv() => {
                     write.write_u8(2).await?;
                     write.write_all(&dimensions()?).await?;
@@ -139,7 +139,7 @@ pub(super) async fn attach(
             }
         }
     };
-    let result = tokio::select! {
+    let result = switchy_async::select! {
         r = input => r,
         r = output => r,
         _ = terminate.recv() => Ok(143),

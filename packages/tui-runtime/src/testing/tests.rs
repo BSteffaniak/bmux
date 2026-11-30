@@ -9,7 +9,7 @@ use bmux_tui::hit::HitRegion;
 use bmux_tui::paint::LocalRect;
 use bmux_tui::style::Color;
 use bmux_tui::text::{Line, Span};
-use tokio::sync::oneshot;
+use switchy_async::sync::oneshot;
 
 use super::*;
 use crate::{Command, Subscription, SubscriptionKey, Update};
@@ -121,7 +121,7 @@ impl Program for Scenario {
                 Msg::Cancel(key) => Update::none().with_command(Command::cancel(key.into())),
                 Msg::Sleep(delay, text) => {
                     Update::none().with_command(Command::concurrent(async move {
-                        tokio::time::sleep(delay).await;
+                        switchy_async::time::sleep(delay).await;
                         Some(Msg::Text(text))
                     }))
                 }

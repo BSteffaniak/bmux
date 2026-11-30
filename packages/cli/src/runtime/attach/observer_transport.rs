@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bmux_web_renderer::{BrowserFrame, SurfaceProvenance};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::watch;
+use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use switchy_async::sync::watch;
 use uuid::Uuid;
 
 #[path = "observer_transport/native/mod.rs"]
@@ -127,7 +127,7 @@ async fn write_packet<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Re
         "observer frame exceeds transport bound"
     );
     let length = u32::try_from(bytes.len()).context("observer frame length")?;
-    tokio::time::timeout(IO_DEADLINE, async {
+    switchy_async::time::timeout(IO_DEADLINE, async {
         writer.write_all(&length.to_be_bytes()).await?;
         writer.write_all(bytes).await?;
         writer.flush().await
@@ -158,13 +158,13 @@ async fn pump<W: AsyncWrite + Unpin>(
 ) -> Result<()> {
     let mut baseline: Option<Arc<BrowserFrame>> = None;
     let interval = Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(max_fps)));
-    let mut next_write = tokio::time::Instant::now();
+    let mut next_write = switchy_async::time::Instant::now();
     loop {
         receiver.changed().await.context("observer source closed")?;
         // One-shot pacing after change, never an idle timer. Select the latest
         // state after waiting so intermediate frames never serialize.
-        if next_write > tokio::time::Instant::now() {
-            tokio::time::sleep_until(next_write).await;
+        if next_write > switchy_async::time::Instant::now() {
+            switchy_async::time::sleep_until(next_write).await;
         }
         // No borrow survives IO. One in-flight frame, one latest replacement,
         // and one successful baseline bound retention independently of rate.
@@ -173,7 +173,7 @@ async fn pump<W: AsyncWrite + Unpin>(
             let bytes = encode_update(&frame, baseline.as_deref())?;
             write_packet(writer, &bytes).await?;
             baseline = Some(frame);
-            next_write = tokio::time::Instant::now() + interval;
+            next_write = switchy_async::time::Instant::now() + interval;
         }
     }
 }
@@ -203,7 +203,7 @@ where
         "observer requires an explicit session UUID"
     );
     let mut request = [0; 8];
-    tokio::time::timeout(IO_DEADLINE, writer.read_exact(&mut request))
+    switchy_async::time::timeout(IO_DEADLINE, writer.read_exact(&mut request))
         .await
         .context("observer request timed out")?
         .context("observer request read")?;
@@ -212,7 +212,7 @@ where
     driver.observe_only = true;
     let (mut publisher, epoch, mut receiver) = encoded_channel(session_id);
     publisher.set_max_fps(max_fps);
-    tokio::time::timeout(IO_DEADLINE, async {
+    switchy_async::time::timeout(IO_DEADLINE, async {
         writer.write_all(STREAM_MAGIC).await?;
         writer.write_all(epoch.as_bytes()).await?;
         writer.write_all(session_id.as_bytes()).await?;
@@ -236,28 +236,28 @@ where
         // the parent decides whether to start another.
         None,
     );
-    let (mut reader, mut writer) = tokio::io::split(writer);
+    let (mut reader, mut writer) = switchy_async::io::split(writer);
     let output = pump(&mut writer, &mut receiver, max_fps);
     let disconnected = async {
         let _ = reader.read_u8().await;
     };
-    tokio::pin!(attach, output, shutdown, disconnected);
-    let deadline = tokio::time::sleep(IO_DEADLINE);
-    tokio::pin!(deadline);
+    switchy_async::pin!(attach, output, shutdown, disconnected);
+    let deadline = switchy_async::time::sleep(IO_DEADLINE);
+    switchy_async::pin!(deadline);
     let mut stopping = false;
     loop {
-        tokio::select! {
+        switchy_async::select! {
             result = &mut attach => return result.map(|outcome| outcome.status_code),
             () = &mut disconnected, if !stopping => {
                 viewport.close();
                 stopping = true;
-                deadline.as_mut().reset(tokio::time::Instant::now() + IO_DEADLINE);
+                deadline.as_mut().reset(switchy_async::time::Instant::now() + IO_DEADLINE);
             }
             result = &mut output => return result.map(|()| 0),
             () = &mut shutdown, if !stopping => {
                 viewport.close();
                 stopping = true;
-                deadline.as_mut().reset(tokio::time::Instant::now() + IO_DEADLINE);
+                deadline.as_mut().reset(switchy_async::time::Instant::now() + IO_DEADLINE);
             }
             () = &mut deadline, if stopping => return Ok(0),
         }
@@ -275,7 +275,7 @@ pub async fn run_private_worker(
     cols: u16,
     rows: u16,
 ) -> Result<u8> {
-    let stream = tokio::time::timeout(IO_DEADLINE, native::connect(socket_path))
+    let stream = switchy_async::time::timeout(IO_DEADLINE, native::connect(socket_path))
         .await
         .context("observer channel connection timed out")??;
     run_headless_observer(
@@ -284,7 +284,7 @@ pub async fn run_private_worker(
         super::super::input::TerminalGeometry { cols, rows },
         stream,
         async {
-            let _ = tokio::signal::ctrl_c().await;
+            let _ = switchy_async::signal::ctrl_c().await;
         },
     )
     .await
@@ -294,7 +294,7 @@ pub async fn run_private_worker(
 mod tests {
     use super::*;
     use bmux_tui::{geometry::Rect, presentation::PresentationState};
-    use tokio::io::AsyncReadExt;
+    use switchy_async::io::AsyncReadExt;
 
     fn snapshot(epoch: Uuid, target: Uuid, revision: u64) -> AttachSnapshot {
         let state = PresentationState::new(Rect::new(0, 0, 2, 1));
@@ -312,13 +312,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn packet_is_bounded_self_contained_native_output() {
         let epoch = Uuid::new_v4();
         let target = Uuid::new_v4();
         let frame = project_frame(&snapshot(epoch, target, 1)).unwrap();
         let bytes = bmux_web_renderer::encode_binary(&frame).unwrap();
-        let (mut writer, mut reader) = tokio::io::duplex(4096);
+        let (mut writer, mut reader) = switchy_async::io::duplex(4096);
         write_packet(&mut writer, &bytes).await.unwrap();
         let length = reader.read_u32().await.unwrap();
         let mut received = vec![0; usize::try_from(length).unwrap()];
@@ -382,20 +382,20 @@ mod tests {
         assert_eq!(latest.revision(), 3);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn pump_reconstructs_after_latest_state_replacement() {
         let target = Uuid::new_v4();
         let (mut publisher, epoch, mut receiver) = encoded_channel(target);
         let delivery = publisher.delivery.as_mut().unwrap();
         delivery(&snapshot(epoch, target, 1)).unwrap();
-        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let (mut writer, mut reader) = switchy_async::io::duplex(1);
         // A one-byte pipe ensures the first write cannot complete until read.
         let output = pump(&mut writer, &mut receiver, 60);
-        tokio::pin!(output);
-        tokio::select! {
+        switchy_async::pin!(output);
+        switchy_async::select! {
             biased;
             result = &mut output => panic!("premature output completion: {result:?}"),
-            () = tokio::task::yield_now() => {}
+            () = switchy_async::task::yield_now() => {}
         }
         delivery(&snapshot(epoch, target, 2)).unwrap();
         delivery(&snapshot(epoch, target, 3)).unwrap();
@@ -410,21 +410,21 @@ mod tests {
                 base = Some(frame);
             }
         };
-        tokio::pin!(input);
-        tokio::select! {
+        switchy_async::pin!(input);
+        switchy_async::select! {
             result = &mut output => panic!("premature output completion: {result:?}"),
             () = &mut input => {}
-            () = tokio::time::sleep(IO_DEADLINE) => panic!("coalesced delivery stalled"),
+            () = switchy_async::time::sleep(IO_DEADLINE) => panic!("coalesced delivery stalled"),
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn idle_pump_writes_nothing_and_disconnect_is_bounded() {
         let target = Uuid::new_v4();
         let (mut publisher, epoch, mut receiver) = encoded_channel(target);
-        let (mut writer, reader) = tokio::io::duplex(64);
+        let (mut writer, reader) = switchy_async::io::duplex(64);
         drop(reader);
-        let idle = tokio::time::timeout(
+        let idle = switchy_async::time::timeout(
             Duration::from_millis(5),
             pump(&mut writer, &mut receiver, 60),
         )
@@ -434,9 +434,9 @@ mod tests {
         assert!(pump(&mut writer, &mut receiver, 60).await.is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn invalid_packet_writes_no_prefix() {
-        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let (mut writer, mut reader) = switchy_async::io::duplex(16);
         assert!(write_packet(&mut writer, &[]).await.is_err());
         drop(writer);
         assert_eq!(

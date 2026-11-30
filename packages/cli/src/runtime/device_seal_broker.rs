@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{ConnectionContext, ConnectionPolicyScope, connect_with_context};
 
@@ -7,7 +7,7 @@ pub(super) async fn run_device_seal_broker(
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
     let mut input = Vec::new();
-    tokio::io::stdin()
+    switchy_async::io::stdin()
         .read_to_end(&mut input)
         .await
         .context("failed to read device-seal broker request from stdin")?;
@@ -18,7 +18,7 @@ pub(super) async fn run_device_seal_broker(
     )
     .await?;
     let output = client.device_seal_broker(input).await?;
-    tokio::io::stdout()
+    switchy_async::io::stdout()
         .write_all(&output)
         .await
         .context("failed to write device-seal broker response")?;

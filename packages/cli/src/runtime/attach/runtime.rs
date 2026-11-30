@@ -110,7 +110,7 @@ pub trait AttachTerminal: Write {
         false
     }
     /// Notified when the host has taken all output handed to it.
-    fn output_caught_up(&self) -> Option<Arc<tokio::sync::Notify>> {
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         None
     }
     /// Output-only drivers bypass terminal encoding and lifecycle entirely.
@@ -204,7 +204,7 @@ trait AttachHost {
         false
     }
     /// Notified when the host has taken all output handed to it.
-    fn output_caught_up(&self) -> Option<Arc<tokio::sync::Notify>> {
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         None
     }
     /// Independent observers never acquire input, focus, or viewport authority.
@@ -288,7 +288,7 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     fn output_backlogged(&self) -> bool {
         self.0.output_backlogged()
     }
-    fn output_caught_up(&self) -> Option<Arc<tokio::sync::Notify>> {
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         self.0.output_caught_up()
     }
     fn output(&mut self) -> Option<&mut dyn Write> {
@@ -459,7 +459,7 @@ pub use super::native_input_metrics::{QueueLatencySnapshot, QueueMetricsSnapshot
 /// Bounded command sender. Closing all senders explicitly detaches the view.
 #[derive(Clone)]
 pub struct NativeAttachHandle(
-    tokio::sync::mpsc::Sender<QueuedNativeEvent>,
+    switchy_async::sync::mpsc::BoundedSender<QueuedNativeEvent>,
     Arc<std::sync::atomic::AtomicU64>,
     super::native_input_metrics::QueueMetrics,
     super::pane_zoom_native::SharedZoom,
@@ -609,10 +609,10 @@ impl NativeAttachHandle {
             }
             Err(error) => {
                 let reason = match error {
-                    tokio::sync::mpsc::error::TrySendError::Full(()) => {
+                    switchy_async::sync::mpsc::error::TrySendError::Full(()) => {
                         super::native_input_metrics::Rejection::Full
                     }
-                    tokio::sync::mpsc::error::TrySendError::Closed(()) => {
+                    switchy_async::sync::mpsc::error::TrySendError::Closed(()) => {
                         super::native_input_metrics::Rejection::Closed
                     }
                 };
@@ -713,7 +713,7 @@ pub struct NativeAttachHost {
     geometry: TerminalGeometry,
     viewport_generation: u64,
     live_viewport_generation: Arc<std::sync::atomic::AtomicU64>,
-    events: tokio::sync::mpsc::Receiver<QueuedNativeEvent>,
+    events: switchy_async::sync::mpsc::BoundedReceiver<QueuedNativeEvent>,
     observer: Option<super::observer::AttachObserverPublisher>,
     accepted_revision: Arc<std::sync::atomic::AtomicU64>,
     pending: std::collections::VecDeque<NativeAttachEvent>,
@@ -775,7 +775,7 @@ impl NativeAttachHost {
             columns > 0 && rows > 0,
             "native attach viewport must be nonempty"
         );
-        let (sender, events) = tokio::sync::mpsc::channel(256);
+        let (sender, events) = switchy_async::sync::mpsc::channel(256);
         let accepted_revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let receipt = accepted_revision.clone();
         let live_viewport_generation =
@@ -1449,7 +1449,7 @@ pub struct HeadlessAttachTerminalHandle {
     scrollback: Arc<Mutex<bool>>,
     #[cfg(test)]
     screen: Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
+    event_tx: switchy_async::sync::mpsc::UnboundedSender<Event>,
     geometry: Arc<Mutex<TerminalGeometry>>,
     output: Arc<Mutex<HeadlessTerminalOutput>>,
     pending_output_chunks: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -1588,7 +1588,7 @@ pub struct HeadlessAttachTerminal {
     #[cfg(test)]
     screen: Arc<Mutex<bmux_terminal_grid::TerminalGridStream>>,
     geometry: Arc<Mutex<TerminalGeometry>>,
-    event_rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    event_rx: switchy_async::sync::mpsc::UnboundedReceiver<Event>,
     output: Arc<Mutex<HeadlessTerminalOutput>>,
     pending_output_chunks: Arc<Mutex<Vec<Vec<u8>>>>,
     attached_session_id: Arc<Mutex<Option<Uuid>>>,
@@ -1598,7 +1598,7 @@ pub struct HeadlessAttachTerminal {
 impl HeadlessAttachTerminal {
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> (Self, HeadlessAttachTerminalHandle) {
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = switchy_async::sync::mpsc::unbounded_channel();
         #[cfg(test)]
         let scrollback = Arc::new(Mutex::new(false));
         #[cfg(test)]
@@ -1819,7 +1819,7 @@ impl AttachTerminal for RealAttachTerminal {
         self.terminal.writer().backlogged()
     }
 
-    fn output_caught_up(&self) -> Option<Arc<tokio::sync::Notify>> {
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
         Some(self.terminal.writer().caught_up())
     }
 
@@ -2338,7 +2338,7 @@ async fn typed_list_contexts_bmux(
 /// server's generic `Request::InvokeService` envelope.
 fn attach_async_service_route(
     client: &impl bmux_plugin_sdk::TypedDispatchClient,
-    sender: tokio::sync::mpsc::Sender<bmux_plugin::AsyncServiceRequest>,
+    sender: switchy_async::sync::mpsc::BoundedSender<bmux_plugin::AsyncServiceRequest>,
 ) -> Result<bmux_plugin::AsyncServiceClient> {
     Ok(
         bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
@@ -4917,7 +4917,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
     ensure_provider_ack("viewport", &ack)?;
 
     let ended = loop {
-        tokio::select! {
+        switchy_async::select! {
             biased;
             event = session.next_event() => {
                 let event = match event {
@@ -4998,7 +4998,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     if burst.provider_changed || drained >= MAX_PROVIDER_INPUT_BURST {
                         break None;
                     }
-                    match futures_util::FutureExt::now_or_never(terminal.next_event()) {
+                    match switchy_async::future::FutureExt::now_or_never(terminal.next_event()) {
                         Some(event) => next = event?,
                         None => break None,
                     }
@@ -6441,10 +6441,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         view_state.outer_paste_capture_enabled,
     )?;
     let mut attach_input_processor = InputProcessor::new(attach_keymap.clone(), keyboard_enhanced);
-    let async_service_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
-    let (async_service_tx, mut async_service_rx) = tokio::sync::mpsc::channel(16);
+    let async_service_slots = std::sync::Arc::new(switchy_async::sync::Semaphore::new(16));
+    let (async_service_tx, mut async_service_rx) = switchy_async::sync::mpsc::channel(16);
     view_state.async_services = Some(attach_async_service_route(&client, async_service_tx)?);
-    let (prompt_host_tx, mut prompt_host_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (prompt_host_tx, mut prompt_host_rx) = switchy_async::sync::mpsc::unbounded_channel();
     // This attachment's own scoped host serves activation-bound frontends; the
     // process-global compatibility channel still serves plugins that submit
     // through it. An embedder-supplied scoped host never replaces or consults
@@ -6456,7 +6456,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         None
     };
     let mut prompt_host_open = compatibility_hosts;
-    let (action_dispatch_tx, mut action_dispatch_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (action_dispatch_tx, mut action_dispatch_rx) = switchy_async::sync::mpsc::unbounded_channel();
     let _action_dispatch_guard = if compatibility_hosts {
         Some(action_dispatch::register_host(action_dispatch_tx))
     } else {
@@ -6465,7 +6465,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     };
     let mut action_dispatch_open = compatibility_hosts;
     // Default exit reason; always overwritten before the loop breaks, but the
-    // compiler cannot prove this through the tokio::select! macro expansion.
+    // compiler cannot prove this through the switchy_async::select! macro expansion.
     #[allow(unused_assignments)]
     let mut exit_reason = AttachExitReason::Detached;
 
@@ -6516,7 +6516,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // the attach tab bar can render the authoritative plugin-owned
     // window order without polling. Seeds `view_state.cached_tab_list`
     // synchronously with the current value (if any), then drives live
-    // updates through a `tokio::select!` arm below. When the plugin
+    // updates through a `switchy_async::select!` arm below. When the plugin
     // has not registered the channel (plugin absent / not yet
     // activated), the tab bar falls back to `cached_contexts` in raw
     // server order — baseline behavior per AGENTS.md.
@@ -6540,7 +6540,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // lost on a fresh attach. Pulling here seeds our local state
     // channel with the correct current value; subsequent mutations
     // arrive via `PluginBusEvent` and drive updates through the
-    // `tokio::select!` arm below.
+    // `switchy_async::select!` arm below.
     //
     // Silent-failure policy: if the plugin isn't loaded, the
     // `invoke_service_raw` call errors and we skip. The tab bar then
@@ -6557,15 +6557,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
     // Barriers are polled until the server says it tells this client when they change (it
     // pushes output); then only as a safety net.
-    let mut producer_barrier_tick = tokio::time::interval(Duration::from_millis(20));
+    let mut producer_barrier_tick = switchy_async::time::interval(Duration::from_millis(20));
     let mut producer_barriers_announced = false;
     let output_caught_up = terminal.output_caught_up();
     // A frame was due while the host was still taking the last one; render it when it catches up.
     let mut render_deferred = false;
-    producer_barrier_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    producer_barrier_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     let mut producer_fences = BTreeMap::<(Uuid, Uuid, u64), u64>::new();
-    let mut publication_tick = tokio::time::interval(Duration::from_secs(1));
-    publication_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut publication_tick = switchy_async::time::interval(Duration::from_secs(1));
+    publication_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     let mut observer_capture_pending = false;
     // What was painted straight over the screen while no frame could be
     // rendered; a rendered frame replaces it.
@@ -6600,7 +6600,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         } else {
             None
         };
-        tokio::select! {
+        switchy_async::select! {
             _ = producer_barrier_tick.tick() => {
                 let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
                     sync_input_producer_barriers(
@@ -6617,7 +6617,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // the server after a failure (see `ipc_policy`).
             () = async {
                 match resync_due {
-                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -6642,14 +6642,14 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // expires, not on whatever event comes next.
             () = async {
                 match status_expires {
-                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
                     None => std::future::pending().await,
                 }
             } => {}
             // This timer is armed only for deferred damage, never idle polling.
             () = async {
                 match capture_deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
                     None => std::future::pending().await,
                 }
             } => {}
@@ -6662,7 +6662,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // Armed only while a pane's synchronized update is open.
             () = async {
                 match sync_deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -6980,7 +6980,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         interface_id: request.interface_id.clone(), operation: request.operation.clone(),
                         payload: std::mem::take(&mut request.payload),
                     }).await;
-                    tokio::spawn(async move {
+                    switchy_async::task::spawn(async move {
                     let _permit = permit;
                     let result = match response {
                         Ok(response) => response.await,
@@ -7165,8 +7165,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         for _ in 0..attach_config.behavior.event_coalescing.max_events_per_frame {
             let server_event = match client.event_receiver().try_recv() {
                 Ok(server_event) => server_event,
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                Err(switchy_async::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(switchy_async::sync::mpsc::error::TryRecvError::Disconnected) => {
                     exit_reason = AttachExitReason::ConnectionLost;
                     burst_requested_exit = true;
                     break;
@@ -7570,7 +7570,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         update_output_push(&mut client, &mut view_state, &layout_state.scene).await;
         if !producer_barriers_announced && !view_state.output_push.panes.is_empty() {
             producer_barriers_announced = true;
-            producer_barrier_tick = tokio::time::interval(Duration::from_secs(1));
+            producer_barrier_tick = switchy_async::time::interval(Duration::from_secs(1));
         }
         if std::mem::take(&mut view_state.producer_barriers_changed) {
             let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
@@ -7925,8 +7925,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // What this attachment registered with the old connection: registered
     // again as the loop runs (output push, input barriers), or re-read here.
     producer_barriers_announced = false;
-    producer_barrier_tick = tokio::time::interval(Duration::from_millis(20));
-    producer_barrier_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    producer_barrier_tick = switchy_async::time::interval(Duration::from_millis(20));
+    producer_barrier_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     unrendered_paint = None;
     render_deferred = false;
     #[cfg(feature = "bundled-plugin-decoration")]
@@ -9671,7 +9671,7 @@ pub async fn handle_attach_plugin_command_action(
             run_attach_plugin_command_pipeline(client, plugin_id, command_name, args).await
         }
         AttachPluginCommandExecutionRoute::CallerProcess => {
-            let (sender, mut requests) = tokio::sync::mpsc::channel::<
+            let (sender, mut requests) = switchy_async::sync::mpsc::channel::<
                 super::super::plugin_kernel::InvokingTransportRequest,
             >(1);
             let plugin_id = plugin_id.to_string();
@@ -9687,7 +9687,7 @@ pub async fn handle_attach_plugin_command_action(
             // Work a command leaves running after it returns needs a route the
             // attach loop serves independently of this command's lifetime.
             let async_services = view_state.async_services.clone();
-            let command = tokio::task::spawn_blocking(move || {
+            let command = switchy_async::task::spawn_blocking(move || {
                 let _transport = super::super::plugin_kernel::enter_invoking_transport(sender);
                 let _async_route = async_services.map(bmux_plugin::enter_async_command_route);
                 let command_state = command_state.ok_or_else(|| ClientError::ServerError {
@@ -9717,7 +9717,7 @@ pub async fn handle_attach_plugin_command_action(
             let mut command = command;
             let mut selected_effects = Vec::new();
             let result = loop {
-                tokio::select! {
+                switchy_async::select! {
                     result = &mut command => break result,
                     Some(request) = selected_requests.recv() => {
                         if request.is_cancelled() {
@@ -9725,8 +9725,8 @@ pub async fn handle_attach_plugin_command_action(
                         } else {
                             let wire = request.wire_request(client.negotiated_protocol());
                             let response = client.start_request(wire).await;
-                            selected_effects.retain(|effect: &tokio::task::JoinHandle<()>| !effect.is_finished());
-                            selected_effects.push(tokio::spawn(async move {
+                            selected_effects.retain(|effect: &switchy_async::task::JoinHandle<()>| !effect.is_finished());
+                            selected_effects.push(switchy_async::task::spawn(async move {
                                 let result = match response {
                                     Ok(response) => response.await.map_err(anyhow::Error::from),
                                     Err(error) => Err(anyhow::Error::from(error)),
@@ -14158,7 +14158,7 @@ pub(super) fn ensure_pane_scrollback_windows(
         view_state.scrollback_fetch = Some(super::scrollback_fetch::Fetch {
             prefetch,
             request,
-            task: tokio::spawn(super::scrollback_fetch::fetch(
+            task: switchy_async::task::spawn(super::scrollback_fetch::fetch(
                 client,
                 request,
                 view_state.history_cache_for(request.pane),
@@ -15511,7 +15511,7 @@ async fn sync_remote_clipboard(
         "materialize_payload",
         v2_payload,
     );
-    let v2_result = tokio::time::timeout(
+    let v2_result = switchy_async::time::timeout(
         Duration::from_millis(sync.request_timeout_ms.max(1)),
         v2_future,
     )
@@ -15555,7 +15555,7 @@ async fn sync_remote_clipboard(
                 "materialize_payload",
                 v1_payload,
             );
-            let response_bytes = tokio::time::timeout(
+            let response_bytes = switchy_async::time::timeout(
                 Duration::from_millis(sync.request_timeout_ms.max(1)),
                 v1_future,
             )
@@ -19752,11 +19752,11 @@ mod tests {
                 _: Vec<u8>,
             ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
             {
-                futures_util::future::lazy(move |_| unreachable!())
+                switchy_async::future::lazy(move |_| unreachable!())
             }
         }
         for checked in [false, true] {
-            let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+            let (sender, _receiver) = switchy_async::sync::mpsc::channel(1);
             let route = attach_async_service_route(&ContractMode(checked), sender).unwrap();
             assert_eq!(
                 bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&route.clone()),
@@ -19846,7 +19846,7 @@ mod tests {
         assert!(native_clipboard_paste(&mut view).is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn native_host_has_no_writer_and_expands_bounded_scroll_without_loss() {
         let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, |_| Ok(())).unwrap();
         assert!(host.output().is_none());
@@ -20179,12 +20179,12 @@ mod tests {
     }
 
     #[cfg(feature = "bundled-plugin-tab-bar")]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn surface_action_uses_framed_service_transport() {
         use bmux_ipc::transport::ErasedIpcStream;
         use bmux_ipc::{Envelope, EnvelopeKind, Response, ResponsePayload};
-        let (client_stream, server_stream) = tokio::io::duplex(8192);
-        let server = tokio::spawn(async move {
+        let (client_stream, server_stream) = switchy_async::io::duplex(8192);
+        let server = switchy_async::task::spawn(async move {
             let mut stream = ErasedIpcStream::new(Box::new(server_stream));
             for step in 0..3 {
                 let envelope = stream.recv_envelope().await.unwrap();
@@ -20266,7 +20266,7 @@ mod tests {
         server.await.unwrap();
     }
     #[cfg(feature = "bundled-plugin-tab-bar")]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn inline_rename_uses_attachment_local_output_and_input() {
         for workspace in [false, true] {
             let mut state = AttachViewState::new(AttachOpenInfo {
@@ -22848,8 +22848,8 @@ mod tests {
     }
 
     pub(super) async fn disconnected_focus_test_client() -> StreamingBmuxClient {
-        let (client_stream, server_stream) = tokio::io::duplex(8192);
-        let server = tokio::spawn(async move {
+        let (client_stream, server_stream) = switchy_async::io::duplex(8192);
+        let server = switchy_async::task::spawn(async move {
             use bmux_ipc::{Envelope, EnvelopeKind, Response, ResponsePayload};
             let mut stream = bmux_ipc::transport::ErasedIpcStream::new(Box::new(server_stream));
             let envelope = stream.recv_envelope().await.unwrap();
@@ -22887,7 +22887,7 @@ mod tests {
         client
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn opted_in_control_is_dismissed_only_by_outside_pointer_down() {
         let endpoint = bmux_plugin::AttachInputEndpoint {
             capability: "example.blur".to_string(),
@@ -23331,7 +23331,7 @@ mod tests {
 
     /// Owners hear when their regions gain and lose keyboard focus, however
     /// it moved, including when a focused region goes away.
-    #[tokio::test]
+    #[switchy_async::test]
     async fn owners_are_told_when_their_regions_gain_and_lose_focus() {
         let (mut view, endpoint) = view_with_hover_focus_surface();
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -25070,7 +25070,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn attach_local_input_codec_is_resolved_before_remote_transport() {
         struct LocalCodec;
         impl bmux_plugin::render::AttachInputCodec for LocalCodec {
@@ -25128,7 +25128,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unknown_remote_input_codec_is_explicitly_unsupported_before_transport() {
         let mut client = disconnected_focus_test_client().await;
         let endpoint = bmux_plugin::AttachInputEndpoint {
@@ -25167,7 +25167,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn declining_local_surface_input_never_uses_remote_transport() {
         let endpoint = bmux_plugin::AttachInputEndpoint {
             capability: "example.local-only".into(),

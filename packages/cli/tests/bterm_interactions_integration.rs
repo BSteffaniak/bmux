@@ -27,14 +27,14 @@ async fn capture_through_background_route(
     session: uuid::Uuid,
     pane: uuid::Uuid,
 ) -> bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryCaptureV1 {
-    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
     let mut route =
         bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
             .unwrap()
             .with_service_contracts(
                 bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(owner),
             );
-    let (capture, ()) = tokio::join!(
+    let (capture, ()) = switchy_async::join!(
         state::attach_history_capture_v1(&mut route, session, pane),
         async {
             let request = receiver.recv().await.unwrap();
@@ -54,7 +54,7 @@ async fn capture_through_background_route(
     capture.unwrap().unwrap()
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn checked_capture_input_and_cross_client_denials_survive_streaming_upgrade() {
     let mut server = support::ServerEnv::new("bterm-interactions");
     server.write_config("[general]\ndefault_shell = '/bin/bash'\n");

@@ -179,7 +179,7 @@ async fn connect_as(paths: &ConfigPaths, principal: Uuid) -> Result<BmuxClient> 
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
             Err(error) => return Err(error.into()),
         }
     }
@@ -232,7 +232,7 @@ async fn wait_bar(frame: &Frame, label: &str, names: &[&str], hidden: &[&str]) -
             "view {label} never showed tabs {names:?} without {hidden:?}; frame: {:#?}",
             frame.lock().map(|rows| rows.clone()).unwrap_or_default()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -266,7 +266,7 @@ async fn wait_attached(handle: &NativeAttachHandle, session: Uuid, label: &str) 
             "view {label} never presented session {session}; presenting {:?}",
             attached_session(handle)
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -310,7 +310,7 @@ async fn wait_text(frame: &Frame, label: &str, text: &str) -> Result<()> {
             "view {label} never showed {text:?}; frame: {:#?}",
             frame.lock().map(|rows| rows.clone()).unwrap_or_default()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
     }
     Ok(())
 }
@@ -320,9 +320,9 @@ async fn cli(env: &support::ServerEnv, args: &[&str]) -> Result<(i32, String)> {
     let mut full = vec!["--runtime", "default", "--target", "local"];
     full.extend_from_slice(args);
     let mut command = isolated_command(env, &full);
-    let output = tokio::time::timeout(
+    let output = switchy_async::time::timeout(
         STARTUP,
-        tokio::task::spawn_blocking(move || command.output()),
+        switchy_async::task::spawn_blocking(move || command.output()),
     )
     .await
     .context("command line did not finish")???;
@@ -386,7 +386,7 @@ async fn wait_without(frame: &Frame, label: &str, text: &str) -> Result<()> {
             "view {label} kept showing {text:?}; frame: {:#?}",
             frame.lock().map(|rows| rows.clone()).unwrap_or_default()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
     }
     Ok(())
 }
@@ -582,7 +582,7 @@ async fn exercise() -> Result<()> {
             a.try_send(key('e', true, false))?;
             let settle = Instant::now() + Duration::from_secs(2);
             while Instant::now() < settle {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                switchy_async::time::sleep(Duration::from_millis(50)).await;
             }
             ensure!(
                 views(&mut owner_one).await? == remaining,
@@ -601,8 +601,8 @@ async fn exercise() -> Result<()> {
     };
     let target = alpha_session.to_string();
     let (outcome_a, outcome_c, outcome_b, checks) =
-        tokio::time::timeout(Duration::from_secs(400), async {
-            tokio::join!(
+        switchy_async::time::timeout(Duration::from_secs(400), async {
+            switchy_async::join!(
                 run_native_with_client(client_a, &target, config.clone(), host_a),
                 run_native_with_client(client_c, &target, config.clone(), host_c),
                 run_native_with_client(client_b, &target, config.clone(), host_b),
@@ -632,7 +632,7 @@ fn views_labels_and_follow_stay_personal_through_real_attachments() -> Result<()
         .try_init();
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    tokio::runtime::Builder::new_multi_thread()
+    switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

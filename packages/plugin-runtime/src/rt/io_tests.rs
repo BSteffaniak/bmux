@@ -15,14 +15,14 @@ use std::{
     },
     time::Duration,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 fn all() -> HostIoSet {
     HostIo::ALL.iter().collect()
 }
 
 fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
-    let host = PlugRtHost::new(tokio::runtime::Handle::current(), "test.plug-rt-io");
+    let host = PlugRtHost::new(switchy_async::runtime::Handle::current(), "test.plug-rt-io");
     host.assume_fingerprint_match(!shim);
     let client = unsafe { Client::adopt(host.table()) }.expect("valid host table");
     let client = if shim {
@@ -44,7 +44,7 @@ fn socket_path(name: &str) -> std::path::PathBuf {
 
 // ---- Bundled ----------------------------------------------------------------
 
-#[tokio::test]
+#[switchy_async::test]
 async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
     // No scope, or a scope without the grant: refused before any socket.
     let refused = TcpListener::bind("127.0.0.1:0").await.unwrap_err();
@@ -66,7 +66,7 @@ async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
     let tasks = BackgroundTasks::new().with_host_io(all());
     let _scope = tasks.enter();
     let address = listener.local_addr().unwrap();
-    let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+    let (client, accepted) = switchy_async::join!(TcpStream::connect(address), listener.accept());
     let mut client = client.unwrap();
     let (mut server, peer) = accepted.unwrap();
     assert_eq!(peer, client.local_addr().unwrap());
@@ -79,7 +79,7 @@ async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
     assert_eq!(server.read(&mut buffer).await.unwrap(), 0, "end of stream");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn bundled_processes_pipe_wait_and_kill() {
     let tasks = BackgroundTasks::new().with_host_io(all());
     let _scope = tasks.enter();
@@ -99,7 +99,7 @@ async fn dynamic_tcp(shim: bool) {
     // A pending accept and a pending read are woken by the host, not repolled.
     let polls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&polls);
-    let acceptor = tokio::spawn(async move {
+    let acceptor = switchy_async::task::spawn(async move {
         let (mut server, peer) = std::future::poll_fn(|cx| {
             counted.fetch_add(1, Ordering::SeqCst);
             listener.poll_accept(cx)
@@ -113,7 +113,7 @@ async fn dynamic_tcp(shim: bool) {
         server.read_to_end(&mut rest).await.unwrap();
         (peer, buffer, rest)
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert!(
         polls.load(Ordering::SeqCst) <= 1,
         "pending accept is not repolled"
@@ -158,17 +158,17 @@ async fn dynamic_tcp(shim: bool) {
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_tcp_round_trips_with_host_wakers() {
     dynamic_tcp(false).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_tcp_round_trips_through_the_waker_shim() {
     dynamic_tcp(true).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dynamic_opens_are_refused_without_the_declared_grant() {
     let (host, client) = dynamic(true);
     host.bind_scope(
@@ -201,7 +201,7 @@ async fn dynamic_opens_are_refused_without_the_declared_grant() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
     async fn exchange(
         listener: super::net::UnixListener,
@@ -209,7 +209,7 @@ async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
         path: &std::path::Path,
     ) {
         assert_eq!(listener.local_addr().unwrap().as_deref(), Some(path));
-        let (client, accepted) = tokio::join!(connect, listener.accept());
+        let (client, accepted) = switchy_async::join!(connect, listener.accept());
         let mut client = client.unwrap();
         let (mut server, peer) = accepted.unwrap();
         assert_eq!(peer, None, "the connecting socket is unnamed");
@@ -288,7 +288,7 @@ async fn process_contract(route: Option<HostIoRoute>) {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_processes_pipe_wait_and_kill_through_the_boundary() {
     for shim in [false, true] {
         let (host, client) = dynamic(shim);

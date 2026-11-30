@@ -267,7 +267,7 @@ impl ClusterPane {
     /// Wait for `execution_id` to be the pane's ready execution (setup only: the reconciler
     /// launches it in the background, before any attach exists).
     async fn await_ready(&self, client: &mut BmuxClient, execution_id: uuid::Uuid) {
-        let deadline = tokio::time::Instant::now() + LAUNCH_DEADLINE;
+        let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
         loop {
             let pane = self.record(client).await;
             let current = pane
@@ -278,12 +278,12 @@ impl ClusterPane {
                 return;
             }
             assert!(
-                tokio::time::Instant::now() < deadline,
+                switchy_async::time::Instant::now() < deadline,
                 "execution {execution_id} not ready in time: {:?} ({:?})",
                 pane.availability,
                 pane.availability_reason
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            switchy_async::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
@@ -373,7 +373,7 @@ impl Attached {
             endpoint_connector: Some(std::sync::Arc::new(ServerConfigConnector::new(server))),
             viewport: None,
         };
-        let opened = tokio::time::timeout(PUSH_DEADLINE, provider.open(resolved, None, context))
+        let opened = switchy_async::time::timeout(PUSH_DEADLINE, provider.open(resolved, None, context))
             .await
             .expect("cluster attach opens in time")
             .expect("open cluster attach");
@@ -400,9 +400,9 @@ impl Attached {
         mut done: impl FnMut(&mut AttachState) -> bool,
     ) -> Pushed {
         let mut pushed = Pushed::default();
-        let until = tokio::time::Instant::now() + deadline;
+        let until = switchy_async::time::Instant::now() + deadline;
         while !done(&mut self.state) {
-            let Ok(event) = tokio::time::timeout_at(until, self.session.next_event()).await else {
+            let Ok(event) = switchy_async::time::timeout_at(until, self.session.next_event()).await else {
                 panic!(
                     "{what}: not pushed within {deadline:?}; pushed={pushed:?}; rendered={:?}",
                     rendered(&mut self.state)
@@ -539,7 +539,7 @@ async fn replicate(server: &ServerEnv) {
 #[test]
 #[serial]
 fn cluster_attach_replicates_a_worker_pane_through_pushed_frames() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()

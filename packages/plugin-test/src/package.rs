@@ -20,15 +20,16 @@ static LOADED: Mutex<BTreeMap<String, Arc<DefinitionArtifact>>> = Mutex::new(BTr
 /// The process's host runtime for dynamic plugins: their plug-rt table is
 /// bound to it for the life of the process, like a server's runtime, so it
 /// outlives any one test's runtime.
-fn host_runtime() -> bmux_plugin_sdk::Result<&'static tokio::runtime::Runtime> {
-    static RUNTIME: OnceLock<std::io::Result<tokio::runtime::Runtime>> = OnceLock::new();
+fn host_runtime() -> bmux_plugin_sdk::Result<&'static switchy_async::runtime::Runtime> {
+    static RUNTIME: OnceLock<std::io::Result<switchy_async::runtime::Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
+            switchy_async::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .thread_name("bmux-test-host")
                 .enable_all()
                 .build()
+                .map_err(std::io::Error::from)
         })
         .as_ref()
         .map_err(|error| failure(format!("test host runtime: {error}")))

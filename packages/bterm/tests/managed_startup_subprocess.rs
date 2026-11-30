@@ -69,7 +69,7 @@ impl Fixture {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.root.join(name).exists() {
             assert!(Instant::now() < deadline, "missing child marker {name}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -94,7 +94,7 @@ impl Fixture {
                         Instant::now() < deadline,
                         "startup fence retained after exit"
                     );
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    switchy_async::time::sleep(Duration::from_millis(10)).await;
                 }
                 Err(error) => panic!("inspect fixture fence: {error}"),
             }
@@ -157,7 +157,7 @@ fn companion_process_fixture() {
     fs::write(root.join("exited"), b"normal exit").unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn concurrent_launchers_spawn_one_child_and_reuse_after_readiness() {
     let fixture = Fixture::new();
     let spec = fixture.spec("delayed");
@@ -168,7 +168,7 @@ async fn concurrent_launchers_spawn_one_child_and_reuse_after_readiness() {
         assert_eq!(fixture.spawn_count(), 1);
         fs::write(fixture.root.join("allow-ready"), b"publish readiness").unwrap();
     };
-    let (first, second, ()) = tokio::join!(first, second, allow);
+    let (first, second, ()) = switchy_async::join!(first, second, allow);
     let outcomes = [first.unwrap(), second.unwrap()];
     assert_eq!(
         outcomes
@@ -194,7 +194,7 @@ async fn concurrent_launchers_spawn_one_child_and_reuse_after_readiness() {
     fixture.release().await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn timeout_retains_fence_until_real_child_exit_then_allows_restart() {
     let fixture = Fixture::new();
     let mut spec = fixture.spec("never-ready");
@@ -231,12 +231,12 @@ async fn timeout_retains_fence_until_real_child_exit_then_allows_restart() {
     fixture.release().await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cancellation_retains_startup_fence_while_child_is_alive() {
     let fixture = Fixture::new();
     let spec = fixture.spec("never-ready");
     let mut startup = Box::pin(ensure_runtime(&spec, || async { Ok(RuntimeProbe::Absent) }));
-    tokio::select! {
+    switchy_async::select! {
         result = &mut startup => panic!("startup unexpectedly settled: {result:?}"),
         () = fixture.wait_for("entered") => {}
     }
@@ -254,13 +254,13 @@ async fn cancellation_retains_startup_fence_while_child_is_alive() {
     fixture.release().await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn independent_target_authorities_start_and_remain_live_together() {
     let first = Fixture::new();
     let second = Fixture::new();
     let first_spec = first.spec("ready");
     let second_spec = second.spec("ready");
-    let (a, b) = tokio::join!(
+    let (a, b) = switchy_async::join!(
         ensure_runtime(&first_spec, || async { Ok(probe(&first.root)) }),
         ensure_runtime(&second_spec, || async { Ok(probe(&second.root)) }),
     );
@@ -283,7 +283,7 @@ async fn independent_target_authorities_start_and_remain_live_together() {
     second.release().await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn early_exit_and_incompatible_target_are_explicit_failures() {
     let fixture = Fixture::new();
     let result = ensure_runtime(&fixture.spec("exit"), || async { Ok(RuntimeProbe::Absent) }).await;

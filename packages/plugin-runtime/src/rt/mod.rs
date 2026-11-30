@@ -13,7 +13,7 @@
 //!   futures cross as `{data, poll, drop}`, timers are host timers by id, and
 //!   real wakers flow both ways ([`abi::RtCx`]).
 //!
-//! `tokio::sync`, `select!`, `join!` and other runtime-agnostic primitives are
+//! `switchy_async::sync`, `select!`, `join!` and other runtime-agnostic primitives are
 //! used directly in both modes. Sockets ([`net`]) and child processes
 //! ([`process`]) are host IO: the same API in both modes, driven by the host
 //! with real wakers, and refused unless the plugin declared the kind it uses
@@ -54,7 +54,7 @@ pub fn runtime_available() -> bool {
     }
     #[cfg(not(bmux_plugin_dylib))]
     {
-        tokio::runtime::Handle::try_current().is_ok()
+        switchy_async::runtime::Handle::try_current().is_ok()
     }
 }
 

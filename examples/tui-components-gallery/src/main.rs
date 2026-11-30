@@ -61,7 +61,7 @@ impl Program for GalleryProgram {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[switchy_async::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let mut guard = TerminalGuard::enter(stdout())?;
     let result: Result<()> = async {

@@ -3,12 +3,12 @@ use super::*;
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, Response, ResponsePayload};
 
-#[tokio::test]
+#[switchy_async::test]
 #[allow(clippy::too_many_lines)] // Keep the transport transcript and its lifetime assertions together.
 async fn scoped_layouts_have_private_buses_focus_and_monotonic_revisions() {
     use super::attach_decoration_view_api as api;
-    let (client_stream, server_stream) = tokio::io::duplex(16384);
-    let server = tokio::spawn(async move {
+    let (client_stream, server_stream) = switchy_async::io::duplex(16384);
+    let server = switchy_async::task::spawn(async move {
         let mut stream = ErasedIpcStream::new(Box::new(server_stream));
         let mut requests = Vec::new();
         for step in 0..4 {

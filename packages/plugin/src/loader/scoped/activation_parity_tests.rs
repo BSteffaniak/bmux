@@ -136,14 +136,14 @@ pub(super) mod native {
 }
 
 async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(Duration::from_secs(10), async {
         loop {
             let polled = execution
                 .poll(id, &mut Context::from_waker(std::task::Waker::noop()))
                 .unwrap();
             match polled {
                 Poll::Ready(outcome) => break outcome,
-                Poll::Pending => tokio::time::sleep(Duration::from_millis(1)).await,
+                Poll::Pending => switchy_async::time::sleep(Duration::from_millis(1)).await,
             }
         }
     })
@@ -200,7 +200,7 @@ pub(super) fn selected_execution(
         )
         .unwrap();
     execution
-        .bind_callback_runtime(tokio::runtime::Handle::current())
+        .bind_callback_runtime(switchy_async::runtime::Handle::current())
         .unwrap();
     execution.bind_host_dispatch(recorder.clone()).unwrap();
     let selected = recorder.clone();
@@ -267,7 +267,7 @@ async fn exercise(artifact: DefinitionArtifact, captured: &Captured) {
     execution.destroy().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn static_activation_services_outlive_activate_and_fail_closed_at_deactivation() {
     let captured: Captured = Arc::new(Mutex::new(None));
     exercise(
@@ -277,7 +277,7 @@ async fn static_activation_services_outlive_activate_and_fail_closed_at_deactiva
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_activation_services_outlive_activate_and_fail_closed_at_deactivation() {
     // SAFETY: the descriptor is this test binary's own in-process adapter,
     // owned by the process handle for the artifact's whole lifetime.
@@ -288,7 +288,7 @@ async fn dynamic_activation_services_outlive_activate_and_fail_closed_at_deactiv
     exercise(artifact, native::captured()).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_guest_without_activation_port_is_never_handed_call_scoped_services() {
     // SAFETY: as above; same in-process adapter, narrower advertised bits.
     let artifact = unsafe {

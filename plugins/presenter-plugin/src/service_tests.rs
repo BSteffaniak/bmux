@@ -3,7 +3,7 @@ mod tests {
     use super::*;
     use bmux_presenter::{DeckBuilder, SlideBuilder};
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn trusted_host_installs_initial_owner_once_and_keeps_stale_fence() {
         let root =
             std::env::temp_dir().join(format!("presenter-trusted-host-{}", uuid::Uuid::new_v4()));
@@ -23,7 +23,7 @@ mod tests {
             approval: crate::playbook::Approval::prepare(&source, &loaded.deck).unwrap(),
             executable: std::env::current_exe().unwrap(),
             attempts_root: root.clone(),
-            runtime: tokio::runtime::Handle::current(),
+            runtime: switchy_async::runtime::Handle::current(),
         };
         // Host credentials require at least 32 bytes; this is test-only input.
         let credential = uuid::Uuid::new_v4().to_string();

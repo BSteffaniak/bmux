@@ -450,7 +450,7 @@ async fn run(writer: &mut impl Write, size: Size) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let tasks = tokio::runtime::Builder::new_current_thread()
+    let tasks = switchy_async::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
     let size = terminal_size()?;

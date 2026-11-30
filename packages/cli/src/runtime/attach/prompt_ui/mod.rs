@@ -40,7 +40,7 @@ use bmux_tui_components::virtual_list::{VirtualList, VirtualListState};
 use scaffold::{BodyMeasure, Chrome, GeometryRequest, PromptTheme, ScaffoldGeometry};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use tokio::sync::oneshot;
+use switchy_async::sync::oneshot;
 use uuid::Uuid;
 
 const PROMPT_OVERLAY_SURFACE_ID: Uuid = Uuid::from_u128(2);
@@ -84,7 +84,7 @@ pub enum AttachPromptOrigin {
     Scoped(ScopedPrompt),
     External {
         response_tx: oneshot::Sender<PromptResponse>,
-        event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::runtime::prompt::PromptEvent>>,
+        event_tx: Option<switchy_async::sync::mpsc::UnboundedSender<crate::runtime::prompt::PromptEvent>>,
     },
     Internal(AttachInternalPromptAction),
 }

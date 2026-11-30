@@ -248,7 +248,7 @@ struct RetainedSink {
     expected_session: uuid::Uuid,
     viewport_generation: u64,
     expected: Arc<Mutex<Option<Expected>>>,
-    accepted: tokio::sync::mpsc::Sender<Acceptance>,
+    accepted: switchy_async::sync::mpsc::BoundedSender<Acceptance>,
     retained: Option<PreparedDelivery>,
     evidence: Arc<Mutex<SinkEvidence>>,
 }
@@ -348,17 +348,17 @@ impl RetainedSink {
 async fn echo_controller(
     handle: &bmux_cli::attach::NativeAttachHandle,
     expected: &Mutex<Option<Expected>>,
-    accepted: &mut tokio::sync::mpsc::Receiver<Acceptance>,
-    committed: tokio::sync::oneshot::Receiver<()>,
+    accepted: &mut switchy_async::sync::mpsc::BoundedReceiver<Acceptance>,
+    committed: switchy_async::sync::oneshot::Receiver<()>,
     samples: usize,
     warmup: usize,
     paste: bool,
 ) -> Result<Vec<u64>> {
-    tokio::time::timeout(DEADLINE, committed)
+    switchy_async::time::timeout(DEADLINE, committed)
         .await
         .context("stage=attach-committed timeout")?
         .context("stage=attach-committed sender dropped")?;
-    tokio::time::timeout(DEADLINE, accepted.recv())
+    switchy_async::time::timeout(DEADLINE, accepted.recv())
         .await
         .context("stage=ready-retained-output timeout waiting ECHO_READY")?
         .context("stage=ready-retained-output channel closed")?;
@@ -382,7 +382,7 @@ async fn echo_controller(
                 .try_send(key(LogicalKey::Named(NamedKey::Enter), None))
                 .with_context(|| format!("stage=enter-admission sequence={}", index + 1))?;
         }
-        let (_, elapsed) = tokio::time::timeout(DEADLINE, accepted.recv())
+        let (_, elapsed) = switchy_async::time::timeout(DEADLINE, accepted.recv())
             .await
             .with_context(|| format!("stage=ack-retained-output timeout sequence={}", index + 1))?
             .context("stage=ack-retained-output channel closed")?;
@@ -482,7 +482,7 @@ async fn exercise_attached(
             daemon.child.try_wait()?.is_none(),
             "owned daemon exited during readiness"
         );
-        match tokio::time::timeout(
+        match switchy_async::time::timeout(
             Duration::from_secs(1),
             bmux_client::BmuxClient::connect_with_paths_and_timeout(
                 &paths,
@@ -493,7 +493,7 @@ async fn exercise_attached(
         .await
         {
             Ok(Ok(client)) => break client,
-            _ if Instant::now() < until => tokio::time::sleep(Duration::from_millis(25)).await,
+            _ if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(25)).await,
             _ => bail!("owned daemon handshake deadline expired"),
         }
     };
@@ -524,7 +524,7 @@ async fn exercise_attached(
         text: "ECHO_READY".into(),
         admitted: Instant::now(),
     })));
-    let (accepted_tx, mut accepted_rx) = tokio::sync::mpsc::channel(1);
+    let (accepted_tx, mut accepted_rx) = switchy_async::sync::mpsc::channel(1);
     let mut sink = RetainedSink {
         expected_session: session,
         viewport_generation: if resize_at_startup { 3 } else { 1 },
@@ -561,7 +561,7 @@ async fn exercise_attached(
             &ConfigLoadOverrides::default(),
         )
     });
-    let (committed_tx, committed_rx) = tokio::sync::oneshot::channel();
+    let (committed_tx, committed_rx) = switchy_async::sync::oneshot::channel();
     host.set_attach_committed(move || {
         let _ = committed_tx.send(());
     });
@@ -586,8 +586,8 @@ async fn exercise_attached(
         })
     };
     let target = session.to_string();
-    let (attached, timings) = tokio::time::timeout(Duration::from_secs(60), async {
-        tokio::join!(
+    let (attached, timings) = switchy_async::time::timeout(Duration::from_secs(60), async {
+        switchy_async::join!(
             run_native_with_client(client, &target, config, host),
             controller
         )
@@ -614,7 +614,7 @@ fn run(samples: usize, warmup: usize) -> Result<Vec<u64>> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
     // Native plugin initialization uses process-global registries. These real
     // runtime exercises must not initialize them concurrently in cargo test.
-    tokio::runtime::Builder::new_multi_thread()
+    switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
@@ -638,7 +638,7 @@ fn retained_markers_match_borders_but_not_other_sequences() {
 #[test]
 fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = tokio::runtime::Builder::new_multi_thread()
+    let samples = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
@@ -650,7 +650,7 @@ fn startup_resize_catches_up_before_native_key_echo() -> Result<()> {
 #[test]
 fn native_clipboard_paste_reaches_pty_without_outer_capture() -> Result<()> {
     let _guard = NATIVE_RUNTIME.lock().unwrap();
-    let samples = tokio::runtime::Builder::new_multi_thread()
+    let samples = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

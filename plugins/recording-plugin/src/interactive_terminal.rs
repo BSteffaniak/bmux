@@ -424,7 +424,7 @@ type SharedControlQueue = std::sync::Arc<std::sync::Mutex<ControlQueue>>;
 
 fn queue_control(
     queue: &SharedControlQueue,
-    wake: &tokio::sync::Notify,
+    wake: &switchy_async::sync::Notify,
     command: ControlCommand,
 ) -> Result<()> {
     queue
@@ -440,8 +440,8 @@ async fn drive_controls(
     run_id: Uuid,
     reference: &pane::TerminalExecutionRef,
     queue: &SharedControlQueue,
-    wake: &tokio::sync::Notify,
-    completed: tokio::sync::mpsc::Sender<ControlCompletion>,
+    wake: &switchy_async::sync::Notify,
+    completed: switchy_async::sync::mpsc::BoundedSender<ControlCompletion>,
 ) -> Result<()> {
     use bmux_recording_plugin_api::recording_process_human_input_v1::client as human;
     let capabilities = human::capabilities(client).await?;
@@ -449,7 +449,7 @@ async fn drive_controls(
         capabilities.protocol_version == 1 && capabilities.max_payload_bytes >= 16_384,
         "unsupported human-input contract; refusing durable fallback"
     );
-    let stream = tokio::time::timeout(Duration::from_secs(2), human::open(client, run_id))
+    let stream = switchy_async::time::timeout(Duration::from_secs(2), human::open(client, run_id))
         .await
         .context("human stream open timed out; outcome unknown; no automatic reopen")?
         .context("human stream open outcome unknown; no automatic reopen")?
@@ -481,7 +481,7 @@ async fn drive_controls(
             let resized = match command {
                 ControlCommand::Input(data) => {
                     let expected_bytes = u64::try_from(data.len())?;
-                    let ack = tokio::time::timeout(
+                    let ack = switchy_async::time::timeout(
                         Duration::from_secs(6),
                         human::push(client, run_id, stream.clone(), sequence, data),
                     )
@@ -496,7 +496,7 @@ async fn drive_controls(
                     None
                 }
                 ControlCommand::Resize(dimensions) => {
-                    tokio::time::timeout(
+                    switchy_async::time::timeout(
                         Duration::from_secs(6),
                         recorded_resize(client, run_id, dimensions),
                     )
@@ -518,7 +518,7 @@ async fn drive_controls(
         Ok(())
     }
     .await;
-    let close = tokio::time::timeout(Duration::from_secs(2), human::close(client, run_id, stream))
+    let close = switchy_async::time::timeout(Duration::from_secs(2), human::close(client, run_id, stream))
         .await
         .context("human stream close timed out; epoch may remain until idle expiry")
         .and_then(|value| value.map_err(anyhow::Error::from))
@@ -545,7 +545,7 @@ fn validate_human_ack(
     Ok(())
 }
 
-struct ReceivingTasks(Vec<tokio::task::JoinHandle<()>>);
+struct ReceivingTasks(Vec<switchy_async::task::JoinHandle<()>>);
 impl Drop for ReceivingTasks {
     fn drop(&mut self) {
         for task in &self.0 {
@@ -608,19 +608,19 @@ fn validate_status(
     Ok(())
 }
 
-async fn wait_for_exit_grace(deadline: Option<tokio::time::Instant>) {
+async fn wait_for_exit_grace(deadline: Option<switchy_async::time::Instant>) {
     match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        Some(deadline) => switchy_async::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }
 
 struct ReceivingChannels {
     tasks: ReceivingTasks,
-    frames: tokio::sync::mpsc::Receiver<
+    frames: switchy_async::sync::mpsc::BoundedReceiver<
         Result<bmux_pane_runtime_plugin_api::pane_runtime_live_presentation_v1::LiveFrame>,
     >,
-    statuses: tokio::sync::mpsc::Receiver<Result<process::RunStatus>>,
+    statuses: switchy_async::sync::mpsc::BoundedReceiver<Result<process::RunStatus>>,
 }
 
 fn spawn_receiving(
@@ -631,9 +631,9 @@ fn spawn_receiving(
     // Separate authenticated transports: neither receiving nor durable status
     // reconciliation can head-of-line block the ordered control connection.
     // One pending complete frame and one status are the entire retained queue.
-    let (frames_tx, frames) = tokio::sync::mpsc::channel(1);
-    let (status_tx, statuses) = tokio::sync::mpsc::channel(1);
-    let frame_task = tokio::spawn(async move {
+    let (frames_tx, frames) = switchy_async::sync::mpsc::channel(1);
+    let (status_tx, statuses) = switchy_async::sync::mpsc::channel(1);
+    let frame_task = switchy_async::task::spawn(async move {
         let mut after = None;
         loop {
             let result = live::client::wait_present(
@@ -663,7 +663,7 @@ fn spawn_receiving(
             }
         }
     });
-    let status_task = tokio::spawn(async move {
+    let status_task = switchy_async::task::spawn(async move {
         loop {
             let result = process::client::status(&mut observing, run_id)
                 .await
@@ -677,7 +677,7 @@ fn spawn_receiving(
             if status_tx.send(result).await.is_err() || failed {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            switchy_async::time::sleep(Duration::from_millis(250)).await;
         }
     });
     ReceivingChannels {
@@ -834,7 +834,7 @@ async fn interact_loop(
     execution: process::ExecutionRef,
     stop: impl std::future::Future<Output = anyhow::Error>,
 ) -> Result<process::RunStatus> {
-    tokio::pin!(stop);
+    switchy_async::pin!(stop);
     let reference = pane::TerminalExecutionRef {
         session_id: execution.session_id,
         pane_id: execution.pane_id,
@@ -852,10 +852,10 @@ async fn interact_loop(
     let mut observed = None;
     let mut displayed_watermark = None;
     let queue = std::sync::Arc::new(std::sync::Mutex::new(ControlQueue::default()));
-    let wake = tokio::sync::Notify::new();
-    let (completed_tx, mut completed) = tokio::sync::mpsc::channel(1);
+    let wake = switchy_async::sync::Notify::new();
+    let (completed_tx, mut completed) = switchy_async::sync::mpsc::channel(1);
     let controls = drive_controls(client, run_id, &reference, &queue, &wake, completed_tx);
-    tokio::pin!(controls);
+    switchy_async::pin!(controls);
     let mut pending = 0_usize;
     let mut resize_pending = false;
     let mut live_scene = LiveScene::default();
@@ -886,7 +886,7 @@ async fn interact_loop(
                 return Ok(status.clone());
             }
         }
-        tokio::select! {
+        switchy_async::select! {
             // Unbiased selection keeps continuous output from starving input.
             error = &mut stop => return Err(error),
             result = &mut controls => {
@@ -914,7 +914,7 @@ async fn interact_loop(
                 let status = status.context("status receiver ended")??;
                 validate_status(&status, run_id, &reference)?;
                 if status.target_exited && target_exit_deadline.is_none() {
-                    target_exit_deadline = Some(tokio::time::Instant::now() + POST_EXIT_DRAIN_GRACE);
+                    target_exit_deadline = Some(switchy_async::time::Instant::now() + POST_EXIT_DRAIN_GRACE);
                 }
                 observed = Some(status);
             }
@@ -944,7 +944,7 @@ async fn interact_loop(
     completed.close();
     wake.notify_one();
     if !controls_finished {
-        let cleanup = tokio::time::timeout(Duration::from_secs(10), &mut controls)
+        let cleanup = switchy_async::time::timeout(Duration::from_secs(10), &mut controls)
             .await
             .context("control shutdown timed out; outstanding effects uncertain; no retry")
             .and_then(|value| value);
@@ -1274,7 +1274,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn human_controls_close_on_uncertain_and_invalid_ack_without_retry() {
         for bad_ack in [false, true] {
             let mut client = human_client();
@@ -1287,13 +1287,13 @@ mod tests {
                 .push(ControlCommand::Input(vec![1]))
                 .unwrap();
             let reference = client.stream.execution.clone();
-            let (completed, _receiver) = tokio::sync::mpsc::channel(1);
+            let (completed, _receiver) = switchy_async::sync::mpsc::channel(1);
             let result = drive_controls(
                 &mut client,
                 Uuid::new_v4(),
                 &reference,
                 &queue,
-                &tokio::sync::Notify::new(),
+                &switchy_async::sync::Notify::new(),
                 completed,
             )
             .await;
@@ -1302,20 +1302,20 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn human_controls_close_on_identity_mismatch_and_each_clean_shutdown() {
         let mut client = human_client();
         let queue = std::sync::Arc::new(std::sync::Mutex::new(ControlQueue::default()));
         let mut wrong = client.stream.execution.clone();
         wrong.execution_token = Uuid::new_v4();
-        let (completed, _receiver) = tokio::sync::mpsc::channel(1);
+        let (completed, _receiver) = switchy_async::sync::mpsc::channel(1);
         assert!(
             drive_controls(
                 &mut client,
                 Uuid::new_v4(),
                 &wrong,
                 &queue,
-                &tokio::sync::Notify::new(),
+                &switchy_async::sync::Notify::new(),
                 completed,
             )
             .await
@@ -1326,13 +1326,13 @@ mod tests {
             client.calls.clear();
             queue.lock().unwrap().shutdown();
             let reference = client.stream.execution.clone();
-            let (completed, _receiver) = tokio::sync::mpsc::channel(1);
+            let (completed, _receiver) = switchy_async::sync::mpsc::channel(1);
             drive_controls(
                 &mut client,
                 Uuid::new_v4(),
                 &reference,
                 &queue,
-                &tokio::sync::Notify::new(),
+                &switchy_async::sync::Notify::new(),
                 completed,
             )
             .await
@@ -1341,7 +1341,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn human_completion_disconnect_closes_stream_after_single_write() {
         let mut client = human_client();
         let queue = std::sync::Arc::new(std::sync::Mutex::new(ControlQueue::default()));
@@ -1350,7 +1350,7 @@ mod tests {
             .unwrap()
             .push(ControlCommand::Input(vec![1]))
             .unwrap();
-        let (completed, receiver) = tokio::sync::mpsc::channel(1);
+        let (completed, receiver) = switchy_async::sync::mpsc::channel(1);
         drop(receiver);
         let reference = client.stream.execution.clone();
         drive_controls(
@@ -1358,7 +1358,7 @@ mod tests {
             Uuid::new_v4(),
             &reference,
             &queue,
-            &tokio::sync::Notify::new(),
+            &switchy_async::sync::Notify::new(),
             completed,
         )
         .await
@@ -1413,12 +1413,12 @@ mod tests {
                     self.wait_calls += 1;
                     let eof = async {
                         if let Some(delay) = self.eof_delay {
-                            tokio::time::sleep(delay).await;
+                            switchy_async::time::sleep(delay).await;
                         } else {
                             std::future::pending::<()>().await;
                         }
                     };
-                    if tokio::time::timeout(
+                    if switchy_async::time::timeout(
                         Duration::from_millis(u64::from(request.timeout_ms)),
                         eof,
                     )
@@ -1479,11 +1479,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn post_exit_cleanup_accepts_real_eof_beyond_presentation_grace() {
         let mut client = post_exit_client(Some(POST_EXIT_DRAIN_GRACE + Duration::from_millis(50)));
         let run_id = client.status.run_id;
-        let started = tokio::time::Instant::now();
+        let started = switchy_async::time::Instant::now();
         let status = wait_for_post_exit_cleanup(&mut client, run_id, 2000)
             .await
             .unwrap();
@@ -1511,14 +1511,14 @@ mod tests {
         assert!(!post_exit_cleanup_complete(&status));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn post_exit_cleanup_refuses_real_no_eof_deadline() {
         // Model an escaped slave holder: target/session ended, but EOF never
         // occurs. The owner's real timeout returns pending, not completion.
         let mut client = post_exit_client(None);
         let run_id = client.status.run_id;
         let deadline = Duration::from_millis(40);
-        let started = tokio::time::Instant::now();
+        let started = switchy_async::time::Instant::now();
         let error = wait_for_post_exit_cleanup(&mut client, run_id, 40)
             .await
             .unwrap_err();

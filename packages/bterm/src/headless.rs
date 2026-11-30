@@ -54,7 +54,7 @@ pub async fn run(
     );
     let mut client =
         crate::runtime_launch::connect_selection_configured(selection, configuration).await?;
-    let readiness = tokio::time::timeout(
+    let readiness = switchy_async::time::timeout(
         Duration::from_secs(5),
         bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(
             &mut client,
@@ -86,7 +86,7 @@ pub async fn run(
             && readiness.state_dir == roots.state_dir.to_string_lossy(),
         "managed-connect live roots mismatch"
     );
-    let idle = tokio::time::timeout(
+    let idle = switchy_async::time::timeout(
         Duration::from_secs(5),
         bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::managed_idle_status(
             &mut client,

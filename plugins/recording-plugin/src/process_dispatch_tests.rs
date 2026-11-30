@@ -18,7 +18,7 @@ fn caller(calls: Arc<AtomicUsize>, worker: std::thread::ThreadId, fail: bool) ->
                 Box::pin(async move {
                     // Only the trusted host may grant worker admission. This test
                     // port owns its scheduler; recording only awaits the capability.
-                    tokio::task::spawn_blocking(move || {
+                    switchy_async::task::spawn_blocking(move || {
                         assert_ne!(std::thread::current().id(), worker);
                         assert_eq!(request.capability, "test.selected");
                         assert_eq!(request.payload, [1, 2, 3]);
@@ -65,7 +65,7 @@ fn caller(calls: Arc<AtomicUsize>, worker: std::thread::ThreadId, fail: bool) ->
     }))
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[switchy_async::test(flavor = "current_thread")]
 async fn missing_async_capability_never_uses_synchronous_callback() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut selected = caller(calls.clone(), std::thread::current().id(), false);
@@ -91,7 +91,7 @@ async fn missing_async_capability_never_uses_synchronous_callback() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[switchy_async::test(flavor = "current_thread")]
 async fn selected_async_capability_is_awaited_once_without_sync_fallback() {
     for fail in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));

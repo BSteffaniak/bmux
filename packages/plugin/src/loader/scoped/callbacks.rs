@@ -23,15 +23,15 @@ fn rejected(message: impl Into<String>) -> PluginCommandError {
 
 /// One instance-local bounded executor owner, shared by its actual invocations.
 pub(super) struct CallbackOwner {
-    slots: Arc<tokio::sync::Semaphore>,
-    subscriptions: Arc<tokio::sync::Semaphore>,
+    slots: Arc<switchy_async::sync::Semaphore>,
+    subscriptions: Arc<switchy_async::sync::Semaphore>,
     waiting: std::sync::atomic::AtomicUsize,
 }
 impl Default for CallbackOwner {
     fn default() -> Self {
         Self {
-            slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACCEPTED)),
-            subscriptions: Arc::new(tokio::sync::Semaphore::new(128)),
+            slots: Arc::new(switchy_async::sync::Semaphore::new(MAX_ACCEPTED)),
+            subscriptions: Arc::new(switchy_async::sync::Semaphore::new(128)),
             waiting: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -129,7 +129,7 @@ pub struct LoaderCallbackHost(Arc<CallbackHostState>);
 struct CallbackHostState {
     instance: bmux_plugin_runtime::InstanceScope,
     owner: Arc<CallbackOwner>,
-    runtime: Option<tokio::runtime::Handle>,
+    runtime: Option<switchy_async::runtime::Handle>,
     _code_pin: Arc<dyn std::any::Any + Send + Sync>,
 }
 impl LoaderCallbackHost {
@@ -141,12 +141,12 @@ impl LoaderCallbackHost {
     pub fn new(
         instance: bmux_plugin_runtime::InstanceScope,
         code_pin: Arc<dyn std::any::Any + Send + Sync>,
-        runtime: tokio::runtime::Handle,
+        runtime: impl Into<switchy_async::runtime::Handle>,
     ) -> Self {
         Self(Arc::new(CallbackHostState {
             instance,
             owner: Arc::new(CallbackOwner::default()),
-            runtime: Some(runtime),
+            runtime: Some(runtime.into()),
             _code_pin: code_pin,
         }))
     }
@@ -684,7 +684,7 @@ impl CallbackBinding {
         Ok(())
     }
     /// The selected callback runtime of this binding's instance, if any.
-    pub(super) fn runtime(&self) -> Option<tokio::runtime::Handle> {
+    pub(super) fn runtime(&self) -> Option<switchy_async::runtime::Handle> {
         self.0.host.0.runtime.clone()
     }
     /// Capture the actual active dependency for a selected nested dispatch.
@@ -715,7 +715,7 @@ impl CallbackBinding {
     pub(super) fn validate(&self) -> super::Result<()> {
         self.check().map_err(|e| super::failure(e.message))
     }
-    pub(super) fn subscription(&self) -> super::Result<tokio::sync::OwnedSemaphorePermit> {
+    pub(super) fn subscription(&self) -> super::Result<switchy_async::sync::OwnedSemaphorePermit> {
         self.0
             .host
             .0

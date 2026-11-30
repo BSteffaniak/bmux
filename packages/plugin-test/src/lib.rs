@@ -22,7 +22,7 @@
 //! - [`TestHost::fake`] serves an interface from an in-test provider.
 //!
 //! ```ignore
-//! #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+//! #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 //! async fn counter_contract() {
 //!     bmux_plugin_test::both_modes(|mode| async move {
 //!         let host = TestHost::new(mode).load(counter::plugin_crate()).await?;

@@ -62,7 +62,7 @@ use bmux_plugin_sdk::prelude::*;
 #[derive(Default)]
 pub struct PromptedActionsPlugin {
     binding: activation_ports::Binding,
-    tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
+    tasks: std::sync::Mutex<switchy_async::task::JoinSet<()>>,
 }
 
 impl Drop for PromptedActionsPlugin {
@@ -95,7 +95,7 @@ impl PromptedActionsPlugin {
         }
         let (prompt, actions) = self.binding.ports()?;
         let action = resolve_prompted_action(context)?;
-        let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+        switchy_async::runtime::Handle::try_current().map_err(|_| {
             PluginCommandError::unavailable("prompted actions require a frontend async runtime")
         })?;
         let mut tasks = self.tasks.lock().map_err(|_| {
@@ -107,10 +107,7 @@ impl PromptedActionsPlugin {
                 "too many active prompted action flows",
             ));
         }
-        tasks.spawn_on(
-            sequence::run_prompted_sequence(action, prompt, actions),
-            &handle,
-        );
+        tasks.spawn(sequence::run_prompted_sequence(action, prompt, actions));
         drop(tasks);
         Ok(EXIT_OK)
     }
@@ -299,7 +296,7 @@ mod definition_tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn dropping_one_frontend_aborts_only_its_prompt_flow() {
         let first = super::PromptedActionsPlugin::default();
         let second = super::PromptedActionsPlugin::default();
@@ -314,9 +311,9 @@ mod definition_tests {
             .unwrap()
             .spawn(std::future::pending::<()>());
         drop(first);
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(1), async {
             while !first_task.is_finished() {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await

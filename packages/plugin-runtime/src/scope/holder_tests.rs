@@ -27,7 +27,7 @@ fn sited_here(holder: &OutstandingHolder) -> bool {
         .is_some_and(|site| site.file().ends_with("holder_tests.rs"))
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn holders_are_attributed_to_creating_site_and_removed_on_drop() {
     let (instance, activation, invocation) = scopes();
     let plain = invocation.try_admit().unwrap();
@@ -78,7 +78,7 @@ async fn holders_are_attributed_to_creating_site_and_removed_on_drop() {
     instance.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn finish_lists_unfinished_child_scopes() {
     let (instance, activation, invocation) = scopes();
     let child = invocation.begin_child().unwrap();
@@ -104,11 +104,11 @@ async fn finish_lists_unfinished_child_scopes() {
     instance.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn drain_deadline_reports_leaked_admission_and_never_succeeds() {
     let (_instance, activation, invocation) = scopes();
     let leaked = invocation.try_admit_labeled("leaked-call").unwrap();
-    let started = tokio::time::Instant::now();
+    let started = switchy_async::time::Instant::now();
     let deadline = started + Duration::from_millis(100);
     let Err(ScopeError::DeadlineExceeded(report)) = activation.drain_until(deadline).await else {
         panic!("leaked admission must expire the deadline");
@@ -132,7 +132,7 @@ async fn drain_deadline_reports_leaked_admission_and_never_succeeds() {
     assert!(activation.finish().is_err());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn drain_deadline_aborts_and_names_stuck_task() {
     let (_instance, activation, invocation) = scopes();
     invocation
@@ -141,7 +141,7 @@ async fn drain_deadline_aborts_and_names_stuck_task() {
             Ok(())
         })
         .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+    let deadline = switchy_async::time::Instant::now() + Duration::from_millis(100);
     let Err(ScopeError::DeadlineExceeded(report)) = invocation.drain_until(deadline).await else {
         panic!("stuck task must expire the deadline");
     };
@@ -154,12 +154,12 @@ async fn drain_deadline_aborts_and_names_stuck_task() {
             && sited_here(holder)
     }));
     // The abort released the task's admission without unloading anything.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    switchy_async::time::timeout(Duration::from_secs(5), async {
         while invocation
             .outstanding()
             .is_ok_and(|report| count(&report, HolderKind::Admission) > 0)
         {
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         }
     })
     .await
@@ -206,7 +206,7 @@ fn concurrent_admit_drop_and_queries_do_not_deadlock() {
         count(&invocation.outstanding().unwrap(), HolderKind::Admission),
         0
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
@@ -220,7 +220,7 @@ fn concurrent_admit_drop_and_queries_do_not_deadlock() {
     });
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn unfinished_instances_names_leaks_and_omits_finished() {
     let leaked = InstanceScope::new(PluginRuntimeScopeId::new());
     let label = format!("example.leaked-{}", leaked.id());

@@ -860,7 +860,7 @@ impl Owner for LinkedOwner {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn managed_open_demo_publishes_optional_terminal_with_wire_budgets() {
         use crate::playbook_live::reload_tests::{Fixture, deck};
         let fixture = Fixture::new();
@@ -920,7 +920,7 @@ mod tests {
         assert!(restored.playbook.is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn managed_reload_handoff_preserves_active_epoch_surface_and_approval() {
         use crate::playbook_live::reload_tests::{Fixture, deck, empty};
         let fixture = Fixture::new();

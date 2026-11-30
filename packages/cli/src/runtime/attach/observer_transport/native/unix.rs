@@ -2,9 +2,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-pub(in super::super) async fn connect(path: &Path) -> Result<tokio::net::UnixStream> {
+pub(in super::super) async fn connect(path: &Path) -> Result<switchy_async::net::UnixStream> {
     ensure!(path.is_absolute(), "observer socket path must be absolute");
-    tokio::net::UnixStream::connect(path)
+    switchy_async::net::UnixStream::connect(path)
         .await
         .context("connect private observer socket")
 }
@@ -13,7 +13,7 @@ pub(in super::super) async fn connect(path: &Path) -> Result<tokio::net::UnixStr
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn relative_endpoint_is_rejected() {
         assert!(connect(Path::new("relative.sock")).await.is_err());
     }

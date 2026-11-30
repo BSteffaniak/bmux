@@ -5,7 +5,7 @@ use bmux_playbook_plugin_api::{
     playbook_commands as commands, playbook_state as state, playbook_types::Attempt,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::{mpsc, watch};
+use switchy_async::sync::{mpsc, watch};
 
 const COMMAND_CAPACITY: usize = 8;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -16,14 +16,14 @@ const READ_RETRY_MAX: Duration = Duration::from_secs(30);
 /// giving up) permits provider recovery while retaining unresolved ownership.
 #[derive(Default)]
 struct ReadRetry {
-    next: Option<tokio::time::Instant>,
+    next: Option<switchy_async::time::Instant>,
     delay: Option<Duration>,
 }
 impl ReadRetry {
-    fn ready(&self, now: tokio::time::Instant) -> bool {
+    fn ready(&self, now: switchy_async::time::Instant) -> bool {
         self.next.is_none_or(|next| now >= next)
     }
-    fn failed(&mut self, now: tokio::time::Instant) {
+    fn failed(&mut self, now: switchy_async::time::Instant) {
         let delay = self.delay.map_or(READ_RETRY_INITIAL, |delay| {
             delay.saturating_mul(2).min(READ_RETRY_MAX)
         });
@@ -135,10 +135,10 @@ struct Admitted {
 /// for observing cleanup. It does not block synchronous owner destruction.
 pub struct Controller {
     owner_epoch: uuid::Uuid,
-    commands: mpsc::Sender<Admitted>,
+    commands: mpsc::BoundedSender<Admitted>,
     snapshots: watch::Receiver<LifecycleSnapshot>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<switchy_async::task::JoinHandle<()>>,
     cancellation: watch::Sender<u64>,
     shutdown: watch::Sender<bool>,
 }
@@ -180,7 +180,7 @@ impl Controller {
     }
     /// Requires an explicit async runtime owner. Does not prepare/start until Run.
     pub fn spawn(
-        runtime: &tokio::runtime::Handle,
+        runtime: &switchy_async::runtime::Handle,
         paths: bmux_config::ConfigPaths,
         approval: Approval,
         config: DemoConfig,
@@ -197,7 +197,7 @@ impl Controller {
         )
     }
     pub(crate) fn spawn_connected(
-        runtime: &tokio::runtime::Handle,
+        runtime: &switchy_async::runtime::Handle,
         connection: crate::owned_runtime::ExecutionConnection,
         approval: Approval,
         config: DemoConfig,
@@ -334,7 +334,7 @@ impl Controller {
         if let Some(task) = self.task.as_mut() {
             // Borrow the handle while waiting: cancellation of a local UI deadline
             // must not silently remove explicit task ownership from the controller.
-            match tokio::time::timeout(Duration::from_secs(20), task).await {
+            match switchy_async::time::timeout(Duration::from_secs(20), task).await {
                 Ok(result) => {
                     self.task.take();
                     result.map_err(|error| error.to_string())?;
@@ -368,7 +368,7 @@ fn expected_observer_end(observed: u64, current: Option<u64>, cleaned: bool, clo
 struct ObserverTask {
     generation: u64,
     stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<Result<(), crate::playbook_observer::ObserverFailure>>,
+    task: switchy_async::task::JoinHandle<Result<(), crate::playbook_observer::ObserverFailure>>,
 }
 
 struct Worker {
@@ -382,7 +382,7 @@ struct Worker {
     config: DemoConfig,
     executable: PathBuf,
     attempts_root: PathBuf,
-    commands: mpsc::Receiver<Admitted>,
+    commands: mpsc::BoundedReceiver<Admitted>,
     snapshots: watch::Sender<LifecycleSnapshot>,
     shutdown: watch::Receiver<bool>,
     capture_tx: watch::Sender<Option<Arc<crate::playbook_capture::CaptureSnapshot>>>,
@@ -400,8 +400,8 @@ struct Worker {
 }
 impl Worker {
     async fn run(mut self) {
-        let mut tick = tokio::time::interval(POLL_INTERVAL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick = switchy_async::time::interval(POLL_INTERVAL);
+        tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
         loop {
             let cancellation_revision = *self.cancellation.borrow_and_update();
             if cancellation_revision != self.cancelled_through {
@@ -426,7 +426,7 @@ impl Worker {
                 }
                 if !self.stop_requested {
                     self.stop_requested = true;
-                    let result = match tokio::time::timeout(
+                    let result = match switchy_async::time::timeout(
                         Duration::from_secs(15),
                         self.execute(Control::Stop),
                     )
@@ -443,7 +443,7 @@ impl Worker {
                 }
             }
             self.reconcile_observer().await;
-            tokio::select! {
+            switchy_async::select! {
                 _ = self.cancellation.changed() => {}
                 changed = self.capture_rx.changed() => {
                     if changed.is_ok() {
@@ -467,7 +467,7 @@ impl Worker {
                     } else if admitted.expected_generation != generation {
                         Err("stale playbook generation; reconcile before submitting".into())
                     } else {
-                        match tokio::time::timeout(Duration::from_secs(15), self.execute(admitted.control)).await {
+                        match switchy_async::time::timeout(Duration::from_secs(15), self.execute(admitted.control)).await {
                             Ok(result) => result,
                             Err(_) => { self.uncertain = true; Err("command timed out; outcome uncertain; do not replay".into()) }
                         }
@@ -476,13 +476,13 @@ impl Worker {
                     self.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 _ = tick.tick() => {
-                    if !self.read_retry.ready(tokio::time::Instant::now()) {
+                    if !self.read_retry.ready(switchy_async::time::Instant::now()) {
                         continue;
                     }
                     let result = if self.uncertain && self.attempt.is_none() {
                         self.lookup_preparation().await
                     } else if self.attempt.is_some() {
-                        match tokio::time::timeout(Duration::from_secs(5), self.refresh()).await {
+                        match switchy_async::time::timeout(Duration::from_secs(5), self.refresh()).await {
                             Ok(result) => result,
                             Err(_) => { self.client = None; Err("status timed out; retaining last confirmed state".into()) },
                         }
@@ -490,7 +490,7 @@ impl Worker {
                         continue;
                     };
                     if let Err(error) = result {
-                        self.read_retry.failed(tokio::time::Instant::now());
+                        self.read_retry.failed(switchy_async::time::Instant::now());
                         self.publish_result(Err(error));
                     } else {
                         self.read_retry.recovered();
@@ -499,7 +499,7 @@ impl Worker {
             }
         }
         while !self.close_observer().await {
-            tokio::time::sleep(POLL_INTERVAL).await;
+            switchy_async::time::sleep(POLL_INTERVAL).await;
         }
         self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
     }
@@ -515,7 +515,7 @@ impl Worker {
         }) = self.observer.take()
         {
             stop.send_replace(true);
-            match tokio::time::timeout(Duration::from_secs(8), &mut task).await {
+            match switchy_async::time::timeout(Duration::from_secs(8), &mut task).await {
                 Ok(Ok(Ok(()))) => {}
                 Ok(result) => {
                     let error =
@@ -605,7 +605,7 @@ impl Worker {
             let owner = self.snapshots.borrow().owner_epoch.to_string();
             let sender = self.capture_tx.clone();
             let (stop, receiver) = watch::channel(false);
-            let task = tokio::spawn(async move {
+            let task = switchy_async::task::spawn(async move {
                 crate::playbook_observer::observe(&executable, owner, &attempt, sender, receiver)
                     .await
             });
@@ -674,7 +674,7 @@ impl Worker {
             // if admission is uncertain or cleanup takes several status polls.
             self.observer_failed = self.attempt.as_ref().map(|attempt| attempt.generation);
         }
-        match tokio::time::timeout(Duration::from_secs(10), self.execute_inner(control)).await {
+        match switchy_async::time::timeout(Duration::from_secs(10), self.execute_inner(control)).await {
             Ok(result) => result,
             Err(_) => {
                 self.uncertain = true;
@@ -806,7 +806,7 @@ impl Worker {
                 if settled.cleanup_acknowledged {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                switchy_async::time::sleep(Duration::from_millis(100)).await;
             }
         }
         if matches!(control, Control::Run | Control::Restart)
@@ -848,7 +848,7 @@ impl Worker {
         Ok(format!("{control:?} acknowledged by runner"))
     }
     async fn lookup_preparation(&mut self) -> Result<(), String> {
-        match tokio::time::timeout(Duration::from_secs(5), self.lookup_preparation_inner()).await {
+        match switchy_async::time::timeout(Duration::from_secs(5), self.lookup_preparation_inner()).await {
             Ok(result) => result,
             Err(_) => {
                 self.client = None;
@@ -977,7 +977,7 @@ mod tests {
     #[test]
     fn failed_reads_back_off_to_a_cap_and_recovery_resets_delay() {
         let mut retry = ReadRetry::default();
-        let mut now = tokio::time::Instant::now();
+        let mut now = switchy_async::time::Instant::now();
         for millis in [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000] {
             assert!(retry.ready(now));
             retry.failed(now);
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn prolonged_missing_provider_does_not_probe_on_every_paint_tick() {
-        let start = tokio::time::Instant::now();
+        let start = switchy_async::time::Instant::now();
         let mut retry = ReadRetry::default();
         let mut probes = 0;
         // Model the historical error volume as timer opportunities, without a
@@ -1035,7 +1035,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn uncertain_preparation_recovers_by_original_identity_using_only_queries() {
         let request_id = "7b384300-c347-4f99-a381-043fb8bddaa3";
         let recovered = Attempt {
@@ -1084,7 +1084,7 @@ mod tests {
             requests: Vec::new(),
         };
         let mut retry = ReadRetry::default();
-        let mut now = tokio::time::Instant::now();
+        let mut now = switchy_async::time::Instant::now();
         let mut resolved = None;
         for _ in 0..3 {
             assert!(retry.ready(now));

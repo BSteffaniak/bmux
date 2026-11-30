@@ -298,7 +298,7 @@ pub struct Application<W: AttachWorker> {
     typography: crate::window_typography::WindowTypography,
     applied_typography: Option<bterm_native_renderer::text::RendererTypography>,
     worker: W,
-    runtime: tokio::runtime::Runtime,
+    runtime: switchy_async::runtime::Runtime,
     renderer: Option<NativeRenderer>,
     output: Option<NativeOutputReceiver>,
     viewport: PresentationViewport,
@@ -321,7 +321,7 @@ impl<W: AttachWorker> Application<W> {
             applied_typography: None,
             typography: crate::window_typography::WindowTypography::new(Default::default(), None)?,
             worker,
-            runtime: tokio::runtime::Builder::new_multi_thread()
+            runtime: switchy_async::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .context("create native frontend executor")?,
@@ -805,7 +805,7 @@ impl<W: AttachWorker> Application<W> {
                                     );
                                     let proxy = context.proxy();
                                     let _retry_wake = self.runtime.spawn(async move {
-                                        tokio::time::sleep(delay).await;
+                                        switchy_async::time::sleep(delay).await;
                                         let _ = proxy.wake();
                                     });
                                 } else {
@@ -968,7 +968,7 @@ pub fn run() -> Result<()> {
             sandbox.is_none() && slot.is_none(),
             "managed-connect requires managed runtime selection"
         );
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
         let report = runtime.block_on(crate::headless::run(&selection, &configuration))?;
@@ -993,7 +993,7 @@ pub fn run() -> Result<()> {
     )?;
     // Complete compatibility/readiness admission before creating even a hidden
     // native surface. Keep the executor that owns the client's transport tasks.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("create companion connection executor")?;
@@ -1183,7 +1183,7 @@ impl Arguments {
 /// admission against a potentially different runtime incarnation.
 struct PreparedConnection<C> {
     client: C,
-    runtime: tokio::runtime::Runtime,
+    runtime: switchy_async::runtime::Runtime,
 }
 
 fn live_pane_binding(
@@ -2084,18 +2084,18 @@ mod tests {
 
     #[test]
     fn prepared_connection_transfers_its_original_executor_and_client() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();
         let client = std::sync::Arc::new(());
         let expected = client.clone();
-        let (release, released) = tokio::sync::oneshot::channel();
+        let (release, released) = switchy_async::sync::oneshot::channel();
         // Model a transport task created during connection preparation. It must
         // still be driven after the client moves to the attachment thread.
         let transport = runtime.spawn(async move {
             released.await.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
             42
         });
         let prepared = PreparedConnection { client, runtime };
@@ -2105,7 +2105,7 @@ mod tests {
             release.send(()).unwrap();
             assert_eq!(
                 runtime.block_on(async {
-                    tokio::time::timeout(std::time::Duration::from_secs(5), transport)
+                    switchy_async::time::timeout(std::time::Duration::from_secs(5), transport)
                         .await
                         .unwrap()
                         .unwrap()
@@ -2120,18 +2120,18 @@ mod tests {
     #[test]
     fn abandoned_prepared_connection_drops_client_before_executor() {
         struct ClientDropProbe {
-            runtime: tokio::runtime::Handle,
+            runtime: switchy_async::runtime::Handle,
         }
         impl Drop for ClientDropProbe {
             fn drop(&mut self) {
                 // The connection may release runtime-owned transport resources
                 // during drop; its executor must still be available then.
                 self.runtime.block_on(async {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
                 });
             }
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .unwrap();

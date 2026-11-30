@@ -23,7 +23,7 @@ async fn observed(host: &TestHost, value: u64) -> author::Result<()> {
         if watcher.observed().await? == value {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        switchy_async::time::sleep(Duration::from_millis(25)).await;
     }
     Err(author::Error::failed(format!(
         "the watcher never observed {value} (last: {})",
@@ -94,7 +94,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     host.shutdown().await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watcher_contract_holds_bundled_and_as_dylibs() {
     both_modes(contract).await.unwrap();
 }
@@ -156,7 +156,7 @@ async fn against_fakes(mode: Mode) -> author::Result<()> {
     host.shutdown().await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watcher_runs_against_fake_providers_in_both_modes() {
     both_modes(against_fakes).await.unwrap();
 }

@@ -27,7 +27,7 @@ fn launcher_exit_helper() {
     std::process::exit(0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn launcher_exit_does_not_release_the_child_startup_claim() {
     let root = Root::new();
     let mut launcher = Command::new(std::env::current_exe().unwrap())
@@ -51,16 +51,16 @@ async fn launcher_exit_does_not_release_the_child_startup_claim() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(Duration::from_secs(3), async {
         while claim.try_lock().is_err() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn inherited_claim_is_a_regular_file_and_child_is_detached() {
     use std::os::unix::fs::MetadataExt as _;
     let root = Root::new();

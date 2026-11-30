@@ -4,7 +4,7 @@
 use super::{IdentityPolicy, IpcEndpoint, IpcTransportError, LocalIpcStream, StreamInner};
 use std::future::{Ready, ready};
 use std::io;
-use tokio::net::windows::named_pipe::ClientOptions;
+use switchy_async::net::windows::named_pipe::ClientOptions;
 
 pub(super) fn connect(
     endpoint: &IpcEndpoint,
@@ -37,7 +37,7 @@ fn connect_now(
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unsupported_policy_is_rejected_before_open() {
         let endpoint =
             IpcEndpoint::WindowsNamedPipe(r"\\.\pipe\bmux-nonexistent-policy-test".into());

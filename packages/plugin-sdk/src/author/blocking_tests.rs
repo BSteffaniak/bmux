@@ -64,7 +64,7 @@ impl PluginCallbackExecution for Executor {
     ) -> PluginCallbackSettlement {
         Box::pin(async move {
             entry.validate_for(&authority, instance)?;
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 entry.validate_for(&authority, instance)?;
                 let result = callback();
                 drop(entry);
@@ -149,7 +149,7 @@ fn call(execution: Option<PluginCallbackContext>) -> PluginCallContext {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn checked_blocking_body_is_decoded_and_its_response_framed_once() {
     let frame = crate::service_contract::encode("generated/v3", &CONTRACT, b"body").unwrap();
     let response = instance()
@@ -175,7 +175,7 @@ async fn checked_blocking_body_is_decoded_and_its_response_framed_once() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn blocking_bodies_need_callback_authority_and_an_instance_binding() {
     let missing = instance()
         .invoke(call(None), service_context(b"body"))
@@ -198,7 +198,7 @@ async fn blocking_bodies_need_callback_authority_and_an_instance_binding() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn blocking_command_returns_the_metadata_its_body_records() {
     let context: NativeCommandContext = serde_json::from_value(serde_json::json!({
         "plugin_id": "example.body",

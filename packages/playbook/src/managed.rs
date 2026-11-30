@@ -155,7 +155,7 @@ impl ManagedRun {
                 self.stepping.store(true, Ordering::Relaxed);
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -165,7 +165,7 @@ impl ManagedRun {
                 Ok(control) if !control.stop => {}
                 _ => return,
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -210,7 +210,7 @@ impl ManagedRun {
             if control.stop || control.finish {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
         }
     }
 }
@@ -315,7 +315,7 @@ mod tests {
         run.action("wait-for", 5);
         assert_eq!(run.typing_done.load(Ordering::Relaxed), 0);
     }
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn partial_typing_pause_resume_never_replays_or_enters_early() {
         let (_root, mut run) = fixture();
         run.action("send-keys", 1);
@@ -328,10 +328,10 @@ mod tests {
         write_control(&run, true, 0, false, 7, "normal");
         let credit = AtomicU64::new(0);
         let delay = pacing::wait(Some(&run), crate::PlaybackSpeed::Instant, true, &credit);
-        tokio::pin!(delay);
-        tokio::select! {
+        switchy_async::pin!(delay);
+        switchy_async::select! {
             result = &mut delay => panic!("paused typing advanced: {result:?}"),
-            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
         }
         assert_eq!(sent, chunks[0]);
         assert_eq!(pacing::overhead(&credit), Duration::ZERO);
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(sent, payload);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn step_permit_covers_whole_action_not_each_chunk() {
         let (_root, mut run) = fixture();
         write_control(&run, true, 1, false, 7, "normal");
@@ -358,22 +358,22 @@ mod tests {
         }
         run.action("send-keys", 2);
         let next = run.permission();
-        tokio::pin!(next);
-        tokio::select! {
+        switchy_async::pin!(next);
+        switchy_async::select! {
             result = &mut next => panic!("permit leaked into next action: {result:?}"),
-            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn stop_and_generation_change_cancel_retained_partial_action() {
         let (_root, run) = fixture();
         let credit = AtomicU64::new(0);
         let delay = pacing::wait(Some(&run), crate::PlaybackSpeed::Instant, true, &credit);
-        tokio::pin!(delay);
-        tokio::select! {
+        switchy_async::pin!(delay);
+        switchy_async::select! {
             result = &mut delay => panic!("delay completed early: {result:?}"),
-            () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            () = switchy_async::time::sleep(Duration::from_millis(10)) => {}
         }
         write_control(&run, false, 0, true, 7, "normal");
         assert!(delay.await.is_err());

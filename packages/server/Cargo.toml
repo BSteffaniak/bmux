@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 # Internal bmux packages
 bmux_attach_image_protocol = { workspace = true }
 bmux_attach_token_state    = { workspace = true }
@@ -35,14 +36,6 @@ anyhow = { workspace = true, features = ["std"] }
 bmux_codec = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = [
-    "macros",
-    "net",
-    "rt",
-    "rt-multi-thread",
-    "sync",
-    "time",
-] }
 tracing = { workspace = true, features = ["std"] }
 uuid = { workspace = true, features = ["std", "v4"] }
 
@@ -81,3 +74,11 @@ compression = ["bmux_ipc/compression", "bmux_codec/compression"]
 
 # Serialization features
 serde = ["bmux_session_models/serde", "bmux_codec/serde"]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

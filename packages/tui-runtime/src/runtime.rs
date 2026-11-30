@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bmux_tui::event::Event;
-use tokio::sync::{Notify, mpsc};
+use switchy_async::sync::{Notify, mpsc};
 
 use crate::clock::RuntimeClock;
 use crate::command_scheduler::CommandScheduler;
@@ -47,7 +47,7 @@ struct SharedControl {
 /// Cloneable bounded sender supplied to one long-lived subscription.
 #[derive(Debug)]
 pub struct SubscriptionSender<M> {
-    sender: mpsc::Sender<Admitted<M>>,
+    sender: mpsc::BoundedSender<Admitted<M>>,
     detailed: bool,
     stats: Arc<Mutex<RuntimeStats>>,
 }
@@ -299,10 +299,10 @@ pub struct Runtime<P: Program, R> {
     program: P,
     presenter: R,
     config: RuntimeConfig,
-    reliable_rx: mpsc::Receiver<Admitted<P::Message>>,
-    terminal_rx: mpsc::Receiver<Admitted<Event>>,
+    reliable_rx: mpsc::BoundedReceiver<Admitted<P::Message>>,
+    terminal_rx: mpsc::BoundedReceiver<Admitted<Event>>,
     terminal_latest_rx: LatestReceiver<Event>,
-    subscription_rx: mpsc::Receiver<Admitted<P::Message>>,
+    subscription_rx: mpsc::BoundedReceiver<Admitted<P::Message>>,
     latest_rx: LatestReceiver<P::Message>,
     control: Arc<SharedControl>,
     stats: Arc<Mutex<RuntimeStats>>,
@@ -525,20 +525,20 @@ where
                 return Ok(());
             }
             if did_work {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
                 continue;
             }
 
             let deadline = self.next_deadline();
             let sleep = async move {
                 match deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
                     None => std::future::pending::<()>().await,
                 }
             };
-            tokio::pin!(sleep);
+            switchy_async::pin!(sleep);
 
-            tokio::select! {
+            switchy_async::select! {
                 biased;
                 delivery = std::future::poll_fn(|cx| self.presenter.poll_present(cx, &mut self.program)), if self.pending_presentation.is_some() => {
                     if let Some((started, scheduled)) = self.pending_presentation.take()
@@ -1177,7 +1177,7 @@ mod fairness_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn continuous_terminal_input_services_every_ready_source_within_bounded_turns() {
         let (mut runtime, handle) = Runtime::new(
             OrderedProgram::default(),
@@ -1185,12 +1185,12 @@ mod fairness_tests {
             one_message_config(),
         );
         // Explicit completion handshakes make readiness independent of wall-clock timing.
-        let (command_ready, command_done) = tokio::sync::oneshot::channel();
+        let (command_ready, command_done) = switchy_async::sync::oneshot::channel();
         runtime.commands.schedule(Command::concurrent(async move {
             command_ready.send(()).expect("test receiver remains open");
             Some(30)
         }));
-        let (subscription_ready, subscription_done) = tokio::sync::oneshot::channel();
+        let (subscription_ready, subscription_done) = switchy_async::sync::oneshot::channel();
         runtime.subscriptions.replace(Subscription::new(
             SubscriptionKey::new("resource"),
             |sender| async move {
@@ -1247,7 +1247,7 @@ mod fairness_tests {
         runtime.close().await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn terminal_fifo_preserves_movement_pause_and_quit_barriers_during_floods() {
         let (mut runtime, handle) = Runtime::new(
             OrderedProgram::default(),

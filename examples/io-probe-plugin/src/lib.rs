@@ -19,7 +19,7 @@ use bmux_plugin_sdk::rt::{
     process::{Command, Stdio},
 };
 use declaration::commands::{PROCESS, ProcessArgs, REFUSED, RefusedArgs, TCP, TcpArgs};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
 pub struct IoProbe;

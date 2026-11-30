@@ -117,7 +117,7 @@ pub struct AsyncServiceRequest {
     pub interface_id: String,
     pub operation: String,
     pub payload: Vec<u8>,
-    response: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+    response: switchy_async::sync::oneshot::Sender<Result<Vec<u8>, String>>,
 }
 
 impl AsyncServiceRequest {
@@ -153,7 +153,7 @@ impl AsyncServiceRequest {
 pub struct AsyncServiceClient {
     checked_service_contracts: bool,
     wait_for_capacity: bool,
-    sender: tokio::sync::mpsc::Sender<AsyncServiceRequest>,
+    sender: switchy_async::sync::mpsc::BoundedSender<AsyncServiceRequest>,
     services: Option<std::sync::Arc<[bmux_plugin_sdk::RegisteredService]>>,
 }
 
@@ -164,7 +164,7 @@ impl AsyncServiceClient {
     /// Rejects unsupported versions and channels larger than the route budget.
     pub fn bind(
         version: u16,
-        sender: tokio::sync::mpsc::Sender<AsyncServiceRequest>,
+        sender: switchy_async::sync::mpsc::BoundedSender<AsyncServiceRequest>,
     ) -> Result<Self, String> {
         if version != ASYNC_SERVICE_ROUTE_V1 {
             return Err("unsupported async service route version".into());
@@ -309,7 +309,7 @@ impl TypedDispatchClient for AsyncServiceClient {
         } else {
             None
         };
-        let (response, receiver) = tokio::sync::oneshot::channel();
+        let (response, receiver) = switchy_async::sync::oneshot::channel();
         let request = AsyncServiceRequest {
             capability: capability.into(),
             kind,
@@ -324,11 +324,11 @@ impl TypedDispatchClient for AsyncServiceClient {
             self.sender
                 .try_send(request)
                 .map_err(|failure| match failure {
-                    tokio::sync::mpsc::error::TrySendError::Full(_) => failed(
+                    switchy_async::sync::mpsc::error::TrySendError::Full(_) => failed(
                         bmux_plugin_sdk::TransportFailure::Unavailable,
                         "async service route full",
                     ),
-                    tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    switchy_async::sync::mpsc::error::TrySendError::Closed(_) => {
                         closed("async service route closed")
                     }
                 })?;
@@ -349,12 +349,12 @@ mod tests {
     use super::*;
     use bmux_plugin_sdk::Result as PluginResult;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_round_trip_and_closure() {
-        let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
         assert!(AsyncServiceClient::bind(2, sender.clone()).is_err());
         let mut client = AsyncServiceClient::bind(1, sender).expect("version one");
-        let host = tokio::spawn(async move {
+        let host = switchy_async::task::spawn(async move {
             let request = requests.recv().await.expect("request");
             assert_eq!(request.capability, "test.capability");
             let payload = request.payload.clone();
@@ -388,9 +388,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_rejects_full_queue_and_oversized_request() {
-        let (sender, _requests) = tokio::sync::mpsc::channel(1);
+        let (sender, _requests) = switchy_async::sync::mpsc::channel(1);
         let mut client = AsyncServiceClient::bind(1, sender.clone()).expect("route");
         assert!(
             client
@@ -404,7 +404,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let (response, _receiver) = tokio::sync::oneshot::channel();
+        let (response, _receiver) = switchy_async::sync::oneshot::channel();
         assert!(
             sender
                 .try_send(AsyncServiceRequest {
@@ -425,10 +425,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn backpressured_route_waits_for_capacity_and_cancels_before_admission() {
-        let (sender, mut requests) = tokio::sync::mpsc::channel(1);
-        let (response, _receiver) = tokio::sync::oneshot::channel();
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
+        let (response, _receiver) = switchy_async::sync::oneshot::channel();
         sender
             .send(AsyncServiceRequest {
                 capability: "test".into(),
@@ -444,7 +444,7 @@ mod tests {
             .unwrap()
             .with_backpressure();
         let mut cancelled_client = client.clone();
-        let cancelled = tokio::spawn(async move {
+        let cancelled = switchy_async::task::spawn(async move {
             cancelled_client
                 .invoke_service_raw(
                     "test",
@@ -455,16 +455,16 @@ mod tests {
                 )
                 .await
         });
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         assert!(!cancelled.is_finished());
         cancelled.abort();
         assert!(cancelled.await.unwrap_err().is_cancelled());
-        let pending = tokio::spawn(async move {
+        let pending = switchy_async::task::spawn(async move {
             client
                 .invoke_service_raw("test", InvokeServiceKind::Query, "test", "pending", vec![])
                 .await
         });
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         assert!(!pending.is_finished());
         assert_eq!(requests.recv().await.unwrap().operation, "occupied");
         let request = requests.recv().await.unwrap();
@@ -474,11 +474,11 @@ mod tests {
         assert!(requests.try_recv().is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_cancelled_call_closes_reply_receiver() {
-        let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
         let mut client = AsyncServiceClient::bind(1, sender).expect("route");
-        let call = tokio::spawn(async move {
+        let call = switchy_async::task::spawn(async move {
             client
                 .invoke_service_raw("test", InvokeServiceKind::Query, "test", "test", vec![])
                 .await
@@ -490,12 +490,12 @@ mod tests {
         assert!(request.respond(Ok(vec![])).is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_old_handle_cannot_use_replacement() {
-        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, receiver) = switchy_async::sync::mpsc::channel(1);
         let mut old = AsyncServiceClient::bind(1, sender).expect("old route");
         drop(receiver);
-        let (sender, mut replacement) = tokio::sync::mpsc::channel(1);
+        let (sender, mut replacement) = switchy_async::sync::mpsc::channel(1);
         let _new = AsyncServiceClient::bind(1, sender).expect("new route");
         assert!(
             old.invoke_service_raw("test", InvokeServiceKind::Query, "test", "test", vec![])
@@ -504,15 +504,15 @@ mod tests {
         );
         assert!(matches!(
             replacement.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            Err(switchy_async::sync::mpsc::error::TryRecvError::Empty)
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_rejects_oversized_response() {
-        let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
         let mut client = AsyncServiceClient::bind(1, sender).expect("route");
-        let host = tokio::spawn(async move {
+        let host = switchy_async::task::spawn(async move {
             let request = requests.recv().await.expect("request");
             assert!(
                 request
@@ -529,9 +529,9 @@ mod tests {
         host.await.expect("host");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_route_empty_inventory_denies_before_enqueue() {
-        let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
         let mut client = AsyncServiceClient::bind(1, sender)
             .expect("route")
             .with_services(vec![])
@@ -544,14 +544,14 @@ mod tests {
         );
         assert!(matches!(
             requests.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            Err(switchy_async::sync::mpsc::error::TryRecvError::Empty)
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn captured_command_route_survives_scope_without_rebinding() {
         assert!(capture_async_command_route(1).is_err());
-        let (sender, mut original) = tokio::sync::mpsc::channel(1);
+        let (sender, mut original) = switchy_async::sync::mpsc::channel(1);
         let mut captured = {
             let _scope =
                 enter_async_command_route(AsyncServiceClient::bind(1, sender).expect("route"));
@@ -559,14 +559,14 @@ mod tests {
             capture_async_command_route(1).expect("capture")
         };
         assert!(capture_async_command_route(1).is_err());
-        let (sender, mut replacement) = tokio::sync::mpsc::channel(1);
+        let (sender, mut replacement) = switchy_async::sync::mpsc::channel(1);
         {
             let _scope = enter_async_command_route(
                 AsyncServiceClient::bind(1, sender).expect("replacement"),
             );
             assert!(capture_async_command_route(1).is_ok());
         }
-        let call = tokio::spawn(async move {
+        let call = switchy_async::task::spawn(async move {
             captured
                 .invoke_service_raw("test", InvokeServiceKind::Query, "test", "test", vec![])
                 .await

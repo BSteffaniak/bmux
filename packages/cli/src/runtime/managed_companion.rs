@@ -209,7 +209,7 @@ where
         }
         // Delay rather than Interval avoids catch-up bursts after a busy server.
         // Client attachment/activity is never sampled as a synthetic keepalive.
-        tokio::time::sleep(POLL_INTERVAL).await;
+        switchy_async::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -229,7 +229,7 @@ where
     T: Send + 'static,
 {
     let caller = caller.clone();
-    tokio::task::spawn_blocking(move || {
+    switchy_async::task::spawn_blocking(move || {
         operation(&mut ServiceCallerDispatchClient::new(&caller)).map_err(anyhow::Error::from)
     })
     .await
@@ -411,9 +411,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn synchronous_dispatch_does_not_block_listener_polling() {
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (started_tx, started_rx) = switchy_async::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
         let operation = dispatch(&NoCalls, move |_| {
             started_tx.send(()).unwrap();
@@ -425,7 +425,7 @@ mod tests {
             started_rx.await.unwrap();
             release_tx.send(()).unwrap();
         };
-        let (result, ()) = tokio::join!(operation, listener);
+        let (result, ()) = switchy_async::join!(operation, listener);
         result.unwrap();
         assert!(
             dispatch(&NoCalls, |_| {
@@ -444,15 +444,15 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn managed_server_requires_an_activated_caller() {
         assert!(watch::<NoCalls>(Some(policy(None)), None).await.is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn ordinary_server_watcher_is_pending_and_makes_no_calls() {
         assert!(
-            tokio::time::timeout(Duration::from_millis(1), watch(None, Some(&NoCalls)))
+            switchy_async::time::timeout(Duration::from_millis(1), watch(None, Some(&NoCalls)))
                 .await
                 .is_err()
         );

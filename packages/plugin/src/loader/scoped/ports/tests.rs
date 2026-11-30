@@ -35,7 +35,7 @@ impl bmux_plugin_sdk::HostServiceDispatch for AvailabilityDispatch {
                 }
             })
             .await;
-            let (send, receive) = tokio::sync::oneshot::channel();
+            let (send, receive) = switchy_async::sync::oneshot::channel();
             std::thread::spawn(move || {
                 let _ = send.send(());
             });
@@ -1029,7 +1029,7 @@ fn host_test_request() -> NativeHostRequest {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn opaque_port_retention_and_read_growth_do_not_repeat_host_effects() {
     struct Dispatch(std::sync::atomic::AtomicUsize);
     impl bmux_plugin_sdk::HostServiceDispatch for Dispatch {
@@ -1125,7 +1125,7 @@ async fn opaque_port_retention_and_read_growth_do_not_repeat_host_effects() {
 /// must wait for the activation to become active without holding the setup
 /// invocation open: settlement drains the setup invocation first, so a held
 /// setup admission would deadlock the call against its own wait.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() {
     // `Entered` once the host dispatch has the call, i.e. after the port
     // took its admission and before the activation services wait to settle;
@@ -1197,7 +1197,7 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
         let status = unsafe { host_begin(handle, &raw const request, &raw mut child) };
         let _ = events.send(Step::Done(status, child));
     });
-    let (steps, first) = tokio::task::spawn_blocking(move || {
+    let (steps, first) = switchy_async::task::spawn_blocking(move || {
         let first = steps.recv().unwrap();
         (steps, first)
     })
@@ -1207,13 +1207,13 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
         panic!("the call ended before reaching the host dispatch with status {status}");
     }
     // Settlement: drain and finish the setup invocation, then mark active.
-    tokio::time::timeout(std::time::Duration::from_secs(30), setup.drain())
+    switchy_async::time::timeout(std::time::Duration::from_secs(30), setup.drain())
         .await
         .expect("the setup invocation drains while the call waits")
         .unwrap();
     setup.finish().unwrap();
     activation.mark_active().unwrap();
-    let done = tokio::task::spawn_blocking(move || steps.recv().unwrap())
+    let done = switchy_async::task::spawn_blocking(move || steps.recv().unwrap())
         .await
         .unwrap();
     call.join().unwrap();

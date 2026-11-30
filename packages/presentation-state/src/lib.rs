@@ -227,8 +227,8 @@ pub struct PresentationFactRegistry {
     maximum_detail_text_bytes: usize,
     maximum_icon_id_bytes: usize,
     snapshots: RwLock<BTreeMap<String, PresentationFactSnapshot>>,
-    revision_tx: tokio::sync::watch::Sender<u64>,
-    change_tx: tokio::sync::watch::Sender<PresentationFactChange>,
+    revision_tx: switchy_async::sync::watch::Sender<u64>,
+    change_tx: switchy_async::sync::watch::Sender<PresentationFactChange>,
 }
 
 /// Owner-bound producer handle. Dropping the handle removes the producer's
@@ -251,7 +251,7 @@ pub struct PresentationEntityProjection {
 #[derive(Debug)]
 pub struct PresentationFactConsumer<'a> {
     registry: &'a PresentationFactRegistry,
-    revision_rx: tokio::sync::watch::Receiver<u64>,
+    revision_rx: switchy_async::sync::watch::Receiver<u64>,
 }
 
 impl PresentationFactConsumer<'_> {
@@ -332,8 +332,8 @@ impl Default for PresentationFactRegistry {
 impl PresentationFactRegistry {
     #[must_use]
     pub fn new() -> Self {
-        let (revision_tx, _) = tokio::sync::watch::channel(0);
-        let (change_tx, _) = tokio::sync::watch::channel(PresentationFactChange::initial());
+        let (revision_tx, _) = switchy_async::sync::watch::channel(0);
+        let (change_tx, _) = switchy_async::sync::watch::channel(PresentationFactChange::initial());
         Self {
             maximum_producers: DEFAULT_MAXIMUM_PRODUCERS,
             maximum_facts_per_producer: DEFAULT_MAXIMUM_FACTS_PER_PRODUCER,
@@ -525,12 +525,12 @@ impl PresentationFactRegistry {
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn subscribe(&self) -> switchy_async::sync::watch::Receiver<u64> {
         self.revision_tx.subscribe()
     }
 
     #[must_use]
-    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<PresentationFactChange> {
+    pub fn subscribe_changes(&self) -> switchy_async::sync::watch::Receiver<PresentationFactChange> {
         self.change_tx.subscribe()
     }
 

@@ -227,7 +227,7 @@ impl WasmMermaidRenderer {
                 maximum: SOURCE_BYTES,
             });
         }
-        let runtime = tokio::runtime::Handle::try_current()
+        let runtime = switchy_async::runtime::Handle::try_current()
             .map_err(|_| unavailable("render_async requires a running Tokio runtime"))?;
         let admission = AsyncAdmission::acquire()?;
         let renderer = self.clone();
@@ -235,7 +235,7 @@ impl WasmMermaidRenderer {
         let cancellation = cancellation.clone();
         let job_cancellation = MermaidCancellationToken::default();
         let worker_cancellation = job_cancellation.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
         let guard = AsyncJob {
             cancellation: job_cancellation,
         };
@@ -705,7 +705,7 @@ mod async_tests {
                 Instant::now() < deadline,
                 "guest readiness/settlement deadline exceeded"
             );
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            switchy_async::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -757,7 +757,7 @@ mod async_tests {
         )
         .unwrap();
         let renderer = WasmMermaidRenderer::from_module_bytes(&module).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .unwrap();

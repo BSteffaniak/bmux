@@ -22,7 +22,7 @@ impl Drop for Directory {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn modes_and_owner_are_explicit_and_existing_directories_are_not_repaired() {
     let dir = Directory::new();
     std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o750)).unwrap();
@@ -104,7 +104,7 @@ fn parent_creation_and_invalid_modes_are_checked_before_mutation() {
     policy.prepare_parent(&socket).unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn peer_policy_applies_to_both_connect_and_accept() {
     let dir = Directory::new();
     let uid = std::fs::metadata(&dir.0).unwrap().uid();
@@ -134,7 +134,7 @@ async fn peer_policy_applies_to_both_connect_and_accept() {
         .await
         .unwrap();
     assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+        switchy_async::time::timeout(std::time::Duration::from_secs(5), listener.accept())
             .await
             .expect("live mismatched peer must be rejected, not skipped")
             .is_err()
@@ -142,7 +142,7 @@ async fn peer_policy_applies_to_both_connect_and_accept() {
     drop((client, listener));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn unrestricted_peers_and_explicit_matching_identities_connect() {
     for peer in [IdentityPolicy::Unrestricted, IdentityPolicy::EffectiveUser] {
         let dir = Directory::new();
@@ -199,7 +199,7 @@ fn symlink_policy_distinguishes_parent_from_ancestors() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn private_directory_migration_and_binding_share_explicit_ancestor_policy() {
     let dir = Directory::new();
     let shared = dir.0.join("shared");

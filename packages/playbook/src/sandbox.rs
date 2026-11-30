@@ -267,7 +267,7 @@ impl SandboxServer {
         // Bounds only a hung server: retirement and shutdown finish on their
         // own, however slowly a loaded machine runs them, and the server
         // bounds its own exit (`server stop` waits at most 120 s by default).
-        tokio::time::timeout(SANDBOX_STOP_BOUND, cleanup).await??;
+        switchy_async::time::timeout(SANDBOX_STOP_BOUND, cleanup).await??;
         if let ServerHandle::Foreground { child, .. } = &mut self.handle {
             let timeout = SANDBOX_STOP_BOUND;
             let status = wait_for_child_exit(child, timeout).await?;
@@ -308,7 +308,7 @@ impl SandboxServer {
                 Instant::now() < deadline,
                 "sandbox lifetime fence remains held"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
         }
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             paths.runtime_dir.join("shutdown-result.json"),
@@ -812,7 +812,7 @@ async fn start_foreground(
     };
 
     let managed = super::managed::ManagedRun::from_env()?;
-    let ready = tokio::select! {
+    let ready = switchy_async::select! {
         ready = wait_for_server_ready(paths, timeout, handle.child_mut()) => ready,
         () = super::managed::cancellation(managed.as_ref()) => Err(anyhow::anyhow!("managed startup cancelled")),
     };
@@ -889,7 +889,7 @@ pub(crate) async fn wait_for_server_ready(
                 {
                     anyhow::bail!("sandbox server exited before ready (status: {status})");
                 }
-                tokio::time::sleep(poll_delay).await;
+                switchy_async::time::sleep(poll_delay).await;
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(250));
             }
             Err(error) => {
@@ -921,7 +921,7 @@ async fn wait_for_child_exit(
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        switchy_async::time::sleep(Duration::from_millis(80)).await;
     }
     Ok(child.try_wait()?)
 }

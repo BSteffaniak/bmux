@@ -33,7 +33,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tracing::{Instrument as _, debug, info, warn};
 use uuid::Uuid;
 
@@ -67,7 +67,7 @@ struct RetainedWireEvents {
 struct RetainedRecipient {
     values: BTreeMap<String, (Vec<u8>, bool)>,
     bytes: usize,
-    ready: Arc<tokio::sync::Notify>,
+    ready: Arc<switchy_async::sync::Notify>,
     /// A pull source asked to be read for this recipient.
     woken: bool,
 }
@@ -203,7 +203,7 @@ impl RetainedWireEvents {
 struct RetainedRegistration {
     retention: Arc<RetainedWireEvents>,
     recipient: Uuid,
-    ready: Arc<tokio::sync::Notify>,
+    ready: Arc<switchy_async::sync::Notify>,
 }
 
 impl Drop for RetainedRegistration {
@@ -234,7 +234,7 @@ struct ServerState {
     command_access: Mutex<BTreeMap<(String, String), RouteAccess>>,
     /// Connection limit shared by local and admitted streams. Acquired before
     /// a handler task exists, so a full server fails closed.
-    transport_admission: Arc<tokio::sync::Semaphore>,
+    transport_admission: Arc<switchy_async::sync::Semaphore>,
     /// Admitted streams handed in through the registered [`StreamIngressHandle`],
     /// taken by the accept loop when it starts.
     admitted_ingress: Mutex<Option<mpsc::UnboundedReceiver<AdmittedConnection>>>,
@@ -247,7 +247,7 @@ struct ServerState {
     operation_lock: AsyncMutex<()>,
     event_hub: Mutex<EventHub>,
     /// Broadcast channel for pushing events to streaming clients.
-    event_broadcast: tokio::sync::broadcast::Sender<Event>,
+    event_broadcast: switchy_async::sync::broadcast::Sender<Event>,
     event_push_clients: AsyncMutex<BTreeSet<ClientId>>,
     retained_wire_events: Arc<RetainedWireEvents>,
     client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>>,
@@ -302,10 +302,10 @@ struct AdmittedConnection {
 
 /// One charged connection slot; dropping it frees the slot. Unlike a held
 /// semaphore permit it is plain data, so queued connections carry no guard.
-struct ConnectionSlot(Arc<tokio::sync::Semaphore>);
+struct ConnectionSlot(Arc<switchy_async::sync::Semaphore>);
 
 impl ConnectionSlot {
-    fn try_acquire(admission: &Arc<tokio::sync::Semaphore>) -> Option<Self> {
+    fn try_acquire(admission: &Arc<switchy_async::sync::Semaphore>) -> Option<Self> {
         admission.try_acquire().ok()?.forget();
         Some(Self(Arc::clone(admission)))
     }
@@ -320,7 +320,7 @@ impl Drop for ConnectionSlot {
 /// The server's [`StreamIngress`]: charges the connection limit synchronously
 /// and queues the stream for the accept loop.
 struct ServerStreamIngress {
-    admission: Arc<tokio::sync::Semaphore>,
+    admission: Arc<switchy_async::sync::Semaphore>,
     queue: mpsc::UnboundedSender<AdmittedConnection>,
     shutdown: watch::Receiver<bool>,
 }
@@ -1847,7 +1847,7 @@ impl BmuxServer {
         register_noop_session_manager_handle(&plugin_states);
 
         let (event_broadcast_tx, _) =
-            tokio::sync::broadcast::channel::<Event>(EVENT_PUSH_CHANNEL_CAPACITY);
+            switchy_async::sync::broadcast::channel::<Event>(EVENT_PUSH_CHANNEL_CAPACITY);
 
         let attach_tokens = Arc::new(Mutex::new(AttachTokenManager::new(ATTACH_TOKEN_TTL)));
         let stream_provenance = bmux_plugin::stream_admission::StreamProvenanceRegistry::default();
@@ -1858,7 +1858,7 @@ impl BmuxServer {
         // Remote transports (plugins) hand authenticated streams to this
         // server through the ingress handle, registered before any plugin
         // activates. They share the local connection limit.
-        let transport_admission = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+        let transport_admission = Arc::new(switchy_async::sync::Semaphore::new(MAX_CONNECTIONS));
         let (ingress_tx, ingress_rx) = mpsc::unbounded_channel();
         let ingress = StreamIngressHandle::new(Arc::new(ServerStreamIngress {
             admission: Arc::clone(&transport_admission),
@@ -2256,7 +2256,7 @@ impl BmuxServer {
             })?;
         let kind_string = kind.as_str().to_string();
         let state = Arc::downgrade(&self.state);
-        tokio::spawn(async move {
+        switchy_async::task::spawn(async move {
             loop {
                 let Ok(payload) = rx.recv().await else {
                     return;
@@ -2294,7 +2294,7 @@ impl BmuxServer {
     /// Spawn a forwarder for a plugin state channel (the `@state
     /// events` variant in BPDL). Mirrors
     /// [`Self::spawn_plugin_bus_forwarder`] but drives off
-    /// [`tokio::sync::watch::Receiver::changed`] so every snapshot
+    /// [`switchy_async::sync::watch::Receiver::changed`] so every snapshot
     /// replacement fans out as an [`Event::PluginBusEvent`].
     ///
     /// Registers a replay hook for the state channel's currently-retained value
@@ -2358,7 +2358,7 @@ impl BmuxServer {
         // replay closure above so each client receives the retained value when
         // it enables event-push delivery, then forward live changes below.
 
-        tokio::spawn(async move {
+        switchy_async::task::spawn(async move {
             while rx.changed().await.is_ok() {
                 let Some(state_ref) = state.upgrade() else {
                     return;
@@ -2429,7 +2429,7 @@ impl BmuxServer {
         let state = Arc::downgrade(&self.state);
         let bus = Arc::downgrade(&self.state.plugin_events);
         let kind = kind.clone();
-        tokio::spawn(async move {
+        switchy_async::task::spawn(async move {
             loop {
                 let Some(events) = bus.upgrade() else {
                     return;
@@ -2579,12 +2579,12 @@ impl BmuxServer {
             .take()
             .context("server accept loop already ran")?;
         let mut shutdown_rx = self.shutdown_tx.subscribe();
-        let mut connections = tokio::task::JoinSet::new();
+        let mut connections = switchy_async::task::JoinSet::new();
         let shutdown_reason = loop {
             if *shutdown_rx.borrow() {
                 break "graceful_shutdown_requested";
             }
-            tokio::select! {
+            switchy_async::select! {
                 changed = shutdown_rx.changed() => {
                     if changed.is_ok() && *shutdown_rx.borrow() {
                         info!("bmux server shutdown requested");
@@ -2807,7 +2807,7 @@ mod admission_tests {
         .await
         .unwrap();
         loop {
-            let envelope = tokio::time::timeout(Duration::from_secs(5), peer.recv_envelope())
+            let envelope = switchy_async::time::timeout(Duration::from_secs(5), peer.recv_envelope())
                 .await
                 .expect("response in time")
                 .unwrap();
@@ -2832,10 +2832,10 @@ mod admission_tests {
     fn connect_admitted(
         server: &BmuxServer,
         binding: Arc<StreamAdmissionBinding>,
-    ) -> (ErasedIpcStream, tokio::task::JoinHandle<Result<()>>) {
-        let (client, host) = tokio::io::duplex(1 << 20);
+    ) -> (ErasedIpcStream, switchy_async::task::JoinHandle<Result<()>>) {
+        let (client, host) = switchy_async::io::duplex(1 << 20);
         let permit = ConnectionSlot::try_acquire(&server.state.transport_admission).unwrap();
-        let task = tokio::spawn(handle_connection(
+        let task = switchy_async::task::spawn(handle_connection(
             Arc::clone(&server.state),
             server.shutdown_tx.clone(),
             ErasedIpcStream::new(Box::new(host)),
@@ -2855,7 +2855,7 @@ mod admission_tests {
         peer
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn admitted_hello_must_name_the_bound_subject() {
         let effects = Arc::default();
         let server = server_with_routes(&effects);
@@ -2870,7 +2870,7 @@ mod admission_tests {
         ))
         .await
         .unwrap();
-        let error = tokio::time::timeout(Duration::from_secs(2), task)
+        let error = switchy_async::time::timeout(Duration::from_secs(2), task)
             .await
             .unwrap()
             .unwrap()
@@ -2881,7 +2881,7 @@ mod admission_tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn admitted_stream_gets_kernel_requests_by_class_and_no_local_terminal() {
         let effects = Arc::default();
         let server = server_with_routes(&effects);
@@ -2891,7 +2891,7 @@ mod admission_tests {
         let (binding, _revocation) = StreamAdmissionBinding::new(subject, Uuid::new_v4());
         let (mut refused, task) = connect_admitted(&server, binding);
         assert!(denied(&call(&mut refused, 1, &hello(subject)).await));
-        tokio::time::timeout(Duration::from_secs(2), task)
+        switchy_async::time::timeout(Duration::from_secs(2), task)
             .await
             .unwrap()
             .unwrap()
@@ -2981,7 +2981,7 @@ mod admission_tests {
         assert_eq!(kernel_request_access(&invoke(INTERFACE, "read")), None);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn admitted_service_routes_follow_declared_classes() {
         let effects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server = server_with_routes(&effects);
@@ -3101,13 +3101,13 @@ mod admission_tests {
         assert!(!authorize(&templated));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn local_streams_are_not_class_checked() {
         let effects = Arc::default();
         let server = server_with_routes(&effects);
-        let (client, host) = tokio::io::duplex(1 << 20);
+        let (client, host) = switchy_async::io::duplex(1 << 20);
         let permit = ConnectionSlot::try_acquire(&server.state.transport_admission).unwrap();
-        let _task = tokio::spawn(handle_connection(
+        let _task = switchy_async::task::spawn(handle_connection(
             Arc::clone(&server.state),
             server.shutdown_tx.clone(),
             ErasedIpcStream::new(Box::new(host)),
@@ -3130,7 +3130,7 @@ mod admission_tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn ingress_serves_admitted_streams_until_revoked() {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().unwrap();
@@ -3141,12 +3141,12 @@ mod admission_tests {
         let listener =
             LocalIpcListener::bind_with_policy(&endpoint, ConfigPaths::local_ipc_policy()).unwrap();
         let running = server.clone();
-        let run = tokio::spawn(async move { running.run_with_listener(listener, None).await });
+        let run = switchy_async::task::spawn(async move { running.run_with_listener(listener, None).await });
 
         let ingress = StreamIngressHandle::from_host_registry(&server.state.plugin_states).unwrap();
         let subject = Uuid::new_v4();
         let (binding, revocation) = StreamAdmissionBinding::new(subject, Uuid::new_v4());
-        let (client, host) = tokio::io::duplex(1 << 20);
+        let (client, host) = switchy_async::io::duplex(1 << 20);
         ingress
             .accept(ErasedIpcStream::new(Box::new(host)), Arc::clone(&binding))
             .unwrap();
@@ -3165,7 +3165,7 @@ mod admission_tests {
         );
         // Revocation closes the idle connection promptly, without polling.
         revocation.revoke();
-        let closed = tokio::time::timeout(Duration::from_secs(1), async {
+        let closed = switchy_async::time::timeout(Duration::from_secs(1), async {
             loop {
                 if peer.recv_envelope().await.is_err() {
                     break;
@@ -3175,7 +3175,7 @@ mod admission_tests {
         .await;
         assert!(closed.is_ok(), "revoked stream still open after 1 s");
         // A revoked binding is refused at the door.
-        let (client, host) = tokio::io::duplex(1024);
+        let (client, host) = switchy_async::io::duplex(1024);
         drop(client);
         assert_eq!(
             ingress.accept(ErasedIpcStream::new(Box::new(host)), binding),
@@ -3183,14 +3183,14 @@ mod admission_tests {
         );
 
         server.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(10), run)
+        switchy_async::time::timeout(Duration::from_secs(10), run)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
         // After shutdown the ingress refuses streams.
         let (fresh, _revocation) = StreamAdmissionBinding::new(subject, Uuid::new_v4());
-        let (_client, host) = tokio::io::duplex(1024);
+        let (_client, host) = switchy_async::io::duplex(1024);
         assert_eq!(
             ingress.accept(ErasedIpcStream::new(Box::new(host)), fresh),
             Err(StreamIngressError::Unavailable)
@@ -3205,7 +3205,7 @@ mod admission_tests {
             .try_acquire_many_owned(u32::try_from(MAX_CONNECTIONS).unwrap())
             .unwrap();
         let (binding, _revocation) = StreamAdmissionBinding::new(Uuid::new_v4(), Uuid::new_v4());
-        let (_client, host) = tokio::io::duplex(1024);
+        let (_client, host) = switchy_async::io::duplex(1024);
         assert_eq!(
             ingress.accept(ErasedIpcStream::new(Box::new(host)), binding),
             Err(StreamIngressError::AtCapacity)
@@ -3299,10 +3299,10 @@ async fn handle_connection(
     // An admitted stream's identity comes only from its in-process binding,
     // pinned for the whole connection; nothing on the wire can install one.
     let mut revoked = std::pin::pin!(wait_revoked(admitted.clone()));
-    let first_envelope = tokio::select! {
+    let first_envelope = switchy_async::select! {
         biased;
         () = &mut revoked => return Ok(()),
-        envelope = tokio::time::timeout(state.handshake_timeout, stream.recv_envelope()) => {
+        envelope = switchy_async::time::timeout(state.handshake_timeout, stream.recv_envelope()) => {
             envelope.context("handshake timed out")??
         }
     };
@@ -3413,7 +3413,7 @@ async fn handle_connection(
     let writer_admission = Arc::clone(&admission);
     let (writer_done_tx, mut writer_done_rx) = oneshot::channel();
     let mut connection_shutdown = shutdown_tx.subscribe();
-    let writer_task = tokio::spawn(async move {
+    let writer_task = switchy_async::task::spawn(async move {
         // A cancelled handler must not release admission while its writer lives.
         write_queued_frames(writer, frame_rx, Duration::from_secs(5)).await;
         drop(writer_admission);
@@ -3422,7 +3422,7 @@ async fn handle_connection(
 
     let _writer_abort = AbortOnDrop(writer_task.abort_handle());
     let mut push_abort = None;
-    let mut event_push_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut event_push_task: Option<switchy_async::task::JoinHandle<()>> = None;
 
     // ── Request loop ─────────────────────────────────────────────────────
     //
@@ -3444,7 +3444,7 @@ async fn handle_connection(
     // Reads run in a task of their own: a frame read is not cancel-safe, and
     // the loop also waits for the requests it runs.
     let (envelope_tx, mut envelope_rx) = mpsc::channel(1);
-    let reader_task = tokio::spawn(read_request_envelopes(reader, envelope_tx));
+    let reader_task = switchy_async::task::spawn(read_request_envelopes(reader, envelope_tx));
     let _reader_abort = AbortOnDrop(reader_task.abort_handle());
     let mut lease_revoked = false;
 
@@ -3453,7 +3453,7 @@ async fn handle_connection(
         if *connection_shutdown.borrow() {
             break;
         }
-        let received = tokio::select! {
+        let received = switchy_async::select! {
             biased;
             () = &mut revoked => {
                 lease_revoked = true;
@@ -3562,7 +3562,7 @@ async fn handle_connection(
         });
         match ordering {
             bmux_ipc::RequestOrdering::Exclusive => {
-                tokio::select! {
+                switchy_async::select! {
                     biased;
                     () = &mut revoked => {
                         lease_revoked = true;
@@ -3570,7 +3570,7 @@ async fn handle_connection(
                     }
                     drained = lanes.drain() => drained?,
                 }
-                tokio::select! {
+                switchy_async::select! {
                     biased;
                     () = &mut revoked => {
                         lease_revoked = true;
@@ -3591,7 +3591,7 @@ async fn handle_connection(
         if is_enable_push && event_push_task.is_none() {
             state.event_push_clients.lock().await.insert(client_id);
             debug!(%client_id, "event_push.client_registered");
-            tokio::time::timeout(
+            switchy_async::time::timeout(
                 std::time::Duration::from_secs(5),
                 replay_retained_plugin_state_to_client(
                     &state,
@@ -3606,7 +3606,7 @@ async fn handle_connection(
             let push_state = Arc::clone(&state);
             let push_client_id = client_id;
             let push_admitted = admitted.is_some();
-            event_push_task = Some(tokio::spawn(async move {
+            event_push_task = Some(switchy_async::task::spawn(async move {
                 let push_perf_settings_store = push_state.performance_settings.clone();
                 let mut push_perf_settings = push_perf_settings_store.current();
                 let mut push_perf_rate_limiter =
@@ -3631,7 +3631,7 @@ async fn handle_connection(
                         push_window_lagged_receives = 0;
                     }
 
-                    let received = tokio::select! {
+                    let received = switchy_async::select! {
                         event = event_rx.recv() => event,
                         () = retained_ready.notified() => {
                             // Reserve before selecting the latest value: a slow writer
@@ -3735,7 +3735,7 @@ async fn handle_connection(
                                 }
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        Err(switchy_async::sync::broadcast::error::RecvError::Lagged(n)) => {
                             warn!("event push task lagged by {n} events for client");
                             if push_perf_settings.enabled() {
                                 push_window_lagged_events =
@@ -3774,7 +3774,7 @@ async fn handle_connection(
                                 }
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        Err(switchy_async::sync::broadcast::error::RecvError::Closed) => {
                             return; // server shutting down
                         }
                     }
@@ -3850,7 +3850,7 @@ const MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION: usize = 32;
 /// on the connection's own task once everything else has finished.
 #[derive(Default)]
 struct ConnectionLanes {
-    in_flight: tokio::task::JoinSet<Result<()>>,
+    in_flight: switchy_async::task::JoinSet<Result<()>>,
     /// Closes when the most recently queued ordered request has finished.
     ordered_tail: Option<oneshot::Receiver<()>>,
 }
@@ -3909,7 +3909,7 @@ impl ConnectionLanes {
 /// A request task's outcome: its own error (a response that could not be
 /// delivered), or a panic. Either ends the connection, as it did when
 /// requests ran on the connection's task.
-fn finished_request(finished: Result<Result<()>, tokio::task::JoinError>) -> Result<()> {
+fn finished_request(finished: Result<Result<()>, switchy_async::task::JoinError>) -> Result<()> {
     match finished {
         Ok(result) => result,
         Err(error) if error.is_cancelled() => Ok(()),
@@ -3919,7 +3919,7 @@ fn finished_request(finished: Result<Result<()>, tokio::task::JoinError>) -> Res
 
 async fn read_request_envelopes(
     mut reader: bmux_ipc::transport::ErasedIpcStreamReader,
-    envelopes: mpsc::Sender<
+    envelopes: mpsc::BoundedSender<
         std::result::Result<(Envelope, bmux_ipc::transport::IpcReadTiming), IpcTransportError>,
     >,
 ) {
@@ -3952,7 +3952,7 @@ struct RequestServer {
     shutdown_tx: watch::Sender<bool>,
     client_id: ClientId,
     client_principal_id: Uuid,
-    frame_tx: mpsc::Sender<Vec<u8>>,
+    frame_tx: mpsc::BoundedSender<Vec<u8>>,
     frame_codec: Option<std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>>,
     supports_service_contract_v2: bool,
 }
@@ -4111,13 +4111,13 @@ impl RequestServer {
 
 async fn write_queued_frames(
     mut writer: bmux_ipc::transport::ErasedIpcStreamWriter,
-    mut frames: mpsc::Receiver<Vec<u8>>,
+    mut frames: mpsc::BoundedReceiver<Vec<u8>>,
     deadline: Duration,
 ) {
     while let Some(frame) = frames.recv().await {
         // A timeout may leave a partial frame on the wire. Close the transport
         // and discard the queue; never resume or retry this frame.
-        match tokio::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
+        match switchy_async::time::timeout(deadline, writer.write_raw_frame(&frame)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 warn!(%error, "transport writer failed; closing connection");
@@ -4136,7 +4136,7 @@ async fn write_queued_frames(
 
 // JoinHandle alone detaches on drop. Keep cancellation ownership even while a
 // task is being joined, so dropping the parent future cannot strand its IO.
-struct AbortOnDrop(tokio::task::AbortHandle);
+struct AbortOnDrop(switchy_async::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -4144,9 +4144,9 @@ impl Drop for AbortOnDrop {
     }
 }
 
-async fn finish_writer(mut task: tokio::task::JoinHandle<()>, timeout: std::time::Duration) {
+async fn finish_writer(mut task: switchy_async::task::JoinHandle<()>, timeout: std::time::Duration) {
     let _abort = AbortOnDrop(task.abort_handle());
-    if tokio::time::timeout(timeout, &mut task).await.is_err() {
+    if switchy_async::time::timeout(timeout, &mut task).await.is_err() {
         task.abort();
         let _ = task.await;
     }
@@ -4213,7 +4213,7 @@ fn forward_json_state(state: &Arc<ServerState>, kind: &str, value: &serde_json::
 
 async fn replay_retained_plugin_state_to_client(
     state: &Arc<ServerState>,
-    frame_tx: &mpsc::Sender<Vec<u8>>,
+    frame_tx: &mpsc::BoundedSender<Vec<u8>>,
     frame_codec: Option<&dyn bmux_ipc::compression::CompressionCodec>,
 ) {
     let replayers = state
@@ -4429,8 +4429,8 @@ fn maybe_flush_snapshot(state: &Arc<ServerState>, force: bool) -> Result<()> {
         return Ok(());
     }
     let handle = snapshot_orchestrator_handle(&state.plugin_states);
-    if let Ok(rt) = tokio::runtime::Handle::try_current() {
-        if let Err(error) = tokio::task::block_in_place(|| {
+    if let Ok(rt) = switchy_async::runtime::Handle::try_current() {
+        if let Err(error) = switchy_async::task::block_in_place(|| {
             rt.block_on(async move { handle.as_dyn().save_now_boxed().await })
         }) {
             warn!("forced snapshot flush failed: {error}");
@@ -4859,7 +4859,7 @@ async fn dispatch_request(
                     payload,
                 },
             )?;
-            match tokio::time::timeout(Duration::from_secs(30), response_rx).await {
+            match switchy_async::time::timeout(Duration::from_secs(30), response_rx).await {
                 Ok(Ok(payload)) => Response::Ok(ResponsePayload::DeviceSealBrokered { payload }),
                 Ok(Err(_)) => Response::Err(ErrorResponse {
                     code: ErrorCode::Internal,
@@ -5336,7 +5336,7 @@ async fn send_response(
 }
 
 async fn send_error_via_channel(
-    frame_tx: &mpsc::Sender<Vec<u8>>,
+    frame_tx: &mpsc::BoundedSender<Vec<u8>>,
     request_id: u64,
     code: ErrorCode,
     message: String,
@@ -5365,7 +5365,7 @@ struct IpcResponseSendTiming {
 }
 
 async fn send_response_via_channel(
-    frame_tx: &mpsc::Sender<Vec<u8>>,
+    frame_tx: &mpsc::BoundedSender<Vec<u8>>,
     request_id: u64,
     response: &Response,
     shutdown: &mut watch::Receiver<bool>,
@@ -5388,7 +5388,7 @@ async fn send_response_via_channel(
     // Reserve before enqueueing: cancellation/timeout must not publish a frame.
     // A connection has at most MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION response
     // producers, so waiting retains a bounded number of extra frames.
-    let permit = tokio::select! {
+    let permit = switchy_async::select! {
         biased;
         () = async {
             loop {
@@ -5400,7 +5400,7 @@ async fn send_response_via_channel(
                 }
             }
         } => anyhow::bail!("response delivery cancelled by server shutdown"),
-        result = tokio::time::timeout(deadline, frame_tx.reserve()) => {
+        result = switchy_async::time::timeout(deadline, frame_tx.reserve()) => {
             result
                 .context("response writer queue capacity deadline exceeded")?
                 .map_err(|_| anyhow::anyhow!("response writer queue closed"))?
@@ -5462,10 +5462,10 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     async fn next_plugin_bus_event(
-        rx: &mut tokio::sync::broadcast::Receiver<Event>,
+        rx: &mut switchy_async::sync::broadcast::Receiver<Event>,
     ) -> (String, serde_json::Value) {
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            let event = switchy_async::time::timeout(Duration::from_secs(2), rx.recv())
                 .await
                 .expect("forwarded event")
                 .expect("broadcast open");
@@ -5478,7 +5478,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn json_state_forwarder_waits_for_and_follows_re_registered_channels() {
         let server = BmuxServer::new(IpcEndpoint::unix_socket("json-forwarder-test"));
         let kind =
@@ -5486,7 +5486,7 @@ mod tests {
         let mut events = server.state.event_broadcast.subscribe();
         // Spawned before the plugin registers its channel.
         server.spawn_plugin_bus_json_state_forwarder(&kind).unwrap();
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         let bus = server.state.plugin_events.clone();
         bus.register_json_state_channel(kind.clone()).unwrap();
         bus.emit_json(&kind, &serde_json::json!({ "revision": 1 }))
@@ -5500,7 +5500,7 @@ mod tests {
         );
         // A reloaded plugin replaces its channel; the forwarder follows it.
         bus.register_json_state_channel(kind.clone()).unwrap();
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         bus.emit_json(&kind, &serde_json::json!({ "revision": 2 }))
             .unwrap();
         assert_eq!(
@@ -5520,7 +5520,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn supplied_listener_initialization_failure_does_not_rebind() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
@@ -5553,7 +5553,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn a_wake_reaches_only_its_recipient_once_and_needs_a_connection() {
         let retention = Arc::new(RetainedWireEvents::default());
         let woken = Uuid::new_v4();
@@ -5571,7 +5571,7 @@ mod tests {
         assert!(retention.wake(woken).is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn retained_transport_owner_hydration_coalescing_and_isolation() {
         let retention = Arc::new(RetainedWireEvents::default());
         let owner = Uuid::new_v4();
@@ -5582,7 +5582,7 @@ mod tests {
         retention.publish(owner, "opaque".into(), vec![2]).unwrap();
         assert!(retention.take_pending(other).is_none());
         assert!(
-            tokio::time::timeout(
+            switchy_async::time::timeout(
                 Duration::from_millis(10),
                 other_registration.ready.notified()
             )
@@ -5614,7 +5614,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn retained_transport_recipient(state: &ServerState, principal: Uuid) -> Uuid {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(Duration::from_secs(2), async {
             loop {
                 let found = state
                     .client_principals
@@ -5632,7 +5632,7 @@ mod tests {
                 {
                     break id;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -5657,7 +5657,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn retained_transport_push_is_private_and_public_flow_is_preserved() {
         let path = private_socket_path();
         let endpoint = IpcEndpoint::unix_socket(path.clone());
@@ -5666,7 +5666,7 @@ mod tests {
             state: server.state.clone(),
         };
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
-        let pool = Arc::new(tokio::sync::Semaphore::new(2));
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(2));
         let mut peers = Vec::new();
         let mut tasks = Vec::new();
         let mut aborts = Vec::new();
@@ -5676,7 +5676,7 @@ mod tests {
             let stream = listener.accept().await.unwrap();
             let permit = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
             let (state, stop) = (Arc::clone(&server.state), server.shutdown_tx.clone());
-            let task = tokio::spawn(handle_connection(state, stop, stream.into(), None, permit));
+            let task = switchy_async::task::spawn(handle_connection(state, stop, stream.into(), None, permit));
             aborts.push(AbortOnDrop(task.abort_handle()));
             tasks.push(task);
             let principal = Uuid::new_v4();
@@ -5705,12 +5705,12 @@ mod tests {
             .unwrap();
         assert!(matches!(
             public_rx.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            Err(switchy_async::sync::broadcast::error::TryRecvError::Empty)
         ));
         for peer in &mut peers {
             retained_transport_request(peer, Request::EnableEventPush).await;
         }
-        let event = tokio::time::timeout(Duration::from_secs(2), peers[0].recv_envelope())
+        let event = switchy_async::time::timeout(Duration::from_secs(2), peers[0].recv_envelope())
             .await
             .unwrap()
             .unwrap();
@@ -5719,13 +5719,13 @@ mod tests {
             matches!(event, Event::PluginBusEvent { kind, payload } if kind == "opaque" && payload == vec![3])
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), peers[1].recv_envelope())
+            switchy_async::time::timeout(Duration::from_millis(20), peers[1].recv_envelope())
                 .await
                 .is_err()
         );
         sink.publish(Event::ServerStarted).unwrap();
         for peer in &mut peers {
-            let event = tokio::time::timeout(Duration::from_secs(2), peer.recv_envelope())
+            let event = switchy_async::time::timeout(Duration::from_secs(2), peer.recv_envelope())
                 .await
                 .unwrap()
                 .unwrap();
@@ -5736,7 +5736,7 @@ mod tests {
         }
         drop(peers);
         for task in tasks {
-            tokio::time::timeout(Duration::from_secs(2), task)
+            switchy_async::time::timeout(Duration::from_secs(2), task)
                 .await
                 .unwrap()
                 .unwrap()
@@ -5767,7 +5767,7 @@ mod tests {
     struct LaneFixture {
         peer: LocalIpcStream,
         log: Arc<Mutex<Vec<&'static str>>>,
-        release: Arc<tokio::sync::Semaphore>,
+        release: Arc<switchy_async::sync::Semaphore>,
         _task: AbortOnDrop,
         _listener: LocalIpcListener,
         path: std::path::PathBuf,
@@ -5806,7 +5806,7 @@ mod tests {
         let endpoint = IpcEndpoint::unix_socket(path.clone());
         let server = BmuxServer::new(endpoint.clone());
         let log = Arc::new(Mutex::new(Vec::new()));
-        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(switchy_async::sync::Semaphore::new(0));
         let route = |operation: &'static str| {
             let log = Arc::clone(&log);
             let release = Arc::clone(&release);
@@ -5841,9 +5841,9 @@ mod tests {
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
         let mut peer = LocalIpcStream::connect(&endpoint).await.unwrap();
         let stream = listener.accept().await.unwrap();
-        let pool = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
         let permit = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
-        let task = tokio::spawn(handle_connection(
+        let task = switchy_async::task::spawn(handle_connection(
             Arc::clone(&server.state),
             server.shutdown_tx.clone(),
             stream.into(),
@@ -5883,7 +5883,7 @@ mod tests {
         }
 
         async fn reply(&mut self) -> (u64, Response) {
-            let envelope = tokio::time::timeout(Duration::from_secs(5), self.peer.recv_envelope())
+            let envelope = switchy_async::time::timeout(Duration::from_secs(5), self.peer.recv_envelope())
                 .await
                 .expect("a reply")
                 .unwrap();
@@ -5910,7 +5910,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_slow_command_does_not_hold_up_a_query_and_commands_stay_in_order() {
         let mut fixture = lane_fixture().await;
         fixture.send(2, &lane_request("slow")).await;
@@ -5930,7 +5930,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_whose_deadline_passes_before_it_starts_is_refused_unrun() {
         let mut fixture = lane_fixture().await;
         fixture.send(2, &lane_request("slow")).await;
@@ -5940,7 +5940,7 @@ mod tests {
                 &lane_request("fast").with_deadline(Duration::from_millis(50)),
             )
             .await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        switchy_async::time::sleep(Duration::from_millis(200)).await;
         fixture.release.add_permits(1);
         assert_eq!(fixture.reply().await.0, 2);
         let (request_id, response) = fixture.reply().await;
@@ -5962,7 +5962,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn handlers_see_the_deadline_only_when_the_client_sends_one() {
         let mut fixture = lane_fixture().await;
         let invoked = |value: u8| {
@@ -6063,7 +6063,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn opaque_host_dispatch_context_survives_thread_and_await_without_wire_authority() {
         struct Marker(u64);
         let server = BmuxServer::new(IpcEndpoint::unix_socket(
@@ -6073,8 +6073,8 @@ mod tests {
             .host_service_context()
             .with_host_dispatch_context(Arc::new(Marker(41)));
         assert!(context.host_dispatch_context::<String>().is_err());
-        let moved = tokio::task::spawn_blocking(move || context).await.unwrap();
-        tokio::task::yield_now().await;
+        let moved = switchy_async::task::spawn_blocking(move || context).await.unwrap();
+        switchy_async::task::yield_now().await;
         assert_eq!(
             moved.host_dispatch_context::<Marker>().unwrap().unwrap().0,
             41
@@ -6095,7 +6095,7 @@ mod tests {
                 "example/v1",
                 "*",
                 |_, context, _| async move {
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                     let marker = context
                         .host_dispatch_context::<Marker>()?
                         .context("expected opaque host dependency")?;
@@ -6228,7 +6228,7 @@ mod tests {
         assert_eq!(service_invocation_error_code(&text), ErrorCode::Internal);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn plugin_attribution_is_honored_only_from_local_streams() {
         let endpoint =
             IpcEndpoint::unix_socket(std::env::temp_dir().join("bmux-caller-plugin-test.sock"));
@@ -6333,7 +6333,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn checked_pipeline_validates_actual_provider_before_execution() {
         let endpoint =
             IpcEndpoint::unix_socket(std::env::temp_dir().join("bmux-pipeline-contract-test.sock"));
@@ -6409,7 +6409,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn checked_handler_admission_is_bound_to_registered_handler() {
         let endpoint =
             IpcEndpoint::unix_socket(std::env::temp_dir().join("bmux-contract-test.sock"));
@@ -6487,7 +6487,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn nonreading_socket_terminates_writer_and_releases_admission() {
         let path = std::path::PathBuf::from("/tmp")
             .join(format!("bmux-{}", Uuid::new_v4().simple()))
@@ -6498,7 +6498,7 @@ mod tests {
         let stream: ErasedIpcStream = listener.accept().await.unwrap().into();
         let (reader, writer) = stream.into_split();
         let (tx, rx) = mpsc::channel(16);
-        let pool = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
         let permit = Arc::clone(&pool).try_acquire_owned().unwrap();
         // Large valid-sized frames exceed the socket buffer while the peer
         // deliberately performs no reads. Keep tx alive to exclude queue EOF.
@@ -6506,12 +6506,12 @@ mod tests {
             tx.try_send(vec![0; bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE])
                 .unwrap();
         }
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             write_queued_frames(writer, rx, Duration::from_millis(50)).await;
             drop(permit);
         });
         let _abort = AbortOnDrop(task.abort_handle());
-        tokio::time::timeout(Duration::from_secs(2), task)
+        switchy_async::time::timeout(Duration::from_secs(2), task)
             .await
             .unwrap()
             .unwrap();
@@ -6525,13 +6525,13 @@ mod tests {
         std::fs::remove_file(&path).unwrap(); // This isolated fixture owns the socket pathname.
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cancelling_parent_aborts_owned_task_and_restores_admission() {
-        let pool = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
         let permit = Arc::clone(&pool).try_acquire_owned().unwrap();
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-        let parent = tokio::spawn(async move {
-            let child = tokio::spawn(async move {
+        let (ready_tx, ready_rx) = switchy_async::sync::oneshot::channel();
+        let parent = switchy_async::task::spawn(async move {
+            let child = switchy_async::task::spawn(async move {
                 std::future::pending::<()>().await;
                 drop(permit);
             });
@@ -6544,7 +6544,7 @@ mod tests {
         parent.abort();
         assert!(parent.await.unwrap_err().is_cancelled());
         assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), child)
+            switchy_async::time::timeout(std::time::Duration::from_secs(1), child)
                 .await
                 .unwrap()
                 .unwrap_err()
@@ -6553,12 +6553,12 @@ mod tests {
         assert_eq!(pool.available_permits(), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn transport_admission_remains_charged_until_writer_finishes() {
-        let pool = Arc::new(tokio::sync::Semaphore::new(1));
+        let pool = Arc::new(switchy_async::sync::Semaphore::new(1));
         let handler = Arc::new(ConnectionSlot::try_acquire(&pool).unwrap());
         let writer = Arc::clone(&handler);
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             std::future::pending::<()>().await;
             drop(writer);
         });
@@ -6568,11 +6568,11 @@ mod tests {
         assert!(Arc::clone(&pool).try_acquire_owned().is_ok());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn stalled_writer_is_aborted_and_releases_owned_frames() {
         let owned = Arc::new(vec![0_u8; 1024]);
         let weak = Arc::downgrade(&owned);
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             std::future::pending::<()>().await;
             drop(owned);
         });
@@ -6580,7 +6580,7 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn response_queue_waits_for_slow_consumer_and_preserves_burst_order() {
         let (tx, mut rx) = mpsc::channel(16);
         let (_shutdown_tx, mut shutdown) = watch::channel(false);
@@ -6608,10 +6608,10 @@ mod tests {
             Duration::from_secs(1),
             None,
         );
-        tokio::pin!(pending);
+        switchy_async::pin!(pending);
         // Poll the send while full; it must wait rather than disconnect.
         assert!(
-            tokio::time::timeout(Duration::from_millis(10), &mut pending)
+            switchy_async::time::timeout(Duration::from_millis(10), &mut pending)
                 .await
                 .is_err()
         );
@@ -6634,7 +6634,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn response_queue_deadline_cancellation_and_closure_are_distinct() {
         let (tx, mut rx) = mpsc::channel(1);
         let (shutdown_tx, mut shutdown) = watch::channel(false);

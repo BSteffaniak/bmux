@@ -67,7 +67,7 @@ struct DecorationRendererCache {
     /// Each surface's layer revisions ([`surface_layer_revision`], before-content then
     /// after-content), hashed once per scene rather than at every frame's revision query.
     layer_revisions: BTreeMap<Uuid, [u64; 2]>,
-    scene_rx: Option<tokio::sync::watch::Receiver<Arc<SceneReplica>>>,
+    scene_rx: Option<switchy_async::sync::watch::Receiver<Arc<SceneReplica>>>,
     visual_last_at: BTreeMap<String, Instant>,
     visual_last_revision: BTreeMap<String, u64>,
     visual_last_payload_hash: BTreeMap<String, u64>,
@@ -161,7 +161,7 @@ impl DecorationRendererCache {
         ))
     }
 
-    fn set_scene_receiver(&mut self, rx: tokio::sync::watch::Receiver<Arc<SceneReplica>>) {
+    fn set_scene_receiver(&mut self, rx: switchy_async::sync::watch::Receiver<Arc<SceneReplica>>) {
         self.scene_rx = Some(rx);
     }
 
@@ -2047,7 +2047,7 @@ mod tests {
             input_hooks: Vec::new(),
             visual_adapters: vec![visual_request()],
         };
-        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(SceneReplica::from_scene(scene)));
+        let (_tx, rx) = switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(scene)));
         let cache = Arc::new(Mutex::new(DecorationRendererCache {
             visual_adapters: test_visual_adapters(),
             ..DecorationRendererCache::default()
@@ -2607,7 +2607,7 @@ mod tests {
             input_hooks: Vec::new(),
             visual_adapters: Vec::new(),
         };
-        let (tx, rx) = tokio::sync::watch::channel(Arc::new(SceneReplica::from_scene(initial)));
+        let (tx, rx) = switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(initial)));
         let cache = Arc::new(Mutex::new(DecorationRendererCache::default()));
         {
             let mut guard = cache.lock().expect("cache lock");

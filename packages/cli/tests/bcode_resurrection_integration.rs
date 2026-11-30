@@ -74,17 +74,17 @@ async fn committed(path: &Path, session: &str, store: &Path, generation: u64) {
             Instant::now() < deadline,
             "Bcode did not publish opened session: {value:?}"
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[ignore = "requires a freshly built Bcode binary via BCODE_RESURRECTION_TEST_BINARY"]
 async fn real_bcode_tui_reopens_session_after_bmux_restart() {
     bcode_round_trip(false).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[ignore = "requires a freshly built Bcode binary via BCODE_RESURRECTION_TEST_BINARY"]
 async fn real_bcode_tuis_reopen_distinct_sessions_after_repeated_sigkill() {
     bcode_round_trip(true).await;

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use bmux_pty::{PtyCommand, PtyEvent, PtyProcess, PtySize};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 /// What each side says first.
 pub const HELLO: &[u8; 8] = b"BMUXPTY1";
@@ -68,7 +68,7 @@ pub async fn serve_attachment<S: AsyncRead + AsyncWrite + Unpin>(
     process.resize(initial)?;
     let writer = process.writer()?;
     stream.write_all(HELLO).await?;
-    let (mut read, mut write) = tokio::io::split(stream);
+    let (mut read, mut write) = switchy_async::io::split(stream);
     let control = process.control();
     let input = async {
         loop {

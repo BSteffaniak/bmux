@@ -1838,7 +1838,7 @@ impl TabsPlugin {
                 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
                 let contexts_kind = contexts_events::EVENT_KIND;
                 let workspaces_kind = workspaces_events::EVENT_KIND;
-                let event = tokio::select! {
+                let event = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<ContextEvent>(&contexts_kind), if contexts.is_none() => {
                         contexts = Some(ready.map_err(|error| error.to_string())?);
@@ -1851,14 +1851,14 @@ impl TabsPlugin {
                     event = receive_catalog_event(&mut contexts) => {
                         match event {
                             Ok(event) => Some(event),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => { contexts = None; continue; }
+                            Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                            Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { contexts = None; continue; }
                         }
                     }
                     event = receive_catalog_event(&mut workspaces) => {
                         match event {
-                            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => { workspaces = None; continue; }
+                            Ok(_) | Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                            Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { workspaces = None; continue; }
                         }
                     }
                 };
@@ -1990,8 +1990,8 @@ impl TabsPlugin {
 }
 
 async fn receive_catalog_event<E: Send + Sync>(
-    receiver: &mut Option<tokio::sync::broadcast::Receiver<Arc<E>>>,
-) -> Result<Arc<E>, tokio::sync::broadcast::error::RecvError> {
+    receiver: &mut Option<switchy_async::sync::broadcast::Receiver<Arc<E>>>,
+) -> Result<Arc<E>, switchy_async::sync::broadcast::error::RecvError> {
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
@@ -3313,14 +3313,14 @@ fn spawn_status_observer(
             // Without the agents plugin this never registers, and tabs carry
             // no agent.
             let mut agents = None;
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
+            tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
             // How soon a change a pane signalled is shown, at most.
-            let mut refresh = tokio::time::interval(std::time::Duration::from_millis(250));
-            refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut refresh = switchy_async::time::interval(std::time::Duration::from_millis(250));
+            refresh.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
             let mut dirty = false;
             loop {
-                tokio::select! {
+                switchy_async::select! {
                     // Deactivation writes what changed since the last write:
                     // the task scope refuses blocking work once cancelled.
                     () = cancellation.cancelled() => return Ok(()),
@@ -3356,13 +3356,13 @@ fn spawn_status_observer(
                     // reads each pane's retained signals, so missing some
                     // (a lagged channel) costs nothing.
                     event = receive_catalog_event(&mut terminal) => {
-                        if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        if matches!(event, Err(switchy_async::sync::broadcast::error::RecvError::Closed)) {
                             terminal = None;
                         }
                         dirty = true;
                     },
                     event = receive_catalog_event(&mut panes) => {
-                        if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                        if matches!(event, Err(switchy_async::sync::broadcast::error::RecvError::Closed)) {
                             panes = None;
                         }
                         if let Ok(event) = &event
@@ -3393,7 +3393,7 @@ fn spawn_status_observer(
 /// Whether the agents channel changed (`false` once it closed); pending
 /// while not subscribed.
 async fn agents_changed<T: Send + Sync>(
-    receiver: &mut Option<tokio::sync::watch::Receiver<Arc<T>>>,
+    receiver: &mut Option<switchy_async::sync::watch::Receiver<Arc<T>>>,
 ) -> bool {
     match receiver {
         Some(receiver) => receiver.changed().await.is_ok(),
@@ -3414,10 +3414,10 @@ fn spawn_attachment_refresher(
         .spawn_background(
             "tabs-personal-attachments",
             move |mut cancellation| async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
+                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
                 loop {
-                    tokio::select! {
+                    switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         _ = tick.tick() => {}
                         () = shared.attachments.woken() => {}
@@ -3948,7 +3948,7 @@ fn current_tab(
 /// context (and the dispatch route the attach loop serves only while the
 /// command runs) is gone. The rename runs as its own command instead.
 fn spawn_rename_tab_prompt((id, initial): (Uuid, String)) -> Result<(), String> {
-    let handle = tokio::runtime::Handle::try_current()
+    let handle = switchy_async::runtime::Handle::try_current()
         .map_err(|_| "rename-tab prompt requires attach runtime".to_string())?;
     handle.spawn(async move {
         prompt_and_rename_tab(id, initial).await;
@@ -8249,7 +8249,7 @@ mod tests {
     ) -> Vec<u8> {
         use bmux_ipc::transport::ErasedIpcStream;
         use bmux_ipc::{Envelope, EnvelopeKind, Request, Response, ResponsePayload};
-        let (client_stream, server_stream) = tokio::io::duplex(8192);
+        let (client_stream, server_stream) = switchy_async::io::duplex(8192);
         let server = async move {
             let mut stream = ErasedIpcStream::new(Box::new(server_stream));
             for step in 0..2 {
@@ -8337,13 +8337,13 @@ mod tests {
                 .await
                 .unwrap()
         };
-        let ((), response) = tokio::join!(server, client);
+        let ((), response) = switchy_async::join!(server, client);
         response
     }
 
     #[test]
     fn service_switch_publication_reaches_installed_strip() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .unwrap();
@@ -8426,7 +8426,7 @@ mod tests {
                     .unwrap();
                 let expected = format!("({target})");
                 for _ in 0..20 {
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                     if installed_strip_ops(&resources).iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text == &expected)) {
                         break;
                     }

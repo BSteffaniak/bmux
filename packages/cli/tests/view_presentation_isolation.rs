@@ -104,7 +104,7 @@ async fn events(
     collect(
         client,
         held,
-        tokio::time::Instant::now() + EVENT_WINDOW,
+        switchy_async::time::Instant::now() + EVENT_WINDOW,
         |_| false,
     )
     .await
@@ -122,7 +122,7 @@ async fn events_until(
     let mut result = collect(
         client,
         held,
-        tokio::time::Instant::now() + support::HANG_GUARD,
+        switchy_async::time::Instant::now() + support::HANG_GUARD,
         &arrived,
     )
     .await;
@@ -139,7 +139,7 @@ async fn events_until(
 async fn collect(
     client: &mut StreamingBmuxClient,
     held: &mut Option<DecorationScene>,
-    deadline: tokio::time::Instant,
+    deadline: switchy_async::time::Instant,
     done: impl Fn(&PresentationEvents) -> bool,
 ) -> PresentationEvents {
     let mut result = PresentationEvents::default();
@@ -147,7 +147,7 @@ async fn collect(
         if done(&result) {
             return result;
         }
-        match tokio::time::timeout_at(deadline, client.event_receiver().recv()).await {
+        match switchy_async::time::timeout_at(deadline, client.event_receiver().recv()).await {
             Ok(Some(ServerEvent::PluginBusEvent { kind, payload })) if kind == DELTA_KIND => {
                 let delta: DecorationSceneDelta =
                     serde_json::from_slice(&payload).expect("complete scene delta payload");
@@ -209,7 +209,7 @@ fn hydrated(
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn replacing_context_surfaces_preserves_configured_selected_and_preview_themes() {
     let mut server = support::ServerEnv::new("theme-context-retarget");
     std::fs::write(
@@ -313,7 +313,7 @@ async fn replacing_context_surfaces_preserves_configured_selected_and_preview_th
     server.stop();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn real_connections_keep_layout_theme_and_retained_lifetimes_private() {
     let mut server = support::ServerEnv::new("view-presentation-isolation");
     server.start();

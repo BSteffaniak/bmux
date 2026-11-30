@@ -6,6 +6,9 @@ publish = false
 version = { workspace = true }
 
 [dependencies]
+# Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
+# need; it takes precedence over the native runtime in any build that links this crate.
+switchy_async = { workspace = true, features = ["tokio"] }
 axum = { workspace = true, features = ["ws", "json", "http1", "tokio"] }
 bmux_web_renderer = { workspace = true }
 futures-util = { workspace = true, features = ["sink"] }

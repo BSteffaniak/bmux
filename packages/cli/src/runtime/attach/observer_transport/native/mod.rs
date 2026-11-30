@@ -32,7 +32,7 @@ mod boundary_tests {
     fn stream_negotiation_and_deadlines_remain_shared() {
         let shared = include_str!("../../observer_transport.rs");
         assert!(shared.contains("timeout(IO_DEADLINE, native::connect(socket_path))"));
-        assert!(!shared.contains("tokio::net::UnixStream"));
+        assert!(!shared.contains("switchy_async::net::UnixStream"));
         assert!(!shared.contains("named_pipe::"));
         assert!(!shared.contains("#[cfg(unix)]"));
         assert!(!shared.contains("#[cfg(windows)]"));

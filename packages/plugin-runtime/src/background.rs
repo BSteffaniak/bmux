@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 /// Cancellation observed by an activation's tasks.
 #[derive(Debug, Clone)]
@@ -64,8 +64,8 @@ struct State {
 pub struct BackgroundTasks {
     state: Arc<Mutex<State>>,
     #[cfg(not(bmux_plugin_dylib))]
-    runtime: Option<tokio::runtime::Handle>,
-    drain: Arc<tokio::sync::Mutex<()>>,
+    runtime: Option<switchy_async::runtime::Handle>,
+    drain: Arc<switchy_async::sync::Mutex<()>>,
     cancel: watch::Sender<bool>,
     settled: watch::Sender<u64>,
     /// Host IO this activation's plugin declared (`rt::io`).
@@ -123,8 +123,8 @@ impl BackgroundTasks {
                 blocking: BTreeMap::new(),
             })),
             #[cfg(not(bmux_plugin_dylib))]
-            runtime: tokio::runtime::Handle::try_current().ok(),
-            drain: Arc::new(tokio::sync::Mutex::new(())),
+            runtime: switchy_async::runtime::Handle::try_current().ok(),
+            drain: Arc::new(switchy_async::sync::Mutex::new(())),
             cancel: watch::channel(false).0,
             settled: watch::channel(0).0,
             host_io: rt::io::HostIoSet::NONE,
@@ -383,11 +383,11 @@ impl BackgroundTasks {
     /// poisoned state.
     pub async fn shutdown_until(
         &self,
-        deadline: tokio::time::Instant,
+        deadline: switchy_async::time::Instant,
         progress: Option<crate::shutdown_progress::ShutdownProgress>,
     ) -> Result<(), String> {
         let outcome = if let Ok(outcome) =
-            tokio::time::timeout_at(deadline, self.shutdown_retained(progress)).await
+            switchy_async::time::timeout_at(deadline, self.shutdown_retained(progress)).await
         {
             outcome
         } else {
@@ -405,7 +405,7 @@ impl BackgroundTasks {
         // Blocking jobs cannot be aborted: wait for them within the same
         // deadline, then report (never unload) any that are still running.
         let blocking_settled =
-            tokio::time::timeout_at(deadline, self.wait_until(|state| state.blocking.is_empty()))
+            switchy_async::time::timeout_at(deadline, self.wait_until(|state| state.blocking.is_empty()))
                 .await
                 .is_ok();
         if !blocking_settled {
@@ -425,7 +425,7 @@ impl BackgroundTasks {
     /// Returns the work still outstanding at the deadline, which is abandoned
     /// and reported, never unloaded. Cooperative task outcomes are not
     /// re-reported here; [`Self::shutdown_until`] owns them.
-    pub async fn abort_and_settle(&self, deadline: tokio::time::Instant) -> Vec<String> {
+    pub async fn abort_and_settle(&self, deadline: switchy_async::time::Instant) -> Vec<String> {
         {
             let mut state = self
                 .state
@@ -435,7 +435,7 @@ impl BackgroundTasks {
         }
         self.cancel.send_replace(true);
         self.abort_spawned();
-        let settled = tokio::time::timeout_at(
+        let settled = switchy_async::time::timeout_at(
             deadline,
             self.wait_until(|state| state.spawned.is_empty() && state.blocking.is_empty()),
         )
@@ -472,7 +472,7 @@ impl BackgroundTasks {
     /// # Errors
     /// Reports timeout, task failure, panic, or poisoned state.
     pub async fn shutdown(&self, timeout: Duration) -> Result<(), String> {
-        tokio::time::timeout(timeout, self.shutdown_retained(None))
+        switchy_async::time::timeout(timeout, self.shutdown_retained(None))
             .await
             .map_err(|_| "background tasks did not drain".to_string())?
     }
@@ -548,10 +548,10 @@ impl BackgroundTasks {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cancellation_drains_and_closes_scope() {
         let tasks = BackgroundTasks::new();
-        let (sent, received) = tokio::sync::oneshot::channel();
+        let (sent, received) = switchy_async::sync::oneshot::channel();
         tasks
             .spawn("listener", |mut cancel| async move {
                 cancel.cancelled().await;
@@ -565,10 +565,10 @@ mod tests {
         tasks.shutdown(Duration::from_secs(1)).await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn timeout_retains_work_and_failures_survive_retry() {
         let tasks = BackgroundTasks::new();
-        let (sent, received) = tokio::sync::oneshot::channel();
+        let (sent, received) = switchy_async::sync::oneshot::channel();
         tasks
             .spawn("blocked", |_| async move {
                 received.await.unwrap();
@@ -588,7 +588,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn panics_and_capacity_are_explicit() {
         let tasks = BackgroundTasks::new();
         tasks

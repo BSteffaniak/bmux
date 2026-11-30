@@ -23,7 +23,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 type Opening = Pin<Box<dyn Future<Output = io::Result<Object>> + Send>>;
 
@@ -40,14 +40,14 @@ enum State {
 
 enum Object {
     Stream(Stream),
-    TcpListener(tokio::net::TcpListener),
+    TcpListener(switchy_async::net::TcpListener),
     #[cfg(unix)]
-    UnixListener(tokio::net::UnixListener),
+    UnixListener(switchy_async::net::UnixListener),
     Child(Child),
 }
 
 struct Child {
-    child: tokio::process::Child,
+    child: switchy_async::process::Child,
     pid: Option<u32>,
     stdin: Option<u64>,
     stdout: Option<u64>,
@@ -55,12 +55,12 @@ struct Child {
 }
 
 enum Stream {
-    Tcp(tokio::net::TcpStream),
+    Tcp(switchy_async::net::TcpStream),
     #[cfg(unix)]
-    Unix(tokio::net::UnixStream),
-    Stdin(tokio::process::ChildStdin),
-    Stdout(tokio::process::ChildStdout),
-    Stderr(tokio::process::ChildStderr),
+    Unix(switchy_async::net::UnixStream),
+    Stdin(switchy_async::process::ChildStdin),
+    Stdout(switchy_async::process::ChildStdout),
+    Stderr(switchy_async::process::ChildStderr),
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -111,7 +111,7 @@ impl Stream {
 }
 
 #[cfg(unix)]
-fn unix_path(addr: &tokio::net::unix::SocketAddr) -> Option<std::ffi::OsString> {
+fn unix_path(addr: &switchy_async::net::unix::SocketAddr) -> Option<std::ffi::OsString> {
     addr.as_pathname().map(|path| path.as_os_str().to_owned())
 }
 
@@ -222,7 +222,7 @@ impl PlugRtHost {
         match request {
             OpenRequest::TcpConnect { addr } => {
                 let opening: Opening = Box::pin(async move {
-                    tokio::net::TcpStream::connect(addr.as_str())
+                    switchy_async::net::TcpStream::connect(addr.as_str())
                         .await
                         .map(|stream| Object::Stream(Stream::Tcp(stream)))
                 });
@@ -230,7 +230,7 @@ impl PlugRtHost {
             }
             OpenRequest::TcpBind { addr } => {
                 let opening: Opening = Box::pin(async move {
-                    tokio::net::TcpListener::bind(addr.as_str())
+                    switchy_async::net::TcpListener::bind(addr.as_str())
                         .await
                         .map(Object::TcpListener)
                 });
@@ -239,7 +239,7 @@ impl PlugRtHost {
             #[cfg(unix)]
             OpenRequest::UnixConnect { path } => {
                 let opening: Opening = Box::pin(async move {
-                    tokio::net::UnixStream::connect(path)
+                    switchy_async::net::UnixStream::connect(path)
                         .await
                         .map(|stream| Object::Stream(Stream::Unix(stream)))
                 });
@@ -247,7 +247,7 @@ impl PlugRtHost {
             }
             #[cfg(unix)]
             OpenRequest::UnixBind { path } => {
-                let listener = tokio::net::UnixListener::bind(path).map_err(io_error)?;
+                let listener = switchy_async::net::UnixListener::bind(path).map_err(io_error)?;
                 Ok((
                     self.insert_io(scope, State::Open(Box::new(Object::UnixListener(listener)))),
                     true,
@@ -271,7 +271,7 @@ impl PlugRtHost {
     }
 
     fn spawn_child(&self, scope: u64, request: &SpawnRequest) -> io::Result<Child> {
-        let mut command = tokio::process::Command::new(&request.program);
+        let mut command = switchy_async::process::Command::new(&request.program);
         command.args(&request.args);
         if request.env_clear {
             command.env_clear();

@@ -68,7 +68,7 @@ fn identity(view: &AttachViewState) -> PresentationIdentity {
         .unwrap()
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_requires_verified_execution_and_checks_geometry_before_intent() {
     let (mut view, handle, _host, layout) = fixture();
     let bound = handle.pane_zoom_target(None).unwrap();
@@ -119,7 +119,7 @@ async fn pane_zoom_requires_verified_execution_and_checks_geometry_before_intent
     assert_eq!(surface.id, current.view_id);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_status_distinguishes_contention_and_rejected_dequeue() {
     let (mut view, handle, _host, _layout) = fixture();
     let bound = handle.pane_zoom_target(None).unwrap();
@@ -189,7 +189,7 @@ fn pane_zoom_geometry_transition_refreshes_binding_without_retiring_source() {
     assert_eq!(refreshed.view_id, bound.view_id);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_refresh_stays_bound_and_only_observes_commits() {
     let (mut view, handle, _host, layout) = fixture();
     let bound = handle.pane_zoom_target(None).unwrap();
@@ -222,7 +222,7 @@ async fn pane_zoom_refresh_stays_bound_and_only_observes_commits() {
     assert!(handle.refresh_pane_zoom_target(&bound).is_none());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_two_native_views_keep_independent_scale_and_alternate_mode() {
     let (mut view, handle, _host, mut layout) = fixture();
     let mut second = layout.scene.surfaces[0].clone();
@@ -294,7 +294,7 @@ async fn pane_zoom_two_native_views_keep_independent_scale_and_alternate_mode() 
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[cfg(any(
     feature = "image-sixel",
     feature = "image-kitty",
@@ -356,7 +356,7 @@ async fn pane_zoom_native_images_share_local_grid_and_do_not_duplicate_root() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_uses_committed_target_and_keeps_replica_geometry() {
     let (mut view, handle, _host, layout) = fixture();
     let target = handle
@@ -395,7 +395,7 @@ async fn pane_zoom_uses_committed_target_and_keeps_replica_geometry() {
     assert_eq!(view.pane_zoom.requested[&target.view_id].1, 2000);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_failed_delivery_retains_query_and_mapping_authority() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let fixture = attach_view_state_with_scrollback_fixture();
@@ -441,7 +441,7 @@ async fn pane_zoom_failed_delivery_retains_query_and_mapping_authority() {
     assert!(!view.pane_zoom.committed.is_empty());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pane_zoom_selection_uses_logical_cells_and_rejects_changed_source() {
     let (mut view, handle, _host, layout) = fixture();
     let initial = handle.pane_zoom_target(None).unwrap();
@@ -544,7 +544,7 @@ async fn pop(host: &mut NativeAttachHost) -> NativeAttachEvent {
     event
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn queued_resize_blocks_projection_until_latest_geometry_is_applied() {
     let (_view, handle, mut host, _) = fixture();
     assert!(!host.viewport_update_pending());
@@ -575,7 +575,7 @@ async fn queued_resize_blocks_projection_until_latest_geometry_is_applied() {
     assert_eq!(host.viewport_generation(), Some(9));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn queued_pointer_is_rejected_after_resize_admission_before_resize_dequeue() {
     let (mut view, handle, mut host, _) = fixture();
     let id = identity(&view);
@@ -603,7 +603,7 @@ async fn queued_pointer_is_rejected_after_resize_admission_before_resize_dequeue
     assert_eq!(host.viewport_generation(), Some(8));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn expanded_scroll_and_internal_release_recheck_actual_commit() {
     let (mut view, handle, mut host, layout) = fixture();
     let id = identity(&view);
@@ -641,7 +641,7 @@ async fn expanded_scroll_and_internal_release_recheck_actual_commit() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn suspend_invalidates_pending_scroll_and_handle_clones_share_fence() {
     let (view, handle, mut host, _) = fixture();
     let id = identity(&view);
@@ -673,7 +673,7 @@ async fn suspend_invalidates_pending_scroll_and_handle_clones_share_fence() {
     ));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn non_passthrough_binding_mode_blocks_committed_text_without_pty_io() {
     let (mut view, _, _, _) = fixture();
     let mut config = BmuxConfig::default();
@@ -694,7 +694,7 @@ async fn non_passthrough_binding_mode_blocks_committed_text_without_pty_io() {
         .unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_committed_text_failure_is_recoverable_and_reported() {
     let (mut view, _, _, layout) = fixture();
     view.cached_layout_state = Some(layout);
@@ -732,7 +732,7 @@ fn lifecycle_backpressure_fails_closed_for_already_queued_pointer() {
     ));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn stale_hover_and_reconnected_epoch_are_rejected_by_reducer() {
     let (mut view, handle, mut host, layout) = fixture();
     let old = identity(&view);
@@ -828,7 +828,7 @@ async fn reduce_paste(
     .await
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_paste_reaches_shared_reducer_without_outer_capture() {
     for requested in [false, true] {
         let mut view = attach_view_state_with_scrollback_fixture();
@@ -864,7 +864,7 @@ async fn native_paste_reaches_shared_reducer_without_outer_capture() {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn a_suspended_attachment_sends_nothing_to_panes_until_retargeted() {
     let mut view = attach_view_state_with_scrollback_fixture();
     view.can_write = true;
@@ -914,7 +914,7 @@ async fn a_suspended_attachment_sends_nothing_to_panes_until_retargeted() {
     assert!(view.input_suspended);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_text_plugin_capture_has_one_owner_and_never_falls_through_to_pty() {
     use bmux_plugin::surface::{
         PluginSurface, PluginSurfaceId, PluginSurfaceRegion, PluginSurfaceSnapshot,

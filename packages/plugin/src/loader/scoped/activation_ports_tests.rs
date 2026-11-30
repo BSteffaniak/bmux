@@ -63,7 +63,7 @@ fn key(interface: &str) -> ServiceAvailabilityKey {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn static_registration_retains_activation_capability_not_registration_invocation() {
     use bmux_plugin_sdk::definition::{ComponentRole, PluginDefinition, PluginMetadata};
     let captured = Arc::new(Mutex::new(None));
@@ -155,7 +155,7 @@ async fn static_registration_retains_activation_capability_not_registration_invo
     assert_eq!(calls.lock().unwrap().len(), 3);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn activation_callbacks_preserve_async_and_retained_routes_after_setup_retirement() {
     let instance =
         bmux_plugin_runtime::InstanceScope::new(bmux_plugin_runtime::PluginRuntimeScopeId::new());
@@ -211,7 +211,7 @@ async fn activation_callbacks_preserve_async_and_retained_routes_after_setup_ret
 /// The callee's admitted work (e.g. a provider's nested entry) may settle
 /// just after the call returns. The fresh caller drains it before finishing:
 /// the call succeeds and no unfinished child strands the activation.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn activation_call_drains_settling_callee_work_before_retiring_its_caller() {
     struct Lingering;
     impl Lingering {
@@ -260,7 +260,7 @@ async fn activation_call_drains_settling_callee_work_before_retiring_its_caller(
         vec![7]
     );
     let synchronous = port.clone();
-    let blocking = tokio::task::spawn_blocking(move || {
+    let blocking = switchy_async::task::spawn_blocking(move || {
         synchronous.invoke(HostServiceRequest {
             capability: "example.read",
             kind: bmux_plugin_sdk::ServiceKind::Query,
@@ -276,7 +276,7 @@ async fn activation_call_drains_settling_callee_work_before_retiring_its_caller(
     activation.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn unsupported_activation_lookup_never_becomes_absent() {
     struct Unsupported;
     impl HostServiceDispatch for Unsupported {
@@ -336,7 +336,7 @@ async fn equivalent_native_contexts(
     (lifecycle, command)
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_context_availability_preserves_selected_activation_and_errors() {
     let instance =
         bmux_plugin_runtime::InstanceScope::new(bmux_plugin_runtime::PluginRuntimeScopeId::new());
@@ -431,7 +431,7 @@ async fn native_context_availability_preserves_selected_activation_and_errors() 
     ));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn selected_static_service_context_reaches_availability_after_setup_retirement() {
     use bmux_plugin_sdk::NativeServiceContext;
     use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};

@@ -473,7 +473,7 @@ mod kernel_port_tests {
         (activation, invocation)
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn kernel_port_rejects_closed_invocation_and_activation() {
         for close_activation in [false, true] {
             let (activation, invocation) = scope();
@@ -501,7 +501,7 @@ mod kernel_port_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn bounds_reject_before_dispatch_and_never_replay_oversized_response() {
         let (activation, invocation) = scope();
         let calls = Arc::new(AtomicUsize::new(0));

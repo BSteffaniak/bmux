@@ -17,7 +17,7 @@ pub const HOST_EVENTS: &str = "acceptance.events/host";
 /// Channel this plugin's activation registers and publishes on.
 pub const PLUGIN_EVENTS: &str = "acceptance.events/plugin";
 
-type JsonEvents = tokio::sync::broadcast::Receiver<Arc<bmux_plugin::JsonPluginEvent>>;
+type JsonEvents = switchy_async::sync::broadcast::Receiver<Arc<bmux_plugin::JsonPluginEvent>>;
 
 /// The activation's event view (in-process or remote, same API) and a
 /// subscription kept across calls.

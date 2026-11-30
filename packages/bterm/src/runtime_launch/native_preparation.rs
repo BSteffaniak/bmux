@@ -5,9 +5,9 @@ use anyhow::{Context as _, Result};
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::{ManagedPreparationLease, client};
 
 pub struct NativePreparation {
-    task: tokio::task::JoinHandle<Result<()>>,
-    committed: Option<tokio::sync::oneshot::Sender<()>>,
-    abandoned: Option<tokio::sync::oneshot::Sender<()>>,
+    task: switchy_async::task::JoinHandle<Result<()>>,
+    committed: Option<switchy_async::sync::oneshot::Sender<()>>,
+    abandoned: Option<switchy_async::sync::oneshot::Sender<()>>,
 }
 
 impl NativePreparation {
@@ -15,32 +15,32 @@ impl NativePreparation {
         mut connection: bmux_client::BmuxClient,
         lease: ManagedPreparationLease,
     ) -> Self {
-        let (committed, mut receiver) = tokio::sync::oneshot::channel();
-        let (abandoned, mut abandonment) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
+        let (committed, mut receiver) = switchy_async::sync::oneshot::channel();
+        let (abandoned, mut abandonment) = switchy_async::sync::oneshot::channel();
+        let task = switchy_async::task::spawn(async move {
             anyhow::ensure!(
                 lease.ttl_seconds >= 3,
                 "managed preparation lease TTL is too short"
             );
             let renewal = std::time::Duration::from_secs(lease.ttl_seconds / 3);
             loop {
-                tokio::select! {
+                switchy_async::select! {
                     committed = async {
-                        tokio::select! {
+                        switchy_async::select! {
                             commit = &mut receiver => commit.is_ok(),
                             _ = &mut abandonment => false,
                         }
                     } => {
                         // Cancellation is abandonment, not permission to replay attach.
-                        let release = tokio::time::timeout(std::time::Duration::from_secs(5),
+                        let release = switchy_async::time::timeout(std::time::Duration::from_secs(5),
                             client::release_managed_preparation(&mut connection, lease.instance, lease.lease_id))
                             .await.context("release native preparation timed out")??;
                         release.map_err(anyhow::Error::msg)?;
                         anyhow::ensure!(committed, "native preparation abandoned");
                         return Ok(());
                     }
-                    () = tokio::time::sleep(renewal) => {
-                        let renewed = tokio::time::timeout(std::time::Duration::from_secs(5),
+                    () = switchy_async::time::sleep(renewal) => {
+                        let renewed = switchy_async::time::timeout(std::time::Duration::from_secs(5),
                             client::renew_managed_preparation(&mut connection, lease.instance, lease.lease_id))
                             .await.context("renew native preparation timed out")??.map_err(anyhow::Error::msg)?;
                         anyhow::ensure!(renewed.instance == lease.instance && renewed.lease_id == lease.lease_id
@@ -70,8 +70,8 @@ impl NativePreparation {
     where
         F: std::future::Future<Output = Result<T>>,
     {
-        tokio::pin!(attach);
-        tokio::select! {
+        switchy_async::pin!(attach);
+        switchy_async::select! {
             biased;
             lease = &mut self.task => {
                 lease.context("native preparation task failed")??;

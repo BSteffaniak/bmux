@@ -17,7 +17,7 @@ use bmux_recording_plugin_api::recording_commands;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use switchy_async::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -719,9 +719,9 @@ pub async fn run_interactive(
     // 3. Run the session with signal handling.
     //    On Ctrl+C, the sandbox is cleaned up via Drop when the select! drops
     //    the inner future (which owns references to the sandbox).
-    let result = tokio::select! {
+    let result = switchy_async::select! {
         result = run_interactive_session_managed(host, &sandbox, &endpoint, record, viewport_cols, viewport_rows, session_timeout) => result,
-        _ = tokio::signal::ctrl_c() => {
+        _ = switchy_async::signal::ctrl_c() => {
             info!("interactive session interrupted by signal");
             Ok(130)
         }
@@ -769,7 +769,7 @@ async fn run_interactive_session_managed(
     // Accept a single client connection with optional timeout.
     let accept_fut = listener.accept();
     let stream = if let Some(timeout_dur) = session_timeout {
-        tokio::time::timeout(timeout_dur, accept_fut)
+        switchy_async::time::timeout(timeout_dur, accept_fut)
             .await
             .context("timed out waiting for agent connection")?
             .map_err(|e| anyhow::anyhow!("accept failed: {e}"))?
@@ -800,8 +800,8 @@ async fn run_interactive_session_managed(
     // deadline before any DSL effects or successful command acknowledgement.
     if record {
         let started = if let Some(deadline) = deadline {
-            tokio::time::timeout_at(
-                tokio::time::Instant::from_std(deadline),
+            switchy_async::time::timeout_at(
+                switchy_async::time::Instant::from_std(deadline),
                 start_recording(&mut client, None),
             )
             .await
@@ -867,7 +867,7 @@ enum ReplLoopEvent {
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
 async fn run_repl(
-    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    stream: impl switchy_async::io::AsyncRead + switchy_async::io::AsyncWrite + Unpin + Send,
     client: &mut crate::transport::ExecutionClient,
     inspector: &mut ScreenInspector,
     session_id: &mut Option<Uuid>,
@@ -884,12 +884,12 @@ async fn run_repl(
     runtime_vars: &mut super::subst::RuntimeVars,
     sandbox: &super::sandbox::SandboxServer,
 ) -> Result<()> {
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut input_lines = BufReader::new(reader).lines();
 
     let (server_event_tx, mut server_event_rx) =
-        tokio::sync::mpsc::channel::<bmux_client::ServerEvent>(64);
-    let mut server_event_task: Option<tokio::task::JoinHandle<()>> = None;
+        switchy_async::sync::mpsc::channel::<bmux_client::ServerEvent>(64);
+    let mut server_event_task: Option<switchy_async::task::JoinHandle<()>> = None;
     let mut subscription = LiveSubscription::default();
     let mut pane_cache = std::collections::HashMap::<u32, PaneCapture>::new();
     let mut sequencer = MessageSequencer::new();
@@ -898,10 +898,10 @@ async fn run_repl(
     let mut watchpoints = WatchpointRegistry::default();
 
     loop {
-        let loop_event = tokio::select! {
+        let loop_event = switchy_async::select! {
             () = async {
                 if let Some(dl) = deadline {
-                    tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await;
+                    switchy_async::time::sleep_until(switchy_async::time::Instant::from_std(dl)).await;
                 } else {
                     std::future::pending::<()>().await;
                 }
@@ -1162,7 +1162,7 @@ async fn run_repl(
                                 continue;
                             }
                             let tx = server_event_tx.clone();
-                            server_event_task = Some(tokio::spawn(async move {
+                            server_event_task = Some(switchy_async::task::spawn(async move {
                                 server_event_poll_loop(&mut event_client, tx).await;
                             }));
                         }
@@ -1614,7 +1614,7 @@ async fn drain_and_capture(
 }
 
 /// Write a JSON response line to the client.
-async fn write_response<W: tokio::io::AsyncWrite + Unpin>(
+async fn write_response<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     response: &InteractiveResponse,
 ) -> Result<()> {
@@ -1625,7 +1625,7 @@ async fn write_response<W: tokio::io::AsyncWrite + Unpin>(
     Ok(())
 }
 
-async fn send_response<W: tokio::io::AsyncWrite + Unpin>(
+async fn send_response<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     mut response: InteractiveResponse,
@@ -1642,7 +1642,7 @@ async fn send_response<W: tokio::io::AsyncWrite + Unpin>(
     })
 }
 
-async fn send_response_buffered<W: tokio::io::AsyncWrite + Unpin>(
+async fn send_response_buffered<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -1657,7 +1657,7 @@ async fn send_response_buffered<W: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_event_if_allowed<W: tokio::io::AsyncWrite + Unpin>(
+async fn send_event_if_allowed<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -1688,7 +1688,7 @@ fn update_pane_cache_from_inspector(
 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::ref_option, clippy::useless_let_if_seq)]
-async fn process_output_available_event<W: tokio::io::AsyncWrite + Unpin>(
+async fn process_output_available_event<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -1814,7 +1814,7 @@ fn pane_output_available_session_id(event: &bmux_client::ServerEvent) -> Option<
 }
 
 #[allow(clippy::useless_let_if_seq)]
-async fn process_server_event<W: tokio::io::AsyncWrite + Unpin>(
+async fn process_server_event<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -1871,7 +1871,7 @@ async fn process_server_event<W: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[allow(clippy::ref_option, clippy::too_many_arguments)]
-async fn emit_screen_events<W: tokio::io::AsyncWrite + Unpin>(
+async fn emit_screen_events<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -1907,7 +1907,7 @@ async fn emit_screen_events<W: tokio::io::AsyncWrite + Unpin>(
     clippy::ref_option,
     clippy::useless_let_if_seq
 )]
-async fn emit_screen_events_with_refresh<W: tokio::io::AsyncWrite + Unpin>(
+async fn emit_screen_events_with_refresh<W: switchy_async::io::AsyncWrite + Unpin>(
     writer: &mut W,
     sequencer: &mut MessageSequencer,
     event_buffer: &mut EventBuffer,
@@ -2045,7 +2045,7 @@ async fn emit_screen_events_with_refresh<W: tokio::io::AsyncWrite + Unpin>(
 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines, clippy::ref_option)]
-async fn handle_json_command<W: tokio::io::AsyncWrite + Unpin>(
+async fn handle_json_command<W: switchy_async::io::AsyncWrite + Unpin>(
     json: InteractiveJsonRequest,
     writer: &mut W,
     sequencer: &mut MessageSequencer,
@@ -2055,8 +2055,8 @@ async fn handle_json_command<W: tokio::io::AsyncWrite + Unpin>(
     session_id: &Option<Uuid>,
     attached: &bool,
     subscription: &mut LiveSubscription,
-    server_event_task: &mut Option<tokio::task::JoinHandle<()>>,
-    server_event_tx: &tokio::sync::mpsc::Sender<bmux_client::ServerEvent>,
+    server_event_task: &mut Option<switchy_async::task::JoinHandle<()>>,
+    server_event_tx: &switchy_async::sync::mpsc::BoundedSender<bmux_client::ServerEvent>,
     pane_cache: &mut std::collections::HashMap<u32, PaneCapture>,
     sandbox: &super::sandbox::SandboxServer,
     watchpoints: &mut WatchpointRegistry,
@@ -2117,7 +2117,7 @@ async fn handle_json_command<W: tokio::io::AsyncWrite + Unpin>(
                             return Ok(true);
                         }
                         let tx = server_event_tx.clone();
-                        *server_event_task = Some(tokio::spawn(async move {
+                        *server_event_task = Some(switchy_async::task::spawn(async move {
                             server_event_poll_loop(&mut event_client, tx).await;
                         }));
                     }
@@ -2803,7 +2803,7 @@ fn simple_hash(bytes: &[u8]) -> u64 {
 
 async fn server_event_poll_loop(
     client: &mut bmux_client::BmuxClient,
-    tx: tokio::sync::mpsc::Sender<bmux_client::ServerEvent>,
+    tx: switchy_async::sync::mpsc::BoundedSender<bmux_client::ServerEvent>,
 ) {
     const POLL_INTERVAL: Duration = Duration::from_millis(50);
     loop {
@@ -2816,7 +2816,7 @@ async fn server_event_poll_loop(
                 }
             }
             Ok(_) => {
-                tokio::time::sleep(POLL_INTERVAL).await;
+                switchy_async::time::sleep(POLL_INTERVAL).await;
             }
             Err(error) => {
                 warn!("server event poll error: {error}");

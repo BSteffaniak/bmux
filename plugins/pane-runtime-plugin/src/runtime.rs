@@ -67,7 +67,7 @@ use switchy_async::task::JoinHandle;
 use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_time::Instant;
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
 use tracing::{trace, warn};
 
 pub(crate) fn managed_target_identity(host: &PaneRuntimeHost) -> Result<Option<String>, String> {
@@ -1619,7 +1619,7 @@ impl Drop for PendingPublicationGuard {
 struct PreparedCleanup {
     _admission: managed_idle::Admission,
     runtime: switchy_async::runtime::Handle,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _permit: switchy_async::sync::OwnedSemaphorePermit,
 }
 
 impl PreparedCleanup {
@@ -1629,13 +1629,13 @@ impl PreparedCleanup {
         enum CleanupSlots {}
         Self::reserve_from(
             host,
-            crate::run_shared::run_shared::<CleanupSlots, _>(|| tokio::sync::Semaphore::new(64)),
+            crate::run_shared::run_shared::<CleanupSlots, _>(|| switchy_async::sync::Semaphore::new(64)),
         )
     }
 
     fn reserve_from(
         host: &PaneRuntimeHost,
-        slots: Arc<tokio::sync::Semaphore>,
+        slots: Arc<switchy_async::sync::Semaphore>,
     ) -> Result<Arc<Self>> {
         let runtime = switchy_async::runtime::Handle::try_current()?;
         let permit = slots.try_acquire_owned().map_err(|_| {
@@ -2314,13 +2314,13 @@ pub(crate) enum PaneRuntimeCommand {
     AdmittedInput(
         Vec<u8>,
         switchy_thread::sync::mpsc::SyncSender<Result<(), String>>,
-        tokio::sync::OwnedSemaphorePermit,
+        switchy_async::sync::OwnedSemaphorePermit,
         input_authority::InputAuthority,
     ),
     GuardedResize {
         rows: u16,
         cols: u16,
-        _permit: tokio::sync::OwnedSemaphorePermit,
+        _permit: switchy_async::sync::OwnedSemaphorePermit,
     },
     AuthorizedInput(Vec<u8>, input_authority::InputAuthority),
     /// A producer fence must be ordered behind every already-admitted PTY write.
@@ -4702,7 +4702,7 @@ impl PaneRuntimeHandle {
         &self,
         rows: u16,
         cols: u16,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
     ) {
         let command = match permit {
             Some(permit) => PaneRuntimeCommand::GuardedResize {
@@ -4819,7 +4819,7 @@ impl PaneRuntimeHandle {
         &self,
         rows: u16,
         cols: u16,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
     ) {
         // Managed ordered captures use execution::resize, which prepares the
         // fence outside the runtime manager. Never wait for disk here.
@@ -4879,7 +4879,7 @@ impl PaneRuntimeHandle {
         &self,
         rows: u16,
         cols: u16,
-        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        permit: Option<switchy_async::sync::OwnedSemaphorePermit>,
         reservation: Option<capture_writer::Reservation>,
         ticket: &mut Option<capture_writer::Ticket>,
         expected_grid_revision: Option<u64>,
@@ -15636,7 +15636,7 @@ exit 7"#
     #[switchy_async::test]
     async fn supervision_join_reports_live_thread_deadline_without_blocking_executor() {
         let (release, blocked) = switchy_thread::sync::mpsc::channel();
-        let (done, finished) = tokio::sync::oneshot::channel();
+        let (done, finished) = switchy_async::sync::oneshot::channel();
         let thread = switchy_thread::thread::spawn(move || {
             let _ = blocked.recv();
             let _ = done.send(());
@@ -17734,7 +17734,7 @@ exit 7"#
     async fn pane_shutdown_starts_every_runtime_before_waiting() {
         let host = crate::runtime::PaneRuntimeHost::detached();
         let host = &host;
-        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let barrier = Arc::new(switchy_async::sync::Barrier::new(3));
         let mut removed = Vec::new();
         for _ in 0..3 {
             let pane_id = crate::ids::new_uuid();
@@ -17847,7 +17847,7 @@ exit 7"#
     async fn pane_shutdown_starts_every_pane_before_waiting() {
         let host = crate::runtime::PaneRuntimeHost::detached();
         let host = &host;
-        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let barrier = Arc::new(switchy_async::sync::Barrier::new(3));
         let mut panes = Vec::new();
         for _ in 0..3 {
             let mut pane = dummy_pane(crate::ids::new_uuid());
@@ -23426,7 +23426,7 @@ exit 7"#
     #[switchy_async::test]
     async fn prepared_cleanup_reservation_bounds_admission_and_releases_on_drop() {
         let host = PaneRuntimeHost::detached();
-        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let slots = Arc::new(switchy_async::sync::Semaphore::new(1));
         let reservation = PreparedCleanup::reserve_from(&host, Arc::clone(&slots)).unwrap();
         assert!(PreparedCleanup::reserve_from(&host, Arc::clone(&slots)).is_err());
         let cleanup_owner = Arc::clone(&reservation);

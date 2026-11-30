@@ -165,7 +165,7 @@ async fn connect(paths: &ConfigPaths) -> Result<bmux_client::BmuxClient> {
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
             Err(error) => return Err(error.into()),
         }
     }
@@ -193,7 +193,7 @@ async fn wait_attached(
             "view {label} never presented session {session}; presenting {:?}",
             attached_session(handle)
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -261,7 +261,7 @@ async fn exercise() -> Result<()> {
                     "client A's switch dragged non-following client B to {:?}",
                     attached_session(&b)
                 );
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
             }
             // And B's own switch still works and leaves A in place.
             b.try_send(alt_digit('2'))?;
@@ -275,7 +275,7 @@ async fn exercise() -> Result<()> {
                     "client A's switch back dragged client B to {:?}",
                     attached_session(&b)
                 );
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
             }
             Ok(())
         }
@@ -288,8 +288,8 @@ async fn exercise() -> Result<()> {
         Ok::<(), anyhow::Error>(())
     };
     let target = first_session.to_string();
-    let (outcome_a, outcome_b, checks) = tokio::time::timeout(Duration::from_secs(300), async {
-        tokio::join!(
+    let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(300), async {
+        switchy_async::join!(
             run_native_with_client(client_a, &target, config.clone(), host_a),
             run_native_with_client(client_b, &target, config.clone(), host_b),
             controller,
@@ -313,7 +313,7 @@ fn one_clients_tab_switch_does_not_retarget_a_non_following_peer() -> Result<()>
         .try_init();
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
-    tokio::runtime::Builder::new_multi_thread()
+    switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

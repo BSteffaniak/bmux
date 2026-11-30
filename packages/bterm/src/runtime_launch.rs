@@ -34,11 +34,11 @@ pub async fn prepare_native_configured(
     }
     use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client;
     let timeout = Duration::from_secs(5);
-    let readiness = tokio::time::timeout(timeout, client::runtime_readiness(&mut owner))
+    let readiness = switchy_async::time::timeout(timeout, client::runtime_readiness(&mut owner))
         .await
         .context("native preparation identity timed out")??;
     authenticate_managed_readiness(selection, &readiness)?;
-    let lease = tokio::time::timeout(
+    let lease = switchy_async::time::timeout(
         timeout,
         client::acquire_managed_preparation(&mut owner, readiness.instance),
     )
@@ -51,7 +51,7 @@ pub async fn prepare_native_configured(
     );
     let preparation = NativePreparation::start(owner, lease);
     let mut attachment = connect_at_paths(&selection.roots().config_paths(), timeout).await?;
-    let current = tokio::time::timeout(timeout, client::runtime_readiness(&mut attachment))
+    let current = switchy_async::time::timeout(timeout, client::runtime_readiness(&mut attachment))
         .await
         .context("native attachment identity timed out")??;
     authenticate_managed_readiness(selection, &current)?;
@@ -154,7 +154,7 @@ async fn connect_selection_inner(
             let mut client = connect_at_paths(&paths, timeout)
                 .await
                 .context("attach to explicit external runtime")?;
-            let readiness = tokio::time::timeout(
+            let readiness = switchy_async::time::timeout(
                 timeout,
                 bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(
                     &mut client,
@@ -309,7 +309,7 @@ async fn connect_selection_inner(
         let remaining = reconciliation_deadline
             .checked_duration_since(Instant::now())
             .context("selected target reconciliation timed out")?;
-        let outcome = match tokio::time::timeout(
+        let outcome = match switchy_async::time::timeout(
             remaining,
             ensure_runtime(&spec, || probe_managed_paths(selection, &paths, timeout)),
         )
@@ -333,7 +333,7 @@ async fn connect_selection_inner(
             }
             Err(error) => return Err(error).context("connect selected companion for readiness"),
         };
-        let readiness = match tokio::time::timeout(
+        let readiness = match switchy_async::time::timeout(
             timeout,
             bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(
                 &mut client,
@@ -388,7 +388,7 @@ async fn connect_selection_inner(
         } else {
             existing_receipt.as_ref() == Some(&receipt)
         };
-        let identity = tokio::time::timeout(timeout, client.whoami_principal())
+        let identity = switchy_async::time::timeout(timeout, client.whoami_principal())
             .await
             .context("runtime identity timed out")??;
         let observation = if readiness.fenced {
@@ -424,7 +424,7 @@ async fn connect_selection_inner(
                 }
             }
             crate::reconciliation::Action::FenceAndRestart => {
-                let fence = tokio::time::timeout(timeout,
+                let fence = switchy_async::time::timeout(timeout,
                     bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::fence_unhealthy(&mut client, readiness.instance)
                 ).await.context("runtime fencing timed out")??.map_err(anyhow::Error::msg)?;
                 anyhow::ensure!(
@@ -432,7 +432,7 @@ async fn connect_selection_inner(
                     "runtime did not acknowledge exact-instance recovery fence"
                 );
                 // Recheck the same connection's authoritative incarnation immediately before shutdown.
-                let current = tokio::time::timeout(timeout,
+                let current = switchy_async::time::timeout(timeout,
                     bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(&mut client)
                 ).await.context("fenced runtime readiness timed out")??;
                 authenticate_managed_readiness(selection, &current)?;
@@ -440,7 +440,7 @@ async fn connect_selection_inner(
                     current.instance == fence.instance && current.fenced,
                     "runtime incarnation changed after fencing"
                 );
-                let stopped = tokio::time::timeout(
+                let stopped = switchy_async::time::timeout(
                     timeout,
                     client.request_raw(bmux_ipc::Request::ServerStop),
                 )
@@ -467,7 +467,7 @@ async fn connect_selection_inner(
                         Instant::now() < stop_deadline,
                         "graceful recovery shutdown timed out; no replacement launched"
                     );
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    switchy_async::time::sleep(Duration::from_millis(25)).await;
                 }
             }
             action => bail!(
@@ -533,14 +533,14 @@ async fn connect_at_paths(
                 if Instant::now() >= deadline {
                     bail!("selected identity lock timed out");
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).context("lock selected identity");
             }
         }
     }
-    let mut client = tokio::time::timeout(
+    let mut client = switchy_async::time::timeout(
         timeout,
         bmux_client::BmuxClient::connect_with_paths_and_timeout(paths, "bterm", timeout),
     )
@@ -676,7 +676,7 @@ async fn probe_managed_paths(
         return Ok(state);
     }
     let mut client = connect_at_paths(paths, timeout).await?;
-    let readiness = tokio::time::timeout(
+    let readiness = switchy_async::time::timeout(
         timeout,
         bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(
             &mut client,
@@ -1022,7 +1022,7 @@ async fn wait_for_reconciliation_claim(
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                tokio::time::sleep(poll_interval.min(remaining)).await;
+                switchy_async::time::sleep(poll_interval.min(remaining)).await;
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).context("runtime reconciliation lock unavailable");
@@ -1076,7 +1076,7 @@ where
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .context("companion readiness timed out")?;
-    tokio::time::timeout(remaining, probe)
+    switchy_async::time::timeout(remaining, probe)
         .await
         .context("companion readiness timed out")?
 }
@@ -1085,7 +1085,7 @@ async fn pause(spec: &RuntimeLaunchSpec, deadline: Instant) -> Result<()> {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .context("companion readiness timed out")?;
-    tokio::time::sleep(spec.poll_interval.min(remaining)).await;
+    switchy_async::time::sleep(spec.poll_interval.min(remaining)).await;
     Ok(())
 }
 

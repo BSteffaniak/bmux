@@ -28,7 +28,7 @@ async fn wait_for_shells(ready: &std::path::Path, count: usize, server: &support
             "{count} shells never reached their prompts; ready={shells:?}; server output: {}",
             server.server_output()
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        switchy_async::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -45,7 +45,7 @@ async fn wait_for(path: &std::path::Path, expected: &str, server: &support::Serv
             std::fs::read_to_string(path),
             server.server_output()
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -77,7 +77,7 @@ async fn wait_for_restores(path: &std::path::Path, count: usize, server: &suppor
             "missing restoration {count}: {text}; {}",
             server.server_output()
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -159,17 +159,17 @@ fn shipped_executable_serves_private_shell_callback_modes() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn application_session_survives_real_daemon_restart() {
     round_trip(false, &bash_path()).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn shell_application_session_survives_real_daemon_restart() {
     round_trip(true, &bash_path()).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn fish_application_session_survives_real_daemon_restart() {
     let resolved = std::process::Command::new("which")
         .arg("fish")
@@ -183,7 +183,7 @@ async fn fish_application_session_survives_real_daemon_restart() {
     round_trip(true, fish.trim()).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nushell_application_session_survives_real_daemon_restart() {
     let resolved = std::process::Command::new("which")
         .arg("nu")
@@ -197,12 +197,12 @@ async fn nushell_application_session_survives_real_daemon_restart() {
     round_trip(true, nu.trim()).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn application_sessions_survive_repeated_sigkill_restarts() {
     restart_round_trip(false, &bash_path(), true, 2, 2).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn shell_application_session_survives_repeated_sigkill_restarts() {
     restart_round_trip(true, &bash_path(), true, 1, 2).await;
 }
@@ -221,27 +221,27 @@ async fn restart_round_trip(
     nested_round_trip(shell, shell_program, abrupt, pane_count, restarts, &[]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_nushell_session_survives_repeated_restarts_and_manual_launch() {
     nested_round_trip(true, &bash_path(), false, 1, 2, &["nu"]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn deeply_nested_shells_survive_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 2, &["nu", "nu"]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_fish_survives_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 1, &["fish"]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_bash_survives_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 1, &["bash"]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_zsh_survives_restart() {
     if !std::process::Command::new("which")
         .arg("zsh")
@@ -254,7 +254,7 @@ async fn nested_zsh_survives_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 1, &["zsh"]).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_shell_survives_repeated_sigkill() {
     nested_round_trip(true, &bash_path(), true, 1, 2, &["nu"]).await;
 }
@@ -493,7 +493,7 @@ while True: time.sleep(1)
                 "shell launch metadata missing before snapshot: {panes:?}; {}",
                 server.server_output()
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
         }
     }
     let before = bmux_pane_runtime_plugin_api::pane_runtime_state::client::list_panes(
@@ -636,7 +636,7 @@ async fn manual_launch_after_restore(
             Instant::now() < deadline,
             "restored application did not return to prompt"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
     let manual_result = result.with_extension("manual.jsonl");
     client::pane_direct_input(

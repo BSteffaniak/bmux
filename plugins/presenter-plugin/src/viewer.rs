@@ -300,7 +300,7 @@ impl Connection {
             });
         }
         let deck = snapshot.deck.clone();
-        let rich = tokio::task::spawn_blocking(move || {
+        let rich = switchy_async::task::spawn_blocking(move || {
             let mut rich = crate::rich::RichAssets::prepare(&assets)?;
             rich.code = std::sync::Arc::new(crate::rich::highlight(&deck));
             Ok::<_, anyhow::Error>(rich)
@@ -398,7 +398,7 @@ pub(crate) async fn connect(
                 .trim_matches(['[', ']'])
                 .to_owned()
         });
-        let socket = tokio::net::lookup_host(address)
+        let socket = switchy_async::net::lookup_host(address)
             .await?
             .next()
             .context("endpoint resolves to no addresses")?;
@@ -436,14 +436,14 @@ pub(crate) async fn run_connected(
     mut connection: Connection,
     next_action_id: Option<u64>,
     browser: Option<crate::web::Browser>,
-    external_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    external_stop: Option<switchy_async::sync::watch::Receiver<bool>>,
 ) -> Result<()> {
     let mut cache = PreparationCache::default();
     let initial = connection.snapshot().await?;
     let prepared = connection.prepare(initial, &mut cache).await?;
     let initial = prepared.snapshot;
-    let (actions, mut action_rx) = tokio::sync::mpsc::channel(16);
-    let (updates, update_rx) = tokio::sync::mpsc::channel(2);
+    let (actions, mut action_rx) = switchy_async::sync::mpsc::channel(16);
+    let (updates, update_rx) = switchy_async::sync::mpsc::channel(2);
     let presenter = options.presenter;
     let submit_only = options.mode == InteractionMode::SubmitOnly;
     let receive_only = options.mode == InteractionMode::ReceiveOnly;
@@ -462,13 +462,13 @@ pub(crate) async fn run_connected(
         updates: update_rx,
         receive_only,
     });
-    let (stop, mut stopping) = tokio::sync::oneshot::channel();
-    let network = tokio::spawn(async move {
+    let (stop, mut stopping) = switchy_async::sync::oneshot::channel();
+    let network = switchy_async::task::spawn(async move {
         let mut cursor = initial.cursor;
         let mut action_id = next_action_id.unwrap_or(1).saturating_sub(1);
         let mut acknowledgment = None;
         loop {
-            let result: Result<Option<Snapshot>> = tokio::select! {
+            let result: Result<Option<Snapshot>> = switchy_async::select! {
                 _ = &mut stopping => break,
                 action = action_rx.recv() => {
                     let Some(action) = action else { break; };
@@ -478,7 +478,7 @@ pub(crate) async fn run_connected(
                         Err(error) => Err(error),
                     }
                 }
-                () = tokio::time::sleep(Duration::from_millis(150)), if !submit_only => connection.poll(cursor.clone()).await,
+                () = switchy_async::time::sleep(Duration::from_millis(150)), if !submit_only => connection.poll(cursor.clone()).await,
             };
             match result {
                 Ok(Some(snapshot)) => {
@@ -509,7 +509,7 @@ pub(crate) async fn run_connected(
                     }
                     let mut recovered = None;
                     for _ in 0..3 {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        switchy_async::time::sleep(Duration::from_millis(300)).await;
                         if let Ok((mut candidate, next)) = connect(&options, &paths).await {
                             if let Ok(snapshot) = candidate.snapshot().await {
                                 if snapshot.cursor.run_id != run_id {

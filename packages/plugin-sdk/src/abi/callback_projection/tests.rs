@@ -81,7 +81,7 @@ fn owner(host: &Host, executor: &Executor) -> Arc<Authority> {
     executor.owner_slots.store(1, Ordering::Release);
     owner
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn cancel_before_subscribe_return_is_not_lost_and_unsubscribe_fences() {
     let host = Host::default();
     let executor = Executor::default();
@@ -166,7 +166,7 @@ fn invalid_entry_tail_stays_in_bounded_raw_escrow_and_blocks_retirement() {
     assert_eq!(host.releases.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn raw_guard_cannot_reach_component_executor_author() {
     let host = Host::default();
     let executor = Executor::default();

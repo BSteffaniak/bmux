@@ -189,7 +189,7 @@ mod tests {
     use bmux_plugin_sdk::definition::PluginCallContext;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_command_cannot_run_or_resolve_config_before_activation() {
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();

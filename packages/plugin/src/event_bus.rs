@@ -72,7 +72,7 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::sync::{broadcast, watch};
+use switchy_async::sync::{broadcast, watch};
 
 /// Default capacity for newly-registered broadcast channels.
 ///
@@ -230,7 +230,7 @@ pub type EventBusResult<T> = std::result::Result<T, EventBusError>;
 /// `register_channel`/`register_state_channel` + their matching
 /// `emit`/`publish_state`/`subscribe`/`subscribe_state` methods.
 enum ChannelKind {
-    /// `tokio::sync::broadcast::Sender<Arc<T>>` erased as `Arc<dyn Any>`.
+    /// `switchy_async::sync::broadcast::Sender<Arc<T>>` erased as `Arc<dyn Any>`.
     Broadcast(Arc<dyn Any + Send + Sync>),
     /// `watch::Sender<Arc<T>>` erased as `Arc<dyn Any>`. Watch state
     /// channels retain the last published value and replay it to new
@@ -1479,7 +1479,7 @@ mod tests {
     const OTHER_IFACE: PluginEventKind = PluginEventKind::from_static("test.plugin/other-events");
     const STATE_IFACE: PluginEventKind = PluginEventKind::from_static("test.plugin/focus-state");
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn register_emit_subscribe_round_trip() {
         let bus = EventBus::new();
         let _sender = bus.register_channel::<SampleEvent>(TEST_IFACE);
@@ -1491,7 +1491,7 @@ mod tests {
         assert_eq!(received.as_ref(), &SampleEvent { payload: 42 });
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn non_json_broadcast_channels_do_not_require_serialize() {
         let bus = EventBus::new();
         bus.register_channel::<NonSerializeEvent>(TEST_IFACE);
@@ -1504,7 +1504,7 @@ mod tests {
         assert_eq!(received.as_ref(), &NonSerializeEvent { payload: 42 });
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn multiple_subscribers_receive_fanout() {
         let bus = EventBus::new();
         bus.register_channel::<SampleEvent>(TEST_IFACE);
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(s2.recv().await.unwrap().payload, 7);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn broadcast_json_subscriber_receives_serialized_payload() {
         let bus = EventBus::new();
         bus.register_channel_with_json_projection::<SampleEvent>(TEST_IFACE);
@@ -1564,7 +1564,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn emit_with_no_subscribers_returns_zero() {
         let bus = EventBus::new();
         bus.register_channel::<SampleEvent>(TEST_IFACE);
@@ -1572,7 +1572,7 @@ mod tests {
         assert_eq!(count, 0);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn independent_interfaces_do_not_interfere() {
         let bus = EventBus::new();
         bus.register_channel::<SampleEvent>(TEST_IFACE);
@@ -1606,7 +1606,7 @@ mod tests {
 
     // ── State-channel primitive tests ───────────────────────────────
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn state_channel_subscribe_returns_initial_value_before_any_publish() {
         let bus = EventBus::new();
         bus.register_state_channel::<FocusSnapshot>(
@@ -1626,7 +1626,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn state_channel_replays_latest_value_to_late_subscribers() {
         let bus = EventBus::new();
         bus.register_state_channel::<FocusSnapshot>(
@@ -1667,7 +1667,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn state_channel_without_json_projection_rejects_json_subscriber() {
         let bus = EventBus::new();
         bus.register_state_channel::<FocusSnapshot>(
@@ -1684,7 +1684,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn lazy_json_projection_serializes_state_only_when_observed() {
         JSON_STATE_SERIALIZE_COUNT.store(0, Ordering::SeqCst);
         let bus = EventBus::new();
@@ -1709,7 +1709,7 @@ mod tests {
         assert_eq!(JSON_STATE_SERIALIZE_COUNT.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn lazy_json_projection_serializes_broadcast_only_when_observed() {
         JSON_EVENT_SERIALIZE_COUNT.store(0, Ordering::SeqCst);
         let bus = EventBus::new();
@@ -1725,7 +1725,7 @@ mod tests {
         assert_eq!(JSON_EVENT_SERIALIZE_COUNT.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn state_json_subscriber_receives_initial_and_live_payloads() {
         let bus = EventBus::new();
         bus.register_state_channel_with_json_projection::<FocusSnapshot>(
@@ -1754,7 +1754,7 @@ mod tests {
         assert_eq!(event.payload["revision"], 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn state_channel_pushes_live_updates_to_existing_subscribers() {
         let bus = EventBus::new();
         bus.register_state_channel::<FocusSnapshot>(
@@ -1832,13 +1832,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn registration_wait_is_event_driven_and_validates_delivery() {
         use std::future::Future;
         let bus = EventBus::new();
         let kind = TEST_IFACE;
         let waiting = bus.subscribe_when_registered::<SampleEvent>(&kind);
-        tokio::pin!(waiting);
+        switchy_async::pin!(waiting);
         assert!(
             std::future::poll_fn(|cx| std::task::Poll::Ready(
                 waiting.as_mut().poll(cx).is_pending()
@@ -1907,7 +1907,7 @@ mod tests {
             .expect("activation")
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_view_shares_channels_and_releases_its_registrations_on_drop() {
         let root = Arc::new(EventBus::new());
         let view = root.scoped(activation());

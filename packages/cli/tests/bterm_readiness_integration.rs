@@ -5,7 +5,7 @@ mod managed_image;
 #[allow(dead_code)] // Shared fixture also supports gateway and log-inspection tests.
 mod support;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_origin() {
     use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client;
     use std::time::{Duration, Instant};
@@ -67,7 +67,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
         .await
         {
             Ok(client) => break client,
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(_) => switchy_async::time::sleep(Duration::from_millis(50)).await,
         }
     };
     owner.require_service_contracts().unwrap();
@@ -88,7 +88,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
                 Instant::now() < deadline,
                 "watcher failed before policy verification: {output}"
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
         }
     }
     loop {
@@ -106,7 +106,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
             "idle watcher did not configure: {}",
             server_output()
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
     // Both the host watcher and transport caller remain live after configuration.
     client::runtime_readiness(&mut owner).await.unwrap();
@@ -117,7 +117,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn fresh_companion_exposes_authoritative_readiness() {
     let mut server = support::ServerEnv::new("bterm-readiness");
     server.start();

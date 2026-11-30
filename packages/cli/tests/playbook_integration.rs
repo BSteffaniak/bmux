@@ -112,10 +112,10 @@ fn endpoint_from_socket_path(path: &str) -> bmux_ipc::IpcEndpoint {
 }
 
 async fn send_json_line(
-    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    writer: &mut (impl switchy_async::io::AsyncWrite + Unpin),
     payload: &serde_json::Value,
 ) {
-    use tokio::io::AsyncWriteExt;
+    use switchy_async::io::AsyncWriteExt;
 
     writer
         .write_all(format!("{}\n", payload).as_bytes())
@@ -124,8 +124,8 @@ async fn send_json_line(
     writer.flush().await.expect("failed to flush");
 }
 
-async fn read_json_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> serde_json::Value {
-    use tokio::io::AsyncBufReadExt;
+async fn read_json_line(reader: &mut (impl switchy_async::io::AsyncBufRead + Unpin)) -> serde_json::Value {
+    use switchy_async::io::AsyncBufReadExt;
 
     let mut line = String::new();
     let read = reader
@@ -138,7 +138,7 @@ async fn read_json_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> 
 }
 
 async fn read_until_json(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    reader: &mut (impl switchy_async::io::AsyncBufRead + Unpin),
     max_messages: usize,
     context: &str,
     mut predicate: impl FnMut(&serde_json::Value) -> bool,
@@ -158,7 +158,7 @@ async fn read_until_json(
 }
 
 async fn read_response_for_request_id(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    reader: &mut (impl switchy_async::io::AsyncBufRead + Unpin),
     request_id: &str,
 ) -> serde_json::Value {
     read_until_json(reader, 80, request_id, |msg| {
@@ -1042,7 +1042,7 @@ fn playbook_dry_run() {
 // Direct API: run_playbook (async)
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[switchy_async::test]
 async fn run_playbook_echo_pass() {
     let dsl = "\
 @viewport cols=80 rows=24
@@ -1067,7 +1067,7 @@ assert-screen contains='api_test_marker'
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn run_playbook_failing_returns_fail() {
     let dsl = "\
 @viewport cols=80 rows=24
@@ -1372,11 +1372,11 @@ impl Drop for ProcessGuard {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[serial]
 async fn interactive_mode_basic() {
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+    use switchy_async::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
     // Step 1: Spawn the interactive session.
     let sandbox = BmuxCommandSandbox::new("interactive-mode-basic");
@@ -1424,17 +1424,17 @@ async fn interactive_mode_basic() {
                 stream = Some(s);
                 break;
             }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
     let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
 
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
     // Helper: send JSON op and read response.
     async fn send_op(
-        writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+        writer: &mut (impl switchy_async::io::AsyncWrite + Unpin),
         reader: &mut (impl AsyncBufReadExt + Unpin),
         payload: &serde_json::Value,
     ) -> serde_json::Value {
@@ -1637,11 +1637,11 @@ async fn interactive_mode_basic() {
     let _ = child.wait();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[serial]
 async fn interactive_mode_json_screen_delta_formats() {
     use std::process::Stdio;
-    use tokio::io::BufReader as TokioBufReader;
+    use switchy_async::io::BufReader as TokioBufReader;
 
     let sandbox = BmuxCommandSandbox::new("interactive-mode-screen-delta");
     let mut child = sandbox
@@ -1682,11 +1682,11 @@ async fn interactive_mode_json_screen_delta_formats() {
                 stream = Some(s);
                 break;
             }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
     let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
     send_json_line(
@@ -1771,11 +1771,11 @@ async fn interactive_mode_json_screen_delta_formats() {
     let _ = child.wait();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[serial]
 async fn interactive_mode_watchpoint_event_burst_cursor_delta_hit() {
     use std::process::Stdio;
-    use tokio::io::BufReader as TokioBufReader;
+    use switchy_async::io::BufReader as TokioBufReader;
 
     let sandbox = BmuxCommandSandbox::new("interactive-mode-watchpoint-cursor");
     let mut child = sandbox
@@ -1816,11 +1816,11 @@ async fn interactive_mode_watchpoint_event_burst_cursor_delta_hit() {
                 stream = Some(s);
                 break;
             }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
     let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
     send_json_line(
@@ -1897,11 +1897,11 @@ async fn interactive_mode_watchpoint_event_burst_cursor_delta_hit() {
     let _ = child.wait();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 #[serial]
 async fn interactive_mode_watchpoint_event_burst_screen_delta_hit_and_blocks_recursive() {
     use std::process::Stdio;
-    use tokio::io::BufReader as TokioBufReader;
+    use switchy_async::io::BufReader as TokioBufReader;
 
     let sandbox = BmuxCommandSandbox::new("interactive-mode-watchpoint-screen");
     let mut child = sandbox
@@ -1942,11 +1942,11 @@ async fn interactive_mode_watchpoint_event_burst_screen_delta_hit_and_blocks_rec
                 stream = Some(s);
                 break;
             }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(_) => switchy_async::time::sleep(std::time::Duration::from_millis(100)).await,
         }
     }
     let stream = stream.unwrap_or_else(|| panic!("failed to connect to socket: {socket_path}"));
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = TokioBufReader::new(reader);
 
     send_json_line(
@@ -2047,7 +2047,7 @@ async fn interactive_mode_watchpoint_event_burst_screen_delta_hit_and_blocks_rec
 // A: Concurrent playbook runs
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[switchy_async::test]
 async fn concurrent_playbook_runs() {
     let dsl = "\
 @viewport cols=80 rows=24
@@ -2069,7 +2069,7 @@ assert-screen contains='concurrent_test'
         bmux_cli::playbook::run(pb, false).await.unwrap()
     };
 
-    let (r1, r2) = tokio::join!(run1, run2);
+    let (r1, r2) = switchy_async::join!(run1, run2);
     assert!(r1.pass, "concurrent run 1 should pass: {:?}", r1.error);
     assert!(r2.pass, "concurrent run 2 should pass: {:?}", r2.error);
 }
@@ -2078,11 +2078,11 @@ assert-screen contains='concurrent_test'
 // B: Shell exit mid-playbook
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
+#[switchy_async::test]
 #[serial]
 async fn playbook_shell_exit_mid_playbook() {
     use bmux_pane_runtime_plugin_api::pane_runtime_events::{EVENT_KIND, PaneEvent};
-    use tokio::io::BufReader;
+    use switchy_async::io::BufReader;
 
     fn pane_event(message: &serde_json::Value) -> Option<PaneEvent> {
         let event: bmux_client::ServerEvent =
@@ -2132,7 +2132,7 @@ async fn playbook_shell_exit_mid_playbook() {
     let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
         .await
         .expect("interactive socket");
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = switchy_async::io::split(stream);
     let mut reader = BufReader::new(reader);
     send_json_line(
         &mut writer,
@@ -2172,7 +2172,7 @@ async fn playbook_shell_exit_mid_playbook() {
     assert_eq!(subscribed["status"], "ok", "{subscribed:#}");
     // Identify this sole pane from a typed event while it is still alive.
     send_json_line(&mut writer, &serde_json::json!({"op":"command","request_id":"exit-probe","dsl":"send-keys keys='printf EXIT_BARRIER_READY\\r'"})).await;
-    let observed = tokio::time::timeout(std::time::Duration::from_secs(3),
+    let observed = switchy_async::time::timeout(std::time::Duration::from_secs(3),
         read_until_json(&mut reader, 128, "typed pane identity", |msg| {
             capture(msg);
             matches!(pane_event(msg), Some(PaneEvent::OutputAvailable { session_id: sid, .. }) if sid == session_id)
@@ -2190,7 +2190,7 @@ async fn playbook_shell_exit_mid_playbook() {
     )
     .await;
     // Do not discard an exit event that arrives before the command response.
-    let exited = tokio::time::timeout(
+    let exited = switchy_async::time::timeout(
         std::time::Duration::from_secs(3),
         read_until_json(&mut reader, 128, "authoritative pane exit", |msg| {
             capture(msg);
@@ -2201,7 +2201,7 @@ async fn playbook_shell_exit_mid_playbook() {
     .await;
     if exited.is_err() {
         send_json_line(&mut writer, &serde_json::json!({"op":"hydrate","request_id":"exit-diagnostic","kind":"screen_full"})).await;
-        if let Ok(screen) = tokio::time::timeout(
+        if let Ok(screen) = switchy_async::time::timeout(
             std::time::Duration::from_secs(3),
             read_response_for_request_id(&mut reader, "exit-diagnostic"),
         )
@@ -2213,7 +2213,7 @@ async fn playbook_shell_exit_mid_playbook() {
     let exited = exited.expect("matching pane exit deadline");
     assert_eq!(exited["server_event"]["name"], "pane_exited");
     send_json_line(&mut writer, &serde_json::json!({"op":"command","request_id":"after-exit","dsl":"send-keys keys='echo after_exit\\r'"})).await;
-    let rejected = tokio::time::timeout(
+    let rejected = switchy_async::time::timeout(
         std::time::Duration::from_secs(3),
         read_response_for_request_id(&mut reader, "after-exit"),
     )

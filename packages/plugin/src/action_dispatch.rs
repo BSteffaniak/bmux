@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tokio::sync::mpsc;
+use switchy_async::sync::mpsc;
 
 pub use bmux_plugin_sdk::action_dispatch::ActionDispatchRequest;
 
@@ -108,12 +108,12 @@ pub fn dispatch(action: impl Into<String>) -> Result<(), ActionDispatchError> {
 #[derive(Clone)]
 pub struct ActionDispatchPort {
     owner: bmux_plugin_runtime::ActivationScope,
-    sender: mpsc::Sender<ActionDispatchRequest>,
+    sender: mpsc::BoundedSender<ActionDispatchRequest>,
 }
 
 pub struct ActionDispatchInbox {
     owner: bmux_plugin_runtime::ActivationScope,
-    receiver: mpsc::Receiver<ActionDispatchRequest>,
+    receiver: mpsc::BoundedReceiver<ActionDispatchRequest>,
 }
 
 impl ActionDispatchPort {
@@ -192,7 +192,7 @@ impl ActionDispatchInbox {
     /// Returns an explicit error for unavailable/closed owners, invalid input,
     /// capacity limits, or failed dispatch/cleanup; no alternate host is selected.
     pub async fn recv(&mut self) -> Result<AdmittedAction, ActionDispatchError> {
-        let request = tokio::select! {
+        let request = switchy_async::select! {
             result = self.owner.cancelled() => {
                 let _ = result;
                 self.receiver.close();
@@ -227,14 +227,14 @@ impl std::ops::Deref for AdmittedAction {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn dispatch_fails_when_no_host_is_registered() {
         let result = dispatch("focus_next_pane");
         assert_eq!(result, Err(ActionDispatchError::HostUnavailable));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn dispatch_sends_to_registered_host() {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(request.action, "plugin:bmux.tabs:goto-tab 3");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_actions_reject_overflow_and_closed_owners() {
         use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
         let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
@@ -274,7 +274,7 @@ mod tests {
         owner.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn dropping_guard_unregisters_host() {
         let (tx, _rx) = mpsc::unbounded_channel();

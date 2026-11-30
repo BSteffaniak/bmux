@@ -17,7 +17,7 @@ use bmux_terminal::terminal::{
     size as terminal_dimensions,
 };
 use bmux_terminal::{execute, queue};
-use futures_util::{Stream, StreamExt};
+use switchy_async::stream::{Stream, StreamExt};
 
 use crate::event::{Event, FocusEvent, MouseButton, MouseEvent, MouseEventKind, MouseModifiers};
 use crate::geometry::{Point, Size};

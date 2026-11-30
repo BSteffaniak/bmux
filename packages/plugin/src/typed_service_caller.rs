@@ -331,7 +331,7 @@ mod registration_capability_tests {
     use bmux_plugin_sdk::typed_dispatch::{SelectedServiceAvailability, ServiceAvailabilityKey};
     use std::sync::{Arc, Mutex};
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn registration_caller_preserves_activation_capability_not_temporary_invocation() {
         let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
         let activation = instance

@@ -621,7 +621,7 @@ mod tests {
         decode_service_message(&bytes)
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn durable_storage_uses_exact_selected_owner_path_and_no_host_cache() {
         let root = tempfile::tempdir().unwrap();
         let a = builtins(root.path(), "example.a");
@@ -655,7 +655,7 @@ mod tests {
         activation.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn closed_scope_unknown_interface_and_storage_io_fail_explicitly() {
         let root = tempfile::tempdir().unwrap();
         let host = builtins(root.path(), "example.a");
@@ -684,7 +684,7 @@ mod tests {
         activation.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn only_advertised_plugin_provider_is_eligible_for_remote_routing() {
         let root = tempfile::tempdir().unwrap();
         let mut host = builtins(root.path(), "example.a");
@@ -709,7 +709,7 @@ mod tests {
         activation.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cli_builtin_requires_explicit_private_executor_without_storage_fallback() {
         use std::sync::{
             Arc,
@@ -751,7 +751,7 @@ mod tests {
         activation.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn checked_builtin_uses_host_evidence_not_payload_claim() {
         let root = tempfile::tempdir().unwrap();
         let host = builtins(root.path(), "example.a");

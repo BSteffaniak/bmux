@@ -25,10 +25,10 @@ pub const CLIENT_NAME: &str = "bmux-mobile";
 ///
 /// # Panics
 /// Panics if the runtime cannot start (no threads or I/O driver available).
-pub fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+pub fn runtime() -> &'static switchy_async::runtime::Runtime {
+    static RUNTIME: OnceLock<switchy_async::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("bmux-mobile")
             .build()
@@ -123,7 +123,7 @@ pub struct PairingState {
 
 struct Pairing {
     state: Arc<Mutex<PairingState>>,
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 /// The saved hosts and the pairing in progress of one storage directory.

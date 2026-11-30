@@ -374,7 +374,7 @@ mod host_service_port_tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_dispatch_has_no_sync_fallback_and_rejects_closed_scope() {
         let owner = InstanceScope::new(PluginRuntimeScopeId::new());
         let activation = owner
@@ -411,7 +411,7 @@ mod host_service_port_tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn retained_open_unsupported_and_closed_scope_never_use_sync_dispatch() {
         let (activation, invocation) = availability_scope();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -435,7 +435,7 @@ mod host_service_port_tests {
         activation.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn retained_v2_open_never_calls_v1_and_checks_actual_scope() {
         struct V1Only(Arc<AtomicUsize>);
         impl HostServiceDispatch for V1Only {
@@ -500,7 +500,7 @@ mod host_service_port_tests {
         (activation, invocation)
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn availability_defaults_to_unsupported_never_absent_or_service_dispatch() {
         let (activation, invocation) = availability_scope();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -555,7 +555,7 @@ mod host_service_port_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn availability_rejects_oversized_key_foreign_owner_and_closed_scope() {
         let (activation, invocation) = availability_scope();
         let (foreign_activation, foreign) = availability_scope();

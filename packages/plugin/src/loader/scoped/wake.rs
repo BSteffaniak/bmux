@@ -206,7 +206,7 @@ mod tests {
         thread.join().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_signal_completes_from_foreign_thread_wake() {
         let signal = OperationSignal::new();
         let waker = signal.waker();

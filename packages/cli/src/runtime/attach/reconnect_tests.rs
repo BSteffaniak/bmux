@@ -46,7 +46,7 @@ impl ReconnectHost for ScriptedHost {
             let Some((at, _)) = self.inputs.front() else {
                 return std::future::pending().await;
             };
-            tokio::time::sleep_until(started + *at).await;
+            switchy_async::time::sleep_until(started + *at).await;
             Ok(self.inputs.pop_front().expect("scripted input").1)
         })
     }
@@ -110,7 +110,7 @@ fn a_refused_device_gives_up_and_other_failures_retry() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn attempts_wait_out_the_backoff_and_count_in_the_banner() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, failing_then_ok(3))
@@ -137,7 +137,7 @@ async fn attempts_wait_out_the_backoff_and_count_in_the_banner() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn the_countdown_is_repainted_as_whole_seconds_pass() {
     let mut host = ScriptedHost::new([]);
     let policy = ReconnectPolicy {
@@ -180,7 +180,7 @@ async fn the_countdown_is_repainted_as_whole_seconds_pass() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn q_while_waiting_quits_and_other_keys_are_dropped() {
     let mut host = ScriptedHost::new([
         (50, ReconnectInput::Key('x')),
@@ -198,7 +198,7 @@ async fn q_while_waiting_quits_and_other_keys_are_dropped() {
     assert_eq!(attempts, 1, "one attempt ran before q");
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn d_during_a_running_attempt_detaches_locally() {
     let mut host = ScriptedHost::new([(500, ReconnectInput::Key('d'))]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
@@ -212,7 +212,7 @@ async fn d_during_a_running_attempt_detaches_locally() {
     ));
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_closed_terminal_ends_reconnecting_its_way() {
     let mut host =
         ScriptedHost::new([(10, ReconnectInput::Closed(AttachExitReason::StreamClosed))]);
@@ -225,7 +225,7 @@ async fn a_closed_terminal_ends_reconnecting_its_way() {
     ));
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_session_gone_after_reconnecting_ends_with_the_gone_banner() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
@@ -253,7 +253,7 @@ async fn a_session_gone_after_reconnecting_ends_with_the_gone_banner() {
 
 /// A server back before it restored its sessions answers "not found" once;
 /// that alone does not end the attachment.
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn one_gone_answer_is_not_proof_the_session_is_gone() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, |attempt| {
@@ -277,7 +277,7 @@ async fn one_gone_answer_is_not_proof_the_session_is_gone() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_bounded_policy_gives_up_as_connection_lost() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(
@@ -296,7 +296,7 @@ async fn a_bounded_policy_gives_up_as_connection_lost() {
     assert_eq!(host.attempts_started().len(), 2);
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_failure_retrying_cannot_fix_gives_up_at_once() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
@@ -313,7 +313,7 @@ async fn a_failure_retrying_cannot_fix_gives_up_at_once() {
     assert_eq!(host.attempts_started().len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn the_first_attempt_waits_as_long_as_the_other_side_asked() {
     let mut host = ScriptedHost::new([]);
     let policy = ReconnectPolicy {

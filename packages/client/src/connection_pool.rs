@@ -6,8 +6,8 @@ use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::Notify;
-use tokio::time::Instant;
+use switchy_async::sync::Notify;
+use switchy_async::time::Instant;
 
 /// Hard limits for endpoint connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +205,7 @@ impl<T> EndpointConnectionPool<T> {
                                 release_reserved_connection(&self.inner, &endpoint);
                                 ConnectionPoolAcquireError::AdmissionTimedOut
                             })?;
-                    match tokio::time::timeout(remaining, connector()).await {
+                    match switchy_async::time::timeout(remaining, connector()).await {
                         Ok(Ok(client)) => {
                             return Ok(EndpointConnectionLease::new(
                                 Arc::clone(&self.inner),
@@ -227,7 +227,7 @@ impl<T> EndpointConnectionPool<T> {
                     let remaining = deadline
                         .checked_duration_since(Instant::now())
                         .ok_or(ConnectionPoolAcquireError::AdmissionTimedOut)?;
-                    if tokio::time::timeout(remaining, notified).await.is_err() {
+                    if switchy_async::time::timeout(remaining, notified).await.is_err() {
                         return Err(ConnectionPoolAcquireError::AdmissionTimedOut);
                     }
                 }
@@ -594,7 +594,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn successful_lease_is_reused_without_reconnecting() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 2,
@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(connects.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unhealthy_lease_is_discarded() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(pool.counts(), (0, 0, 0));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn saturated_pool_applies_deadline_backpressure() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,
@@ -667,7 +667,7 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn dropping_lease_wakes_waiter() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,
@@ -681,14 +681,14 @@ mod tests {
             .await
             .expect("held lease");
         let waiter_pool = pool.clone();
-        let waiter = tokio::spawn(async move {
+        let waiter = switchy_async::task::spawn(async move {
             waiter_pool
                 .acquire("a", Instant::now() + Duration::from_secs(1), || async {
                     Ok::<_, ()>(2)
                 })
                 .await
         });
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         drop(held);
         assert_eq!(
             *waiter.await.expect("waiter join").expect("waiter lease"),
@@ -696,7 +696,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn dedicated_stream_ownership_holds_capacity_until_drop() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(pool.counts(), (0, 0, 0));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn dedicated_conversion_retains_capacity_without_leaking_accounting() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(pool.counts(), (0, 0, 0));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn idle_other_endpoint_is_evicted_for_new_endpoint() {
         let pool = pool(ConnectionPoolLimits {
             max_connections: 1,

@@ -52,7 +52,7 @@ impl BellWatch {
 
 /// The running bell watch of one attach runtime; dropping it stops it.
 pub struct BellAlerts {
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 impl Drop for BellAlerts {
@@ -68,7 +68,7 @@ impl BellAlerts {
     /// Returns when there is no async runtime to run in or a channel cannot be
     /// followed.
     pub fn install(resources: &AttachPresentationResources) -> Result<Self, String> {
-        let handle = tokio::runtime::Handle::try_current()
+        let handle = switchy_async::runtime::Handle::try_current()
             .map_err(|error| format!("tab bells need an async runtime: {error}"))?;
         let events = Arc::clone(&resources.events);
         let (_, mut bells) = subscribe_bells(&events)?;
@@ -90,7 +90,7 @@ impl BellAlerts {
             };
             watch.observe(&snapshot, viewing, policy(&alerts));
             loop {
-                tokio::select! {
+                switchy_async::select! {
                     changed = bells.changed() => {
                         if changed.is_err() {
                             return;
@@ -127,7 +127,7 @@ impl BellAlerts {
 
 type BellsSubscription = (
     Arc<tabs_bells::TabBellsSnapshot>,
-    tokio::sync::watch::Receiver<Arc<tabs_bells::TabBellsSnapshot>>,
+    switchy_async::sync::watch::Receiver<Arc<tabs_bells::TabBellsSnapshot>>,
 );
 
 /// Follow the forwarded `tabs-bells` state, registering its decoder when

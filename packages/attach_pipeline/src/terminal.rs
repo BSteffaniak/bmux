@@ -20,7 +20,7 @@ use bmux_terminal::queue;
 use bmux_terminal::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use futures_util::StreamExt;
+use switchy_async::stream::StreamExt;
 
 use crate::pointer_capabilities::PointerShapeCapability;
 use bmux_terminal_protocol::pointer_output::PointerOutput;
@@ -66,7 +66,7 @@ pub trait FencedTerminalInput: Send {
 struct RawFencedInput {
     reader: bmux_tui::terminal_io::input::RawInput,
     paused: bool,
-    wake: std::pin::Pin<Box<tokio::time::Sleep>>,
+    wake: std::pin::Pin<Box<switchy_async::time::Sleep>>,
 }
 #[cfg(target_os = "linux")]
 impl FencedTerminalInput for RawFencedInput {
@@ -95,7 +95,7 @@ impl FencedTerminalInput for RawFencedInput {
                     }
                     self.wake
                         .as_mut()
-                        .reset(tokio::time::Instant::now() + std::time::Duration::from_millis(2));
+                        .reset(switchy_async::time::Instant::now() + std::time::Duration::from_millis(2));
                 }
             }
         }
@@ -256,7 +256,7 @@ impl<W: Write> TerminalIo<W> {
             self.fenced_input = Some(Box::new(RawFencedInput {
                 reader: bmux_tui::terminal_io::input::RawInput::open_stdout_tty()?,
                 paused: false,
-                wake: Box::pin(tokio::time::sleep(std::time::Duration::ZERO)),
+                wake: Box::pin(switchy_async::time::sleep(std::time::Duration::ZERO)),
             }));
         }
         #[cfg(not(target_os = "linux"))]
@@ -335,7 +335,7 @@ impl<W: Write> TerminalIo<W> {
             return Err(io::Error::other("terminal input is fenced"));
         }
         if let Some(input) = self.fenced_input.as_mut() {
-            return futures_util::future::poll_fn(|cx| input.poll_event(cx)).await;
+            return std::future::poll_fn(|cx| input.poll_event(cx)).await;
         }
         let events = self
             .events

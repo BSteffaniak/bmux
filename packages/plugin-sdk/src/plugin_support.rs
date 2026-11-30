@@ -265,13 +265,13 @@ mod tests {
     /// A background task whose next blocking step races its cancellation
     /// stops cleanly: the refused step is a normal stop, never a failure that
     /// would fail teardown.
-    #[tokio::test]
+    #[switchy_async::test]
     async fn a_blocking_step_refused_at_teardown_is_a_clean_stop() {
         let tasks = bmux_plugin_runtime::background::BackgroundTasks::new();
         let handle = HostAsyncHandle::new(tasks.clone());
         assert_eq!(handle.run_blocking(|| 7).await, Ok(Some(7)));
-        let (go, gate) = tokio::sync::oneshot::channel::<()>();
-        let (step, stepped) = tokio::sync::oneshot::channel();
+        let (go, gate) = switchy_async::sync::oneshot::channel::<()>();
+        let (step, stepped) = switchy_async::sync::oneshot::channel();
         let worker = handle.clone();
         handle
             .spawn_background("observer", move |_cancellation| async move {

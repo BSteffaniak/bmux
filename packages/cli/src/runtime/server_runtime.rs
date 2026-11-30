@@ -28,7 +28,7 @@ pub(super) async fn probe_server_running(
 pub(super) async fn fetch_server_status(
     connection_context: ConnectionContext<'_>,
 ) -> Result<Option<bmux_client::ServerStatusInfo>> {
-    let connect = tokio::time::timeout(
+    let connect = switchy_async::time::timeout(
         SERVER_STATUS_TIMEOUT,
         connect_raw_with_context("bmux-cli-status", connection_context),
     )
@@ -36,7 +36,7 @@ pub(super) async fn fetch_server_status(
 
     match connect {
         Ok(Ok(mut client)) => {
-            match tokio::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await {
+            match switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await {
                 Ok(Ok(status)) => Ok(Some(status)),
                 Ok(Err(error)) => {
                     tracing::debug!(%error, "server status request failed");
@@ -65,19 +65,19 @@ pub(super) async fn wait_for_server_running(
 ) -> Result<bool> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        let connect = tokio::time::timeout(
+        let connect = switchy_async::time::timeout(
             SERVER_STATUS_TIMEOUT,
             connect_raw_with_context("bmux-cli-start-wait", connection_context),
         )
         .await;
         if let Ok(Ok(mut client)) = connect
             && let Ok(Ok(status)) =
-                tokio::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await
+                switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await
             && status.running
         {
             return Ok(true);
         }
-        tokio::time::sleep(SERVER_POLL_INTERVAL).await;
+        switchy_async::time::sleep(SERVER_POLL_INTERVAL).await;
     }
     Ok(false)
 }
@@ -85,19 +85,19 @@ pub(super) async fn wait_for_server_running(
 /// Remote endpoint disappearance is evidence only of transport closure, not
 /// process exit or successful cleanup. The caller must report that limitation.
 pub(super) async fn wait_until_server_stopped(
-    deadline: tokio::time::Instant,
+    deadline: switchy_async::time::Instant,
     target: &crate::connection::StopTarget,
 ) -> Result<bool> {
     loop {
-        match tokio::time::timeout_at(deadline, target.connect("bmux-cli-stop-check")).await {
+        match switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop-check")).await {
             Ok(Err(_)) => return Ok(true),
             Err(_) => return Ok(false),
             Ok(Ok(_)) => {}
         }
-        if tokio::time::Instant::now() >= deadline {
+        if switchy_async::time::Instant::now() >= deadline {
             return Ok(false);
         }
-        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + SERVER_POLL_INTERVAL))
+        switchy_async::time::sleep_until(deadline.min(switchy_async::time::Instant::now() + SERVER_POLL_INTERVAL))
             .await;
     }
 }
@@ -327,15 +327,15 @@ impl ProcessObservation {
     }
 
     #[cfg(test)]
-    pub(super) async fn wait(&self, deadline: tokio::time::Instant) -> Result<bool> {
+    pub(super) async fn wait(&self, deadline: switchy_async::time::Instant) -> Result<bool> {
         loop {
-            match process_wait_decision(self.exited()?, tokio::time::Instant::now() >= deadline) {
+            match process_wait_decision(self.exited()?, switchy_async::time::Instant::now() >= deadline) {
                 ProcessWaitDecision::Exited => return Ok(true),
                 ProcessWaitDecision::TimedOut => return Ok(false),
                 ProcessWaitDecision::Wait => {}
             }
-            tokio::time::sleep_until(
-                deadline.min(tokio::time::Instant::now() + SERVER_POLL_INTERVAL),
+            switchy_async::time::sleep_until(
+                deadline.min(switchy_async::time::Instant::now() + SERVER_POLL_INTERVAL),
             )
             .await;
         }
@@ -367,7 +367,7 @@ pub(super) const fn process_wait_decision(
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(super) async fn wait_for_process_exit_async(pid: u32, timeout: Duration) -> Result<bool> {
     ProcessObservation::open(pid)?
-        .wait(tokio::time::Instant::now() + timeout)
+        .wait(switchy_async::time::Instant::now() + timeout)
         .await
 }
 
@@ -517,11 +517,11 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn process_exit_wait_does_not_report_a_live_process_as_stopped() {
         // No IPC endpoint exists for this child. IPC failure alone must not
         // authorize reporting a completed local shutdown.
-        let mut child = tokio::process::Command::new("sleep")
+        let mut child = switchy_async::process::Command::new("sleep")
             .arg("30")
             .kill_on_drop(true)
             .spawn()
@@ -542,7 +542,7 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn process_exit_wait_accepts_an_unreaped_child() {
         let mut child = ProcessCommand::new("sleep").arg("0.1").spawn().unwrap();
         // Do not reap until after the wait, matching a foreground server whose
@@ -554,15 +554,15 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn process_exit_wait_waits_for_delayed_exit() {
-        let mut child = tokio::process::Command::new("sleep")
+        let mut child = switchy_async::process::Command::new("sleep")
             .arg("0.2")
             .kill_on_drop(true)
             .spawn()
             .unwrap();
         let pid = child.id().unwrap();
-        let (exited, status) = tokio::join!(
+        let (exited, status) = switchy_async::join!(
             wait_for_process_exit_async(pid, Duration::from_secs(5)),
             child.wait(),
         );

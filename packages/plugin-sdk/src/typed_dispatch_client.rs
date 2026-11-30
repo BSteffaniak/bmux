@@ -540,7 +540,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn test_fake_round_trips_encoded_payload() {
         let mut client = RecordingDispatch {
             last_capability: None,
@@ -610,7 +610,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn typed_checked_endpoint_binds_request_and_decodes_acceptance() {
         assert_eq!(
             invoke_typed_service::<_, CheckedEndpoint>(&mut CheckedDispatch, &41)
@@ -678,7 +678,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn streaming_delivers_ordered_events_then_checked_terminal() {
         let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = events.clone();
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(result, 42);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn streaming_rejection_and_cancellation_do_not_become_success() {
         let sink = || {
             crate::service::TypedServiceEventSink::new(|_: u32| {

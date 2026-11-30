@@ -690,7 +690,7 @@ pub struct PluginSurfaceRegistry {
     maximum_text_bytes: usize,
     maximum_snapshot_bytes: usize,
     snapshots: RwLock<BTreeMap<String, StoredSnapshot>>,
-    revision_tx: tokio::sync::watch::Sender<u64>,
+    revision_tx: switchy_async::sync::watch::Sender<u64>,
 }
 
 /// Owner-bound retained surface publisher.
@@ -759,7 +759,7 @@ impl PluginSurfaceRegistry {
         maximum_text_bytes: usize,
         maximum_snapshot_bytes: usize,
     ) -> Self {
-        let (revision_tx, _) = tokio::sync::watch::channel(0);
+        let (revision_tx, _) = switchy_async::sync::watch::channel(0);
         Self {
             maximum_surfaces_per_owner,
             maximum_retained_items_per_surface,
@@ -1018,7 +1018,7 @@ impl PluginSurfaceRegistry {
     }
 
     #[must_use]
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn subscribe(&self) -> switchy_async::sync::watch::Receiver<u64> {
         self.revision_tx.subscribe()
     }
 

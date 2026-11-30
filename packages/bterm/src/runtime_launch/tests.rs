@@ -11,7 +11,7 @@ mod identity;
 mod inherited;
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn unrelated_legacy_namespace_never_gates_selected_target() {
     use std::os::unix::net::UnixListener;
     let root = Root::new();
@@ -164,7 +164,7 @@ fn probe_fixture_paths(root: &Root) -> bmux_config::ConfigPaths {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
     let root = Root::new();
     let paths = probe_fixture_paths(&root);
@@ -198,7 +198,7 @@ async fn missing_endpoint_is_absent_but_stale_and_dangling_names_are_not() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn listening_endpoint_without_handshake_is_uncertain_not_absent() {
     let root = Root::new();
     let paths = probe_fixture_paths(&root);
@@ -211,7 +211,7 @@ async fn listening_endpoint_without_handshake_is_uncertain_not_absent() {
     drop(listener);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn contended_inherited_claim_allows_readiness_without_owner_exit() {
     let root = Root::new();
     let spec = root.spec();
@@ -252,7 +252,7 @@ async fn contended_inherited_claim_allows_readiness_without_owner_exit() {
     drop(owner);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn contended_claim_preserves_incompatibility_without_waiting_for_exit() {
     let root = Root::new();
     let spec = root.spec();
@@ -285,7 +285,7 @@ async fn contended_claim_preserves_incompatibility_without_waiting_for_exit() {
     drop(owner);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reconciliation_contention_uses_startup_budget_not_rpc_budget() {
     let root = Root::new();
     let path = root.0.join("reconciliation.lock");
@@ -304,10 +304,10 @@ async fn reconciliation_contention_uses_startup_budget_not_rpc_budget() {
     let startup_deadline = Instant::now() + Duration::from_secs(2);
     let release = async move {
         // Model cold startup exceeding an individual probe's short budget.
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        switchy_async::time::sleep(Duration::from_millis(40)).await;
         drop(owner);
     };
-    let (result, ()) = tokio::join!(
+    let (result, ()) = switchy_async::join!(
         wait_for_reconciliation_claim(&waiter, startup_deadline, Duration::from_millis(2)),
         release,
     );
@@ -317,7 +317,7 @@ async fn reconciliation_contention_uses_startup_budget_not_rpc_budget() {
     assert!(path.exists());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reconciliation_expiry_preserves_the_live_owner_claim() {
     let root = Root::new();
     let path = root.0.join("reconciliation.lock");
@@ -346,7 +346,7 @@ async fn reconciliation_expiry_preserves_the_live_owner_claim() {
     waiter.try_lock().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn concurrent_waiter_reprobes_incompatibility_before_launch() {
     let root = Root::new();
     let spec = root.spec();
@@ -371,9 +371,9 @@ async fn concurrent_waiter_reprobes_incompatibility_before_launch() {
 }
 
 #[cfg(windows)]
-#[tokio::test]
+#[switchy_async::test]
 async fn occupied_named_pipe_without_handshake_never_permits_startup() {
-    use tokio::net::windows::named_pipe::ServerOptions;
+    use switchy_async::net::windows::named_pipe::ServerOptions;
     let root = Root::new();
     let paths = bmux_config::ConfigPaths::new(
         root.0.clone(),
@@ -405,7 +405,7 @@ async fn occupied_named_pipe_without_handshake_never_permits_startup() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn server_claim_survives_lost_frontend_startup_lock_before_readiness() {
     let root = Root::new();
     let paths = probe_fixture_paths(&root);
@@ -451,7 +451,7 @@ async fn server_claim_survives_lost_frontend_startup_lock_before_readiness() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn owned_stopped_socket_is_reclaimable_but_frontend_never_unlinks() {
     use std::os::unix::fs::MetadataExt as _;
     let root = Root::new();
@@ -484,7 +484,7 @@ async fn owned_stopped_socket_is_reclaimable_but_frontend_never_unlinks() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn starting_becomes_compatible_without_spawning() {
     let root = Root::new();
     let mut calls = 0;
@@ -503,7 +503,7 @@ async fn starting_becomes_compatible_without_spawning() {
     assert!(!root.0.join("startup.log").exists());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn existing_compatible_does_not_spawn_or_create_ownership_file() {
     let root = Root::new();
     let result = ensure_runtime(&root.spec(), || async { Ok(RuntimeProbe::Compatible) })
@@ -513,7 +513,7 @@ async fn existing_compatible_does_not_spawn_or_create_ownership_file() {
     assert!(!root.0.join("startup.lock").exists());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn incompatible_and_uncertain_do_not_start_or_mutate() {
     let root = Root::new();
     let error = ensure_runtime(&root.spec(), || async {
@@ -529,7 +529,7 @@ async fn incompatible_and_uncertain_do_not_start_or_mutate() {
     assert!(!root.0.join("startup.lock").exists());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn relative_executable_is_rejected_before_probe() {
     let root = Root::new();
     let mut spec = root.spec();
@@ -540,7 +540,7 @@ async fn relative_executable_is_rejected_before_probe() {
     assert!(error.to_string().contains("absolute"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn readiness_probe_is_deadline_bounded() {
     let root = Root::new();
     let mut spec = root.spec();
@@ -551,7 +551,7 @@ async fn readiness_probe_is_deadline_bounded() {
     assert!(error.to_string().contains("timed out"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn ownership_contention_times_out_without_unlinking_lock() {
     let root = Root::new();
     let mut spec = root.spec();
@@ -595,9 +595,9 @@ fn shell_spec(root: &Root, script: &str) -> RuntimeLaunchSpec {
 
 #[cfg(unix)]
 async fn await_file(root: &Root, name: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    switchy_async::time::timeout(Duration::from_secs(5), async {
         while !root.0.join(name).exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -605,7 +605,7 @@ async fn await_file(root: &Root, name: &str) {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn concurrent_launchers_spawn_once_and_companion_outlives_result() {
     let root = Root::new();
     let spec = shell_spec(
@@ -619,7 +619,7 @@ async fn concurrent_launchers_spawn_once_and_companion_outlives_result() {
             RuntimeProbe::Absent
         })
     };
-    let (left, right) = tokio::join!(ensure_runtime(&spec, probe), ensure_runtime(&spec, probe));
+    let (left, right) = switchy_async::join!(ensure_runtime(&spec, probe), ensure_runtime(&spec, probe));
     let left = left.unwrap();
     let right = right.unwrap();
     assert!(matches!(
@@ -645,7 +645,7 @@ async fn concurrent_launchers_spawn_once_and_companion_outlives_result() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn child_exit_before_readiness_is_not_absence() {
     let root = Root::new();
     let spec = shell_spec(&root, "exit 23");
@@ -656,7 +656,7 @@ async fn child_exit_before_readiness_is_not_absence() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn cancelled_startup_retains_ownership_until_child_exits() {
     let root = Root::new();
     let spec = shell_spec(
@@ -664,7 +664,7 @@ async fn cancelled_startup_retains_ownership_until_child_exits() {
         ": > launched; while [ ! -f release ]; do sleep 0.01; done; : > done",
     );
     let mut launch = Box::pin(ensure_runtime(&spec, || async { Ok(RuntimeProbe::Absent) }));
-    tokio::select! {
+    switchy_async::select! {
         result = &mut launch => panic!("startup unexpectedly settled: {result:?}"),
         () = await_file(&root, "launched") => {}
     }
@@ -679,9 +679,9 @@ async fn cancelled_startup_retains_ownership_until_child_exits() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(Duration::from_secs(3), async {
         while lock.try_lock().is_err() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -689,7 +689,7 @@ async fn cancelled_startup_retains_ownership_until_child_exits() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[switchy_async::test]
 async fn timeout_keeps_startup_owned_until_child_exits_without_killing_it() {
     let root = Root::new();
     let mut spec = shell_spec(
@@ -712,9 +712,9 @@ async fn timeout_keeps_startup_owned_until_child_exits_without_killing_it() {
     ));
     std::fs::write(root.0.join("release"), b"").unwrap();
     await_file(&root, "done").await;
-    tokio::time::timeout(Duration::from_secs(3), async {
+    switchy_async::time::timeout(Duration::from_secs(3), async {
         while lock.try_lock().is_err() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await

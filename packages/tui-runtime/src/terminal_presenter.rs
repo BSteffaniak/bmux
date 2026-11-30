@@ -81,7 +81,7 @@ where
     }
 
     fn restore(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> {
-        futures_util::future::lazy(move |_| self.terminal.restore_pointer().map_err(E::from))
+        switchy_async::future::lazy(move |_| self.terminal.restore_pointer().map_err(E::from))
     }
 }
 
@@ -175,7 +175,7 @@ where
         self.terminal.set_presentation_clock(Some(clock));
     }
     fn restore(&mut self) -> impl std::future::Future<Output = io::Result<()>> {
-        futures_util::future::lazy(move |_| self.terminal.restore_pointer())
+        switchy_async::future::lazy(move |_| self.terminal.restore_pointer())
     }
 
     fn resize(&mut self, size: Size) {
@@ -249,7 +249,7 @@ where
         self.terminal.set_presentation_clock(Some(clock));
     }
     fn restore(&mut self) -> impl std::future::Future<Output = io::Result<()>> {
-        futures_util::future::lazy(move |_| self.terminal.restore_pointer())
+        switchy_async::future::lazy(move |_| self.terminal.restore_pointer())
     }
 
     fn resize(&mut self, size: Size) {
@@ -326,7 +326,7 @@ impl<O: crate::presenter::CancellableOutput, R, C> AsyncTerminalPresenter<O, R, 
         let result = match crate::presenter::Delivery::start(&mut self.output, bytes) {
             Ok(mut delivery) => {
                 let result =
-                    tokio::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
+                    switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
                         .await
                         .unwrap_or_else(|_| {
                             Err(io::Error::new(
@@ -638,7 +638,7 @@ mod borrowed_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn borrowed_unsupported_host_emits_no_pointer_protocol() {
         let mut terminal = Terminal::new(Output::default(), Rect::new(0, 0, 4, 1));
         terminal.set_pointer_capability(PointerShapeCapability::Unsupported);
@@ -700,7 +700,7 @@ mod borrowed_tests {
         assert!(presenter.present(&mut model).unwrap().full_repaint);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn borrowed_restore_is_lazy_and_converts_cleanup_failure() {
         let mut terminal = Terminal::new(Output::default(), Rect::new(0, 0, 4, 1));
         terminal.set_pointer_capability(PointerShapeCapability::Set);
@@ -840,16 +840,16 @@ mod tests {
     }
 
     async fn wait_started(started: &std::sync::atomic::AtomicBool) {
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             while !started.load(std::sync::atomic::Ordering::Acquire) {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         })
         .await
         .unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_pointer_ack_preserves_newer_motion_and_commits_only_after_flush() {
         use bmux_terminal_protocol::pointer_output::PointerShapeCapability;
         use bmux_tui::pointer::PointerShape;
@@ -919,7 +919,7 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cancelled_stack_push_never_commits_or_replays_cleanup() {
         use bmux_terminal_protocol::pointer_output::PointerShapeCapability;
         use std::sync::{

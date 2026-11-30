@@ -290,7 +290,7 @@ fn async_activation_table() -> NativeInvocationPortsV3 {
 /// The adapter owns no runtime: activation work (a timer and a background
 /// task) runs on the runtime of the host polling it, and destruction needs no
 /// runtime retirement.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn negotiated_native_async_activation_runs_on_the_host_runtime_and_retires() {
     struct AsyncAuthor(Arc<AtomicUsize>);
     impl PluginInstance for AsyncAuthor {
@@ -360,7 +360,7 @@ async fn negotiated_native_async_activation_runs_on_the_host_runtime_and_retires
             assert!(std::time::Instant::now() < deadline);
             // The legacy `read` export promises no wake; this test observer
             // repolls it while the host runtime drives the timer.
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         assert_eq!(adapter.ack(id, operation), OK);
     };

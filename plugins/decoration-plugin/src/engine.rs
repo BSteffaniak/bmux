@@ -42,28 +42,28 @@ pub(crate) enum DecorationEngineCommand {
     SetPaneBorder {
         pane_id: Uuid,
         border: BorderStyle,
-        reply: tokio::sync::oneshot::Sender<Result<(), SetStyleError>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), SetStyleError>>,
     },
     SetDefaultBorder {
         border: BorderStyle,
-        reply: tokio::sync::oneshot::Sender<Result<(), SetStyleError>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), SetStyleError>>,
     },
     DiscardScriptCheckpoint {
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), String>>,
     },
     ScriptCheckpoint {
         restore: bool,
-        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), String>>,
     },
     ApplyThemeExtension {
         toml_text: String,
         config_dir_candidates: Vec<PathBuf>,
         script_host_access: ScriptHostAccess,
-        reply: tokio::sync::oneshot::Sender<Result<(), ValidationResult>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), ValidationResult>>,
     },
     NotifyPaneEvent {
         event: PaneEvent,
-        reply: tokio::sync::oneshot::Sender<Result<(), NotifyError>>,
+        reply: switchy_async::sync::oneshot::Sender<Result<(), NotifyError>>,
     },
     AttachInput {
         // Boxed: input events are much larger than the other commands.
@@ -79,27 +79,27 @@ pub(crate) enum DecorationEngineCommand {
         event: bmux_plugin::JsonPluginEvent,
         snapshot: bool,
         generation: u64,
-        reply: Option<tokio::sync::oneshot::Sender<bool>>,
+        reply: Option<switchy_async::sync::oneshot::Sender<bool>>,
     },
     CopyOverrides {
         panes: std::collections::HashMap<Uuid, crate::PaneDecoration>,
-        reply: tokio::sync::oneshot::Sender<()>,
+        reply: switchy_async::sync::oneshot::Sender<()>,
     },
     LayoutAndFocus {
         snapshot: bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot,
         focused: Option<Uuid>,
-        reply: tokio::sync::oneshot::Sender<()>,
+        reply: switchy_async::sync::oneshot::Sender<()>,
     },
     Retire {
-        reply: tokio::sync::oneshot::Sender<()>,
+        reply: switchy_async::sync::oneshot::Sender<()>,
     },
     PublishInitialScene {
-        reply: tokio::sync::oneshot::Sender<()>,
+        reply: switchy_async::sync::oneshot::Sender<()>,
     },
     #[cfg(test)]
     WithState {
         f: Box<dyn FnOnce(&mut State) + Send>,
-        reply: tokio::sync::oneshot::Sender<()>,
+        reply: switchy_async::sync::oneshot::Sender<()>,
     },
 }
 
@@ -488,14 +488,14 @@ impl DecorationEngine {
 
 pub(crate) async fn send_engine_command<T: Send + 'static>(
     state: &SharedState,
-    build: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> DecorationEngineCommand,
+    build: impl FnOnce(switchy_async::sync::oneshot::Sender<T>) -> DecorationEngineCommand,
 ) -> Option<T> {
     ensure_decoration_engine(state);
     let tx = state.command_tx()?;
-    let (reply, rx) = tokio::sync::oneshot::channel();
+    let (reply, rx) = switchy_async::sync::oneshot::channel();
     let command = build(reply);
-    if tokio::runtime::Handle::try_current().is_ok() {
-        tokio::task::spawn_blocking(move || tx.send(command).ok())
+    if switchy_async::runtime::Handle::try_current().is_ok() {
+        switchy_async::task::spawn_blocking(move || tx.send(command).ok())
             .await
             .ok()
             .flatten()?;
@@ -507,11 +507,11 @@ pub(crate) async fn send_engine_command<T: Send + 'static>(
 
 pub(crate) fn send_engine_command_blocking<T: Send + 'static>(
     state: &SharedState,
-    build: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> DecorationEngineCommand,
+    build: impl FnOnce(switchy_async::sync::oneshot::Sender<T>) -> DecorationEngineCommand,
 ) -> Option<T> {
     ensure_decoration_engine(state);
     let tx = state.command_tx()?;
-    let (reply, rx) = tokio::sync::oneshot::channel();
+    let (reply, rx) = switchy_async::sync::oneshot::channel();
     tx.send(build(reply)).ok()?;
     recv_engine_reply_blocking(rx)
 }
@@ -551,9 +551,9 @@ pub(crate) fn send_attach_input_soft(
 }
 
 fn recv_engine_reply_blocking<T: Send + 'static>(
-    rx: tokio::sync::oneshot::Receiver<T>,
+    rx: switchy_async::sync::oneshot::Receiver<T>,
 ) -> Option<T> {
-    if tokio::runtime::Handle::try_current().is_ok() {
+    if switchy_async::runtime::Handle::try_current().is_ok() {
         return std::thread::spawn(move || rx.blocking_recv().ok())
             .join()
             .ok()
@@ -625,7 +625,7 @@ pub(crate) fn with_engine_state<R: Send + 'static>(
 
     let result = Arc::new(Mutex::new(None));
     let result_for_command = Arc::clone(&result);
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let (done_tx, done_rx) = switchy_async::sync::oneshot::channel();
     let command = DecorationEngineCommand::WithState {
         f: Box::new(move |state| {
             if let Ok(mut guard) = result_for_command.lock() {

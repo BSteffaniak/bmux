@@ -358,7 +358,7 @@ impl Observer {
         use bmux_pane_runtime_plugin_api::pane_runtime_events::{self, PaneEvent};
         use bmux_pane_runtime_plugin_api::pane_runtime_terminal_events::{self, TerminalEvent};
         let observer = Arc::new(self);
-        let wake = Arc::new(tokio::sync::Notify::new());
+        let wake = Arc::new(switchy_async::sync::Notify::new());
 
         let events = Arc::clone(&observer.events);
         let wake_on_event = Arc::clone(&wake);
@@ -369,7 +369,7 @@ impl Observer {
                 let mut terminal = None;
                 let mut panes = None;
                 loop {
-                    tokio::select! {
+                    switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         ready = events.subscribe_when_registered::<TerminalEvent>(&terminal_kind), if terminal.is_none() => {
                             terminal = ready.ok();
@@ -378,14 +378,14 @@ impl Observer {
                             panes = ready.ok();
                         }
                         event = receive(&mut terminal) => {
-                            if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                            if matches!(event, Err(switchy_async::sync::broadcast::error::RecvError::Closed)) {
                                 terminal = None;
                             }
                             // An event, or events missed: either way, look again.
                             wake_on_event.notify_one();
                         }
                         event = receive(&mut panes) => {
-                            if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                            if matches!(event, Err(switchy_async::sync::broadcast::error::RecvError::Closed)) {
                                 panes = None;
                             }
                             wake_on_event.notify_one();
@@ -400,10 +400,10 @@ impl Observer {
         let wake_on_jobs = Arc::clone(&wake);
         async_handle
             .spawn_background("agents-jobs", move |mut cancellation| async move {
-                let mut tick = tokio::time::interval(JOBS_INTERVAL);
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut tick = switchy_async::time::interval(JOBS_INTERVAL);
+                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
                 loop {
-                    tokio::select! {
+                    switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         _ = tick.tick() => {
                             let observer = Arc::clone(&jobs_observer);
@@ -427,10 +427,10 @@ impl Observer {
         async_handle
             .spawn_background("agents-observer", move |mut cancellation| async move {
                 loop {
-                    tokio::select! {
+                    switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         () = wake.notified() => {}
-                        () = tokio::time::sleep(SAFETY_PASS) => {}
+                        () = switchy_async::time::sleep(SAFETY_PASS) => {}
                     }
                     let pass_observer = Arc::clone(&observer);
                     // `None`: teardown closed the scope during the pass, a normal stop.
@@ -441,7 +441,7 @@ impl Observer {
                     {
                         return Ok(());
                     }
-                    tokio::time::sleep(MIN_PASS_INTERVAL).await;
+                    switchy_async::time::sleep(MIN_PASS_INTERVAL).await;
                 }
             })
             .map_err(PluginCommandError::failed)
@@ -539,8 +539,8 @@ fn pane_views(caller: &(impl ServiceCaller + Sync)) -> Option<Vec<tracker::PaneV
 }
 
 async fn receive<E: Send + Sync>(
-    receiver: &mut Option<tokio::sync::broadcast::Receiver<Arc<E>>>,
-) -> Result<Arc<E>, tokio::sync::broadcast::error::RecvError> {
+    receiver: &mut Option<switchy_async::sync::broadcast::Receiver<Arc<E>>>,
+) -> Result<Arc<E>, switchy_async::sync::broadcast::error::RecvError> {
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,

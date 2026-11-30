@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use tokio::sync::Notify;
+use switchy_async::sync::Notify;
 
 /// Cloneable redraw/invalidation latch.
 ///
@@ -79,7 +79,7 @@ impl InvalidationSignal {
 mod tests {
     use super::InvalidationSignal;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn repeated_requests_coalesce_without_losing_wakeup() {
         let signal = InvalidationSignal::new();
         signal.request();
@@ -92,18 +92,18 @@ mod tests {
         assert_eq!(signal.coalesced(), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn request_after_take_wakes_next_wait() {
         let signal = InvalidationSignal::new();
         signal.request();
         assert!(signal.take());
 
         let waiter = signal.clone();
-        let task = tokio::spawn(async move {
+        let task = switchy_async::task::spawn(async move {
             waiter.wait().await;
             waiter.take()
         });
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         assert!(!task.is_finished());
         signal.request();
         assert!(task.await.expect("waiter succeeds"));

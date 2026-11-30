@@ -350,7 +350,7 @@ mod tests {
                         },
                     }))
                 } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    switchy_async::time::sleep(std::time::Duration::from_millis(25)).await;
                     Ok(AttachProviderEvent::Detached)
                 }
             })
@@ -471,7 +471,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn native_runner_preserves_validated_resume_on_recoverable_disconnect() {
         let detached = Arc::new(Mutex::new(0));
         let (mut terminal, _handle) = super::super::runtime::HeadlessAttachTerminal::new(80, 24);
@@ -499,7 +499,7 @@ mod tests {
         assert_eq!(*detached.lock().unwrap(), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn native_runner_rejects_mismatched_disconnect_resume() {
         let (mut terminal, _handle) = super::super::runtime::HeadlessAttachTerminal::new(80, 24);
         let error = super::super::runtime::run_native_attach_session_with_terminal(
@@ -528,7 +528,7 @@ mod tests {
 
         fn next_event(&mut self) -> AttachSessionFuture<'_, AttachProviderEvent> {
             Box::pin(async {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(200)).await;
                 Ok(AttachProviderEvent::Detached)
             })
         }
@@ -582,7 +582,7 @@ mod tests {
     /// Input that is ready together (a burst written at once, or keys typed while a send was
     /// in flight) reaches the provider as one ordered send, so a provider whose sends are slow
     /// keeps up with typing.
-    #[tokio::test]
+    #[switchy_async::test]
     async fn native_runner_sends_ready_input_to_the_provider_in_one_ordered_send() {
         use bmux_terminal::event::{Event, KeyCode, KeyEvent, KeyModifiers};
         let sends = Arc::new(Mutex::new(Vec::new()));
@@ -689,7 +689,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[allow(clippy::too_many_lines)] // End-to-end provider fixture verifies action dedupe, modal input, rendering, paste, and detach lifecycle.
     async fn synthetic_provider_runs_through_domain_neutral_cli_path() {
         install();
@@ -814,7 +814,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[switchy_async::test(flavor = "multi_thread")]
     async fn open_preserves_existing_connected_client_and_target() {
         let root = tempfile::tempdir().expect("tempdir");
         let paths = bmux_config::ConfigPaths::new(
@@ -825,10 +825,10 @@ mod tests {
         );
         let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
         let running = Arc::clone(&server);
-        let task = tokio::spawn(async move { running.run().await });
+        let task = switchy_async::task::spawn(async move { running.run().await });
         // A socket path can exist between bind and listen. Readiness is a
         // successful handshake, not filesystem visibility.
-        let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let client = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match BmuxClient::connect_with_paths(&paths, "attach-provider-test").await {
                     Ok(client) => break client,
@@ -837,7 +837,7 @@ mod tests {
                             !task.is_finished(),
                             "server stopped before readiness: {error}"
                         );
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
                 }
             }
@@ -897,7 +897,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[switchy_async::test(flavor = "multi_thread")]
     async fn connector_clients_open_the_normal_attach_backend_and_reconnect_through_the_connector()
     {
         let root = tempfile::tempdir().expect("tempdir");
@@ -909,14 +909,14 @@ mod tests {
         );
         let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
         let running = Arc::clone(&server);
-        let task = tokio::spawn(async move { running.run().await });
+        let task = switchy_async::task::spawn(async move { running.run().await });
         let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let registry = Arc::new(bmux_client::TransportConnectorRegistry::new());
         let _registration = registry.register(Arc::new(LoopbackConnector {
             paths: paths.clone(),
             connects: Arc::clone(&connects),
         }));
-        let client = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let client = switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match registry.connect("loopback", "connector-attach-test").await {
                     Ok(client) => break client,
@@ -925,7 +925,7 @@ mod tests {
                             !task.is_finished(),
                             "server stopped before readiness: {error}"
                         );
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
                 }
             }

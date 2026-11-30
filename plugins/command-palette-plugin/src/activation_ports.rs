@@ -273,7 +273,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn binding_is_deferred_idempotent_owner_checked_and_revoked() {
         let instance = InstanceScope::new(PluginRuntimeScopeId::default());
         let owner = instance
@@ -338,7 +338,7 @@ mod tests {
         assert!(binding.activate(&context).is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn author_factory_does_not_bind_until_activation() {
         let calls = Arc::new(AtomicUsize::new(0));
         let observed = calls.clone();
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn default_definition_binds_host_supplied_activation_capabilities() {
         let instance = InstanceScope::new(PluginRuntimeScopeId::default());
         let owner = instance

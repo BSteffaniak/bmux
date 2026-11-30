@@ -193,7 +193,7 @@ impl CancellableOutput for bmux_tui::terminal::TtyOutput {
 
 pub(crate) struct Delivery<O> {
     worker: Option<std::thread::JoinHandle<O>>,
-    receiver: tokio::sync::oneshot::Receiver<std::io::Result<()>>,
+    receiver: switchy_async::sync::oneshot::Receiver<std::io::Result<()>>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -217,7 +217,7 @@ impl<O: CancellableOutput> Delivery<O> {
         let worker_handoff = std::sync::Arc::clone(&handoff);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancelled = std::sync::Arc::clone(&cancelled);
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
         let worker = match spawn(Box::new(move || {
             let mut output = worker_handoff
                 .lock()

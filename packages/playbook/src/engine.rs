@@ -2254,8 +2254,8 @@ async fn run_playbook_inner(
     let playbook_start = Instant::now();
     let deadline = playbook_start + playbook.config.timeout;
     let previous_perf_settings = if should_record {
-        tokio::time::timeout_at(
-            tokio::time::Instant::from_std(deadline),
+        switchy_async::time::timeout_at(
+            switchy_async::time::Instant::from_std(deadline),
             set_playbook_perf_recording_level(&mut client),
         )
         .await
@@ -2345,8 +2345,8 @@ async fn run_playbook_inner(
         if let Some(control) = managed.as_mut() {
             control.action(step.action.name(), total_steps);
             control.publish("running", step_position, session_id, false, None)?;
-            if let Err(error) = tokio::time::timeout_at(
-                tokio::time::Instant::from_std(deadline + super::pacing::overhead(&pacing_credit)),
+            if let Err(error) = switchy_async::time::timeout_at(
+                switchy_async::time::Instant::from_std(deadline + super::pacing::overhead(&pacing_credit)),
                 control.permission(),
             )
             .await
@@ -2492,7 +2492,7 @@ async fn run_playbook_inner(
             );
         }
         let mut playbook_deadline_expired = false;
-        let result = tokio::select! {
+        let result = switchy_async::select! {
             result = execute_step_paced(
             step,
             &mut client,
@@ -3103,7 +3103,7 @@ async fn visual_wait_for_step_permission(
             return Ok(InteractivePromptDecision::RunNextStep);
         }
 
-        tokio::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
+        switchy_async::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
     }
 }
 
@@ -3139,7 +3139,7 @@ async fn visual_checkpoint_during_step(
             return Ok(());
         }
 
-        tokio::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
+        switchy_async::time::sleep(VISUAL_PAUSE_POLL_INTERVAL).await;
     }
 }
 
@@ -3442,7 +3442,7 @@ async fn requested_recording_start(
         Instant::now() < deadline,
         "requested recording could not start: playbook deadline exceeded before recording admission"
     );
-    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), start)
+    switchy_async::time::timeout_at(switchy_async::time::Instant::from_std(deadline), start)
         .await
         .map_err(|_| {
             anyhow::anyhow!(
@@ -3951,7 +3951,7 @@ async fn execute_step_paced(
                 if chunk.is_zero() {
                     break;
                 }
-                tokio::time::sleep(chunk).await;
+                switchy_async::time::sleep(chunk).await;
                 if let Some(real_attach) = real_attach_runtime {
                     real_attach.record_pending_output(display_track);
                 }
@@ -4053,7 +4053,7 @@ async fn execute_step_paced(
                         *attached,
                     )
                     .await?;
-                    tokio::time::sleep(poll_delay).await;
+                    switchy_async::time::sleep(poll_delay).await;
                     poll_delay = (poll_delay * 2).min(Duration::from_millis(200));
                 };
 
@@ -4269,7 +4269,7 @@ async fn execute_step_paced(
                     Instant::now() < until,
                     "wait-rendered timed out waiting for {expected:?}"
                 );
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                switchy_async::time::sleep(Duration::from_millis(25)).await;
             }
             Ok(None)
         }
@@ -4417,7 +4417,7 @@ async fn execute_step_paced(
                     *attached,
                 )
                 .await?;
-                tokio::time::sleep(poll_delay).await;
+                switchy_async::time::sleep(poll_delay).await;
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(250));
             }
         }
@@ -5050,16 +5050,16 @@ pub async fn drain_output_with_threshold(
 
         if drain.had_activity {
             idle_polls = 0;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         } else if !drain.output_still_pending && !drain.any_sync_update_active {
             idle_polls += 1;
             if idle_polls >= idle_threshold {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            switchy_async::time::sleep(Duration::from_millis(25)).await;
         } else {
             idle_polls = 0;
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            switchy_async::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -5242,7 +5242,7 @@ mod tests {
         assert!(terminal_event_from_mouse(event(MousePhase::ScrollUp, None)).is_ok());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn requested_recording_preserves_provider_id_and_starts_once() {
         let id = Uuid::new_v4();
         let starts = std::sync::atomic::AtomicUsize::new(0);
@@ -5256,7 +5256,7 @@ mod tests {
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn requested_recording_errors_are_not_success_or_retried() {
         for reason in [
             "NotFound: no provider for recording-commands/start",
@@ -5277,7 +5277,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn requested_recording_timeout_is_uncertain_and_never_replayed() {
         let starts = std::sync::atomic::AtomicUsize::new(0);
         let error = requested_recording_start(Instant::now() + Duration::from_millis(20), async {
@@ -5291,7 +5291,7 @@ mod tests {
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn requested_recording_expired_budget_does_not_admit_start() {
         let starts = std::sync::atomic::AtomicUsize::new(0);
         let error = requested_recording_start(Instant::now(), async {

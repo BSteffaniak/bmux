@@ -285,7 +285,7 @@ pub fn alert_for(
 
 /// The running agent alerts of one attach runtime; dropping it stops them.
 pub struct AgentAlerts {
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 impl Drop for AgentAlerts {
@@ -306,7 +306,7 @@ impl AgentAlerts {
         resources: &AttachPresentationResources,
     ) -> Result<Self, String> {
         let settings = NotifySettings::parse(settings.and_then(|settings| settings.get("notify")))?;
-        let handle = tokio::runtime::Handle::try_current()
+        let handle = switchy_async::runtime::Handle::try_current()
             .map_err(|error| format!("agent alerts need an async runtime: {error}"))?;
         let events = Arc::clone(&resources.events);
         let mut status = subscribe::<TabStatusSnapshot>(
@@ -336,7 +336,7 @@ impl AgentAlerts {
             watch.observe(&status.borrow_and_update(), Instant::now());
             loop {
                 let next_due = watch.next_due();
-                let found = tokio::select! {
+                let found = switchy_async::select! {
                     changed = status.changed() => {
                         if changed.is_err() {
                             return;
@@ -346,7 +346,7 @@ impl AgentAlerts {
                     }
                     () = async {
                         match next_due {
-                            Some(at) => tokio::time::sleep_until(at.into()).await,
+                            Some(at) => switchy_async::time::sleep_until(at.into()).await,
                             None => std::future::pending().await,
                         }
                     } => watch.due(Instant::now()),
@@ -411,7 +411,7 @@ fn subscribe<T>(
     events: &Arc<bmux_plugin::EventBus>,
     kind: &bmux_plugin::PluginEventKind,
     initial: T,
-) -> Result<tokio::sync::watch::Receiver<Arc<T>>, String>
+) -> Result<switchy_async::sync::watch::Receiver<Arc<T>>, String>
 where
     T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
 {

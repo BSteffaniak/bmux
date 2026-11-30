@@ -459,7 +459,7 @@ impl FactSource {
 
     fn subscribe(
         &self,
-    ) -> Result<tokio::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
+    ) -> Result<switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
     {
         self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
             .ok_or_else(|| "presentation facts unavailable".to_string())
@@ -483,7 +483,7 @@ struct CompanionState {
     layouts: Option<std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>>,
     facts: Option<FactSource>,
     visibility: PresentationVisibility,
-    subscription: Option<tokio::task::JoinHandle<()>>,
+    subscription: Option<switchy_async::task::JoinHandle<()>>,
     allocation: Option<ExtensionRect>,
     allocation_publication_pending: bool,
     presentation_pending: std::cell::Cell<bool>,
@@ -1874,7 +1874,7 @@ impl SidebarPresentation {
         resources: &bmux_plugin::AttachPresentationResources,
         facts: FactSource,
     ) -> Result<Self, String> {
-        let handle = tokio::runtime::Handle::try_current()
+        let handle = switchy_async::runtime::Handle::try_current()
             .map_err(|error| format!("sidebar companion requires an async runtime: {error}"))?;
         let (initial, mut tabs_rx) = resources
             .events
@@ -1913,14 +1913,14 @@ impl SidebarPresentation {
             let owner = std::sync::Arc::downgrade(&presentation.owner);
             companion.subscription = Some(handle.spawn(async move {
                 // Ages and working/done states change with time alone.
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
+                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
                 // The working spinner's frames, only while one can be on screen.
                 let mut frame = spinner_frames();
                 loop {
                     let animating = animating(&owner);
                     let mut changes = Changes::default();
-                    tokio::select! {
+                    switchy_async::select! {
                         result = tabs_rx.changed() => {
                             if result.is_err() { break; }
                             changes.tabs = Some(tabs_rx.borrow_and_update().as_ref().clone());
@@ -3034,10 +3034,10 @@ fn apply_and_publish(
 }
 
 /// Ticks for the working spinner's frames.
-fn spinner_frames() -> tokio::time::Interval {
+fn spinner_frames() -> switchy_async::time::Interval {
     let mut frames =
-        tokio::time::interval(std::time::Duration::from_millis(look::SPINNER_FRAME_MS));
-    frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        switchy_async::time::interval(std::time::Duration::from_millis(look::SPINNER_FRAME_MS));
+    frames.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     frames
 }
 
@@ -3053,7 +3053,7 @@ fn animating(owner: &std::sync::Weak<Mutex<Option<CompanionState>>>) -> bool {
 }
 
 /// The receiver of this attachment's client-local selection.
-type SelectionReceiver = tokio::sync::watch::Receiver<
+type SelectionReceiver = switchy_async::sync::watch::Receiver<
     std::sync::Arc<bmux_tabs_plugin_api::tabs_local_view::TabSelection>,
 >;
 
@@ -3073,7 +3073,7 @@ fn subscribe_selection(
 }
 
 type AppearanceReceiver =
-    tokio::sync::watch::Receiver<std::sync::Arc<bmux_appearance::RuntimeAppearance>>;
+    switchy_async::sync::watch::Receiver<std::sync::Arc<bmux_appearance::RuntimeAppearance>>;
 
 /// The runtime's appearance and its changes, on buses that carry it.
 fn subscribe_appearance(
@@ -3126,7 +3126,7 @@ fn subscribe_tab_status(
 ) -> Result<
     (
         std::sync::Arc<tabs_status::TabStatusSnapshot>,
-        tokio::sync::watch::Receiver<std::sync::Arc<tabs_status::TabStatusSnapshot>>,
+        switchy_async::sync::watch::Receiver<std::sync::Arc<tabs_status::TabStatusSnapshot>>,
     ),
     String,
 > {
@@ -3157,7 +3157,7 @@ fn subscribe_personal_view(
 ) -> Result<
     (
         std::sync::Arc<personal_view::PersonalViewProjection>,
-        tokio::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
+        switchy_async::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
     ),
     String,
 > {
@@ -3766,7 +3766,7 @@ bmux_plugin_sdk::plugin!(SidebarPlugin, create = |_| Ok(SidebarPlugin));
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_frontends_keep_fact_geometry_and_lifetime_independent() {
         use bmux_presentation_state::{PresentationFactRegistry, PresentationFactSnapshot};
         use std::sync::Arc;
@@ -3822,7 +3822,7 @@ mod tests {
                 },
             )
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(1), async {
             while first_resources
                 .surfaces
                 .owner_snapshot(OWNER)
@@ -3830,7 +3830,7 @@ mod tests {
                 .revision
                 == before
             {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -4074,7 +4074,7 @@ mod tests {
             .map_or(0, |snapshot| snapshot.surfaces.len())
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn runtime_install_reads_facts_from_the_runtime_fact_host() {
         let tab_id = Uuid::from_u128(0x200);
         let resources = runtime_resources(one_tab(tab_id), None);
@@ -4126,7 +4126,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn visibility_commands_hide_and_show_only_this_runtime() {
         let tab_id = Uuid::from_u128(0x300);
         let first = runtime_resources(one_tab(tab_id), None);
@@ -4153,7 +4153,7 @@ mod tests {
         assert_eq!(sidebar_surface_count(&first), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn hidden_sidebar_ignores_its_empty_allocation() {
         let resources = runtime_resources(one_tab(Uuid::from_u128(0x400)), None);
         let presentation =
@@ -4180,7 +4180,7 @@ mod tests {
         assert_eq!(sidebar_surface_count(&resources), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn remembered_visibility_restores_on_the_next_install() {
         let directory =
             std::env::temp_dir().join(format!("bmux-sidebar-visibility-{}", std::process::id()));
@@ -4386,7 +4386,7 @@ mod tests {
         assert_eq!(surface_text(&before, 32, 3), surface_text(&after, 32, 3));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn presentation_subscription_uses_local_bus_and_stops_on_drop() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(4);
         let snapshot = |revision| tabs_list::TabListSnapshot {
@@ -4412,9 +4412,9 @@ mod tests {
             .events
             .publish_state(&tabs_list::STATE_KIND, snapshot(2))
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             while revision(&presentation) != 2 {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -4425,11 +4425,11 @@ mod tests {
             .events
             .publish_state(&tabs_list::STATE_KIND, snapshot(3))
             .unwrap();
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         assert!(owner.lock().unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn forwarded_personal_view_decides_the_listed_tabs_and_their_order() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(4);
         let [one, two, three] = [31, 32, 33].map(Uuid::from_u128);
@@ -4491,16 +4491,16 @@ mod tests {
                 .emit_from_bytes(&personal_view::STATE_KIND, &payload)
                 .unwrap()
         );
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             while listed(&presentation) != ["last-first", "one"] {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
         .unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn active_tab_follows_this_attachments_selection_not_the_catalog_flag() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(4);
         let first = Uuid::from_u128(21);
@@ -4552,9 +4552,9 @@ mod tests {
                 },
             )
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             while active(&presentation) != vec![first] {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -4571,7 +4571,7 @@ mod tests {
                 },
             )
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let revision = presentation
                     .owner
@@ -4584,7 +4584,7 @@ mod tests {
                 if revision == 2 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -4673,22 +4673,22 @@ mod tests {
 
     #[test]
     fn dropping_companion_releases_idle_subscription() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         runtime.block_on(async {
-            let (_sender, mut receiver) = tokio::sync::watch::channel(());
+            let (_sender, mut receiver) = switchy_async::sync::watch::channel(());
             let retained = std::sync::Arc::new(());
             let owned = retained.clone();
             let mut companion = CompanionState::new(shown_settings(), None);
-            companion.subscription = Some(tokio::spawn(async move {
+            companion.subscription = Some(switchy_async::task::spawn(async move {
                 let _ = receiver.changed().await;
                 drop(owned);
             }));
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
             assert_eq!(std::sync::Arc::strong_count(&retained), 2);
             drop(companion);
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
             assert_eq!(std::sync::Arc::strong_count(&retained), 1);
         });
     }

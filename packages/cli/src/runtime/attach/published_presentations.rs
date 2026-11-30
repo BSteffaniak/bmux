@@ -43,7 +43,7 @@ impl Registries {
 /// Lowers every installed plugin's published presentation for one attach view.
 pub struct PublishedPresentations {
     owners: Vec<String>,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
+    tasks: Vec<switchy_async::task::JoinHandle<()>>,
     registries: Registries,
     endpoints: Endpoints,
 }
@@ -67,7 +67,7 @@ impl PublishedPresentations {
             let owner = owner.clone();
             let registries = Registries::of(resources);
             let endpoints = endpoints.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(switchy_async::task::spawn(async move {
                 while updates.changed().await.is_ok() {
                     let value = updates.borrow_and_update().clone();
                     if value.is_null() {
@@ -251,7 +251,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn published_snapshots_reach_the_registries_and_input_becomes_invocations() {
         let resources = AttachPresentationResources::isolated(64);
         let installed = PublishedPresentations::install(&[OWNER.to_string()], &resources);
@@ -268,7 +268,7 @@ mod tests {
             if resources.surfaces.owner_snapshot(OWNER).is_some() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let surfaces = resources
             .surfaces

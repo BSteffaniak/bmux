@@ -66,7 +66,7 @@ impl PresenterPlugin {
         _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
         self.managed
-            .bind_runtime(tokio::runtime::Handle::try_current().ok());
+            .bind_runtime(switchy_async::runtime::Handle::try_current().ok());
         Ok(())
     }
     fn deactivate(
@@ -97,7 +97,7 @@ impl PresenterPlugin {
         std::thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
+                    let runtime = switchy_async::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
                         .map_err(|error| PluginCommandError::failed(error.to_string()))?;

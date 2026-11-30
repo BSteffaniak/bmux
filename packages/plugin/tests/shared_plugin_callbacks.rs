@@ -25,7 +25,7 @@ async fn finish(instance: InstanceScope, activation: ActivationScope) {
     instance.drain().await.unwrap();
     instance.finish().unwrap();
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn nested_callback_admission_is_reentrant_and_retirement_fences_stale_handles() {
     let (instance, activation) = active();
     let invocation = activation.begin_invocation().unwrap();
@@ -40,7 +40,7 @@ async fn nested_callback_admission_is_reentrant_and_retirement_fences_stale_hand
     assert!(invocation.release_resource(callback.id()).is_err());
     drop(first);
     drop(nested);
-    tokio::time::timeout(Duration::from_secs(2), invocation.drain())
+    switchy_async::time::timeout(Duration::from_secs(2), invocation.drain())
         .await
         .unwrap()
         .unwrap();
@@ -49,25 +49,25 @@ async fn nested_callback_admission_is_reentrant_and_retirement_fences_stale_hand
     assert!(callback.try_admit().is_err());
     finish(instance, activation).await;
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn callback_admission_racing_close_never_outlives_drain() {
     for _ in 0..64 {
         let (instance, activation) = active();
         let invocation = activation.begin_invocation().unwrap();
         let callback = Arc::new(invocation.callback(Arc::new(AtomicUsize::new(0))).unwrap());
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(switchy_async::sync::Barrier::new(2));
         let other = Arc::clone(&barrier);
         let caller = Arc::clone(&callback);
-        let admitted = tokio::spawn(async move {
+        let admitted = switchy_async::task::spawn(async move {
             other.wait().await;
             if let Ok(guard) = caller.try_admit() {
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
                 guard.fetch_add(1, Ordering::SeqCst);
             }
         });
         barrier.wait().await;
         invocation.close().unwrap();
-        tokio::time::timeout(Duration::from_secs(2), invocation.drain())
+        switchy_async::time::timeout(Duration::from_secs(2), invocation.drain())
             .await
             .unwrap()
             .unwrap();
@@ -78,26 +78,26 @@ async fn callback_admission_racing_close_never_outlives_drain() {
         finish(instance, activation).await;
     }
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn cancelled_drain_observer_retains_admission_and_cleanup_authority() {
     let (instance, activation) = active();
     let invocation = activation.begin_invocation().unwrap();
     let guard = invocation.try_admit().unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(1), invocation.drain())
+        switchy_async::time::timeout(Duration::from_millis(1), invocation.drain())
             .await
             .is_err()
     );
     assert!(invocation.finish().is_err());
     assert!(invocation.try_admit().is_err());
     drop(guard);
-    let (a, b) = tokio::join!(invocation.drain(), invocation.drain());
+    let (a, b) = switchy_async::join!(invocation.drain(), invocation.drain());
     a.unwrap();
     b.unwrap();
     invocation.finish().unwrap();
     finish(instance, activation).await;
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn cleanup_failure_retains_resources_until_explicit_repair() {
     let (instance, activation) = active();
     let resource = activation

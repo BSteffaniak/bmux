@@ -23,7 +23,7 @@ use bmux_terminal::event::{
     MouseEventKind,
 };
 use bmux_tui::style::Color;
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 fn key_event(code: KeyCode) -> KeyEvent {

@@ -13,7 +13,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
 
 pub use bmux_plugin_sdk::prompt::{
     PromptEvent, PromptField, PromptFormField, PromptFormFieldKind, PromptFormLayout,
@@ -194,18 +194,18 @@ pub fn request_with_events(
 #[derive(Clone)]
 pub struct PromptPort {
     owner: bmux_plugin_runtime::ActivationScope,
-    sender: mpsc::Sender<ScopedPromptRequest>,
+    sender: mpsc::BoundedSender<ScopedPromptRequest>,
 }
 
 pub struct PromptInbox {
     owner: bmux_plugin_runtime::ActivationScope,
-    receiver: mpsc::Receiver<ScopedPromptRequest>,
+    receiver: mpsc::BoundedReceiver<ScopedPromptRequest>,
 }
 
 struct ScopedPromptRequest {
     request: PromptRequest,
     response: oneshot::Sender<PromptResponse>,
-    events: Option<mpsc::Sender<PromptEvent>>,
+    events: Option<mpsc::BoundedSender<PromptEvent>>,
 }
 
 /// Retains lifecycle admission while a displayed prompt awaits completion.
@@ -280,7 +280,7 @@ impl PromptPort {
     pub fn submit_with_events(
         &self,
         request: PromptRequest,
-        events: Option<mpsc::Sender<PromptEvent>>,
+        events: Option<mpsc::BoundedSender<PromptEvent>>,
     ) -> Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
         validate_prompt_size(&request)?;
         let _admission = self
@@ -310,7 +310,7 @@ impl PromptPort {
         request: PromptRequest,
     ) -> Result<PromptResponse, PromptSubmitError> {
         let response = self.submit(request)?;
-        tokio::select! {
+        switchy_async::select! {
             _ = self.owner.cancelled() => Err(PromptSubmitError::OwnerClosed),
             response = response => response.map_err(|_| PromptSubmitError::HostDisconnected),
         }
@@ -353,7 +353,7 @@ impl PromptInbox {
     /// capacity limits, or failed dispatch/cleanup; no alternate host is selected.
     pub async fn recv(&mut self) -> Result<AdmittedPrompt, PromptSubmitError> {
         loop {
-            let request = tokio::select! {
+            let request = switchy_async::select! {
                 _ = self.owner.cancelled() => {
                     self.receiver.close();
                     return Err(PromptSubmitError::OwnerClosed);
@@ -436,21 +436,21 @@ impl AdmittedPrompt {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn request_fails_when_no_host_is_registered() {
         let response = request(PromptRequest::confirm("missing host")).await;
         assert_eq!(response, Err(PromptSubmitError::HostUnavailable));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn request_routes_through_registered_host() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _guard = register_host(tx);
 
         let client_task =
-            tokio::spawn(async { request(PromptRequest::confirm("quit session?")).await });
+            switchy_async::task::spawn(async { request(PromptRequest::confirm("quit session?")).await });
 
         let host_request = rx.recv().await.expect("host should receive request");
         assert_eq!(host_request.request.title, "quit session?");
@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(response, PromptResponse::Cancelled);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_prompt_is_bounded_and_does_not_cross_hosts() {
         use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
         let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
@@ -500,7 +500,7 @@ mod tests {
         owner.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn response_channel_disconnect_is_reported() {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -513,7 +513,7 @@ mod tests {
         assert!(error.to_string().contains("channel closed"));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial]
     async fn dropping_host_guard_unregisters_the_host() {
         let (tx, _rx) = mpsc::unbounded_channel();

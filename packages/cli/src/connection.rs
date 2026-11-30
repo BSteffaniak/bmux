@@ -654,7 +654,7 @@ mod tests {
     fn attach_endpoint_connector_uses_opaque_connection_target() {
         let connector = CliAttachEndpointConnector;
         let future = connector.connect("missing-attach-target", "bmux-test-attach-connector");
-        let error = tokio::runtime::Builder::new_current_thread()
+        let error = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
@@ -1005,7 +1005,7 @@ mod tests {
     fn connector_failures_name_the_target() {
         let registry = std::sync::Arc::new(TransportConnectorRegistry::new());
         let _desktop = registry.register(std::sync::Arc::new(AliasConnector("desktop")));
-        let error = tokio::runtime::Builder::new_current_thread()
+        let error = switchy_async::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
             .block_on(registry.connect("desktop", "test"))

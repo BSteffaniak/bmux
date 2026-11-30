@@ -38,7 +38,7 @@ fn cluster_checks_use_owner_in_selected_server_but_cannot_repair() {
     // View-only: a health check is an `observe` read.
     pair_only(&member, &owner, MEMBER, "health-owner", Role::ViewOnly);
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()

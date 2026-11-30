@@ -209,7 +209,7 @@ pub fn absorb_attach_failure(
         AttachIpcFailure::Local => AttachFailureDisposition::Fatal(error),
         AttachIpcFailure::Transient => {
             // The runtime's clock, so a paused test clock drives the window.
-            let now = tokio::time::Instant::now().into_std();
+            let now = switchy_async::time::Instant::now().into_std();
             let in_a_row = view_state.link.note_transient(now);
             if view_state.link.presumed_lost(now) {
                 // A network path that died silently: reconnect in place.

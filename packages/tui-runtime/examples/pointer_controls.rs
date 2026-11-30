@@ -294,7 +294,7 @@ fn combine(result: io::Result<()>, cleanup: io::Result<()>) -> io::Result<()> {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[switchy_async::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
     let size = terminal_size()?;
     let mut guard = TerminalGuard::enter(io::stdout())?;
@@ -475,7 +475,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn supported_output_restores_and_failed_frames_do_not_commit() {
         use bmux_terminal_protocol::pointer_output::PointerShapeCapability;
         use std::rc::Rc;
@@ -528,7 +528,7 @@ mod tests {
         presenter.restore().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn standard_presenter_restoration_and_error_reporting() {
         let mut app = App::new();
         let mut presenter = presenter(io::sink(), Size::new(80, 30));

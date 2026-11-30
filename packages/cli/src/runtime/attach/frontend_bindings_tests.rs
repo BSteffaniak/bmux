@@ -1,7 +1,7 @@
 use super::*;
 use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
 
-#[tokio::test]
+#[switchy_async::test]
 async fn scoped_inboxes_deliver_and_reject_cross_instance_binding() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let other = InstanceScope::new(PluginRuntimeScopeId::new());

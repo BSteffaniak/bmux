@@ -4,7 +4,7 @@ use crate::playbook_capture::{CaptureSnapshot, ManagedCaptureCursor};
 use bmux_playbook::managed_display::DisplayPacket;
 use bmux_playbook_plugin_api::playbook_types::Attempt;
 use std::{path::Path, sync::Arc, time::Duration};
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 #[derive(Debug)]
 pub struct ObserverFailure {
@@ -40,17 +40,17 @@ pub async fn observe(
     let root = std::path::PathBuf::from(&attempt.root);
     let generation = attempt.generation;
     let mut cursor = ManagedCaptureCursor::default();
-    let mut interval = tokio::time::interval(Duration::from_millis(50));
+    let mut interval = switchy_async::time::interval(Duration::from_millis(50));
     loop {
         if *shutdown.borrow() {
             return Ok(());
         }
-        tokio::select! {
+        switchy_async::select! {
             _ = shutdown.changed() => return Ok(()),
             _ = interval.tick() => {}
         }
         let root = root.clone();
-        let packet = tokio::task::spawn_blocking(move || DisplayPacket::read(&root, generation))
+        let packet = switchy_async::task::spawn_blocking(move || DisplayPacket::read(&root, generation))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;

@@ -371,7 +371,7 @@ fn factory_is_once_bound_and_receives_actual_activation() {
     assert!(!has_owner(&execution).unwrap());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn retained_native_table_survives_invocation_and_preserves_ledger_recovery() {
     let execution = super::super::tests::fixture();
     let invocation = execution.begin_invocation_scope().unwrap();

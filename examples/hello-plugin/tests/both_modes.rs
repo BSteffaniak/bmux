@@ -21,7 +21,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     host.shutdown().await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hello_runs_bundled_and_as_a_dylib() {
     both_modes(contract).await.unwrap();
 }

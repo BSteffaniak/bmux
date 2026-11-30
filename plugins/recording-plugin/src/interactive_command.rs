@@ -165,7 +165,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
             "bmux record requires an interactive terminal on stdin and stdout; use bmux recording process run for headless execution");
         let launch = launch_options(&options)?;
         let environment = crate::platform::caller_environment();
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let runtime = switchy_async::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(execute(&owned, options, launch, environment))
     }).join().map_err(|_| anyhow::anyhow!("record command worker panicked")).and_then(|result| result);
     let (value, code) = match result {

@@ -81,7 +81,7 @@ pub(crate) struct StreamSlot {
     pub(crate) outcome: Option<Vec<u8>>,
     waiter: Option<Waker>,
     closed: bool,
-    pub(crate) abort: Option<tokio::task::AbortHandle>,
+    pub(crate) abort: Option<switchy_async::task::AbortHandle>,
 }
 impl StreamSlot {
     pub(crate) fn new(scope: u64, window: u32) -> Self {

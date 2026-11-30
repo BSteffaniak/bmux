@@ -226,12 +226,12 @@ fn valid_frames_still_decode() {
 }
 
 fn read_one(bytes: Vec<u8>, compressed: bool) -> Result<Envelope, String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let (mut peer, ours) = tokio::io::duplex(64 * 1024);
-        tokio::io::AsyncWriteExt::write_all(&mut peer, &bytes)
+        let (mut peer, ours) = switchy_async::io::duplex(64 * 1024);
+        switchy_async::io::AsyncWriteExt::write_all(&mut peer, &bytes)
             .await
             .unwrap();
         drop(peer);

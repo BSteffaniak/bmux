@@ -634,7 +634,7 @@ async fn spawn_and_wait(
                 .context("failed waiting after sandbox timeout")?;
         }
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
     };
 
     Ok((status, timed_out, start.elapsed().as_millis()))

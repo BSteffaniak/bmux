@@ -78,7 +78,7 @@ fn native_entry_ports_pin_dependency_until_explicit_release() {
 
 // The notifier is a task on the selected callback runtime (the fixture binds
 // this test runtime), woken by the cancellation itself.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_cancel_subscription_is_fenced_before_release() {
     let execution = fixture();
     let invocation = execution.activation().unwrap().begin_invocation().unwrap();
@@ -129,7 +129,7 @@ unsafe extern "C" fn fenced_notify(_: u64) {
 /// Unsubscribing before the cancellation fences the notifier: once it
 /// returned OK the external notification can never run, even though the
 /// invocation is cancelled afterwards.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_cancel_unsubscribe_before_cancellation_never_notifies() {
     let execution = fixture();
     let invocation = execution.activation().unwrap().begin_invocation().unwrap();
@@ -157,7 +157,7 @@ async fn native_cancel_unsubscribe_before_cancellation_never_notifies() {
         abi::OK
     );
     invocation.close().unwrap();
-    tokio::task::yield_now().await;
+    switchy_async::task::yield_now().await;
     assert_eq!(FENCED.load(Ordering::Acquire), 0);
     assert_eq!(unsafe { (authority.release)(authority.handle) }, abi::OK);
     assert_eq!(unsafe { (table.release)(table.handle) }, abi::OK);

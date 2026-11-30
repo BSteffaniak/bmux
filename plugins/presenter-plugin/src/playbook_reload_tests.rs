@@ -25,7 +25,7 @@ impl Fixture {
             approval,
             executable: std::env::current_exe().unwrap(),
             attempts_root: root.clone(),
-            runtime: tokio::runtime::Handle::current(),
+            runtime: switchy_async::runtime::Handle::current(),
         };
         Self { root, environment }
     }
@@ -101,9 +101,9 @@ impl Drop for Fixture {
 }
 pub(crate) struct Running {
     pub demos: LiveDemos,
-    pub updates: tokio::sync::watch::Sender<LifecycleSnapshot>,
-    pub cancelled: tokio::sync::watch::Receiver<u64>,
-    pub stopped: tokio::sync::watch::Receiver<bool>,
+    pub updates: switchy_async::sync::watch::Sender<LifecycleSnapshot>,
+    pub cancelled: switchy_async::sync::watch::Receiver<u64>,
+    pub stopped: switchy_async::sync::watch::Receiver<bool>,
 }
 pub(crate) fn deck(slide: &str, title: &str) -> Deck {
     bmux_presenter::DeckBuilder::new("reload")
@@ -125,7 +125,7 @@ pub(crate) fn empty() -> Deck {
         .build()
         .unwrap()
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn detached_active_reload_retains_identity_surface_and_metadata_without_stop() {
     let fixture = Fixture::new();
     let mut running = fixture.running();
@@ -157,7 +157,7 @@ async fn detached_active_reload_retains_identity_surface_and_metadata_without_st
         &surface
     ));
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn changed_include_rejects_without_touching_original_or_granting_trust() {
     let fixture = Fixture::new();
     let running = fixture.running();
@@ -175,7 +175,7 @@ async fn changed_include_rejects_without_touching_original_or_granting_trust() {
     assert_eq!(*running.cancelled.borrow(), 0);
     assert!(!*running.stopped.borrow());
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn hide_and_navigation_retain_attempt_and_pause_truth() {
     let fixture = Fixture::new();
     let mut running = fixture.running();
@@ -204,7 +204,7 @@ async fn hide_and_navigation_retain_attempt_and_pause_truth() {
     assert!(!*running.stopped.borrow());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn explicit_leave_stop_policy_requests_authoritative_cancellation() {
     let fixture = Fixture::new();
     let mut running = fixture.running();
@@ -220,7 +220,7 @@ async fn explicit_leave_stop_policy_requests_authoritative_cancellation() {
     assert!(*running.cancelled.borrow() > 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn discarded_candidate_and_removed_reference_retain_execution_owner() {
     let fixture = Fixture::new();
     let mut running = fixture.running();

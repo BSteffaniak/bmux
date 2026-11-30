@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn connect_routes_to_the_owner_only_and_reports_its_failure() {
-        tokio::runtime::Builder::new_current_thread()
+        switchy_async::runtime::Builder::new_current_thread()
             .build()
             .expect("test runtime")
             .block_on(connect_routes_to_the_owner_only());

@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 # SDK crate (re-exported for backward compatibility)
 bmux_plugin_sdk = { workspace = true }
 
@@ -29,7 +30,6 @@ serde_json              = { workspace = true }
 sha2                    = { workspace = true }
 tempfile                = { workspace = true }
 thiserror               = { workspace = true }
-tokio                   = { workspace = true, features = ["rt", "sync", "time"] }
 toml                    = { workspace = true, features = ["parse"] }
 tracing                 = { workspace = true, features = ["std"] }
 uuid                    = { workspace = true, features = ["serde", "std"] }
@@ -38,6 +38,7 @@ uuid                    = { workspace = true, features = ["serde", "std"] }
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
@@ -54,14 +55,6 @@ crate-type = ["cdylib"]
 
 [dev-dependencies]
 serial_test = { workspace = true }
-tokio = { workspace = true, features = [
-    "sync",
-    "macros",
-    "rt",
-    "rt-multi-thread",
-    "test-util",
-    "time",
-] }
 
 [features]
 # Default features
@@ -86,3 +79,9 @@ fail-on-warnings = [
 [package.metadata.switchy.simulation]
 # The pane runtime simulation runs only the plugin state registry.
 only = ["plugin_state.rs"]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+

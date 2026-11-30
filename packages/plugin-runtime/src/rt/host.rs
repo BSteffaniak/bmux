@@ -32,15 +32,15 @@ use std::{
 /// Polls slower than this are reported: they stall a shared runtime worker.
 const SLOW_POLL: Duration = Duration::from_millis(50);
 
-fn epoch() -> tokio::time::Instant {
-    static EPOCH: OnceLock<tokio::time::Instant> = OnceLock::new();
-    *EPOCH.get_or_init(tokio::time::Instant::now)
+fn epoch() -> switchy_async::time::Instant {
+    static EPOCH: OnceLock<switchy_async::time::Instant> = OnceLock::new();
+    *EPOCH.get_or_init(switchy_async::time::Instant::now)
 }
-fn deadline(nanos: u64) -> tokio::time::Instant {
+fn deadline(nanos: u64) -> switchy_async::time::Instant {
     epoch() + Duration::from_nanos(nanos)
 }
 
-type Timer = Arc<Mutex<Pin<Box<tokio::time::Sleep>>>>;
+type Timer = Arc<Mutex<Pin<Box<switchy_async::time::Sleep>>>>;
 
 /// One asynchronous service call: its outcome once ready, or the waker of
 /// the plugin waiting for it.
@@ -48,7 +48,7 @@ struct CallSlot {
     scope: u64,
     outcome: Option<Vec<u8>>,
     waiter: Option<std::task::Waker>,
-    abort: Option<tokio::task::AbortHandle>,
+    abort: Option<switchy_async::task::AbortHandle>,
 }
 
 /// One plugin subscription: the host stream plus an item the plugin's
@@ -64,10 +64,10 @@ struct Subscription {
 pub struct PlugRtHost {
     table: PlugRtV1,
     label: String,
-    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) runtime: switchy_async::runtime::Handle,
     matched: AtomicBool,
     pub(crate) scopes: Mutex<HashMap<u64, BackgroundTasks>>,
-    tasks: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+    tasks: Mutex<HashMap<u64, switchy_async::task::AbortHandle>>,
     timers: Mutex<HashMap<u64, Timer>>,
     events: Mutex<HashMap<u64, Arc<dyn ScopeEvents>>>,
     subscriptions: Mutex<HashMap<u64, Arc<Mutex<Subscription>>>>,
@@ -95,7 +95,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl PlugRtHost {
     /// Create the table for one library, served by `runtime`.
     #[must_use]
-    pub fn new(runtime: tokio::runtime::Handle, label: impl Into<String>) -> &'static Self {
+    pub fn new(runtime: switchy_async::runtime::Handle, label: impl Into<String>) -> &'static Self {
         let _ = epoch();
         let host: &'static mut Self = Box::leak(Box::new(Self {
             table: PlugRtV1 {
@@ -508,7 +508,7 @@ unsafe extern "C" fn host_spawn_blocking(
 }
 
 unsafe extern "C" fn host_now_ns(_: *const c_void) -> u64 {
-    let elapsed = tokio::time::Instant::now().saturating_duration_since(epoch());
+    let elapsed = switchy_async::time::Instant::now().saturating_duration_since(epoch());
     u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }
 
@@ -519,7 +519,7 @@ unsafe extern "C" fn host_timer_new(host: *const c_void, nanos: u64, out: *mut u
         }
         let host = unsafe { host_ref(host) };
         let _runtime = host.runtime.enter();
-        let timer = Arc::new(Mutex::new(Box::pin(tokio::time::sleep_until(deadline(
+        let timer = Arc::new(Mutex::new(Box::pin(switchy_async::time::sleep_until(deadline(
             nanos,
         )))));
         let id = host.id();

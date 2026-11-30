@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_codec          = { workspace = true }
 bmux_ipc            = { workspace = true }
 bmux_perf_telemetry = { workspace = true }
@@ -21,7 +22,6 @@ switchy             = { workspace = true, features = ["random-rand"] }
 thiserror           = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
-tokio   = { workspace = true, features = ["sync"] }
 toml    = { workspace = true, features = ["parse"] }
 tracing = { workspace = true }
 uuid    = { workspace = true, features = ["serde", "std"] }
@@ -30,7 +30,6 @@ uuid    = { workspace = true, features = ["serde", "std"] }
 bmux_plugin_schema = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [package.metadata.cargo-machete]
 # Used by build.rs to compile bpdl/cli-bridge.bpdl; machete misses this build dependency.
@@ -51,3 +50,11 @@ fail-on-warnings = [
 # it, remove this table so the check scans it.
 runs = false
 reason = "Plugin SDK types the pane runtime plugin is written against; the simulations do not exercise its code: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

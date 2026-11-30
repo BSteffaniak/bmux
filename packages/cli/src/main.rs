@@ -5,9 +5,9 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    // Match #[tokio::main]'s default multi-thread runtime configuration, but own
+    // Match #[switchy_async::main]'s default multi-thread runtime configuration, but own
     // its actual lifetime explicitly rather than just retaining borrowed Handles.
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = match switchy_async::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {

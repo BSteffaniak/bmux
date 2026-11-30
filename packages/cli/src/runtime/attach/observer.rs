@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bmux_attach_pipeline::RetainedCompositor;
 use bmux_tui::geometry::Rect;
 use bmux_tui::presentation::PreparedPresentation;
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 use uuid::Uuid;
 
 #[path = "observer_transport.rs"]

@@ -1,6 +1,6 @@
 //! Child processes on the host, the same API in both packaging modes.
 //!
-//! A [`Command`] mirrors the subset of `tokio::process::Command` plugins use.
+//! A [`Command`] mirrors the subset of `switchy_async::process::Command` plugins use.
 //! Bundled builds spawn through Tokio directly; dynamic builds ask the host to
 //! spawn and drive the child through the plug-rt table. Piped stdio arrives
 //! as [`AsyncRead`]/[`AsyncWrite`] handles polled with the plugin task's own
@@ -19,7 +19,7 @@ use std::{
     process::{ExitStatus, Output},
     task::{Context, Poll},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 /// How one standard stream of a child is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +183,7 @@ impl Command {
 
 #[cfg(not(bmux_plugin_dylib))]
 fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
-    let mut command = tokio::process::Command::new(&request.program);
+    let mut command = switchy_async::process::Command::new(&request.program);
     command.args(&request.args);
     if request.env_clear {
         command.env_clear();
@@ -225,7 +225,7 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
 
 enum ChildInner {
     #[cfg(not(bmux_plugin_dylib))]
-    Local(tokio::process::Child),
+    Local(switchy_async::process::Child),
     Remote(RemoteObject),
 }
 
@@ -324,7 +324,7 @@ impl Child {
             Ok(bytes)
         }
         drop(self.stdin.take());
-        let (stdout, stderr, status) = tokio::join!(
+        let (stdout, stderr, status) = switchy_async::join!(
             drain(self.stdout.take()),
             drain(self.stderr.take()),
             self.wait()
@@ -339,11 +339,11 @@ impl Child {
 
 enum Pipe {
     #[cfg(not(bmux_plugin_dylib))]
-    Stdin(tokio::process::ChildStdin),
+    Stdin(switchy_async::process::ChildStdin),
     #[cfg(not(bmux_plugin_dylib))]
-    Stdout(tokio::process::ChildStdout),
+    Stdout(switchy_async::process::ChildStdout),
     #[cfg(not(bmux_plugin_dylib))]
-    Stderr(tokio::process::ChildStderr),
+    Stderr(switchy_async::process::ChildStderr),
     Remote(RemoteObject),
 }
 

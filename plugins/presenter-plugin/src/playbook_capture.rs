@@ -4,7 +4,7 @@
 use bmux_tui::embedded_surface::{RetainedSurface, SurfaceIdentity, SurfaceLimits};
 use std::sync::Arc;
 #[cfg(test)]
-use tokio::{
+use switchy_async::{
     io::{AsyncRead, AsyncReadExt},
     sync::watch,
 };
@@ -45,7 +45,7 @@ async fn read_part<R: AsyncRead + Unpin>(
     bytes: &mut [u8],
     stage: &'static str,
 ) -> Result<(), CaptureError> {
-    tokio::time::timeout(std::time::Duration::from_secs(5), reader.read_exact(bytes))
+    switchy_async::time::timeout(std::time::Duration::from_secs(5), reader.read_exact(bytes))
         .await
         .map_err(|_| CaptureError::Failure(format!("observer {stage} timed out")))?
         .map_err(|error| {
@@ -61,7 +61,7 @@ async fn read_part<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use switchy_async::io::AsyncWriteExt;
 
     async fn closed_stream(tail: &[u8]) -> CaptureError {
         let session = uuid::Uuid::new_v4();
@@ -75,7 +75,7 @@ mod tests {
             .unwrap_err()
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn eof_distinguishes_boundaries_and_truncation() {
         assert!(matches!(closed_stream(&[]).await, CaptureError::Closed));
         assert!(matches!(
@@ -93,7 +93,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn truncated_update_retains_last_complete_frame() {
         let session = uuid::Uuid::new_v4();
         let epoch = uuid::Uuid::new_v4();
@@ -126,10 +126,10 @@ mod tests {
         assert_eq!(retained.session, session);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn partial_length_has_a_deadline() {
         let session = uuid::Uuid::new_v4();
-        let (mut writer, reader) = tokio::io::duplex(128);
+        let (mut writer, reader) = switchy_async::io::duplex(128);
         writer.write_all(MAGIC).await.unwrap();
         writer
             .write_all(uuid::Uuid::new_v4().as_bytes())
@@ -138,18 +138,18 @@ mod tests {
         writer.write_all(session.as_bytes()).await.unwrap();
         writer.write_all(&[0]).await.unwrap();
         let (sender, _) = watch::channel(None);
-        let task = tokio::spawn(read_capture(reader, "owner".into(), 1, session, sender));
-        tokio::task::yield_now().await;
-        tokio::time::advance(std::time::Duration::from_secs(6)).await;
+        let task = switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
+        switchy_async::task::yield_now().await;
+        switchy_async::time::advance(std::time::Duration::from_secs(6)).await;
         assert!(
             matches!(task.await.unwrap(), Err(CaptureError::Failure(message)) if message.contains("frame length timed out"))
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[switchy_async::test(start_paused = true)]
     async fn paused_connection_has_no_idle_deadline() {
         let session = uuid::Uuid::new_v4();
-        let (mut writer, reader) = tokio::io::duplex(128);
+        let (mut writer, reader) = switchy_async::io::duplex(128);
         writer.write_all(MAGIC).await.unwrap();
         writer
             .write_all(uuid::Uuid::new_v4().as_bytes())
@@ -157,10 +157,10 @@ mod tests {
             .unwrap();
         writer.write_all(session.as_bytes()).await.unwrap();
         let (sender, _) = watch::channel(None);
-        let task = tokio::spawn(read_capture(reader, "owner".into(), 1, session, sender));
-        tokio::task::yield_now().await;
-        tokio::time::advance(std::time::Duration::from_secs(60)).await;
-        tokio::task::yield_now().await;
+        let task = switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
+        switchy_async::task::yield_now().await;
+        switchy_async::time::advance(std::time::Duration::from_secs(60)).await;
+        switchy_async::task::yield_now().await;
         assert!(!task.is_finished());
         drop(writer);
         assert!(matches!(task.await.unwrap(), Err(CaptureError::Closed)));

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tokio::sync::{Notify, mpsc};
+use switchy_async::sync::{Notify, mpsc};
 
 use crate::ids::MessageKey;
 use crate::stats::{Admitted, QueueSource, RuntimeStats};
@@ -29,7 +29,7 @@ pub enum TrySendError<T> {
 
 #[derive(Debug)]
 pub struct ReliableSender<T> {
-    sender: mpsc::Sender<Admitted<T>>,
+    sender: mpsc::BoundedSender<Admitted<T>>,
     stats: Arc<Mutex<RuntimeStats>>,
     terminal: bool,
     detailed: bool,
@@ -48,7 +48,7 @@ impl<T> Clone for ReliableSender<T> {
 
 impl<T> ReliableSender<T> {
     pub const fn new(
-        sender: mpsc::Sender<Admitted<T>>,
+        sender: mpsc::BoundedSender<Admitted<T>>,
         stats: Arc<Mutex<RuntimeStats>>,
         terminal: bool,
         detailed: bool,
@@ -263,7 +263,7 @@ impl<T> LatestReceiver<T> {
 }
 
 pub fn observe_receive<T>(
-    receiver: &mpsc::Receiver<T>,
+    receiver: &mpsc::BoundedReceiver<T>,
     stats: &Arc<Mutex<RuntimeStats>>,
     terminal: bool,
 ) {
@@ -460,7 +460,7 @@ mod timing_tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn reliable_capacity_wait_is_outside_admission_timestamp() {
         let stats = Arc::new(Mutex::new(RuntimeStats::new(true)));
         let (tx, mut rx) = mpsc::channel(1);
@@ -468,7 +468,7 @@ mod timing_tests {
         sender.send(1).await.unwrap();
         assert_eq!(sender.try_send(9), Err(TrySendError::Full(9)));
         let waiting = sender.send(2);
-        tokio::pin!(waiting);
+        switchy_async::pin!(waiting);
         assert!(
             std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(waiting.as_mut().poll(cx).is_pending())

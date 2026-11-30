@@ -1067,8 +1067,8 @@ struct ConfigureTransaction {
 impl ConfigureTransaction {
     async fn run(
         mut self,
-        mut responses: tokio::sync::oneshot::Receiver<PromptResponse>,
-        mut events: tokio::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        mut responses: switchy_async::sync::oneshot::Receiver<PromptResponse>,
+        mut events: switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
     ) {
         let mut events_open = true;
         let mut pending_numeric: Option<(String, BTreeMap<String, PromptFormValue>)> = None;
@@ -1408,9 +1408,9 @@ mod tests {
 
     fn test_route() -> (
         ConfigureRoute,
-        tokio::sync::mpsc::Receiver<bmux_plugin::AsyncServiceRequest>,
+        switchy_async::sync::mpsc::BoundedReceiver<bmux_plugin::AsyncServiceRequest>,
     ) {
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let (sender, receiver) = switchy_async::sync::mpsc::channel(4);
         (
             bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
                 .unwrap(),

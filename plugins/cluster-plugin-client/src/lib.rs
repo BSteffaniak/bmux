@@ -33,7 +33,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{AttachPaneFrames, PaneF
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
 
 const CLUSTER_PROVIDER_ID: &str = "bmux.cluster";
 
@@ -379,7 +379,7 @@ struct WorkerLink {
     commands: mpsc::UnboundedSender<LinkCommand>,
     /// The worker's panes this connection observes, and the streams they are.
     observed: BTreeMap<uuid::Uuid, AttachStreamId>,
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 impl Drop for WorkerLink {
@@ -433,7 +433,7 @@ impl WorkerLinks {
         self.next_id += 1;
         let id = self.next_id;
         let (commands, receiver) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_worker_link(
+        let task = switchy_async::task::spawn(run_worker_link(
             id,
             client,
             receiver,
@@ -504,7 +504,7 @@ async fn run_worker_link(
     events: mpsc::UnboundedSender<LinkEvent>,
 ) {
     loop {
-        tokio::select! {
+        switchy_async::select! {
             command = commands.recv() => {
                 match command {
                     Some(LinkCommand::Observe { authorities, reply }) => {
@@ -686,7 +686,7 @@ struct ClusterAttachSession {
     /// The layout may have changed: read it before waiting again.
     check_layout: bool,
     /// When the streams must be observed again (a worker connection closed or fell out of step).
-    reobserve_at: Option<tokio::time::Instant>,
+    reobserve_at: Option<switchy_async::time::Instant>,
     detached: bool,
 }
 
@@ -878,7 +878,7 @@ impl ClusterAttachSession {
                 retry_in_ms = delay.as_millis(),
                 "cluster attach input retry: {failure}"
             );
-            tokio::time::sleep(*delay).await;
+            switchy_async::time::sleep(*delay).await;
         }
     }
 
@@ -995,7 +995,7 @@ impl ClusterAttachSession {
             )),
             ObserveError::Worker(WorkerServiceError::Unavailable { .. })
             | ObserveError::Link(_) => {
-                self.reobserve_at = Some(tokio::time::Instant::now() + OBSERVE_RETRY_INTERVAL);
+                self.reobserve_at = Some(switchy_async::time::Instant::now() + OBSERVE_RETRY_INTERVAL);
                 Ok(None)
             }
             error => Err(error.into_session_error()),
@@ -1029,7 +1029,7 @@ impl ClusterAttachSession {
                         // The connection's frames no longer follow this replica; a new
                         // connection is sent reset frames.
                         self.links.remove(link);
-                        self.reobserve_at = Some(tokio::time::Instant::now());
+                        self.reobserve_at = Some(switchy_async::time::Instant::now());
                         return;
                     }
                     changed.insert(stream_id);
@@ -1037,7 +1037,7 @@ impl ClusterAttachSession {
             }
             LinkEvent::Closed { link } => {
                 if self.links.remove(link) {
-                    self.reobserve_at = Some(tokio::time::Instant::now());
+                    self.reobserve_at = Some(switchy_async::time::Instant::now());
                 }
             }
         }
@@ -1049,7 +1049,7 @@ impl ClusterAttachSession {
         &mut self,
         executions: &[(AttachStreamId, ExecutionRef)],
     ) -> Result<(), AttachSessionError> {
-        let deadline = tokio::time::Instant::now() + HYDRATION_TIMEOUT;
+        let deadline = switchy_async::time::Instant::now() + HYDRATION_TIMEOUT;
         loop {
             if self.reobserve_at.is_some() {
                 self.observe(executions)
@@ -1063,7 +1063,7 @@ impl ClusterAttachSession {
             }) {
                 return Ok(());
             }
-            let event = tokio::time::timeout_at(deadline, self.links.events.recv())
+            let event = switchy_async::time::timeout_at(deadline, self.links.events.recv())
                 .await
                 .map_err(|_| {
                     provider_reason("workers did not send their panes' screens in time".to_string())
@@ -1388,17 +1388,17 @@ impl ClusterAttachSession {
         {
             return self.reconcile_layout(layout).await.map(Some);
         }
-        let now = tokio::time::Instant::now();
+        let now = switchy_async::time::Instant::now();
         if self.reobserve_at.is_some_and(|at| at <= now) {
             return self.reobserve().await;
         }
         let sleep = async {
             match self.reobserve_at {
-                Some(at) => tokio::time::sleep_until(at).await,
+                Some(at) => switchy_async::time::sleep_until(at).await,
                 None => std::future::pending().await,
             }
         };
-        tokio::select! {
+        switchy_async::select! {
             event = self.links.events.recv() => {
                 let event = event
                     .ok_or_else(|| provider_reason("worker connections ended".to_string()))?;

@@ -163,7 +163,7 @@ pub async fn run_attach_with_client(
 
 pub fn submit_prompt_request(
     request: PromptRequest,
-) -> std::result::Result<tokio::sync::oneshot::Receiver<PromptResponse>, PromptSubmitError> {
+) -> std::result::Result<switchy_async::sync::oneshot::Receiver<PromptResponse>, PromptSubmitError> {
     prompt::submit(request)
 }
 
@@ -171,8 +171,8 @@ pub fn submit_prompt_request_with_events(
     request: PromptRequest,
 ) -> std::result::Result<
     (
-        tokio::sync::oneshot::Receiver<PromptResponse>,
-        tokio::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        switchy_async::sync::oneshot::Receiver<PromptResponse>,
+        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
     ),
     PromptSubmitError,
 > {
@@ -190,7 +190,7 @@ pub async fn request_prompt_response_with_events(
 ) -> std::result::Result<
     (
         PromptResponse,
-        tokio::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
     ),
     PromptSubmitError,
 > {

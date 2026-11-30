@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use anyhow::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
-use tokio::signal::unix::{Signal, SignalKind, signal};
+use switchy_async::signal::unix::{Signal, SignalKind, signal};
 
 use super::StopEvent;
 
@@ -25,7 +25,7 @@ impl StopEvents {
     }
 
     pub(crate) async fn recv(&mut self) -> anyhow::Error {
-        tokio::select! {
+        switchy_async::select! {
             _ = self.interrupt.recv() => StopEvent::Interrupted.into_error(),
             _ = self.terminate.recv() => StopEvent::Terminated.into_error(),
             _ = self.suspend.recv() => suspension_error(),

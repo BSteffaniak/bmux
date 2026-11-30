@@ -93,7 +93,7 @@ fn failure(details: impl Into<String>) -> PluginError {
 /// and abandoned (retained, never unloaded) instead of being awaited forever.
 async fn drain_activation(
     activation: &bmux_plugin_runtime::ActivationScope,
-    deadline: tokio::time::Instant,
+    deadline: switchy_async::time::Instant,
 ) -> Result<()> {
     activation.drain_until(deadline).await.map_err(scope_error)
 }
@@ -355,7 +355,7 @@ impl DefinitionArtifact {
                 bmux_plugin_runtime::rt::abi::INSTALL_SYMBOL
             ),
         })?;
-        let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+        let runtime = switchy_async::runtime::Handle::try_current().map_err(|error| {
             PluginError::DynamicRuntimeUnavailable {
                 plugin_id: plugin_id.clone(),
                 details: format!("dynamic plugins load inside the host runtime: {error}"),
@@ -778,7 +778,7 @@ pub struct LoadedExecution {
     /// or through the serialized plug-rt event port (dynamic).
     remote_event_bus: Mutex<Option<Arc<crate::EventBus>>>,
     lifecycle_callback_factory: Mutex<Option<Arc<callbacks::LifecycleCallbackFactory>>>,
-    callback_runtime: std::sync::OnceLock<tokio::runtime::Handle>,
+    callback_runtime: std::sync::OnceLock<switchy_async::runtime::Handle>,
     /// Code-pin view snapshotted by callback bindings. It wraps
     /// `callback_runtime_pin`, so successful destruction revokes the actual
     /// runtime owner for the instance and every binding derived from it.
@@ -1532,7 +1532,7 @@ impl LoadedExecution {
     ///
     /// # Errors
     /// Rejects replacement or selection after this instance leaves Created.
-    pub fn bind_callback_runtime(&self, runtime: tokio::runtime::Handle) -> Result<()> {
+    pub fn bind_callback_runtime(&self, runtime: switchy_async::runtime::Handle) -> Result<()> {
         let _control = self.control()?;
         if self.scope.state().map_err(scope_error)? != bmux_plugin_runtime::LifecycleState::Created
         {
@@ -1547,7 +1547,7 @@ impl LoadedExecution {
     /// Host dispatch uses this explicitly instead of whatever runtime the
     /// polling thread happens to have entered.
     #[must_use]
-    pub fn callback_runtime(&self) -> Option<tokio::runtime::Handle> {
+    pub fn callback_runtime(&self) -> Option<switchy_async::runtime::Handle> {
         self.callback_runtime.get().cloned()
     }
 
@@ -1562,7 +1562,7 @@ impl LoadedExecution {
     /// Rejects late/repeated selection or a handle for a different reactor.
     pub fn bind_callback_runtime_owner(
         &self,
-        runtime: tokio::runtime::Handle,
+        runtime: switchy_async::runtime::Handle,
         pin: Arc<dyn std::any::Any + Send + Sync>,
     ) -> Result<()> {
         let _control = self.control()?;
@@ -2467,12 +2467,12 @@ impl LoadedExecution {
         let guard = ControlGuard(&self.control);
         let deadline = bmux_plugin_runtime::teardown_deadline();
         while self.operation_admissions.load(Ordering::SeqCst) != 0 {
-            if tokio::time::Instant::now() >= deadline {
+            if switchy_async::time::Instant::now() >= deadline {
                 return Err(failure(
                     "ordinary operation admission in progress; lifecycle not admitted",
                 ));
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         Ok(guard)
     }
@@ -3974,7 +3974,7 @@ mod tests {
         assert!(refuse_bundled_only("example.any", None).is_ok());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unverified_static_definition_has_no_artifact_receipt() {
         let execution = fixture_unactivated();
         assert!(execution.verified_artifact().is_none());
@@ -4026,7 +4026,7 @@ mod tests {
         (root, inventory.select(&request).unwrap(), digest)
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
     async fn verified_receipt_binds_retained_bytes_metadata_runtime_and_instance() {
         let (_root, selected, digest) = verified_native_fixture();
@@ -4102,7 +4102,7 @@ mod tests {
         other.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
     async fn mismatched_selected_metadata_cannot_issue_artifact_receipt() {
         let (root, selected, _) = verified_native_fixture();
@@ -4129,7 +4129,7 @@ mod tests {
         assert!(unsafe { DefinitionArtifact::load_selected(&wrong) }.is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
     async fn bare_native_load_cannot_issue_verified_receipt() {
         // Load once: the installed plug-rt table deliberately pins this image.
@@ -4146,7 +4146,7 @@ mod tests {
         execution.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
     async fn host_loads_selected_artifact_repeatedly_and_survives_source_replacement() {
         let (_root, selected, digest) = verified_native_fixture();
@@ -4165,7 +4165,7 @@ mod tests {
                 &selected,
                 PluginRuntimeScopeId::new(),
                 &available,
-                tokio::runtime::Handle::current(),
+                switchy_async::runtime::Handle::current(),
             )
         };
         // Each host load retains its own private copy of the selected bytes.
@@ -4197,15 +4197,15 @@ mod tests {
         assert!(load().is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn async_lifecycle_waits_for_in_flight_admission_and_fences_new_ones() {
         let execution = fixture();
         let in_flight = execution.operation_control().unwrap();
         let lifecycle = execution.lifecycle_control();
-        tokio::pin!(lifecycle);
+        switchy_async::pin!(lifecycle);
         // An admission that raced the transition delays it; it is not refused.
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut lifecycle)
+            switchy_async::time::timeout(Duration::from_millis(20), &mut lifecycle)
                 .await
                 .is_err()
         );
@@ -4337,7 +4337,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn static_activation_uses_standard_async_author_hook() {
         struct AsyncAuthor(Arc<AtomicUsize>);
         impl PluginInstance for AsyncAuthor {
@@ -4355,7 +4355,7 @@ mod tests {
                             Ok(())
                         })
                         .map_err(bmux_plugin_sdk::PluginCommandError::failed)?;
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    switchy_async::time::sleep(Duration::from_millis(1)).await;
                     Ok(())
                 })
             }
@@ -4580,7 +4580,7 @@ mod tests {
         execution
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn explicit_dispatch_is_operation_local_without_singleton_fallback() {
         let execution = explicit_dispatch_fixture();
         let first = execution.begin_invocation_scope().unwrap();
@@ -4720,7 +4720,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn decorated_host_services_preserve_selected_async_dispatch() {
         struct AsyncDispatch;
         impl bmux_plugin_sdk::HostServiceDispatch for AsyncDispatch {
@@ -4737,7 +4737,7 @@ mod tests {
                 request: bmux_plugin_sdk::HostServiceOwnedRequest,
             ) -> PluginFuture<'static, Result<Vec<u8>>> {
                 Box::pin(async move {
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                     Ok(request.payload)
                 })
             }
@@ -4925,7 +4925,7 @@ mod tests {
         assert!(owner.observed.lock().unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn static_command_context_uses_only_selected_call_port() {
         struct Inspect;
         impl PluginInstance for Inspect {
@@ -4980,7 +4980,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn static_service_context_replaces_unselected_executable_port() {
         struct Inspect;
         impl PluginInstance for Inspect {
@@ -5052,7 +5052,7 @@ mod tests {
             .is_err()
         );
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn factories_are_fresh_and_observer_loss_does_not_retire_instances() {
         struct Implementation;
         impl PluginInstance for Implementation {}
@@ -5091,7 +5091,7 @@ mod tests {
         b.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn static_outcomes_are_retained_and_mutations_execute_once() {
         struct Implementation(Arc<std::sync::atomic::AtomicUsize>);
         impl PluginInstance for Implementation {
@@ -5158,7 +5158,7 @@ mod tests {
         execution.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn stream_callbacks_are_byte_bounded_and_closed_with_the_invocation() {
         let instance =
             InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(3)));
@@ -5212,7 +5212,7 @@ mod tests {
         instance.finish().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn inherited_cancellation_is_live_and_registration_outcomes_are_portable() {
         struct Implementation;
         impl PluginInstance for Implementation {
@@ -5312,7 +5312,7 @@ mod tests {
             )
             .unwrap();
         // Synchronous authority-only fixtures do not execute author callbacks.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Ok(runtime) = switchy_async::runtime::Handle::try_current() {
             execution.bind_callback_runtime(runtime).unwrap();
         }
         execution
@@ -5374,7 +5374,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn lifecycle_factory_receives_actual_root_before_author_entry() {
         let execution = fixture_unactivated();
         let observed = Arc::new(Mutex::new(None));
@@ -5414,7 +5414,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn pre_scope_activation_failure_survives_cleanup_attempt() {
         unsafe extern "C" fn forbidden_bridge(
             _: *const u8,
@@ -5449,11 +5449,11 @@ mod tests {
     #[cfg(unix)]
     async fn observe_activation(execution: &LoadedExecution, id: u64) -> NativeOutcome {
         // Bound only the observer wait; timeout does not unload retained work.
-        tokio::time::timeout(Duration::from_secs(10), async {
+        switchy_async::time::timeout(Duration::from_secs(10), async {
             loop {
                 match poll_fixture(execution, id)? {
                     Poll::Ready(outcome) => break Ok::<_, PluginError>(outcome),
-                    Poll::Pending => tokio::time::sleep(Duration::from_millis(1)).await,
+                    Poll::Pending => switchy_async::time::sleep(Duration::from_millis(1)).await,
                 }
             }
         })
@@ -5471,11 +5471,11 @@ mod tests {
     #[cfg(unix)] // Used by the Unix-only factory lifecycle test.
     fn assert_blocking_pool() {
         assert!(!OBSERVER.with(std::cell::Cell::get));
-        assert!(tokio::runtime::Handle::try_current().is_ok());
+        assert!(switchy_async::runtime::Handle::try_current().is_ok());
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_factory_instance_binds_blocking_lifecycle_before_author_effects() {
         struct Author(Arc<AtomicUsize>);
         impl bmux_plugin_sdk::author::Plugin for Author {
@@ -5521,7 +5521,7 @@ mod tests {
                 .create(PluginRuntimeScopeId::new(), ComponentRole::Backend, &[])
                 .unwrap();
             execution
-                .bind_callback_runtime(tokio::runtime::Handle::current())
+                .bind_callback_runtime(switchy_async::runtime::Handle::current())
                 .unwrap();
             assert_eq!(
                 observed.lock().unwrap().unwrap().as_uuid(),
@@ -5573,14 +5573,14 @@ mod tests {
     #[test]
     fn selected_runtime_owner_survives_observer_loss_and_instance_retirement() {
         let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
+            switchy_async::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
                 .build()
                 .unwrap(),
         );
         let weak = Arc::downgrade(&runtime);
-        let observer = tokio::runtime::Builder::new_current_thread()
+        let observer = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -5603,9 +5603,9 @@ mod tests {
                 .unwrap();
             let context = binding.context();
             let entry = context.enter_adapter_entry(execution.scope.id()).unwrap();
-            let (started, entry_started) = tokio::sync::oneshot::channel();
+            let (started, entry_started) = switchy_async::sync::oneshot::channel();
             let (resume, wait) = std::sync::mpsc::channel();
-            let (settled, complete) = tokio::sync::oneshot::channel();
+            let (settled, complete) = switchy_async::sync::oneshot::channel();
             let selected = runtime.handle().id();
             let mut operation = context.execute_entered(
                 execution.scope.id(),
@@ -5613,9 +5613,9 @@ mod tests {
                 Box::new(move || {
                     started.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    assert_eq!(tokio::runtime::Handle::current().id(), selected);
-                    tokio::runtime::Handle::current().block_on(async {
-                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    assert_eq!(switchy_async::runtime::Handle::current().id(), selected);
+                    switchy_async::runtime::Handle::current().block_on(async {
+                        switchy_async::time::sleep(Duration::from_millis(1)).await;
                     });
                     settled.send(()).unwrap();
                     Ok(())
@@ -5663,14 +5663,14 @@ mod tests {
     #[test]
     fn selected_runtime_owner_releases_only_after_successful_destruction() {
         let owner = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
+            switchy_async::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .enable_all()
                 .build()
                 .unwrap(),
         );
         let weak = Arc::downgrade(&owner);
-        let observer = tokio::runtime::Builder::new_current_thread()
+        let observer = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -5705,7 +5705,7 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn lifecycle_root_retires_before_activation_publication_and_cleanup_finishes() {
         let execution = fixture_unactivated();
         let activation = execution
@@ -5771,7 +5771,7 @@ mod tests {
         execution.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cancellation_preserves_failed_activation_after_root_retirement() {
         let execution = fixture_unactivated();
         let activation = execution
@@ -5830,7 +5830,7 @@ mod tests {
         assert!(execution.destroy().await.is_err());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn repaired_lifecycle_cleanup_preserves_failure_until_explicit_acknowledgement() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
@@ -5926,7 +5926,7 @@ mod tests {
             );
         }
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn completed_future_drop_is_fenced_before_final_delivery() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
@@ -5961,7 +5961,7 @@ mod tests {
         execution.state.lock().unwrap().activation = None;
         execution.destroy().await.unwrap();
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn oversized_final_outcome_fails_only_that_call() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
@@ -5990,7 +5990,7 @@ mod tests {
             if let Poll::Ready(outcome) = poll_fixture(&execution, id).unwrap() {
                 break outcome;
             }
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         };
         assert!(matches!(
             &outcome,
@@ -6049,7 +6049,7 @@ mod tests {
         assert!(weak.upgrade().is_some()); // Deliberately retained; not recoverable proof.
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selected_host_registry_owns_registration_mutations_and_retirement() {
         let execution = fixture();
         let activation = execution.activation().unwrap();
@@ -6091,7 +6091,7 @@ mod tests {
         execution.destroy().await.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cleanup_root_keeps_selected_registration_context_until_retirement() {
         let execution = fixture();
         let activation = execution.activation().unwrap();

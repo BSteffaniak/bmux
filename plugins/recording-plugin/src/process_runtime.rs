@@ -100,7 +100,7 @@ where
 {
     let drive = move || {
         std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            let runtime = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             Ok::<T, anyhow::Error>(runtime.block_on(operation()))
@@ -108,10 +108,10 @@ where
         .join()
         .map_err(|_| anyhow::anyhow!("process service dispatch panicked"))?
     };
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|runtime| runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    if switchy_async::runtime::Handle::try_current()
+        .is_ok_and(|runtime| runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread)
     {
-        tokio::task::block_in_place(drive)
+        switchy_async::task::block_in_place(drive)
     } else {
         // No-runtime and current-thread callers cannot use block_in_place.
         // The owned driver still has its own timer/I/O context; it never relies
@@ -1427,7 +1427,7 @@ impl process::RecordingProcessV4Service for ProcessService {
                 crate::recording_runtime::writer_ack::wait_for_watermark(
                     ack,
                     0,
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                    switchy_async::time::Instant::now() + std::time::Duration::from_secs(1),
                 )
                 .await
                 .map_err(failure)?;
@@ -1783,7 +1783,7 @@ async fn collect_raw_source(
                 );
                 bytes.extend_from_slice(&batch.data);
                 cursor = batch.continuation;
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
             pane::TerminalCaptureResponse::Gap { value: gap } => anyhow::bail!(
                 "canonical source verification GAP: {}; cannot finalize incomplete recording",
@@ -1895,7 +1895,7 @@ mod lifecycle_consumer_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn raw_source_preserves_bootstrap_query_separately_from_presentation() {
         let cursor = pane::TerminalCaptureCursor {
             execution: pane::TerminalExecutionRef {
@@ -2164,7 +2164,7 @@ mod lifecycle_consumer_tests {
         (root, store)
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finalized_refresh_updates_only_cleanup_and_is_idempotent() {
         // Contradictory live exit/capture fields must never replace finalized evidence.
         let mut status = execution_status(pane::TerminalExecutionPhase::Failed);
@@ -2200,7 +2200,7 @@ mod lifecycle_consumer_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finalized_refresh_preserves_offline_status_when_endpoint_absent() {
         let status = execution_status(pane::TerminalExecutionPhase::Exited);
         let original = finalized_status(&status.execution);
@@ -2235,7 +2235,7 @@ mod lifecycle_consumer_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finalized_refresh_without_execution_does_not_dispatch() {
         let status = execution_status(pane::TerminalExecutionPhase::Exited);
         let mut original = finalized_status(&status.execution);
@@ -2258,7 +2258,7 @@ mod lifecycle_consumer_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finalized_refresh_rejects_wrong_execution_without_mutation() {
         let status = execution_status(pane::TerminalExecutionPhase::Exited);
         let original = finalized_status(&status.execution);

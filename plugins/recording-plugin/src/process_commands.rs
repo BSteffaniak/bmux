@@ -22,7 +22,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
     let owned = context.clone();
     let operation_owned = operation.to_owned();
     let result = std::thread::spawn(move || -> Result<(serde_json::Value, i32)> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(execute(&owned, &operation_owned))
@@ -520,7 +520,7 @@ async fn command_wait(
                         124,
                     ));
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
         let status = process::client::wait(&mut *client, args.id()?, timeout)
@@ -924,7 +924,7 @@ mod tests {
     fn retired_selectors_reject_before_launch_receipt_or_runtime_creation() {
         let root = std::env::temp_dir().join(format!("bmux-rejected-selectors-{}", Uuid::new_v4()));
         assert!(!root.exists());
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -1058,7 +1058,7 @@ mod tests {
             status: status.clone(),
             operations: vec![],
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -1081,7 +1081,7 @@ mod tests {
             status: status.clone(),
             operations: Vec::new(),
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();

@@ -940,7 +940,7 @@ pub struct TabBarPresentation {
     layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
     surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 /// Where a presentation reads semantic facts from.
@@ -964,7 +964,7 @@ impl FactSource {
 
     fn subscribe(
         &self,
-    ) -> Result<tokio::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
+    ) -> Result<switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
     {
         self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
             .ok_or_else(|| "presentation facts unavailable".to_string())
@@ -1014,7 +1014,7 @@ impl TabBarPresentation {
         fact_registry: FactSource,
     ) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
-        let handle = tokio::runtime::Handle::try_current().map_err(|error| error.to_string())?;
+        let handle = switchy_async::runtime::Handle::try_current().map_err(|error| error.to_string())?;
         let (tabs, mut tabs_rx) = resources
             .events
             .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
@@ -1069,7 +1069,7 @@ impl TabBarPresentation {
         let task_owner = std::sync::Arc::downgrade(&owner);
         let task = handle.spawn(async move {
             loop {
-                let update = tokio::select! {
+                let update = switchy_async::select! {
                     update = external_feeds.next(&task_owner) => match update { Some(update) => update, None => break },
                     result = facts_rx.changed() => {
                         if result.is_err() { break; }
@@ -1143,7 +1143,7 @@ fn subscribe_forwarded_state<T>(
 ) -> Result<
     (
         std::sync::Arc<T>,
-        tokio::sync::watch::Receiver<std::sync::Arc<T>>,
+        switchy_async::sync::watch::Receiver<std::sync::Arc<T>>,
     ),
     String,
 >
@@ -1163,12 +1163,12 @@ where
 /// and this attachment's personal tab view projection.
 struct ExternalFeeds {
     status_items:
-        tokio::sync::watch::Receiver<std::sync::Arc<status_items_list::StatusItemSnapshot>>,
+        switchy_async::sync::watch::Receiver<std::sync::Arc<status_items_list::StatusItemSnapshot>>,
     notifications:
-        tokio::sync::watch::Receiver<std::sync::Arc<notifications_list::NotificationSnapshot>>,
+        switchy_async::sync::watch::Receiver<std::sync::Arc<notifications_list::NotificationSnapshot>>,
     /// Delivered only to this attachment by the tabs plugin; the runtime's
     /// generic forwarded-event path decodes it into this channel.
-    personal: tokio::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
+    personal: switchy_async::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
 }
 
 impl ExternalFeeds {
@@ -1213,10 +1213,10 @@ impl ExternalFeeds {
         owner: &std::sync::Weak<Mutex<Option<CompanionState>>>,
     ) -> Option<PresentationUpdate> {
         let toast_wake = owner.upgrade().and_then(|owner| next_toast_wake(&owner));
-        tokio::select! {
+        switchy_async::select! {
             () = async {
                 match toast_wake {
-                    Some(delay) => tokio::time::sleep(delay).await,
+                    Some(delay) => switchy_async::time::sleep(delay).await,
                     None => std::future::pending().await,
                 }
             } => Some(PresentationUpdate::ToastExpiry),
@@ -2777,7 +2777,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn attach_companion_republishes_indicator_without_local_input() {
         use bmux_presentation_state::{PresentationFactRegistry, PresentationFactSnapshot};
 
@@ -2828,28 +2828,28 @@ mod tests {
                     },
                 )
                 .unwrap();
-            tokio::time::timeout(Duration::from_secs(2), async {
+            switchy_async::time::timeout(Duration::from_secs(2), async {
                 loop {
                     let snapshot = resources.surfaces.owner_snapshot(OWNER).unwrap();
                     if snapshot.revision > previous_revision && text(&snapshot).contains(label) {
                         previous_revision = snapshot.revision;
                         break;
                     }
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                 }
             })
             .await
             .unwrap();
         }
         facts.remove_producer("bmux.broadcast");
-        tokio::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(Duration::from_secs(2), async {
             loop {
                 let snapshot = resources.surfaces.owner_snapshot(OWNER).unwrap();
                 if snapshot.revision > previous_revision {
                     assert_eq!(text(&snapshot), text(&baseline));
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -2986,7 +2986,7 @@ mod tests {
         assert!(bar_surface_ids(&fixture.resources).len() >= 2);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn runtime_install_remembers_visibility_unless_turned_off() {
         let directory =
             std::env::temp_dir().join(format!("bmux-tab-bar-visibility-{}", std::process::id()));
@@ -3050,7 +3050,7 @@ mod tests {
         drop(guard);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn published_region_keys_resolve_until_their_revision_is_retired() {
         let resources = scoped_resources();
         let presentation = TabBarPresentation::install(None, &resources).unwrap();
@@ -3121,7 +3121,7 @@ mod tests {
         presentation.input.committed(&input_endpoint(), revision);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn ignored_pointer_events_remain_registered_local_declines() {
         let resources = scoped_resources();
         let presentation = TabBarPresentation::install(None, &resources).unwrap();
@@ -3187,7 +3187,7 @@ mod tests {
         assert!(handled.service_invocation.is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_input_keeps_menu_paste_and_focus_on_the_owner() {
         let first_resources = scoped_resources();
         let second_resources = scoped_resources();
@@ -3311,7 +3311,7 @@ mod tests {
                 },
             )
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 if first
                     .owner
@@ -3325,7 +3325,7 @@ mod tests {
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -3390,7 +3390,7 @@ mod tests {
         resources
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn populated_registries_isolate_scrolling_and_switch_requests() {
         let first_resources = populated_resources(100);
         let second_resources = populated_resources(200);
@@ -3485,7 +3485,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_registry_menu_routing_rejects_stale_targets() {
         let first_resources = scoped_resources();
         let second_resources = scoped_resources();
@@ -3582,7 +3582,7 @@ mod tests {
         assert!(second.owner.lock().unwrap().is_some());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn scoped_installations_deliver_updates_and_stop_independently() {
         let first_resources = scoped_resources();
         let second_resources = scoped_resources();
@@ -3603,7 +3603,7 @@ mod tests {
         };
         update(&first_resources, "FIRST");
         update(&second_resources, "SECOND");
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let first_ready = first
                     .owner
@@ -3626,7 +3626,7 @@ mod tests {
                 if first_ready && second_ready {
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -3635,7 +3635,7 @@ mod tests {
         drop(first);
         update(&first_resources, "STOPPED");
         update(&second_resources, "SURVIVOR");
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 if second
                     .owner
@@ -3649,7 +3649,7 @@ mod tests {
                 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await
@@ -3702,16 +3702,16 @@ mod tests {
     }
 
     async fn wait_for(mut ready: impl FnMut() -> bool) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(5), async {
             while !ready() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("condition not reached in time");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn forwarded_status_items_and_toasts_render_then_toasts_expire() {
         use bmux_tab_bar_plugin_api::status_items_list::Severity;
         let resources = scoped_resources();
@@ -4613,7 +4613,7 @@ bar_bg = "#112233"
         assert_eq!(personal_drop_before(&tabs, one, three, after), None);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn forwarded_personal_view_bytes_reach_the_installed_strip() {
         let resources = populated_resources(0x100);
         let presentation = TabBarPresentation::install(None, &resources).unwrap();

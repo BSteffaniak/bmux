@@ -411,7 +411,7 @@ fn a_round_trip_between_timeouts_restarts_the_count() {
     ));
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
     let LinkLiveness::Presumed { stall_window, .. } = LinkLiveness::REMOTE else {
         unreachable!("a remote link is presumed lost");
@@ -422,7 +422,7 @@ async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
         AttachFailureDisposition::Continue
     ));
     // Short of the window, a second failure is still a slow server.
-    tokio::time::advance(stall_window.saturating_sub(Duration::from_millis(1))).await;
+    switchy_async::time::advance(stall_window.saturating_sub(Duration::from_millis(1))).await;
     assert!(matches!(
         absorb_attach_failure(&mut state, AttachOp::Resize, timeout()),
         AttachFailureDisposition::Continue
@@ -433,7 +433,7 @@ async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
         absorb_attach_failure(&mut state, AttachOp::Resize, timeout()),
         AttachFailureDisposition::Continue
     ));
-    tokio::time::advance(stall_window).await;
+    switchy_async::time::advance(stall_window).await;
     assert!(matches!(
         absorb_attach_failure(&mut state, AttachOp::Resize, timeout()),
         AttachFailureDisposition::Exit(AttachExitReason::ConnectionLost)
@@ -442,7 +442,7 @@ async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
     // A local link never is, however long its requests fail.
     let mut local = view_over(LinkLiveness::Patient);
     let _ = absorb_attach_failure(&mut local, AttachOp::Resize, timeout());
-    tokio::time::advance(stall_window * 10).await;
+    switchy_async::time::advance(stall_window * 10).await;
     assert!(matches!(
         absorb_attach_failure(&mut local, AttachOp::Resize, timeout()),
         AttachFailureDisposition::Continue
@@ -571,10 +571,10 @@ async fn scripted_client(
     replies: Vec<Reply>,
     timeout: Duration,
 ) -> (StreamingBmuxClient, Arc<Mutex<Vec<String>>>) {
-    let (client_stream, server_stream) = tokio::io::duplex(1 << 16);
+    let (client_stream, server_stream) = switchy_async::io::duplex(1 << 16);
     let operations = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&operations);
-    tokio::spawn(async move {
+    switchy_async::task::spawn(async move {
         let mut replies = VecDeque::from(replies);
         let mut stream = ErasedIpcStream::new(Box::new(server_stream));
         let mut handshake = true;
@@ -651,7 +651,7 @@ fn retarget_ready(session_id: Uuid, context_id: Uuid) -> Reply {
     ))
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn retarget_keeps_the_confirmed_target_and_drops_the_stale_view_when_hydrate_fails() {
     let mut state = super::tests::attach_view_state_with_scrollback_fixture();
     state.attached_context_id = Some(Uuid::from_u128(10));
@@ -693,7 +693,7 @@ async fn retarget_keeps_the_confirmed_target_and_drops_the_stale_view_when_hydra
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn retarget_that_times_out_leaves_the_target_and_asks_the_server_at_resync() {
     let mut state = view();
     let old_session = state.attached_id;
@@ -761,7 +761,7 @@ async fn retarget_that_times_out_leaves_the_target_and_asks_the_server_at_resync
 
 /// The context-change server event: a slow retarget keeps the attachment
 /// running (the motivating crash).
-#[tokio::test]
+#[switchy_async::test]
 async fn context_switch_event_survives_a_slow_server() {
     let mut state = view();
     let self_client_id = Uuid::new_v4();
@@ -823,7 +823,7 @@ async fn context_switch_event_survives_a_slow_server() {
     assert_eq!(state.attached_id, Uuid::from_u128(1));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resize_survives_a_request_timeout() {
     let mut state = view();
     let (mut client, _) = scripted_client(vec![Reply::Silence], Duration::from_millis(50)).await;
@@ -848,7 +848,7 @@ async fn resize_survives_a_request_timeout() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn output_drain_survives_an_unavailable_server_and_stops_on_a_lost_connection() {
     let mut state = view();
     let pane = Uuid::new_v4();
@@ -968,7 +968,7 @@ impl AttachSession for FailingSession {
     fn next_event(&mut self) -> bmux_client::AttachSessionFuture<'_, AttachProviderEvent> {
         let error = self.event_error.clone();
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
             Err(error)
         })
     }
@@ -1013,7 +1013,7 @@ impl AttachSession for FailingSession {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_provider_stops_cleanly_with_connection_lost_and_restores_the_terminal() {
     let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
     let restored = Arc::new(AtomicUsize::new(0));
@@ -1039,7 +1039,7 @@ async fn native_provider_stops_cleanly_with_connection_lost_and_restores_the_ter
     assert!(restored.load(Ordering::SeqCst) >= 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn native_provider_error_exits_still_restore_the_terminal() {
     let (inner, _handle) = HeadlessAttachTerminal::new(80, 24);
     let restored = Arc::new(AtomicUsize::new(0));
@@ -1072,7 +1072,7 @@ async fn native_provider_error_exits_still_restore_the_terminal() {
 /// answers them (a network path that died without a reset).
 struct FakeAttachServer {
     operations: Arc<Mutex<Vec<String>>>,
-    kill: Arc<tokio::sync::Notify>,
+    kill: Arc<switchy_async::sync::Notify>,
     silent: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -1232,19 +1232,19 @@ impl FakeAttachServer {
         session: FakeSession,
         request_timeout: Duration,
     ) -> (bmux_client::BmuxClient, Self) {
-        let (client_stream, server_stream) = tokio::io::duplex(1 << 20);
+        let (client_stream, server_stream) = switchy_async::io::duplex(1 << 20);
         let operations = Arc::new(Mutex::new(Vec::new()));
-        let kill = Arc::new(tokio::sync::Notify::new());
+        let kill = Arc::new(switchy_async::sync::Notify::new());
         let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (seen, killed, mute) = (
             Arc::clone(&operations),
             Arc::clone(&kill),
             Arc::clone(&silent),
         );
-        tokio::spawn(async move {
+        switchy_async::task::spawn(async move {
             let mut stream = ErasedIpcStream::new(Box::new(server_stream));
             loop {
-                let envelope = tokio::select! {
+                let envelope = switchy_async::select! {
                     () = killed.notified() => return,
                     envelope = stream.recv_envelope() => match envelope {
                         Ok(envelope) => envelope,
@@ -1326,7 +1326,7 @@ async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -1365,7 +1365,7 @@ fn screen(handle: &HeadlessAttachTerminalHandle) -> String {
     handle.output_screen_text(80, 24)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)] // One attachment's whole outage, step by step.
 async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
     let (client, first) = FakeAttachServer::connect(FakeSession::Present).await;
@@ -1384,7 +1384,7 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
         restored: Arc::clone(&restored),
     };
     let reconnect = scripted_reconnect(Arc::clone(&slots));
-    let attach = tokio::spawn(async move {
+    let attach = switchy_async::task::spawn(async move {
         run_session_attach_with_terminal_reconnecting(
             client,
             Some(&FAKE_SESSION.to_string()),
@@ -1461,7 +1461,7 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
             KeyModifiers::NONE,
         )))
         .unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
         .await
         .expect("q ends the attachment")
         .unwrap()
@@ -1474,7 +1474,7 @@ async fn a_lost_connection_reconnects_in_place_and_rehydrates_the_view() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_gone_after_reconnecting_ends_the_attachment_cleanly() {
     let (client, first) = FakeAttachServer::connect(FakeSession::Present).await;
     let second = Arc::new(Mutex::new(None::<FakeAttachServer>));
@@ -1491,7 +1491,7 @@ async fn a_session_gone_after_reconnecting_ends_the_attachment_cleanly() {
         restored: Arc::clone(&restored),
     };
     let reconnect = scripted_reconnect(slots);
-    let attach = tokio::spawn(async move {
+    let attach = switchy_async::task::spawn(async move {
         run_session_attach_with_terminal_reconnecting(
             client,
             Some(&FAKE_SESSION.to_string()),
@@ -1511,7 +1511,7 @@ async fn a_session_gone_after_reconnecting_ends_the_attachment_cleanly() {
     })
     .await;
     first.kill.notify_one();
-    let outcome = tokio::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
         .await
         .expect("a gone session ends the attachment")
         .unwrap()
@@ -1594,7 +1594,7 @@ impl AttachSession for ScriptedProviderSession {
 
 /// The resume states a provider was asked to reopen from, and when.
 type ReopenRequests =
-    Arc<Mutex<Vec<(Option<bmux_client::AttachResumeState>, tokio::time::Instant)>>>;
+    Arc<Mutex<Vec<(Option<bmux_client::AttachResumeState>, switchy_async::time::Instant)>>>;
 
 /// Reopens with each scripted session in turn, recording the resume state
 /// it was asked to resume from and when.
@@ -1607,14 +1607,14 @@ fn scripted_reopen(
         asked
             .lock()
             .unwrap()
-            .push((resume, tokio::time::Instant::now()));
+            .push((resume, switchy_async::time::Instant::now()));
         let session = sessions.lock().unwrap().pop_front();
         async move { session.ok_or_else(|| anyhow::anyhow!("provider unreachable")) }
     })
     .with_policy(fast_reconnect_policy())
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_recoverable_provider_disconnect_reopens_after_the_wait_it_asked_for() {
     let (inner, _handle) = HeadlessAttachTerminal::new(80, 24);
     let restored = Arc::new(AtomicUsize::new(0));
@@ -1623,7 +1623,7 @@ async fn a_recoverable_provider_disconnect_reopens_after_the_wait_it_asked_for()
         restored: Arc::clone(&restored),
     };
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let started = tokio::time::Instant::now();
+    let started = switchy_async::time::Instant::now();
     let outcome = run_native_attach_session_with_terminal(
         ScriptedProviderSession::boxed([Ok(AttachProviderEvent::Disconnected(
             bmux_client::AttachProviderDisconnect {
@@ -1659,7 +1659,7 @@ async fn a_recoverable_provider_disconnect_reopens_after_the_wait_it_asked_for()
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn a_provider_transport_loss_resumes_and_a_continuity_break_starts_fresh() {
     let (inner, _handle) = HeadlessAttachTerminal::new(80, 24);
     let mut terminal = CountingTerminal {
@@ -1710,7 +1710,7 @@ fn observed_text(observer: &super::super::observer::AttachObserver) -> String {
 
 /// A host that only presents frames (headless, native) shows the
 /// reconnecting banner in a frame, and reconnects in place like a terminal.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_presentation_only_view_reconnects_in_place_with_the_banner_in_a_frame() {
     let (client, first) = FakeAttachServer::connect(FakeSession::Present).await;
     let second = Arc::new(Mutex::new(None::<FakeAttachServer>));
@@ -1723,7 +1723,7 @@ async fn a_presentation_only_view_reconnects_in_place_with_the_banner_in_a_frame
             .unwrap();
     let (publisher, observer) = super::super::observer::attach_observer_channel();
     let reconnect = scripted_reconnect(Arc::clone(&slots));
-    let attach = tokio::spawn(async move {
+    let attach = switchy_async::task::spawn(async move {
         run_session_attach_with_terminal_reconnecting(
             client,
             Some(&FAKE_SESSION.to_string()),
@@ -1761,7 +1761,7 @@ async fn a_presentation_only_view_reconnects_in_place_with_the_banner_in_a_frame
     .await;
     assert!(!attach.is_finished(), "the attach loop keeps running");
     viewport.close();
-    let outcome = tokio::time::timeout(Duration::from_secs(10), attach)
+    let outcome = switchy_async::time::timeout(Duration::from_secs(10), attach)
         .await
         .expect("closing the view ends the attachment")
         .unwrap()
@@ -1796,7 +1796,7 @@ impl bmux_client::TransportConnector for FakeRemoteConnector {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_remote_link_that_goes_silent_reconnects_in_place() {
     let (client, first) =
         FakeAttachServer::connect_with_timeout(FakeSession::Present, Duration::from_millis(300))
@@ -1815,7 +1815,7 @@ async fn a_remote_link_that_goes_silent_reconnects_in_place() {
     ))])));
     let (terminal, handle) = HeadlessAttachTerminal::new(80, 24);
     let reconnect = scripted_reconnect(Arc::clone(&slots));
-    let attach = tokio::spawn(async move {
+    let attach = switchy_async::task::spawn(async move {
         let mut terminal = terminal;
         run_session_attach_with_terminal_reconnecting(
             client,

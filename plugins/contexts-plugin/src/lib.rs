@@ -2178,7 +2178,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn close_active_context_promotes_most_recent_active_context() {
         let client_id = ClientId::new();
         let mut context_state = ContextState::default();
@@ -2400,7 +2400,7 @@ mod tests {
             .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
             .expect("event channel should be registered");
         std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            let runtime = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .expect("subscriber runtime should build");

@@ -259,7 +259,7 @@ pub struct Attachments {
     bindings: Mutex<BTreeMap<Uuid, Binding>>,
     /// Serializes refreshes so publications for one client never reorder.
     refresh: Mutex<()>,
-    wake: tokio::sync::Notify,
+    wake: switchy_async::sync::Notify,
 }
 
 fn unavailable(reason: impl std::fmt::Display) -> PersonalAttachmentError {

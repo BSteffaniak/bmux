@@ -281,7 +281,7 @@ impl std::error::Error for PluginLayoutPublishError {}
 pub struct PluginLayoutRegistry {
     maximum_requests_per_owner: usize,
     snapshots: RwLock<BTreeMap<String, PluginLayoutSnapshot>>,
-    revision_tx: tokio::sync::watch::Sender<u64>,
+    revision_tx: switchy_async::sync::watch::Sender<u64>,
 }
 
 /// Owner-bound retained layout publisher.
@@ -318,7 +318,7 @@ impl Drop for PluginLayoutPublisher<'_> {
 impl PluginLayoutRegistry {
     #[must_use]
     pub fn new(maximum_requests_per_owner: usize) -> Self {
-        let (revision_tx, _) = tokio::sync::watch::channel(0);
+        let (revision_tx, _) = switchy_async::sync::watch::channel(0);
         Self {
             maximum_requests_per_owner,
             snapshots: RwLock::new(BTreeMap::new()),
@@ -386,7 +386,7 @@ impl PluginLayoutRegistry {
 
     /// Subscribe to successful retained-state replacements and owner removal.
     #[must_use]
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn subscribe(&self) -> switchy_async::sync::watch::Receiver<u64> {
         self.revision_tx.subscribe()
     }
 

@@ -110,7 +110,7 @@ async fn stream(client: &counter_commands::v1::Client, to: u64) -> author::Resul
     Ok((frames, last))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn counter_contract_holds_bundled_and_as_a_dylib() {
     both_modes(contract).await.unwrap();
 }

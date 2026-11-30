@@ -63,7 +63,7 @@ fn service_context(operation: &str, interface: &str, payload: Vec<u8>) -> Native
 }
 
 async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    switchy_async::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Poll::Ready(outcome) = execution
                 .poll(id, &mut Context::from_waker(Waker::noop()))
@@ -71,7 +71,7 @@ async fn settle(execution: &LoadedExecution, id: u64) -> NativeOutcome {
             {
                 break outcome;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            switchy_async::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await
@@ -95,7 +95,7 @@ async fn instance(
         .unwrap();
     assert!(execution.is_in_process());
     execution
-        .bind_callback_runtime(tokio::runtime::Handle::current())
+        .bind_callback_runtime(switchy_async::runtime::Handle::current())
         .unwrap();
     execution
         .bind_activation_binder(bmux_plugin::event_bus_activation_binder(Arc::clone(bus)))
@@ -191,7 +191,7 @@ async fn retire(execution: &LoadedExecution) {
     execution.destroy().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_instances_in_one_host_share_no_state() {
     let artifact = DefinitionArtifact::from_definition(bmux_tab_bar_plugin::plugin_definition());
     let host = PluginRuntimeScopeId::new();

@@ -16,7 +16,7 @@ use bmux_plugin_runtime::rt::{
 };
 use bmux_plugin_sdk::PluginEventKind;
 use std::sync::Arc;
-use tokio::sync::{broadcast, watch};
+use switchy_async::sync::{broadcast, watch};
 
 fn encode(event: &JsonPluginEvent) -> Option<Vec<u8>> {
     bmux_plugin_sdk::abi::host_events::encode_event(
@@ -80,7 +80,7 @@ pub(super) fn subscribe_json(
     let kind = interface.clone();
     forward(remote, "event-bus.remote-subscription", async move {
         loop {
-            tokio::select! {
+            switchy_async::select! {
                 // Every local receiver is gone: release the host subscription.
                 () = sender.closed() => return,
                 next = subscription.next() => {
@@ -115,7 +115,7 @@ pub(super) fn subscribe_state_json(
     let kind = interface.clone();
     forward(remote, "event-bus.remote-state", async move {
         loop {
-            tokio::select! {
+            switchy_async::select! {
                 () = sender.closed() => return,
                 next = subscription.next() => {
                     let Some(bytes) = next else { return };

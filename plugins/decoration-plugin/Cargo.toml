@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 arc-swap                     = { workspace = true }
 bmux_attach_layout_protocol  = { workspace = true }
 bmux_decoration_plugin_api   = { workspace = true }
@@ -24,13 +25,11 @@ mlua                         = { workspace = true, optional = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 thiserror                    = { workspace = true }
-tokio                        = { workspace = true, features = ["rt", "sync", "time"] }
 toml                         = { workspace = true, features = ["parse"] }
 tracing                      = { workspace = true, features = ["std"] }
 uuid                         = { workspace = true, features = ["serde", "std"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [package.metadata.cargo-machete]
 # `serde` is consumed by the BPDL-generated bindings re-exported from the
@@ -71,3 +70,11 @@ fail-on-warnings = [
 scripting-lua54 = ["dep:mlua", "mlua/lua54", "mlua/vendored", "mlua/send"]
 scripting-luajit = ["dep:mlua", "mlua/luajit", "mlua/vendored", "mlua/send"]
 scripting-luau = ["dep:mlua", "mlua/luau", "mlua/vendored", "mlua/send"]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

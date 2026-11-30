@@ -883,7 +883,7 @@ mod tests {
         (Arc::new(RwLock::new(registry)), counter)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_and_restore_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(*counter.value.lock().unwrap(), 7);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn final_snapshot_survives_dirty_teardown_and_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
@@ -949,7 +949,7 @@ mod tests {
         assert_eq!(*restored.value.lock().unwrap(), 33);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn finalization_waits_for_in_flight_collection() {
         struct BlockingParticipant {
             entered: std::sync::mpsc::Sender<()>,
@@ -1004,7 +1004,7 @@ mod tests {
         assert!(orchestrator.save_now_blocking().unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn failed_final_snapshot_still_seals_writes() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
@@ -1022,7 +1022,7 @@ mod tests {
         assert!(orchestrator.finalize().unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn finalization_quiesces_every_participant_before_capture() {
         struct Participant {
             id: &'static str,
@@ -1077,7 +1077,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn disabled_orchestrator_is_noop() {
         let (registry, _) = new_registry_with_counter(0);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -1096,7 +1096,7 @@ mod tests {
         assert!(!status.enabled);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_clears_dirty_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
@@ -1117,7 +1117,7 @@ mod tests {
         assert!(!dirty.is_dirty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_participant_snapshot_does_not_replace_existing_file() {
         struct FailingSnapshotter;
 
@@ -1158,7 +1158,7 @@ mod tests {
     /// plugins). A malformed registered section still allows independent
     /// participants to restore, but the overall restore fails and snapshot
     /// writes remain blocked so degraded state cannot replace the source.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn partial_restore_blocks_snapshot_replacement() {
         use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
         use std::io::Write;

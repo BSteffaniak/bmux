@@ -35,7 +35,7 @@ impl Wake for WakeCount {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn last_callback_wakes_registered_drain_without_timers() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let callback = invocation.callback(Arc::new(41_u64)).unwrap();
@@ -56,7 +56,7 @@ async fn last_callback_wakes_registered_drain_without_timers() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn completion_between_predicate_and_wait_is_not_lost() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let admitted = invocation.try_admit().unwrap();
@@ -81,7 +81,7 @@ async fn completion_between_predicate_and_wait_is_not_lost() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn close_linearizes_before_a_delayed_admitter() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let callback = invocation.callback(Arc::new(())).unwrap();
@@ -111,7 +111,7 @@ async fn close_linearizes_before_a_delayed_admitter() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn admitted_callback_keeps_every_ancestor_outstanding() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let guard = invocation.try_admit().unwrap();
@@ -130,7 +130,7 @@ async fn admitted_callback_keeps_every_ancestor_outstanding() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn exclusive_invocation_does_not_deadlock_nested_callbacks() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Exclusive);
     assert!(matches!(
@@ -165,11 +165,11 @@ async fn exclusive_invocation_does_not_deadlock_nested_callbacks() {
     retire(instance, activation, second).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cancelled_drain_observer_retains_task_and_owner() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
-    let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
-    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let (cancelled_tx, cancelled_rx) = switchy_async::sync::oneshot::channel();
+    let (release_tx, release_rx) = switchy_async::sync::oneshot::channel();
     invocation
         .spawn("producer", |mut cancel| async move {
             cancel.cancelled().await;
@@ -197,7 +197,7 @@ async fn cancelled_drain_observer_retains_task_and_owner() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resources_and_failures_require_explicit_cleanup_acknowledgement() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let resource = invocation
@@ -223,7 +223,7 @@ async fn resources_and_failures_require_explicit_cleanup_acknowledgement() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn failed_activation_rejects_publication_and_can_be_reactivated_after_cleanup() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let activation = instance
@@ -250,7 +250,7 @@ async fn failed_activation_rejects_publication_and_can_be_reactivated_after_clea
     retire(instance, second, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn dropped_observers_do_not_release_unfinished_instance() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let weak = Arc::downgrade(&instance.0.tree);
@@ -288,7 +288,7 @@ async fn dropped_observers_do_not_release_unfinished_instance() {
     assert!(weak.upgrade().is_none());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn task_failure_is_retained_until_explicit_repair() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     invocation
@@ -306,7 +306,7 @@ async fn task_failure_is_retained_until_explicit_repair() {
     retire(instance, activation, invocation).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn inactive_instance_can_be_destroyed_without_reactivation() {
     let (instance, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     invocation.drain().await.unwrap();
@@ -319,7 +319,7 @@ async fn inactive_instance_can_be_destroyed_without_reactivation() {
     assert_eq!(instance.state().unwrap(), LifecycleState::Destroyed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn identities_are_lossless_and_hosts_close_independently() {
     let (first, activation, invocation) = scopes(PluginConcurrencyConfig::Concurrent);
     let (second, second_activation, second_invocation) =

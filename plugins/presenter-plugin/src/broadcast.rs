@@ -5,7 +5,7 @@ use bmux_broadcast_plugin_api::{
     broadcast_control_v1 as control, broadcast_output_v1 as output, broadcast_turnkey_v1 as turnkey,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 // Hash semantic output, not producer bookkeeping. Keep execution generation and
 // every interaction field; damage is only an incremental painting hint.
@@ -88,7 +88,7 @@ async fn authorize_source<C: bmux_plugin_sdk::TypedDispatchClient>(
     runtime: &std::path::Path,
 ) -> bool {
     if !matches!(
-        tokio::time::timeout(CALL_TIMEOUT, control::client::prepare_local(client)).await,
+        switchy_async::time::timeout(CALL_TIMEOUT, control::client::prepare_local(client)).await,
         Ok(Ok(true))
     ) {
         return false;
@@ -97,7 +97,7 @@ async fn authorize_source<C: bmux_plugin_sdk::TypedDispatchClient>(
         return false;
     };
     matches!(
-        tokio::time::timeout(CALL_TIMEOUT, control::client::authorize(client, proof)).await,
+        switchy_async::time::timeout(CALL_TIMEOUT, control::client::authorize(client, proof)).await,
         Ok(Ok(true))
     )
 }
@@ -107,7 +107,7 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
     profile: Option<String>,
     source: String,
 ) -> Option<String> {
-    let registered = tokio::time::timeout(
+    let registered = switchy_async::time::timeout(
         CALL_TIMEOUT,
         turnkey::client::register(client, source.clone(), "Presentation".into()),
     )
@@ -116,7 +116,7 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
         eprintln!("Broadcast: profile registration unavailable; local playback continues");
         return None;
     }
-    match tokio::time::timeout(
+    match switchy_async::time::timeout(
         START_TIMEOUT,
         turnkey::client::start_profile(client, profile, source),
     )
@@ -147,14 +147,14 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
 pub(crate) struct Source {
     frames: watch::Sender<Option<Frame>>,
     stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+    task: switchy_async::task::JoinHandle<()>,
 }
 
 impl Source {
     pub fn start(options: crate::cli::BroadcastOptions, paths: bmux_config::ConfigPaths) -> Self {
         let (frames, receiver) = watch::channel(None);
         let (stop, stopping) = watch::channel(false);
-        let task = tokio::spawn(run(options, paths, receiver, stopping));
+        let task = switchy_async::task::spawn(run(options, paths, receiver, stopping));
         Self { frames, stop, task }
     }
 
@@ -187,17 +187,17 @@ async fn run(
     // Start at most once: reconnecting must never reclaim a superseding broadcast.
     let mut start_attempted = false;
     eprintln!("Broadcast source {source}: registering (audience output only)");
-    let mut retry = tokio::time::interval(Duration::from_secs(1));
+    let mut retry = switchy_async::time::interval(Duration::from_secs(1));
     let mut unavailable = false;
     loop {
-        tokio::select! {
+        switchy_async::select! {
             _ = stop.changed() => break,
             _ = retry.tick() => {}
         }
         if *stop.borrow() {
             break;
         }
-        let connection = tokio::time::timeout(
+        let connection = switchy_async::time::timeout(
             CALL_TIMEOUT,
             bmux_client::BmuxClient::connect_with_paths(&paths, "presenter broadcast source"),
         )
@@ -216,7 +216,7 @@ async fn run(
             unavailable = true;
             continue;
         }
-        let registered = tokio::time::timeout(
+        let registered = switchy_async::time::timeout(
             CALL_TIMEOUT,
             output::client::register(&mut client, source.clone()),
         )
@@ -241,16 +241,16 @@ async fn run(
         let mut sent_content = None;
         let mut selected = None;
         let mut rejected = false;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut tick = switchy_async::time::interval(Duration::from_secs(1));
         loop {
-            tokio::select! {
+            switchy_async::select! {
                 _ = stop.changed() => break,
                 _ = tick.tick() => {}
             }
             if *stop.borrow() {
                 break;
             }
-            let state = tokio::time::timeout(
+            let state = switchy_async::time::timeout(
                 CALL_TIMEOUT,
                 output::client::poll(&mut client, source.clone()),
             )
@@ -285,14 +285,14 @@ async fn run(
                 continue;
             }
             let mut encoded =
-                tokio::task::spawn_blocking(move || bmux_web_renderer::encode_binary(&frame));
-            let mut lease = tokio::time::interval(Duration::from_secs(1));
+                switchy_async::task::spawn_blocking(move || bmux_web_renderer::encode_binary(&frame));
+            let mut lease = switchy_async::time::interval(Duration::from_secs(1));
             let mut invalidated = false;
             let bytes = loop {
-                tokio::select! {
+                switchy_async::select! {
                     _ = stop.changed() => { invalidated = true; break None; }
                     _ = lease.tick() => {
-                        let renewed = tokio::time::timeout(CALL_TIMEOUT,
+                        let renewed = switchy_async::time::timeout(CALL_TIMEOUT,
                             output::client::poll(&mut client, source.clone())).await;
                         match renewed {
                             Ok(Ok(current)) => {
@@ -323,7 +323,7 @@ async fn run(
                 continue;
             };
             // Async work may have crossed pause/resume/switch or a newer local commit.
-            let current = tokio::time::timeout(
+            let current = switchy_async::time::timeout(
                 CALL_TIMEOUT,
                 output::client::poll(&mut client, source.clone()),
             )
@@ -341,7 +341,7 @@ async fn run(
             {
                 continue;
             }
-            let published = tokio::time::timeout(
+            let published = switchy_async::time::timeout(
                 CALL_TIMEOUT,
                 output::client::publish(&mut client, source.clone(), current.refresh, bytes),
             )
@@ -360,13 +360,13 @@ async fn run(
         // and the controller's six-second source lease cover transport failure/crash.
         if let Some(token) = token {
             // A stale ownership token is a no-op, never a global stop.
-            let _ = tokio::time::timeout(
+            let _ = switchy_async::time::timeout(
                 CALL_TIMEOUT,
                 turnkey::client::stop_owned(&mut client, token),
             )
             .await;
         }
-        let _ = tokio::time::timeout(
+        let _ = switchy_async::time::timeout(
             CALL_TIMEOUT,
             output::client::unregister(&mut client, source.clone()),
         )
@@ -448,7 +448,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn typed_profiles_keep_default_named_errors_and_stale_teardown_explicit() {
         for profile in [None, Some("stage".to_owned())] {
             let mut client = PublicationClient {
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn generated_source_lifecycle_uses_one_client_and_refresh_contract() {
         let source = uuid::Uuid::new_v4().to_string();
         let mut client = RecordingClient {
@@ -675,7 +675,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unavailable_and_wrong_proof_never_register_and_reconnect_authorizes_again() {
         let proof = ProofDirectory::new();
         let mut client = RecordingClient {

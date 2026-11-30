@@ -15,6 +15,7 @@ name = "bmux"
 path = "src/main.rs"
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_bench             = { workspace = true }
 bmux_bench_cli         = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
@@ -132,7 +133,6 @@ clap = { workspace = true, features = [
     "string",
     "usage",
 ] }
-futures-util = { workspace = true }
 moosicbox_log_runtime = { workspace = true, features = ["file", "layer-ext"] }
 moosicbox_log_watch = { workspace = true, features = [
     "tui",
@@ -144,17 +144,6 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }
 time = { workspace = true, features = ["formatting", "parsing", "std"] }
-tokio = { workspace = true, features = [
-    "macros",
-    "rt",
-    "rt-multi-thread",
-    "io-util",
-    "net",
-    "io-std",
-    "process",
-    "signal",
-    "time",
-] }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 tracing = { workspace = true, features = ["attributes", "std"] }
@@ -172,6 +161,7 @@ bmux_local_terminal = { workspace = true, features = ["native"] }
 libc                = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -450,3 +440,9 @@ iroh-relay                 = { workspace = true, features = ["server"] }
 serde_json                 = { workspace = true }
 serial_test                = { workspace = true }
 tempfile                   = { workspace = true }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+

@@ -148,7 +148,7 @@ fn restore_preview_checkpoint(
     .map_err(|error| error.to_string())?
 }
 
-struct DetachTask(tokio::task::JoinHandle<()>);
+struct DetachTask(switchy_async::task::JoinHandle<()>);
 
 impl Drop for DetachTask {
     fn drop(&mut self) {
@@ -1114,7 +1114,7 @@ fn refresh_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandErr
 }
 
 fn pick_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-    let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+    let handle = switchy_async::runtime::Handle::try_current().map_err(|_| {
         PluginCommandError::unavailable("no tokio runtime available; theme picker requires attach")
     })?;
     let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
@@ -1433,7 +1433,7 @@ impl Drop for PickerPreviewGuard {
                 Some(route)
             };
             if let Some(mut route) = route {
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
                     handle.spawn(async move {
                         let result = control_contract::theme_control_v1::client::cancel_preview(
                             &mut route, token,
@@ -1531,10 +1531,10 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
         token: None,
     };
     let mut preview_token = None;
-    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(5));
+    let mut heartbeat = switchy_async::time::interval(std::time::Duration::from_secs(5));
     let mut events_open = true;
     let selected_name = loop {
-        tokio::select! {
+        switchy_async::select! {
             // Events come first: the host emits every selection change
             // before it responds, so draining queued events before reading
             // the response handles them in host order. A navigation key and
@@ -3146,7 +3146,7 @@ mod tests {
         ) -> bmux_plugin_sdk::PluginCallbackSettlement {
             Box::pin(async move {
                 entry.validate_for(&authority, instance)?;
-                tokio::task::spawn_blocking(move || {
+                switchy_async::task::spawn_blocking(move || {
                     entry.validate_for(&authority, instance)?;
                     let result = callback();
                     drop(entry);
@@ -3172,7 +3172,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[switchy_async::test(flavor = "multi_thread")]
     async fn checked_theme_mismatch_prevents_actual_provider_invocation() {
         use bmux_plugin_sdk::PluginContract;
         use bmux_plugin_sdk::definition::PluginInstance;
@@ -3387,7 +3387,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn picker_checked_fixture_validates_before_mock_effects() {
         use bmux_plugin_sdk::{HostServiceRequest, PluginContract};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3561,7 +3561,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial(theme_prompt_host)]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     async fn picker_rejection_and_closed_events_do_not_apply_themes() {
@@ -3583,27 +3583,27 @@ mod tests {
             Ok(Vec::new())
         });
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let host = async {
             let request = requests.recv().await.expect("prompt");
             drop(request.event_tx);
             // Yield with a closed event stream before delivering the response.
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
             request
                 .response_tx
                 .send(PromptResponse::RejectedBusy)
                 .expect("response");
         };
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(run_theme_picker(picker_context()), host);
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::join!(run_theme_picker(picker_context()), host);
         })
         .await
         .expect("picker must finish without spinning");
         assert_eq!(*calls.lock().expect("calls"), 0);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial(theme_prompt_host)]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     async fn picker_previews_selection_queued_before_cancellation() {
@@ -3632,7 +3632,7 @@ mod tests {
             },
         );
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let host = async {
             let request = requests.recv().await.expect("prompt");
@@ -3654,8 +3654,8 @@ mod tests {
                 .expect("response");
             request.event_tx
         };
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(run_theme_picker(picker_context()), host);
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::join!(run_theme_picker(picker_context()), host);
         })
         .await
         .expect("picker must settle");
@@ -3666,7 +3666,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial(theme_prompt_host)]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     async fn picker_delegates_failed_selection_to_control_authority() {
@@ -3718,7 +3718,7 @@ mod tests {
                 }
             });
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let mut context = picker_context();
         context.settings =
@@ -3732,8 +3732,8 @@ mod tests {
                 )))
                 .expect("response");
         };
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(run_theme_picker(context), host);
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::join!(run_theme_picker(context), host);
         })
         .await
         .expect("picker and selected prompt host must settle");
@@ -3770,7 +3770,7 @@ mod tests {
         assert!(error.contains("invalid Lua"));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[serial_test::serial(theme_prompt_host)]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     async fn rejected_decoration_is_not_persisted_by_picker() {
@@ -3804,7 +3804,7 @@ mod tests {
             },
         );
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let mut context = picker_context();
         context.settings =
@@ -3818,8 +3818,8 @@ mod tests {
                 )))
                 .expect("response");
         };
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(run_theme_picker(context), host);
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::join!(run_theme_picker(context), host);
         })
         .await
         .expect("picker and selected prompt host must settle");

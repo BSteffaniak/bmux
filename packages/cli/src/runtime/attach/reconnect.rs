@@ -16,7 +16,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::Instant;
+use switchy_async::time::Instant;
 
 pub use bmux_client::reconnect::{ReconnectBackoff, jitter_seed};
 
@@ -339,8 +339,8 @@ where
                 next_in: Some(due - now),
             };
             host.show(&banner)?;
-            tokio::select! {
-                () = tokio::time::sleep_until(next_countdown_change(now, due)) => {}
+            switchy_async::select! {
+                () = switchy_async::time::sleep_until(next_countdown_change(now, due)) => {}
                 input = host.next_input() => {
                     if let Some(reason) = answer(host, &banner, input?)? {
                         return Ok(ReconnectEnd::Exit(reason));
@@ -360,9 +360,9 @@ where
             backoff,
             server_stopped,
         });
-        tokio::pin!(reattached);
+        switchy_async::pin!(reattached);
         let outcome = loop {
-            tokio::select! {
+            switchy_async::select! {
                 outcome = &mut reattached => break outcome,
                 input = host.next_input() => {
                     if let Some(reason) = answer(host, &banner, input?)? {

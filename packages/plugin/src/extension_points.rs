@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use bmux_plugin_sdk::author::ExtensionPoint;
 use bmux_plugin_sdk::definition::{InstanceRegistrations, PluginFuture};
 use bmux_plugin_sdk::{PluginContribution, PluginError};
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 fn failure(details: impl Into<String>) -> PluginError {
     PluginError::ServiceProtocol {
@@ -335,7 +335,7 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn contributions_sort_reject_duplicates_and_withdraw_with_their_plugin() {
         let points = ExtensionPoints::new();
         assert!(points.set::<Point>().is_err(), "undeclared");

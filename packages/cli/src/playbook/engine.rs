@@ -89,9 +89,9 @@ pub(crate) async fn run_playbook_with_host(
     if managed {
         return run.await;
     }
-    tokio::select! {
+    switchy_async::select! {
         result = run => result,
-        _ = tokio::signal::ctrl_c() => anyhow::bail!("playbook interrupted by signal"),
+        _ = switchy_async::signal::ctrl_c() => anyhow::bail!("playbook interrupted by signal"),
     }
 }
 
@@ -243,14 +243,14 @@ impl CliHost {
     /// (not when the plugin was loaded). A current-thread worker cannot block in
     /// place; callers outside any runtime get a private current-thread runtime.
     fn drive<T>(work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                tokio::task::block_in_place(|| handle.block_on(work))
+        match switchy_async::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
+                switchy_async::task::block_in_place(|| handle.block_on(work))
             }
             Ok(_) => {
                 anyhow::bail!("selected playbook executor requires a blocking execution context")
             }
-            Err(_) => tokio::runtime::Builder::new_current_thread()
+            Err(_) => switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(work),
@@ -509,15 +509,15 @@ impl VisualTerminal for VisualTerminalGuard {
 struct AcknowledgedAttachEvent {
     event: TermEvent,
     action: Option<String>,
-    completed: tokio::sync::oneshot::Sender<Uuid>,
+    completed: switchy_async::sync::oneshot::Sender<Uuid>,
 }
 
 struct PlaybookAttachTerminal {
     inner: HeadlessAttachTerminal,
-    events: tokio::sync::mpsc::Receiver<AcknowledgedAttachEvent>,
+    events: switchy_async::sync::mpsc::BoundedReceiver<AcknowledgedAttachEvent>,
     action: Option<String>,
     retained: bool,
-    pending: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Uuid>>>,
+    pending: std::sync::Mutex<Option<switchy_async::sync::oneshot::Sender<Uuid>>>,
 }
 
 impl Write for PlaybookAttachTerminal {
@@ -547,7 +547,7 @@ impl AttachTerminal for PlaybookAttachTerminal {
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
         Box::pin(async move {
-            tokio::select! {
+            switchy_async::select! {
                 event = self.events.recv() => {
                     let Some(event) = event else { return Ok(None); };
                     self.action = event.action;
@@ -589,13 +589,13 @@ impl AttachTerminal for PlaybookAttachTerminal {
 
 pub(super) struct RealAttachPlaybookRuntime {
     terminal: HeadlessAttachTerminalHandle,
-    events: tokio::sync::mpsc::Sender<AcknowledgedAttachEvent>,
+    events: switchy_async::sync::mpsc::BoundedSender<AcknowledgedAttachEvent>,
     input_resolved: std::sync::atomic::AtomicBool,
     prefix: String,
     required_frame_after: std::sync::atomic::AtomicU64,
     observer: Option<crate::runtime::attach::observer::AttachObserver>,
     task_exit: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    task: tokio::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>>,
+    task: switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>>,
 }
 
 impl RealAttachPlaybookRuntime {
@@ -640,7 +640,7 @@ impl RealAttachPlaybookRuntime {
         }
         self.input_resolved
             .store(false, std::sync::atomic::Ordering::Release);
-        let (completed, completion) = tokio::sync::oneshot::channel();
+        let (completed, completion) = switchy_async::sync::oneshot::channel();
         self.events
             .try_send(AcknowledgedAttachEvent {
                 event,
@@ -649,7 +649,7 @@ impl RealAttachPlaybookRuntime {
             })
             .map_err(|_| anyhow::anyhow!("real attachment exited before accepting input"))?;
         let committed =
-            tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), completion)
+            switchy_async::time::timeout_at(switchy_async::time::Instant::from_std(deadline), completion)
                 .await
                 .context("real attachment action completion timed out; input target is unresolved")?
                 .context("real attachment exited before committing the submitted action")?;
@@ -676,10 +676,10 @@ impl RealAttachPlaybookRuntime {
     }
 
     async fn wait_until_ready(&self) -> Result<()> {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        switchy_async::time::timeout(Duration::from_secs(5), async {
             while self.terminal.attached_session_id().is_none() {
                 self.ensure_input_resolved()?;
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
             Ok::<(), anyhow::Error>(())
         })
@@ -702,7 +702,7 @@ impl RealAttachPlaybookRuntime {
         // chord could otherwise become prompt text. This ends only our view.
         drop(events);
         let captured_bytes = terminal.output_bytes().len();
-        if tokio::time::timeout(Duration::from_secs(2), &mut task)
+        if switchy_async::time::timeout(Duration::from_secs(2), &mut task)
             .await
             .is_err()
         {
@@ -720,8 +720,8 @@ fn spawn_diagnosed_attach(
     + Send
     + 'static,
     exit: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-) -> tokio::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>> {
-    tokio::spawn(async move {
+) -> switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>> {
+    switchy_async::task::spawn(async move {
         let result = attach.await;
         let diagnostic = match &result {
             Ok(outcome) => format!("attachment exited: {outcome:?}"),
@@ -764,7 +764,7 @@ async fn start_cli_attach_runtime(
         factory
     });
     let (inner, handle) = HeadlessAttachTerminal::new(viewport.0, viewport.1);
-    let (events, event_rx) = tokio::sync::mpsc::channel(1);
+    let (events, event_rx) = switchy_async::sync::mpsc::channel(1);
     let managed = bmux_playbook::managed::ManagedRun::from_env()?.is_some();
     let (publisher, observer) = crate::runtime::attach::observer::attach_observer_channel();
     let retained_observer = managed.then_some(observer);
@@ -820,12 +820,12 @@ async fn start_cli_attach_runtime(
                             frame: bmux_web_renderer::encode_binary(&frame)?,
                         };
                         let root = root.clone();
-                        tokio::task::spawn_blocking(move || packet.publish(&root)).await??;
+                        switchy_async::task::spawn_blocking(move || packet.publish(&root)).await??;
                     }
                 }
                 std::future::pending::<Result<()>>().await
             };
-            tokio::select! {
+            switchy_async::select! {
                 result = Box::pin(attach) => result,
                 result = output => {
                     result?;
@@ -835,7 +835,7 @@ async fn start_cli_attach_runtime(
         },
         std::sync::Arc::clone(&task_exit),
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    switchy_async::time::sleep(Duration::from_millis(50)).await;
     Ok(RealAttachPlaybookRuntime {
         terminal: handle,
         events,
@@ -1069,16 +1069,16 @@ mod tests {
         )
         .await
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn owned_action_uses_the_same_acknowledgment_fence() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let target = Uuid::new_v4();
         let action = "plugin:bmux.finder:show";
         assert_eq!(runtime.prefix_chord(), "ctrl+b");
         let send = runtime.send_action(action.into(), Instant::now() + HANG_GUARD);
-        tokio::pin!(send);
+        switchy_async::pin!(send);
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         terminal.next_event().await.unwrap().unwrap();
@@ -1091,7 +1091,7 @@ mod tests {
         runtime.task.abort();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn closing_owned_admission_ends_view_even_with_other_terminal_senders() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         drop(runtime.events);
@@ -1101,7 +1101,7 @@ mod tests {
 
     fn acknowledged_test_runtime() -> (PlaybookAttachTerminal, RealAttachPlaybookRuntime) {
         let (inner, handle) = HeadlessAttachTerminal::new(10, 3);
-        let (events, event_rx) = tokio::sync::mpsc::channel(1);
+        let (events, event_rx) = switchy_async::sync::mpsc::channel(1);
         (
             PlaybookAttachTerminal {
                 inner,
@@ -1118,19 +1118,19 @@ mod tests {
                 required_frame_after: std::sync::atomic::AtomicU64::new(0),
                 observer: None,
                 task_exit: std::sync::Arc::new(std::sync::Mutex::new(None)),
-                task: tokio::spawn(std::future::pending()),
+                task: switchy_async::task::spawn(std::future::pending()),
             },
         )
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn chord_submission_waits_for_initial_attachment() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let target = Uuid::new_v4();
         let send = runtime.send_chord("a", Instant::now() + HANG_GUARD);
-        tokio::pin!(send);
+        switchy_async::pin!(send);
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         assert!(terminal.events.is_empty());
@@ -1142,12 +1142,12 @@ mod tests {
             ));
             terminal.set_attached_session_id(target);
         };
-        let (result, ()) = tokio::join!(send, driver);
+        let (result, ()) = switchy_async::join!(send, driver);
         result.unwrap();
         runtime.task.abort();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn action_completion_requires_its_own_delivery_boundary() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let first = Uuid::new_v4();
@@ -1156,20 +1156,20 @@ mod tests {
             TermEvent::Paste("first".into()),
             Instant::now() + HANG_GUARD,
         );
-        tokio::pin!(send);
+        switchy_async::pin!(send);
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         // An unrelated/previous retarget before delivery cannot complete this action.
         terminal.set_attached_session_id(Uuid::new_v4());
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         terminal.next_event().await.unwrap().unwrap();
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         terminal.set_attached_session_id(first);
@@ -1179,14 +1179,14 @@ mod tests {
             TermEvent::Paste("second".into()),
             Instant::now() + HANG_GUARD,
         );
-        tokio::pin!(second);
+        switchy_async::pin!(second);
         assert!(matches!(
-            futures_util::poll!(&mut second),
+            switchy_async::poll!(&mut second),
             std::task::Poll::Pending
         ));
         terminal.set_attached_session_id(first);
         assert!(matches!(
-            futures_util::poll!(&mut second),
+            switchy_async::poll!(&mut second),
             std::task::Poll::Pending
         ));
         terminal.next_event().await.unwrap().unwrap();
@@ -1196,7 +1196,7 @@ mod tests {
         runtime.task.abort();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn uncommitted_action_times_out_and_disconnect_is_not_completion() {
         let (mut terminal, runtime) = acknowledged_test_runtime();
         let send = runtime.send_event(TermEvent::Paste("late".into()), Instant::now());
@@ -1216,10 +1216,13 @@ mod tests {
         runtime.task.abort();
 
         let (mut terminal, runtime) = acknowledged_test_runtime();
-        let send = runtime.send_event(TermEvent::Paste("lost".into()), Instant::now() + HANG_GUARD);
-        tokio::pin!(send);
+        let send = runtime.send_event(
+            TermEvent::Paste("lost".into()),
+            Instant::now() + HANG_GUARD,
+        );
+        switchy_async::pin!(send);
         assert!(matches!(
-            futures_util::poll!(&mut send),
+            switchy_async::poll!(&mut send),
             std::task::Poll::Pending
         ));
         terminal.next_event().await.unwrap().unwrap();
@@ -1266,7 +1269,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn control_retarget_commits_only_after_successful_open() {
         let executable = std::env::current_exe().unwrap();
         let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
@@ -1317,7 +1320,7 @@ mod tests {
         result.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn simultaneous_attach_preserves_independent_screens() {
         let executable = std::env::current_exe().unwrap();
         let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
@@ -1381,12 +1384,12 @@ mod tests {
         }.await;
         first.task.abort();
         second.task.abort();
-        let _ = tokio::join!(first.task, second.task);
+        let _ = switchy_async::join!(first.task, second.task);
         sandbox.shutdown(false).await.unwrap();
         result.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn captured_history_window_reads_real_server_pin() {
         use bmux_pane_runtime_plugin_api::attach_runtime_state as api;
         let executable = std::env::current_exe().unwrap();
@@ -1421,7 +1424,7 @@ mod tests {
                         .to_vec(),
                 )
                 .await?;
-            let capture = tokio::time::timeout(HANG_GUARD, async {
+            let capture = switchy_async::time::timeout(HANG_GUARD, async {
                 loop {
                     let capture =
                         api::client::attach_history_capture_v1(&mut client, session, pane)
@@ -1430,7 +1433,7 @@ mod tests {
                     if capture.history_line_count > 40 {
                         break Ok::<_, anyhow::Error>(capture);
                     }
-                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    switchy_async::time::sleep(Duration::from_millis(30)).await;
                 }
             })
             .await??;
@@ -1477,7 +1480,7 @@ mod tests {
         result.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn real_capture_fetch_recovers_scrolled_image_across_widths() {
         use crate::playbook::sandbox::{SandboxServer, SandboxStartOptions};
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
@@ -1507,12 +1510,12 @@ mod tests {
             client.open_attach_stream_info(&grant).await?;
             let pane = client.attach_layout(session).await?.panes[0].id;
             client.attach_input(session, b"printf '\\033[2J\\033[H'; printf '%050d' 0; printf '\\033Pq\"1;1;1;6#1;2;100;0;0~\\033\\\\MARK'; i=0; while [ $i -lt 60 ]; do printf '\\r\\nROW'; i=$((i+1)); done\r".to_vec()).await?;
-            let capture = tokio::time::timeout(HANG_GUARD, async {
+            let capture = switchy_async::time::timeout(HANG_GUARD, async {
                 loop {
                     let capture = api::client::attach_history_capture_v1(&mut client, session, pane).await?
                         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
                     if capture.history_line_count > 30 { break Ok::<_, anyhow::Error>(capture); }
-                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    switchy_async::time::sleep(std::time::Duration::from_millis(30)).await;
                 }
             }).await??;
             let pin = ScrollbackPin {
@@ -1732,11 +1735,11 @@ mod tests {
         second: &RealAttachPlaybookRuntime,
         active: bool,
     ) -> Result<()> {
-        tokio::time::timeout(HANG_GUARD, async {
+        switchy_async::time::timeout(HANG_GUARD, async {
             while first.terminal.scrollback_active() != active
                 || second.terminal.scrollback_active() != active
             {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                switchy_async::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
@@ -1774,7 +1777,7 @@ mod tests {
                 Instant::now() < deadline,
                 "missing {marker}: first={a:?}, second={b:?}"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

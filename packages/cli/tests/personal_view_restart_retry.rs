@@ -209,7 +209,7 @@ async fn connect_as(server: &Daemon, principal: Uuid) -> Result<BmuxClient> {
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
             Err(error) => return Err(error.into()),
         }
     }
@@ -484,7 +484,7 @@ async fn arrange_with_retries(
             Instant::now() < until,
             "closing delta never pruned it from the view: {view:?}"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
     ensure!(
         catalog_names(&mut owner).await? == ["alpha", "beta", "gamma"],
@@ -515,7 +515,7 @@ async fn verify_restored(
             "restart did not restore exactly the open tabs: {:?}",
             catalog_names(&mut owner).await?
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
     }
     let view = default_view(&mut owner).await?;
     ensure!(
@@ -629,10 +629,10 @@ async fn attach_and_wait(
         .await?
         .map_err(|error| anyhow::anyhow!("attach open: {error:?}"))?;
     client.enable_event_push().await?;
-    let until = tokio::time::Instant::now() + STARTUP;
+    let until = switchy_async::time::Instant::now() + STARTUP;
     let mut last = None;
     loop {
-        match tokio::time::timeout_at(until, client.event_receiver().recv()).await {
+        match switchy_async::time::timeout_at(until, client.event_receiver().recv()).await {
             Ok(Some(ServerEvent::PluginBusEvent { kind, payload }))
                 if kind == STATE_KIND.as_str() =>
             {
@@ -666,7 +666,7 @@ async fn move_alpha_first(server: &Daemon, one: Uuid, tabs: &Tabs) -> Result<()>
     Ok(())
 }
 
-fn exercise(runtime: &tokio::runtime::Runtime) -> Result<()> {
+fn exercise(runtime: &switchy_async::runtime::Runtime) -> Result<()> {
     let mut server = Daemon::new()?;
     server.start()?;
     let one = Uuid::new_v4();
@@ -719,7 +719,7 @@ fn retries_and_restarts_keep_each_personal_arrangement_exact() -> Result<()> {
         .with_env_filter("warn")
         .with_test_writer()
         .try_init();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;

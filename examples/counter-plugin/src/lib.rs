@@ -133,7 +133,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn increments_publish_retained_changes_on_the_generated_channel() {
         let recorder = Arc::new(Recorder::default());
         let call = Call::detached().with_events(recorder.clone());
@@ -153,7 +153,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn extension_point_behavior_round_trips_through_its_wire_adapter() {
         assert_eq!(display::Point::ID, "example.counter.counter-display/v1");
         let data: <display::Point as ExtensionPoint>::Data = display::Data {

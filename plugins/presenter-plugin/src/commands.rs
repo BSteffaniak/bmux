@@ -47,7 +47,7 @@ pub(crate) async fn run(
                     approval,
                     executable: std::env::current_exe()?,
                     attempts_root,
-                    runtime: tokio::runtime::Handle::current(),
+                    runtime: switchy_async::runtime::Handle::current(),
                 };
                 player.live_demos = Some(
                     crate::playbook_live::LiveDemos::prepare_local(
@@ -148,7 +148,7 @@ pub(crate) async fn run(
                     };
                     let (connection, next) = crate::viewer::connect(&join, &paths(context)).await?;
                     if browser.only || browser.broadcast_only() {
-                        let (_stop, receiver) = tokio::sync::watch::channel(false);
+                        let (_stop, receiver) = switchy_async::sync::watch::channel(false);
                         crate::web_host::run(connection, browser, receiver).await
                     } else {
                         crate::viewer::run_connected(
@@ -176,7 +176,7 @@ pub(crate) async fn run(
                         approval,
                         executable: std::env::current_exe()?,
                         attempts_root,
-                        runtime: tokio::runtime::Handle::current(),
+                        runtime: switchy_async::runtime::Handle::current(),
                     };
                     crate::services::build_trusted(
                         &options.source,
@@ -195,8 +195,8 @@ pub(crate) async fn run(
                 };
                 let host = Arc::new(Mutex::new(host));
                 let update_host = Arc::downgrade(&host);
-                tokio::spawn(async move {
-                    let mut tick = tokio::time::interval(Duration::from_millis(50));
+                switchy_async::task::spawn(async move {
+                    let mut tick = switchy_async::time::interval(Duration::from_millis(50));
                     loop {
                         tick.tick().await;
                         let Some(host) = update_host.upgrade() else {
@@ -214,9 +214,9 @@ pub(crate) async fn run(
                         .context("TLS certificate required")?,
                     options.key.as_deref().context("TLS key required")?,
                 )?;
-                let listener = tokio::net::TcpListener::bind(&options.listen).await?;
+                let listener = switchy_async::net::TcpListener::bind(&options.listen).await?;
                 println!("tls://{}", listener.local_addr()?);
-                let (shutdown, receiver) = tokio::sync::watch::channel(false);
+                let (shutdown, receiver) = switchy_async::sync::watch::channel(false);
                 let transport_stop = shutdown.clone();
                 let browser_task = if let Some(browser) = browser {
                     let mode = if browser.only || browser.broadcast_only() {
@@ -272,14 +272,14 @@ pub(crate) async fn run(
                 let reload_host = Arc::clone(&host);
                 let reload_source = options.source;
                 let reload = options.reload;
-                let monitor = tokio::spawn(async move {
+                let monitor = switchy_async::task::spawn(async move {
                     let mut modified = std::fs::metadata(&reload_source)
                         .and_then(|m| m.modified())
                         .ok();
                     loop {
-                        tokio::select! {
-                            _ = tokio::signal::ctrl_c() => { let _ = shutdown.send(true); break; }
-                            () = tokio::time::sleep(Duration::from_millis(300)), if reload => {
+                        switchy_async::select! {
+                            _ = switchy_async::signal::ctrl_c() => { let _ = shutdown.send(true); break; }
+                            () = switchy_async::time::sleep(Duration::from_millis(300)), if reload => {
                                 let next = std::fs::metadata(&reload_source).and_then(|m| m.modified()).ok();
                                 if next != modified {
                                     match crate::source::loaded(&reload_source).and_then(|loaded| reload_host.lock().map_err(|_| anyhow::anyhow!("host poisoned")).and_then(|mut host| crate::services::reload(&mut host, loaded))) {
@@ -304,7 +304,7 @@ pub(crate) async fn run(
                     result.map_err(anyhow::Error::from)
                 };
                 let result = if let Some(browser) = browser_task {
-                    let (transport, browser) = tokio::join!(transport, browser);
+                    let (transport, browser) = switchy_async::join!(transport, browser);
                     transport.and(browser)
                 } else {
                     transport.await

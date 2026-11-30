@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_codec = { workspace = true }
 serde      = { workspace = true, features = ["derive", "std"] }
-tokio      = { workspace = true, features = ["sync"] }
 
 [features]
 default          = []
@@ -25,3 +25,11 @@ fail-on-warnings = ["bmux_codec/fail-on-warnings"]
 # it, remove this table so the check scans it.
 runs = false
 reason = "Presentation facts the runtime publishes to attached clients, which the simulations do not have: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

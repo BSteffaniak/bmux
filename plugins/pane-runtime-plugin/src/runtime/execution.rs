@@ -11,7 +11,7 @@ use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use tokio::sync::Semaphore;
+use switchy_async::sync::Semaphore;
 
 use crate::platform::{self, StopAction};
 
@@ -2075,7 +2075,7 @@ mod tests {
     fn current_thread_caller_keeps_tasks_on_persistent_owner() {
         let (owner, caller) = runtimes();
         let handle = owner.handle();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (sender, receiver) = switchy_async::sync::oneshot::channel();
         caller.block_on(async {
             super::drive_startup(&handle, async {
                 switchy_async::task::spawn(async move {

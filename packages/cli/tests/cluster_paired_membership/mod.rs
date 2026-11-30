@@ -124,7 +124,7 @@ fn read_members_through_leader_change(node: &ServerEnv) -> std::process::Output 
 fn assert_pairing_is_not_cluster_authority(node: &Host, target: &str) {
     use bmux_cluster_plugin_api::cluster_command;
     use bmux_connections_plugin_api::{connection_types, connections_commands};
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("test runtime");

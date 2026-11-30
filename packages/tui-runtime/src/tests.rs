@@ -43,13 +43,13 @@ impl Program for RecordingProgram {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn pending_presentation_services_input_and_cancels_on_quit() {
     use crate::presenter::{PresentReport, Presenter, ResetReason};
     use std::task::{Context, Poll};
 
     struct PendingPresenter {
-        started: Arc<tokio::sync::Notify>,
+        started: Arc<switchy_async::sync::Notify>,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
     }
     impl Presenter<RecordingProgram> for PendingPresenter {
@@ -77,7 +77,7 @@ async fn pending_presentation_services_input_and_cancels_on_quit() {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    let started = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(switchy_async::sync::Notify::new());
     let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (runtime, handle) = Runtime::new(
         RecordingProgram {
@@ -95,8 +95,8 @@ async fn pending_presentation_services_input_and_cancels_on_quit() {
         handle.send(7).await.expect("first input");
         handle.send(7).await.expect("duplicate input");
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
-        tokio::join!(runtime.run(), send)
+    let (result, ()) = switchy_async::time::timeout(Duration::from_secs(2), async {
+        switchy_async::join!(runtime.run(), send)
     })
     .await
     .expect("quit does not wait for blocked flush");
@@ -114,7 +114,7 @@ fn unlimited_config() -> RuntimeConfig {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn subscription_delivers_through_bounded_runtime_mailbox() {
     struct SubscriptionProgram {
         started: bool,
@@ -169,11 +169,11 @@ async fn subscription_delivers_through_bounded_runtime_mailbox() {
     assert!(output.stats.subscription_high_water <= unlimited_config().subscription_capacity);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn replacement_cancels_stale_subscription() {
     struct ReplacingSubscriptionProgram {
         started: bool,
-        gate: Arc<tokio::sync::Notify>,
+        gate: Arc<switchy_async::sync::Notify>,
         messages: Vec<u64>,
     }
 
@@ -213,7 +213,7 @@ async fn replacement_cancels_stale_subscription() {
         }
     }
 
-    let gate = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(switchy_async::sync::Notify::new());
     let (runtime, handle) = Runtime::new(
         ReplacingSubscriptionProgram {
             started: false,
@@ -230,7 +230,7 @@ async fn replacement_cancels_stale_subscription() {
     assert!(output.stats.subscriptions_cancelled >= 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resize_and_mouse_motion_use_explicit_latest_value_admission() {
     use bmux_tui::event::{MouseEvent, MouseEventKind};
     use bmux_tui::geometry::{Point, Size};
@@ -271,7 +271,7 @@ async fn resize_and_mouse_motion_use_explicit_latest_value_admission() {
     assert_eq!(output.stats.terminal_processed, 2);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn disabled_cadence_presents_dirty_state_promptly() {
     let (runtime, handle) = Runtime::new(
         RecordingProgram {
@@ -303,7 +303,7 @@ impl<P> crate::Presenter<P> for ReportingPresenter {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn successful_updates_and_presenter_reports_are_accounted() {
     let (runtime, handle) = Runtime::new(
         RecordingProgram {
@@ -328,7 +328,7 @@ async fn successful_updates_and_presenter_reports_are_accounted() {
     assert_eq!(output.stats.presented_changed_cells, 7);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn no_op_commit_hook_does_not_add_a_frame() {
     struct ExitAfterMessage;
 
@@ -357,7 +357,7 @@ async fn no_op_commit_hook_does_not_add_a_frame() {
     assert_eq!(output.stats.frames_presented, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn successful_presentation_commit_can_schedule_a_follow_up_frame() {
     #[derive(Default)]
     struct CommitProgram {
@@ -394,7 +394,7 @@ async fn successful_presentation_commit_can_schedule_a_follow_up_frame() {
     assert_eq!(output.stats.frames_presented, 2);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn successful_presentation_commit_follow_up_obeys_cadence_and_counts_each_frame() {
     #[derive(Default)]
     struct CommitProgram {
@@ -455,7 +455,7 @@ async fn successful_presentation_commit_follow_up_obeys_cadence_and_counts_each_
     assert_eq!(output.stats.full_repaints, 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn successful_presentation_commit_can_schedule_a_follow_up_reset() {
     #[derive(Default)]
     struct CommitProgram {
@@ -516,7 +516,7 @@ impl<P> crate::Presenter<P> for RedrawingPresenter {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn commit_requested_reset_dominates_redraw_requested_during_presentation() {
     struct ResetThenExit(usize);
 
@@ -585,7 +585,7 @@ async fn commit_requested_reset_dominates_redraw_requested_during_presentation()
     assert_eq!(output.presenter.resets, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn graceful_exit_waits_for_commit_requested_follow_up_frame() {
     struct ExitProgram(usize);
 
@@ -624,7 +624,7 @@ async fn graceful_exit_waits_for_commit_requested_follow_up_frame() {
     assert_eq!(output.stats.frames_presented, 2);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn redraw_requested_during_presentation_survives_the_commit() {
     struct ExitAfterSecondCommit(usize);
 
@@ -662,7 +662,7 @@ async fn redraw_requested_during_presentation_survives_the_commit() {
     assert_eq!(output.presenter.presentations, 2);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn finite_commit_redraw_chain_becomes_idle_after_exact_frames() {
     struct FiniteProgram(usize);
 
@@ -689,7 +689,7 @@ async fn finite_commit_redraw_chain_becomes_idle_after_exact_frames() {
         HeadlessPresenter::default(),
         unlimited_config(),
     );
-    let output = tokio::time::timeout(Duration::from_secs(1), runtime.run())
+    let output = switchy_async::time::timeout(Duration::from_secs(1), runtime.run())
         .await
         .expect("finite redraw chain becomes idle and exits");
     let output = runtime_output(output);
@@ -714,7 +714,7 @@ impl<P> crate::Presenter<P> for FailingPresenter {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn presenter_failure_is_terminal_and_does_not_commit_frame() {
     struct CommitTrackingProgram {
         commits: usize,
@@ -749,7 +749,7 @@ async fn presenter_failure_is_terminal_and_does_not_commit_frame() {
     assert_eq!(output.stats.presentation_time_us, 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cadence_reload_wakes_pending_dirty_presentation() {
     let config = RuntimeConfig {
         frame_interval: Some(Duration::from_mins(1)),
@@ -765,13 +765,13 @@ async fn cadence_reload_wakes_pending_dirty_presentation() {
     );
     handle.set_frame_interval(None);
     handle.try_send(1).expect("message fits");
-    let output = tokio::time::timeout(Duration::from_secs(1), runtime.run())
+    let output = switchy_async::time::timeout(Duration::from_secs(1), runtime.run())
         .await
         .expect("reload prevents long cadence wait");
     assert_eq!(runtime_output(output).stats.frames_presented, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reset_invalidation_resets_presenter_before_committing_frame() {
     struct ResetProgram;
 
@@ -803,7 +803,7 @@ async fn reset_invalidation_resets_presenter_before_committing_frame() {
     assert_eq!(output.stats.frames_presented, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn shutdown_aborts_runtime_owned_command_tasks() {
     struct DropSignal(Arc<std::sync::atomic::AtomicBool>);
 
@@ -851,14 +851,14 @@ async fn shutdown_aborts_runtime_owned_command_tasks() {
     assert_eq!(output.stats.commands_cancelled, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reliable_messages_remain_ordered_and_lossless() {
     let program = RecordingProgram {
         exit_after: Some(10_000),
         ..RecordingProgram::default()
     };
     let (runtime, handle) = Runtime::new(program, HeadlessPresenter::default(), unlimited_config());
-    let sender = tokio::spawn(async move {
+    let sender = switchy_async::task::spawn(async move {
         for value in 0..10_000 {
             handle.send(value).await.expect("runtime remains open");
         }
@@ -869,7 +869,7 @@ async fn reliable_messages_remain_ordered_and_lossless() {
     assert!(output.stats.reliable_high_water <= unlimited_config().reliable_capacity);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn reliable_sender_waits_for_capacity() {
     let config = RuntimeConfig {
         reliable_capacity: 1,
@@ -890,8 +890,8 @@ async fn reliable_sender_waits_for_capacity() {
         Err(crate::TrySendError::Full(2))
     ));
     let sender = handle.clone();
-    let blocked = tokio::spawn(async move { sender.send(2).await });
-    tokio::task::yield_now().await;
+    let blocked = switchy_async::task::spawn(async move { sender.send(2).await });
+    switchy_async::task::yield_now().await;
     assert!(!blocked.is_finished());
     let output = runtime_output(runtime.run().await);
     blocked
@@ -902,7 +902,7 @@ async fn reliable_sender_waits_for_capacity() {
     assert_eq!(output.stats.reliable_rejected, 1);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn latest_value_flood_occupies_one_key_and_delivers_latest() {
     let (runtime, handle) = Runtime::new(
         RecordingProgram {
@@ -931,7 +931,7 @@ async fn latest_value_flood_occupies_one_key_and_delivers_latest() {
     assert_eq!(output.stats.latest_replaced, 99_999);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn terminal_input_is_serviced_during_application_flood() {
     let config = RuntimeConfig {
         reliable_capacity: 20_000,
@@ -959,7 +959,7 @@ async fn terminal_input_is_serviced_during_application_flood() {
     assert!(output.stats.scheduler_budget_exhausted > 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn due_timer_is_serviced_during_application_flood() {
     let config = RuntimeConfig {
         reliable_capacity: 20_000,
@@ -985,7 +985,7 @@ async fn due_timer_is_serviced_during_application_flood() {
     assert!(output.stats.scheduler_budget_exhausted > 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn keyed_timer_replacement_delivers_once() {
     let (runtime, handle) = Runtime::new(
         RecordingProgram {
@@ -1006,7 +1006,7 @@ async fn keyed_timer_replacement_delivers_once() {
 struct CommandProgram {
     messages: Vec<u64>,
     started: bool,
-    gate: Arc<tokio::sync::Notify>,
+    gate: Arc<switchy_async::sync::Notify>,
 }
 
 impl Program for CommandProgram {
@@ -1034,9 +1034,9 @@ impl Program for CommandProgram {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn replacement_suppresses_stale_command_completion() {
-    let gate = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(switchy_async::sync::Notify::new());
     let (runtime, handle) = Runtime::new(
         CommandProgram {
             messages: Vec::new(),
@@ -1076,7 +1076,7 @@ impl Program for CadenceProgram {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn redraw_flood_is_coalesced_by_cadence() {
     let config = RuntimeConfig {
         reliable_capacity: 128,

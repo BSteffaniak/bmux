@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier};
 use bmux_ipc::IpcEndpoint;
 use bmux_ipc::transport::{LocalIpcListener, LocalIpcStream};
 
-#[tokio::test]
+#[switchy_async::test]
 async fn competing_startups_have_one_owner_and_losers_do_not_remove_live_endpoint() {
     let directory = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -18,7 +18,7 @@ async fn competing_startups_have_one_owner_and_losers_do_not_remove_live_endpoin
         .unwrap();
     let endpoint = IpcEndpoint::unix_socket(directory.path().join("runtime.sock"));
     let start = Arc::new(Barrier::new(8));
-    let reactor = tokio::runtime::Handle::current();
+    let reactor = switchy_async::runtime::Handle::current();
     let results = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..8)
             .map(|_| {
@@ -46,7 +46,7 @@ async fn competing_startups_have_one_owner_and_losers_do_not_remove_live_endpoin
     drop((connection, accepted, owner));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn competing_startups_do_not_claim_or_remove_an_unresponsive_existing_socket() {
     use std::os::unix::fs::MetadataExt as _;
     let directory = tempfile::tempdir().unwrap();

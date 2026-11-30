@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures_core::Stream;
+use switchy_async::stream::Stream;
 
 use super::Event;
 use super::reader::{self, Filter, InternalEvent, Waker};

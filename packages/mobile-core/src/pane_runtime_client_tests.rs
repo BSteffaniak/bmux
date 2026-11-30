@@ -57,8 +57,8 @@ impl TypedDispatchClient for GridDispatch {
     }
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
+fn runtime() -> switchy_async::runtime::Runtime {
+    switchy_async::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
 }

@@ -417,7 +417,7 @@ mod tests {
     #[switchy_async::test]
     async fn cancelled_capture_owner_retains_blocked_thread_until_release() {
         let (release, blocked) = switchy_thread::sync::mpsc::channel();
-        let (done, finished) = tokio::sync::oneshot::channel();
+        let (done, finished) = switchy_async::sync::oneshot::channel();
         let thread = switchy_thread::thread::spawn(move || {
             blocked.recv().unwrap();
             let _ = done.send(());

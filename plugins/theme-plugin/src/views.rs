@@ -200,7 +200,7 @@ impl ThemePlugin {
         if task.is_some() {
             return;
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let Ok(handle) = switchy_async::runtime::Handle::try_current() else {
             return;
         };
         let views = Arc::clone(&self.views);
@@ -214,9 +214,9 @@ impl ThemePlugin {
             )
             .ok();
         *task = Some(DetachTask(handle.spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
             loop {
-                let detached = tokio::select! {
+                let detached = switchy_async::select! {
                     _ = tick.tick() => None,
                     event = async { match events.as_mut() {
                         Some(events) => events.recv().await,

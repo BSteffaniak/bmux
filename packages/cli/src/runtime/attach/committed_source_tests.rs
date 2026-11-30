@@ -3,12 +3,12 @@ use super::*;
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, Response, ResponsePayload};
 
-#[tokio::test]
+#[switchy_async::test]
 #[allow(clippy::too_many_lines)] // Transcript proves connection identity and complete refresh replay together.
 async fn same_connection_publisher_resends_full_committed_frame_only_on_refresh() {
     use bmux_broadcast_plugin_api::broadcast_output_v1 as api;
-    let (client_stream, server_stream) = tokio::io::duplex(65536);
-    let server = tokio::spawn(async move {
+    let (client_stream, server_stream) = switchy_async::io::duplex(65536);
+    let server = switchy_async::task::spawn(async move {
         let mut stream = ErasedIpcStream::new(Box::new(server_stream));
         let mut polls = 0;
         let mut published = Vec::new();

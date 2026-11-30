@@ -18,7 +18,7 @@ use bmux_session_models::SessionSelector;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 const SESSION_COMMAND_BUFFER: usize = 64;
@@ -114,7 +114,7 @@ pub trait TerminalBackend: Send + Sync {
 }
 
 struct RemoteTerminalSession {
-    command_tx: mpsc::Sender<SessionCommand>,
+    command_tx: mpsc::BoundedSender<SessionCommand>,
     actor_state: Arc<Mutex<SessionActorState>>,
 }
 
@@ -174,7 +174,7 @@ impl RemoteTerminalBackend {
         })
     }
 
-    fn session_command_tx(&self, handle_id: Uuid) -> Result<mpsc::Sender<SessionCommand>> {
+    fn session_command_tx(&self, handle_id: Uuid) -> Result<mpsc::BoundedSender<SessionCommand>> {
         self.lock_sessions()?
             .get(&handle_id)
             .map(|session| session.command_tx.clone())
@@ -550,7 +550,7 @@ async fn run_remote_terminal_session(
     session_id: Uuid,
     initial_snapshot: Option<bmux_client::AttachSnapshotState>,
     viewport: AttachViewport,
-    mut command_rx: mpsc::Receiver<SessionCommand>,
+    mut command_rx: mpsc::BoundedReceiver<SessionCommand>,
     actor_state: Arc<Mutex<SessionActorState>>,
 ) {
     let mut state = StreamOutputState::new(viewport);
@@ -567,12 +567,12 @@ async fn run_remote_terminal_session(
     }
 
     let mut event_stream_open = true;
-    let mut keepalive = tokio::time::interval(Duration::from_millis(SESSION_KEEPALIVE_INTERVAL_MS));
-    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut keepalive = switchy_async::time::interval(Duration::from_millis(SESSION_KEEPALIVE_INTERVAL_MS));
+    keepalive.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     let _ = keepalive.tick().await;
 
     loop {
-        tokio::select! {
+        switchy_async::select! {
             maybe_command = command_rx.recv() => {
                 let Some(command) = maybe_command else {
                     break;

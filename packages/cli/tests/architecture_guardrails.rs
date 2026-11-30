@@ -2534,7 +2534,7 @@ fn plugin_api_crates_do_not_own_runtime_implementation() {
         "global_event_bus()",
         "register_state_channel",
         "register_channel::<",
-        "tokio::spawn",
+        "switchy_async::spawn",
         "std::thread::spawn",
         "std::sync::Mutex",
         "std::sync::RwLock",

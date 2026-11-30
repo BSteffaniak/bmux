@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::task::JoinHandle;
+use switchy_async::task::JoinHandle;
 use tracing::warn;
 
 /// Default timeout while waiting for the sandbox server to become ready.
@@ -70,14 +70,14 @@ impl SandboxHarness {
         write_pid_marker(&root_dir)?;
 
         let server = BmuxServer::from_config_paths(&paths);
-        let mut server_task = tokio::spawn({
+        let mut server_task = switchy_async::task::spawn({
             let server = server.clone();
             async move { server.run().await }
         });
 
         if let Err(error) = wait_for_server_ready(&paths, options.startup_timeout).await {
             server.request_shutdown();
-            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server_task).await;
+            let _ = switchy_async::time::timeout(SHUTDOWN_TIMEOUT, &mut server_task).await;
             let _ = std::fs::remove_dir_all(&root_dir);
             return Err(error).context("sandbox server failed to become ready");
         }
@@ -176,7 +176,7 @@ impl SandboxHarness {
             return Ok(());
         };
 
-        if let Ok(join_result) = tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut task).await {
+        if let Ok(join_result) = switchy_async::time::timeout(SHUTDOWN_TIMEOUT, &mut task).await {
             match join_result {
                 Ok(run_result) => run_result.context("sandbox server exited with error"),
                 Err(error) => Err(anyhow::anyhow!("sandbox server task join failed: {error}")),
@@ -319,7 +319,7 @@ async fn wait_for_server_ready(paths: &ConfigPaths, timeout: Duration) -> Result
         match BmuxClient::connect_with_paths(paths, "bmux-sandbox-ready").await {
             Ok(_) => return Ok(()),
             Err(_) if start.elapsed() < timeout => {
-                tokio::time::sleep(poll_delay).await;
+                switchy_async::time::sleep(poll_delay).await;
                 poll_delay = poll_delay.saturating_mul(2).min(Duration::from_millis(250));
             }
             Err(error) => {
@@ -393,7 +393,7 @@ fn is_pid_alive(pid: u32) -> bool {
 mod tests {
     use super::{SandboxHarness, create_temp_paths, ensure_sandbox_dirs};
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sandbox_harness_starts_and_connects() {
         let sandbox = SandboxHarness::start()
             .await
@@ -413,7 +413,7 @@ mod tests {
             .expect("sandbox shutdown should succeed");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_closes_an_idle_ipc_connection() {
         let sandbox = SandboxHarness::start().await.expect("start");
         let mut client = sandbox
@@ -424,12 +424,12 @@ mod tests {
         sandbox.server.request_shutdown();
         // Keep the peer idle while the handler is blocked reading its socket.
         // Its next round trip must observe termination, not another live handler.
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 if client.ping().await.is_err() {
                     break;
                 }
-                tokio::task::yield_now().await;
+                switchy_async::task::yield_now().await;
             }
         })
         .await

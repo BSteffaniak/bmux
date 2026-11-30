@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 # Internal bmux packages
 bmux_attach_image_protocol  = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
@@ -24,7 +25,6 @@ bmux_plugin_sdk             = { workspace = true }
 bmux_codec = { workspace = true }
 serde_json = { workspace = true }
 thiserror  = { workspace = true }
-tokio      = { workspace = true, features = ["time", "sync", "rt"] }
 tracing    = { workspace = true }
 uuid       = { workspace = true, features = ["std"] }
 
@@ -59,3 +59,11 @@ ignored = ["bmux_server"] # dev-dependency used in integration tests
 [package.metadata.switchy.simulation]
 runs = false
 reason = "The client; simulations drive the pane runtime in-process, without one."
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

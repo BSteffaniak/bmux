@@ -535,7 +535,7 @@ fn run_sample_tui_runtime_render(args: Vec<String>) -> Result<(), String> {
     }
     let iterations = iterations.ok_or_else(|| "--iterations is required".to_string())?;
     let out_json = out_json.ok_or_else(|| "--out-json is required".to_string())?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .map_err(|error| format!("failed building benchmark runtime: {error}"))?;
@@ -2261,8 +2261,7 @@ fn run_sample_generic_ipc(args: Vec<String>) -> Result<(), String> {
 
     let iterations = iterations.ok_or_else(|| "--iterations is required".to_string())?;
     let out_json = out_json.ok_or_else(|| "--out-json is required".to_string())?;
-    let runtime = tokio::runtime::Runtime::new()
-        .map_err(|error| format!("failed creating tokio runtime: {error}"))?;
+    let runtime = switchy_async::runtime::Runtime::new();
     runtime.block_on(sample_generic_ipc_async(iterations, warmup, &out_json))
 }
 
@@ -2284,7 +2283,7 @@ async fn sample_generic_ipc_async(
         .map_err(|error| format!("failed registering generic IPC handler: {error}"))?;
     let server_task = {
         let server = std::sync::Arc::clone(&server);
-        tokio::spawn(async move { server.run().await })
+        switchy_async::task::spawn(async move { server.run().await })
     };
     let mut client = connect_generic_ipc_client(&endpoint).await?;
 
@@ -2306,7 +2305,7 @@ async fn sample_generic_ipc_async(
 
     server.request_shutdown();
     let _ = client.stop_server().await;
-    match tokio::time::timeout(std::time::Duration::from_secs(5), server_task).await {
+    match switchy_async::time::timeout(std::time::Duration::from_secs(5), server_task).await {
         Ok(Ok(Ok(()))) | Ok(Err(_)) => {}
         Ok(Ok(Err(error))) => return Err(format!("generic IPC server failed: {error:#}")),
         Err(_) => return Err("generic IPC server did not shut down".to_string()),
@@ -2382,7 +2381,7 @@ async fn connect_generic_ipc_client(
             Ok(client) => return Ok(client),
             Err(error) => {
                 last_error = Some(error.to_string());
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
     }
@@ -2691,7 +2690,7 @@ fn core_service_scenario_json(name: &str, samples_us: Vec<f64>, max_p99_us: Opti
 /// same static path hosts use for bundled plugins.
 struct StaticNoopService {
     instance: std::sync::Arc<dyn bmux_plugin_sdk::definition::PluginInstance>,
-    runtime: tokio::runtime::Runtime,
+    runtime: switchy_async::runtime::Runtime,
 }
 
 fn load_performance_plugin() -> Result<StaticNoopService, String> {
@@ -2727,7 +2726,7 @@ kind = "query"
             role: ComponentRole::Backend,
         })
         .map_err(|error| format!("failed creating noop instance: {}", error.message))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = switchy_async::runtime::Builder::new_current_thread()
         .build()
         .map_err(|error| format!("failed building noop runtime: {error}"))?;
     Ok(StaticNoopService { instance, runtime })

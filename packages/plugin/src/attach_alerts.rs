@@ -81,7 +81,7 @@ const MAX_PENDING: usize = 32;
 #[derive(Debug, Default)]
 pub struct AttachAlerts {
     pending: Vec<AttachAlert>,
-    wake: Arc<tokio::sync::Notify>,
+    wake: Arc<switchy_async::sync::Notify>,
     bell_policy: AttachBellPolicy,
     /// The terminal reported losing focus (another window or app is in
     /// front of it), and has not reported regaining it.
@@ -108,7 +108,7 @@ impl AttachAlerts {
 
     /// Notified whenever an alert is posted.
     #[must_use]
-    pub fn wake(&self) -> Arc<tokio::sync::Notify> {
+    pub fn wake(&self) -> Arc<switchy_async::sync::Notify> {
         Arc::clone(&self.wake)
     }
 

@@ -10,7 +10,7 @@
 //! arithmetic.
 
 #[cfg(not(bmux_plugin_dylib))]
-pub use tokio::time::{
+pub use switchy_async::time::{
     Instant, Interval, Sleep, Timeout, error::Elapsed, interval, interval_at, sleep, sleep_until,
     timeout, timeout_at,
 };

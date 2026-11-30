@@ -740,14 +740,14 @@ impl Driver {
                     // Keep the last screen up until the viewer stops.
                     std::future::pending::<()>().await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                switchy_async::time::sleep(Duration::from_millis(100)).await;
             }
             #[allow(unreachable_code)]
             Ok::<(), anyhow::Error>(())
         };
-        let result = tokio::select! {
+        let result = switchy_async::select! {
             result = mirror => result,
-            _ = tokio::signal::ctrl_c() => Ok(()),
+            _ = switchy_async::signal::ctrl_c() => Ok(()),
         };
         stdout.write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l")?;
         stdout.flush()?;
@@ -864,7 +864,7 @@ impl Driver {
                 )
                 .await?;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            switchy_async::time::sleep(Duration::from_millis(30)).await;
         };
         if report.ok && matches!(condition, WaitFor::Text(_) | WaitFor::Gone(_)) {
             script::append(&dir, &script::wait_line(&condition, timeout))?;

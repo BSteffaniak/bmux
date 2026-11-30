@@ -2209,7 +2209,7 @@ pub(super) async fn deactivate_loaded_plugins(
         result
     });
     let mut failures = Vec::new();
-    for result in futures_util::future::join_all(drains).await {
+    for result in switchy_async::future::join_all(drains).await {
         if let Err(error) = result {
             failures.push(error.to_string());
         }
@@ -2287,7 +2287,7 @@ pub(super) fn dispatch_loaded_plugin_event(
 
 pub(super) async fn plugin_event_bridge_loop(
     loaded_plugins: std::sync::Arc<Vec<ProductionPlugin>>,
-    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    mut shutdown_rx: switchy_async::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     if loaded_plugins.is_empty() {
         return Ok(());
@@ -2303,13 +2303,13 @@ pub(super) async fn plugin_event_bridge_loop(
                 Ok(client) => break client,
                 Err(error) => {
                     debug!(%error, "plugin event bridge connection failed; retrying");
-                    tokio::select! {
+                    switchy_async::select! {
                         _ = shutdown_rx.changed() => {
                             if *shutdown_rx.borrow() {
                                 return Ok(());
                             }
                         }
-                        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                        () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
                     }
                 }
             }
@@ -2320,13 +2320,13 @@ pub(super) async fn plugin_event_bridge_loop(
         // shutdown so transient IPC failures cannot stop the server.
         let Ok(mut streaming_client) = bmux_client::StreamingBmuxClient::from_client(client) else {
             warn!("plugin event bridge streaming upgrade failed; retrying");
-            tokio::select! {
+            switchy_async::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         return Ok(());
                     }
                 }
-                () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
             }
             continue;
         };
@@ -2340,7 +2340,7 @@ pub(super) async fn plugin_event_bridge_loop(
         }
 
         loop {
-            tokio::select! {
+            switchy_async::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         return Ok(());
@@ -2377,7 +2377,7 @@ where
     // Event callbacks run on a blocking worker. Preserve the explicitly pinned
     // attach configuration there too; never let a callback discover user roots.
     let state = RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.borrow().clone());
-    tokio::task::spawn_blocking(move || {
+    switchy_async::task::spawn_blocking(move || {
         struct RestoreState(Option<RuntimeCommandState>);
         impl Drop for RestoreState {
             fn drop(&mut self) {
@@ -2500,7 +2500,7 @@ async fn run_command_on_selected_target(
     let plugin_id = plugin_id.to_owned();
     let command_name = command_name.to_owned();
     let args = args.to_vec();
-    let command = tokio::task::spawn_blocking(move || {
+    let command = switchy_async::task::spawn_blocking(move || {
         run_plugin_command_internal_with_state(
             Some(&state),
             &plugin_id,
@@ -2514,12 +2514,12 @@ async fn run_command_on_selected_target(
             None,
         )
     });
-    let pump = tokio::spawn(async move {
+    let pump = switchy_async::task::spawn(async move {
         let mut client = None;
         let mut connection_failure = None;
         let mut command = command;
         let execution = loop {
-            tokio::select! {
+            switchy_async::select! {
                 result = &mut command => break result.context("selected command worker failed")?,
                 Some(request) = requests.recv() => {
                     if request.is_cancelled() {
@@ -3180,12 +3180,12 @@ fn emit_plugin_phase_timing(
     feature = "bundled-plugin-connections"
 ))]
 fn block_on_command<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| handle.block_on(future))
+    match switchy_async::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
+            switchy_async::task::block_in_place(|| handle.block_on(future))
         }
         Ok(_) => anyhow::bail!("plugin command requires a blocking execution context"),
-        Err(_) => tokio::runtime::Builder::new_current_thread()
+        Err(_) => switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(future),
@@ -3580,7 +3580,7 @@ mod tests {
                 [] as [std::path::PathBuf; 0]
             );
             let callback_paths = paths;
-            tokio::runtime::Builder::new_current_thread()
+            switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap()
@@ -3601,9 +3601,9 @@ mod tests {
         std::fs::remove_dir_all(root).expect("remove owned test directory");
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[switchy_async::test(flavor = "current_thread")]
     async fn blocking_plugin_callback_does_not_stall_sibling_service_progress() {
-        let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+        let (request_tx, request_rx) = switchy_async::sync::oneshot::channel();
         let (response_tx, response_rx) = std::sync::mpsc::channel();
         let callback = super::dispatch_plugin_callback(move || {
             request_tx.send(()).expect("request sibling service");
@@ -3616,7 +3616,7 @@ mod tests {
             request_rx.await.expect("callback requested service");
             response_tx.send(()).expect("reply to plugin callback");
         };
-        let (dispatch, ()) = tokio::join!(callback, service);
+        let (dispatch, ()) = switchy_async::join!(callback, service);
         dispatch
             .expect("blocking task joined")
             .expect("service progressed while callback waited");
@@ -4167,7 +4167,7 @@ enabled_by_default = false
     #[cfg(feature = "bundled-plugin-clipboard")]
     #[test]
     fn local_plugin_services_run_inside_an_activation() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
@@ -4197,7 +4197,7 @@ enabled_by_default = false
             .cloned()
             .expect("the clipboard plugin provides clipboard-write/v1");
         let response = owner.handle().block_on(async move {
-            tokio::task::spawn_blocking(move || {
+            switchy_async::task::spawn_blocking(move || {
                 let _selected = SelectedCommandStateGuard::enter(&state);
                 with_activated_local_plugin("bmux.clipboard", |loaded| {
                     Ok(
@@ -4247,7 +4247,7 @@ enabled_by_default = false
 
     #[test]
     fn static_bundled_load_uses_selected_definition_and_dispatches_command() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()

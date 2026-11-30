@@ -33,7 +33,7 @@ async fn typed_new_session(client: &mut BmuxClient, name: Option<String>) -> Res
         .map_err(|err| anyhow::anyhow!("new-session failed: {err:?}"))
 }
 
-#[tokio::main]
+#[switchy_async::main]
 async fn main() -> Result<()> {
     let sandbox = SandboxHarness::start()
         .await
@@ -71,7 +71,7 @@ async fn run_showcase(sandbox: &SandboxHarness) -> Result<()> {
     println!();
 
     let prompt_task =
-        tokio::spawn(async { bmux_example_native_plugin::run_prompt_showcase_sequence().await });
+        switchy_async::task::spawn(async { bmux_example_native_plugin::run_prompt_showcase_sequence().await });
 
     let attach_outcome = attach::run_with_client(attach_client, Some(&target), None, false)
         .await

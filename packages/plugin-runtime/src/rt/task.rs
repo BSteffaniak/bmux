@@ -49,7 +49,7 @@ impl JoinError {
         matches!(self.0, JoinErrorKind::Closed)
     }
     #[cfg(not(bmux_plugin_dylib))]
-    fn from_tokio(error: &tokio::task::JoinError) -> Self {
+    fn from_tokio(error: &switchy_async::task::JoinError) -> Self {
         if error.is_cancelled() {
             Self::cancelled()
         } else {
@@ -150,7 +150,7 @@ impl<T> Slot<T> {
 
 enum Inner<T> {
     #[cfg(not(bmux_plugin_dylib))]
-    Tokio(tokio::task::JoinHandle<T>),
+    Tokio(switchy_async::task::JoinHandle<T>),
     Remote {
         slot: Arc<Slot<T>>,
         abort: Option<Box<dyn Fn() + Send + Sync>>,
@@ -171,7 +171,7 @@ impl<T> fmt::Debug for JoinHandle<T> {
 }
 impl<T> JoinHandle<T> {
     #[cfg(not(bmux_plugin_dylib))]
-    pub(crate) const fn tokio(handle: tokio::task::JoinHandle<T>) -> Self {
+    pub(crate) const fn tokio(handle: switchy_async::task::JoinHandle<T>) -> Self {
         Self(Inner::Tokio(handle))
     }
     pub(crate) fn remote(slot: Arc<Slot<T>>, abort: Option<Box<dyn Fn() + Send + Sync>>) -> Self {
@@ -325,8 +325,8 @@ mod bundled {
     use crate::rt::scope::{self, Current, Scoped};
     use std::future::Future;
 
-    fn runtime() -> Result<tokio::runtime::Handle, JoinError> {
-        tokio::runtime::Handle::try_current()
+    fn runtime() -> Result<switchy_async::runtime::Handle, JoinError> {
+        switchy_async::runtime::Handle::try_current()
             .map_err(|error| JoinError::unavailable(error.to_string()))
     }
 

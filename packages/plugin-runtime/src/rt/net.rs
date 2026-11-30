@@ -6,7 +6,7 @@
 //! table: the host owns the socket and polls it with the plugin task's own
 //! waker, and reads and writes copy straight between the socket and the
 //! caller's buffer. Streams implement Tokio's runtime-agnostic
-//! [`AsyncRead`]/[`AsyncWrite`], so `tokio::io::{split, copy, AsyncReadExt,
+//! [`AsyncRead`]/[`AsyncWrite`], so `switchy_async::io::{split, copy, AsyncReadExt,
 //! AsyncWriteExt}`, codecs and TLS or WebSocket layers work on top unchanged.
 //!
 //! Every bind and connect is checked against the host IO the plugin declared
@@ -21,7 +21,7 @@ use std::{
     pin::Pin,
     task::{Context, Poll},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Where an operation runs: this process's runtime, or a host table.
 #[derive(Clone, Copy)]
@@ -141,9 +141,9 @@ fn parse_addr(text: Option<String>) -> io::Result<SocketAddr> {
 
 enum Stream {
     #[cfg(not(bmux_plugin_dylib))]
-    Tcp(tokio::net::TcpStream),
+    Tcp(switchy_async::net::TcpStream),
     #[cfg(all(unix, not(bmux_plugin_dylib)))]
-    Unix(tokio::net::UnixStream),
+    Unix(switchy_async::net::UnixStream),
     Remote(RemoteObject),
 }
 
@@ -227,7 +227,7 @@ impl TcpStream {
             #[cfg(not(bmux_plugin_dylib))]
             Route::Local => {
                 super::io::check_local(super::io::HostIo::TcpConnect)?;
-                Stream::Tcp(tokio::net::TcpStream::connect(addr).await?)
+                Stream::Tcp(switchy_async::net::TcpStream::connect(addr).await?)
             }
             Route::Remote { .. } => Stream::Remote(
                 route
@@ -267,9 +267,9 @@ impl TcpStream {
 
 enum Listener {
     #[cfg(not(bmux_plugin_dylib))]
-    Tcp(tokio::net::TcpListener),
+    Tcp(switchy_async::net::TcpListener),
     #[cfg(all(unix, not(bmux_plugin_dylib)))]
-    Unix(tokio::net::UnixListener),
+    Unix(switchy_async::net::UnixListener),
     Remote(RemoteObject),
 }
 
@@ -299,7 +299,7 @@ impl TcpListener {
             #[cfg(not(bmux_plugin_dylib))]
             Route::Local => {
                 super::io::check_local(super::io::HostIo::TcpListen)?;
-                Listener::Tcp(tokio::net::TcpListener::bind(addr).await?)
+                Listener::Tcp(switchy_async::net::TcpListener::bind(addr).await?)
             }
             Route::Remote { .. } => Listener::Remote(
                 route
@@ -379,7 +379,7 @@ mod unix {
     };
 
     #[cfg(not(bmux_plugin_dylib))]
-    fn path_of(addr: &tokio::net::unix::SocketAddr) -> Option<PathBuf> {
+    fn path_of(addr: &switchy_async::net::unix::SocketAddr) -> Option<PathBuf> {
         addr.as_pathname().map(Path::to_path_buf)
     }
 
@@ -403,7 +403,7 @@ mod unix {
                 #[cfg(not(bmux_plugin_dylib))]
                 Route::Local => {
                     crate::rt::io::check_local(crate::rt::io::HostIo::UnixConnect)?;
-                    Stream::Unix(tokio::net::UnixStream::connect(path).await?)
+                    Stream::Unix(switchy_async::net::UnixStream::connect(path).await?)
                 }
                 Route::Remote { .. } => Stream::Remote(
                     route
@@ -471,7 +471,7 @@ mod unix {
                 #[cfg(not(bmux_plugin_dylib))]
                 Route::Local => {
                     crate::rt::io::check_local(crate::rt::io::HostIo::UnixListen)?;
-                    Listener::Unix(tokio::net::UnixListener::bind(path)?)
+                    Listener::Unix(switchy_async::net::UnixListener::bind(path)?)
                 }
                 Route::Remote { .. } => {
                     Listener::Remote(route.open_now(&OpenRequest::UnixBind {

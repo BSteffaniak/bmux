@@ -320,7 +320,7 @@ where
     Interrupt: std::future::Future<Output = std::io::Result<()>>,
 {
     let wait = async {
-        let mut last_report = tokio::time::Instant::now();
+        let mut last_report = switchy_async::time::Instant::now();
         loop {
             if let Some(status) = child
                 .try_wait()
@@ -334,7 +334,7 @@ where
             }
             // Only a probe is bounded. A slow or unresponsive probe cannot prevent
             // checking child exit, printing diagnostics, or cancelling the wait.
-            if let Ok(result) = tokio::time::timeout(super::SERVER_STATUS_TIMEOUT, probe()).await
+            if let Ok(result) = switchy_async::time::timeout(super::SERVER_STATUS_TIMEOUT, probe()).await
                 && result?
             {
                 return Ok(true);
@@ -345,12 +345,12 @@ where
                     child.id(),
                     startup_log.display(),
                 );
-                last_report = tokio::time::Instant::now();
+                last_report = switchy_async::time::Instant::now();
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     };
-    tokio::select! {
+    switchy_async::select! {
         result = wait => result,
         signal = interrupt => {
             signal.context("failed listening for startup wait interruption")?;
@@ -405,7 +405,7 @@ fn server_start_future_size_diagnostic() {
     eprintln!(
         "plugin_bridge bytes={}",
         super::dispatch::future_size(|| {
-            let (_, rx) = tokio::sync::watch::channel(false);
+            let (_, rx) = switchy_async::sync::watch::channel(false);
             plugin_event_bridge_loop(std::sync::Arc::new(Vec::new()), rx)
         })
     );
@@ -553,7 +553,7 @@ async fn run_server_start_inner(
                     local_connection_context,
                 )
             },
-            tokio::signal::ctrl_c(),
+            switchy_async::signal::ctrl_c(),
         )
         .await?
         {
@@ -876,7 +876,7 @@ async fn run_server_start_inner(
             )
         })
         .transpose()?;
-    let (server_ready_tx, server_ready_rx) = tokio::sync::oneshot::channel();
+    let (server_ready_tx, server_ready_rx) = switchy_async::sync::oneshot::channel();
     let managed_idle = async {
         let ready = matches!(server_ready_rx.await, Ok(Ok(())));
         #[cfg(feature = "bundled-plugin-snapshot")]
@@ -908,7 +908,7 @@ async fn run_server_start_inner(
         }
         std::future::pending::<()>().await;
     };
-    tokio::pin!(managed_idle);
+    switchy_async::pin!(managed_idle);
     let listener = ownership.bind_endpoint(server.endpoint())?;
     #[cfg(unix)]
     let neutral = if loaded_plugins.iter().all(super::bare_terminal::compatible) {
@@ -939,7 +939,7 @@ async fn run_server_start_inner(
         std::future::pending::<Result<()>>().await
     };
     let run_result = if loaded_plugins.is_empty() {
-        tokio::select! {
+        switchy_async::select! {
             biased;
             result = single_terminal => result,
             () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
@@ -947,13 +947,13 @@ async fn run_server_start_inner(
         }
     } else {
         let (plugin_bridge_shutdown_tx, plugin_bridge_shutdown_rx) =
-            tokio::sync::watch::channel(false);
+            switchy_async::sync::watch::channel(false);
         let plugin_bridge = plugin_event_bridge_loop(
             std::sync::Arc::clone(&loaded_plugins),
             plugin_bridge_shutdown_rx,
         );
-        tokio::pin!(plugin_bridge);
-        tokio::select! {
+        switchy_async::pin!(plugin_bridge);
+        switchy_async::select! {
             result = single_terminal => {
                 let _ = plugin_bridge_shutdown_tx.send(true);
                 result
@@ -1650,7 +1650,7 @@ mod tests {
         assert_eq!(log.matches("command-log-final-record").count(), 1);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn daemon_observation_preserves_starting_owner_then_accepts_readiness_and_exit() {
         use crate::runtime::startup_ownership::StartupOwnership;
         use std::time::{Duration, Instant};
@@ -1686,7 +1686,7 @@ mod tests {
         while !root.path().join("child-claimed").exists() {
             assert!(child.try_wait().unwrap().is_none());
             assert!(Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            switchy_async::time::sleep(Duration::from_millis(5)).await;
         }
         let log = root.path().join("startup.log");
         // No overall deadline: pending probes keep waiting until explicit cancellation.
@@ -1695,7 +1695,7 @@ mod tests {
             &log,
             std::future::pending::<Result<bool>>,
             async {
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                switchy_async::time::sleep(Duration::from_millis(40)).await;
                 Ok(())
             },
         )
@@ -1749,7 +1749,7 @@ mod tests {
         assert!(StartupOwnership::acquire(&paths).is_ok());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn startup_log_creates_missing_runtime_directory_and_truncates_on_restart() {
         use std::io::Write;
 

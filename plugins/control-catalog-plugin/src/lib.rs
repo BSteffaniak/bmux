@@ -222,15 +222,15 @@ impl ControlCatalogPlugin {
                         ] {
                             match received {
                                 Ok(()) => catalog.bump(scopes, false),
-                                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                                Err(switchy_async::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                                     catalog.bump(scopes, true);
                                 }
-                                Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                                Err(switchy_async::sync::broadcast::error::TryRecvError::Closed) => {
                                     catalog.bump(scopes, true);
                                     catalog.disconnected.store(true, Ordering::Release);
                                     catalog.stop.store(true, Ordering::Release);
                                 }
-                                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {}
+                                Err(switchy_async::sync::broadcast::error::TryRecvError::Empty) => {}
                             }
                         }
                         std::thread::sleep(std::time::Duration::from_millis(10));

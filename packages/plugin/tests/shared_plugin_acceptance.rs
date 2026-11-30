@@ -189,7 +189,7 @@ fn cleanup(adapter: &NativeAdapter, handle: u64, context: PluginCreateContext) {
     assert_eq!(adapter.ack(handle, 100), abi::OK);
     assert_eq!(adapter.destroy(handle), abi::OK);
 }
-#[tokio::test]
+#[switchy_async::test]
 async fn native_and_static_have_identical_mutation_outcomes() {
     let definition = definition();
     let host_scope =
@@ -204,7 +204,7 @@ async fn native_and_static_have_identical_mutation_outcomes() {
     let callback_host = bmux_plugin::LoaderCallbackHost::new(
         host_scope.clone(),
         Arc::new(instance.clone()),
-        tokio::runtime::Handle::current(),
+        switchy_async::runtime::Handle::current(),
     );
     let activation = host_scope
         .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)

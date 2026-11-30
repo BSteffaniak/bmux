@@ -1,7 +1,7 @@
 //! Output-only attach lifecycle and bounded external viewport updates.
 use anyhow::{Result, bail};
 use bmux_terminal::event::Event;
-use tokio::sync::watch;
+use switchy_async::sync::watch;
 
 use super::input::TerminalGeometry;
 use super::runtime::{AttachTerminal, AttachTerminalEventFuture};
@@ -191,7 +191,7 @@ mod tests {
     use super::super::runtime::AttachTerminal;
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn observed_geometry_is_derived_without_publishing_resize_input() {
         let (mut driver, sender) =
             headless_attach_channel(TerminalGeometry { cols: 80, rows: 24 }).unwrap();
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(driver.geometry().cols, 120);
         // Observation never injects a resize event (or an input event).
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(10), driver.next_event())
+            switchy_async::time::timeout(std::time::Duration::from_millis(10), driver.next_event())
                 .await
                 .is_err()
         );
@@ -221,7 +221,7 @@ mod tests {
         assert!(driver.next_event().await.unwrap().is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn viewport_is_latest_only_guarded_and_orderly_closed() {
         let (mut driver, sender) =
             headless_attach_channel(TerminalGeometry { cols: 80, rows: 24 }).unwrap();

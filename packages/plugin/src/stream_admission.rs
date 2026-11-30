@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bmux_ipc::transport::ErasedIpcStream;
-use tokio::sync::Notify;
+use switchy_async::sync::Notify;
 use uuid::Uuid;
 
 #[derive(Debug, Default)]
@@ -279,7 +279,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn revoke_wakes_every_waiter_and_is_idempotent() {
         let (binding, revocation) =
             StreamAdmissionBinding::new(Uuid::from_u128(1), Uuid::from_u128(2));
@@ -289,36 +289,36 @@ mod tests {
         let waiters = (0..4)
             .map(|_| {
                 let binding = Arc::clone(&binding);
-                tokio::spawn(async move { binding.revoked().await })
+                switchy_async::task::spawn(async move { binding.revoked().await })
             })
             .collect::<Vec<_>>();
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         let clone = revocation.clone();
         revocation.revoke();
         clone.revoke();
         for waiter in waiters {
-            tokio::time::timeout(Duration::from_secs(1), waiter)
+            switchy_async::time::timeout(Duration::from_secs(1), waiter)
                 .await
                 .expect("waiter woken")
                 .unwrap();
         }
         assert!(binding.is_revoked());
         // Already revoked: resolves immediately.
-        tokio::time::timeout(Duration::from_millis(100), binding.revoked())
+        switchy_async::time::timeout(Duration::from_millis(100), binding.revoked())
             .await
             .unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn revoked_future_is_cancel_safe() {
         let (binding, revocation) = StreamAdmissionBinding::new(Uuid::new_v4(), Uuid::new_v4());
         assert!(
-            tokio::time::timeout(Duration::from_millis(10), binding.revoked())
+            switchy_async::time::timeout(Duration::from_millis(10), binding.revoked())
                 .await
                 .is_err()
         );
         revocation.revoke();
-        tokio::time::timeout(Duration::from_millis(100), binding.revoked())
+        switchy_async::time::timeout(Duration::from_millis(100), binding.revoked())
             .await
             .unwrap();
     }

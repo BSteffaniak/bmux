@@ -18,7 +18,7 @@
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// A compression/decompression wrapper around an async duplex stream.
 ///
@@ -290,12 +290,12 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "compression-zstd")]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn compressed_stream_roundtrip() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
         // Create a duplex pair to simulate a network connection.
-        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (client, server) = switchy_async::io::duplex(64 * 1024);
 
         let mut writer = CompressedStream::new(client, 1);
         let mut reader = CompressedStream::new(server, 1);
@@ -305,7 +305,7 @@ mod tests {
 
         // Write + flush in a spawned task.
         let write_data = repeated.clone();
-        let write_task = tokio::spawn(async move {
+        let write_task = switchy_async::task::spawn(async move {
             writer.write_all(&write_data).await.unwrap();
             writer.flush().await.unwrap();
             writer.shutdown().await.unwrap();

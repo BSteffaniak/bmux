@@ -141,7 +141,7 @@ impl RemoteObject {
     pub(crate) fn poll_read(
         &self,
         cx: &Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
+        buf: &mut switchy_async::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let mut error = RtIoError::empty();
         let mut length = 0;

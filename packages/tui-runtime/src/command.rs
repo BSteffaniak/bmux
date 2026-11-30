@@ -127,7 +127,7 @@ impl<M: Send + 'static> Command<M> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn map_transforms_the_message_and_keeps_the_policy() {
         let command = Command::replace(CommandKey::new("work"), async { Some(2_u8) })
             .map(|value| format!("got {value}"));

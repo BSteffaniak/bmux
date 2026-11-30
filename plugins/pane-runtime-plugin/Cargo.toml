@@ -46,22 +46,13 @@ memchr = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-switchy_async = { workspace = true, features = [
-    "macros",
-    "rt-multi-thread",
-    "sync",
-    "time",
-    "tokio",
-] }
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 switchy_env = { workspace = true, features = ["std"] }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_pty = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
-# Only its runtime-free sync primitives, which run deterministically under either executor;
-# tasks, timers and tests go through switchy_async.
-tokio     = { workspace = true, features = ["sync"] }
 toml      = { workspace = true }
 toml_edit = { workspace = true }
 tracing   = { workspace = true, features = ["std"] }
@@ -132,6 +123,7 @@ simulator = [
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -156,3 +148,9 @@ forbid = [
     "SessionId::default(",
     "ClientId::default(",
 ]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use tokio::task::JoinSet;
+use switchy_async::task::JoinSet;
 
 use crate::ids::SubscriptionKey;
 use crate::mailbox::with_stats;
@@ -18,7 +18,7 @@ pub struct SubscriptionCompletion {
 
 struct ActiveSubscription {
     generation: u64,
-    abort: tokio::task::AbortHandle,
+    abort: switchy_async::task::AbortHandle,
 }
 
 pub struct SubscriptionScheduler<M> {

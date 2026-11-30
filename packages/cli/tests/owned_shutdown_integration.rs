@@ -6,7 +6,7 @@ mod support;
 use bmux_pane_runtime_plugin_api::pane_runtime_commands::client;
 use std::time::Duration;
 
-#[tokio::test]
+#[switchy_async::test]
 async fn one_stop_completes_all_runtimes_and_publishes_matching_receipt() {
     let mut server = support::ServerEnv::new("owned-shutdown");
     server.write_config(

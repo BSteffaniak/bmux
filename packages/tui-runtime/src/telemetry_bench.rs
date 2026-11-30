@@ -3,7 +3,7 @@ use std::hint::black_box;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use switchy_async::sync::mpsc;
 
 use crate::mailbox::{ReliableSender, observe_receive, stats_snapshot, with_stats};
 use crate::stats::{PresentationSample, QueueSource, RuntimeStats, TerminalDispatchRange, micros};

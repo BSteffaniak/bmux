@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[switchy_async::test]
 async fn activation_callback_authority_is_explicit_and_retired_before_publication() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let activation = instance
@@ -49,7 +49,7 @@ async fn activation_callback_authority_is_explicit_and_retired_before_publicatio
     instance.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cleanup_callbacks_do_not_reopen_normal_input_and_parent_close_fences_them() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let activation = instance
@@ -97,7 +97,7 @@ async fn cleanup_callbacks_do_not_reopen_normal_input_and_parent_close_fences_th
     instance.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cleanup_required_parent_preserves_failure_and_owned_tasks() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let activation = instance
@@ -109,7 +109,7 @@ async fn cleanup_required_parent_preserves_failure_and_owned_tasks() {
     let cleanup = activation
         .begin_lifecycle_invocation(LifecycleInvocationKind::Cleanup)
         .unwrap();
-    let (cancelled_tx, cancelled_rx) = tokio::sync::oneshot::channel();
+    let (cancelled_tx, cancelled_rx) = switchy_async::sync::oneshot::channel();
     cleanup
         .spawn("cleanup producer", |mut cancellation| async move {
             cancellation.cancelled().await;
@@ -135,7 +135,7 @@ async fn cleanup_required_parent_preserves_failure_and_owned_tasks() {
     instance.finish().unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn closing_an_activation_cannot_be_bypassed_by_stale_activation_authority() {
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     let activation = instance

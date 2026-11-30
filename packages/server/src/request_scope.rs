@@ -11,7 +11,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-tokio::task_local! {
+switchy_async::task_local! {
     static CURRENT: RequestScope;
 }
 
@@ -186,9 +186,9 @@ pub async fn watch_invocation<F: Future>(
             Some(deadline) if !deadline_reported && deadline < report_at => deadline,
             _ => report_at,
         };
-        tokio::select! {
+        switchy_async::select! {
             output = &mut invocation => return output,
-            () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
+            () = switchy_async::time::sleep_until(switchy_async::time::Instant::from_std(wake)) => {
                 let now = Instant::now();
                 let past_deadline = scope.deadline.is_some_and(|deadline| now >= deadline);
                 deadline_reported |= past_deadline;
@@ -228,7 +228,7 @@ mod tests {
         assert!(scope.describe_slowest().starts_with("a/v1.first "));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn the_current_scope_follows_run_and_defaults_to_no_deadline() {
         assert_eq!(RequestScope::current().deadline(), None);
         let deadline = Instant::now() + Duration::from_secs(5);

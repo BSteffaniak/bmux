@@ -1,8 +1,8 @@
 //! Retained, bounded acknowledgments from the original recording writer.
 //! These are live synchronization only; recovery validates canonical disk evidence.
 use anyhow::{Result, bail, ensure};
-use tokio::sync::watch;
-use tokio::time::Instant;
+use switchy_async::sync::watch;
+use switchy_async::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WriterProgress {
@@ -53,7 +53,7 @@ pub(crate) async fn wait_for_watermark(
             Instant::now() < deadline,
             "capture writer has not reached drained output watermark"
         );
-        tokio::time::timeout_at(deadline, acknowledgment.changed())
+        switchy_async::time::timeout_at(deadline, acknowledgment.changed())
             .await
             .map_err(|_| {
                 anyhow::anyhow!("capture writer has not reached drained output watermark")
@@ -101,7 +101,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn retained_progress_and_closed_success_are_visible_to_late_waiters() {
         let (publisher, acknowledgment) = channel();
         publisher.send_modify(|state| {
@@ -119,23 +119,23 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn progress_between_check_and_wait_is_not_lost() {
         let (publisher, acknowledgment) = channel();
         let deadline = Instant::now() + Duration::from_secs(1);
         let waiter = wait_for_watermark(acknowledgment, 4, deadline);
         let producer = async {
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
             publisher.send_modify(|state| {
                 state.ready = true;
                 state.watermark = 4;
             });
         };
-        let (result, ()) = tokio::join!(waiter, producer);
+        let (result, ()) = switchy_async::join!(waiter, producer);
         result.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn failure_overrides_watermark_and_missing_publisher_is_not_success() {
         let (publisher, acknowledgment) = channel();
         publisher.send_modify(|state| {
@@ -157,7 +157,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn unrelated_progress_does_not_reset_expired_deadline() {
         let (publisher, acknowledgment) = channel();
         let deadline = Instant::now();
@@ -175,25 +175,25 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn multiple_waiters_share_retained_progress() {
         let (publisher, acknowledgment) = channel();
         let deadline = Instant::now() + Duration::from_secs(1);
         let first = wait_for_watermark(acknowledgment.clone(), 3, deadline);
         let second = wait_for_watermark(acknowledgment, 5, deadline);
         let producer = async {
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
             publisher.send_modify(|state| {
                 state.ready = true;
                 state.watermark = 5;
             });
         };
-        let (first, second, ()) = tokio::join!(first, second, producer);
+        let (first, second, ()) = switchy_async::join!(first, second, producer);
         first.unwrap();
         second.unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn deadline_and_cancellation_do_not_leave_background_waiters() {
         let (publisher, acknowledgment) = channel();
         assert!(
@@ -201,7 +201,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let task = tokio::spawn(wait_for_watermark(
+        let task = switchy_async::task::spawn(wait_for_watermark(
             acknowledgment.clone(),
             1,
             Instant::now() + Duration::from_mins(1),

@@ -42,7 +42,7 @@ enum Phase {
 }
 struct Subscription {
     phase: Arc<Mutex<Phase>>,
-    stop: Arc<tokio::sync::Notify>,
+    stop: Arc<switchy_async::sync::Notify>,
 }
 fn owner(handle: u64) -> Result<Arc<Owner>> {
     owners()
@@ -284,7 +284,7 @@ unsafe extern "C" fn subscribe_cancel(
         let id = state.allocate()?;
         let subscription = Subscription {
             phase: Arc::new(Mutex::new(Phase::Waiting)),
-            stop: Arc::new(tokio::sync::Notify::new()),
+            stop: Arc::new(switchy_async::sync::Notify::new()),
         };
         let phase = Arc::clone(&subscription.phase);
         let stop = Arc::clone(&subscription.stop);
@@ -298,7 +298,7 @@ unsafe extern "C" fn subscribe_cancel(
         // by unsubscribe), never a parked thread per subscription.
         drop(runtime.spawn(async move {
             let _budget = budget;
-            tokio::select! {
+            switchy_async::select! {
                 _ = cancelled => {}
                 () = stop.notified() => {}
             }

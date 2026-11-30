@@ -669,7 +669,7 @@ mod tests {
         assert!(!flag.is_dirty());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn noop_orchestrator_returns_expected_defaults() {
         let orchestrator = NoopSnapshotOrchestrator;
         assert!(orchestrator.restore_if_present().await.unwrap().is_none());
@@ -686,7 +686,7 @@ mod tests {
         assert!(!status.enabled);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn handle_wraps_concrete_orchestrator() {
         let handle = SnapshotOrchestratorHandle::noop();
         assert!(

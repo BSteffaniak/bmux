@@ -30,11 +30,11 @@ type HostMap = Mutex<BTreeMap<String, Managed>>;
 pub(crate) struct ManagedHosts {
     hosts: Arc<HostMap>,
     /// The host's runtime, captured at activation. Plugins never build one.
-    runtime: Mutex<Option<tokio::runtime::Handle>>,
+    runtime: Mutex<Option<switchy_async::runtime::Handle>>,
 }
 impl ManagedHosts {
     /// Bind the runtime the host activated this instance on.
-    pub(crate) fn bind_runtime(&self, runtime: Option<tokio::runtime::Handle>) {
+    pub(crate) fn bind_runtime(&self, runtime: Option<switchy_async::runtime::Handle>) {
         if let Ok(mut slot) = self.runtime.lock() {
             *slot = runtime;
         }
@@ -42,12 +42,12 @@ impl ManagedHosts {
 
     /// The host runtime demo work runs on: the one bound at activation, or
     /// the runtime the current call is running on.
-    fn runtime(&self) -> anyhow::Result<tokio::runtime::Handle> {
+    fn runtime(&self) -> anyhow::Result<switchy_async::runtime::Handle> {
         self.runtime
             .lock()
             .ok()
             .and_then(|slot| slot.clone())
-            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .or_else(|| switchy_async::runtime::Handle::try_current().ok())
             .ok_or_else(|| anyhow::anyhow!("host runtime unavailable for demo execution"))
     }
 
@@ -468,7 +468,7 @@ mod definition_tests {
 
     #[test]
     fn each_instance_uses_only_the_runtime_it_was_activated_on() {
-        let host = tokio::runtime::Builder::new_current_thread()
+        let host = switchy_async::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let first = super::ManagedHosts::default();

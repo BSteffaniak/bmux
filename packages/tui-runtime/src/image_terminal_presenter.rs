@@ -296,7 +296,7 @@ where
         self.terminal.set_presentation_clock(Some(clock));
     }
     fn restore(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> {
-        futures_util::future::lazy(move |_| self.cleanup_presentation())
+        switchy_async::future::lazy(move |_| self.cleanup_presentation())
     }
 
     fn resize(&mut self, size: Size) {
@@ -342,7 +342,7 @@ where
         self.terminal.set_presentation_clock(Some(clock));
     }
     fn restore(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> {
-        futures_util::future::lazy(move |_| self.cleanup_presentation())
+        switchy_async::future::lazy(move |_| self.cleanup_presentation())
     }
 
     fn resize(&mut self, size: Size) {
@@ -628,7 +628,7 @@ impl<R, Q, O: crate::presenter::CancellableOutput, T, Take, Commit>
             return Err(io::Error::other("frame in flight").into());
         }
         let mut delivery = crate::presenter::Delivery::start(&mut self.output, bytes)?;
-        let result = tokio::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
+        let result = switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
             .await
             .unwrap_or_else(|_| {
                 Err(io::Error::new(
@@ -673,7 +673,7 @@ impl<R, Q, O: crate::presenter::CancellableOutput, T, Take, Commit>
             bytes.extend_from_slice(pointer.bytes());
         }
         let mut delivery = crate::presenter::Delivery::start(&mut self.output, bytes)?;
-        let result = tokio::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
+        let result = switchy_async::time::timeout(deadline, std::future::poll_fn(|cx| delivery.poll(cx)))
             .await
             .unwrap_or_else(|_| {
                 Err(io::Error::new(
@@ -928,7 +928,7 @@ mod async_tests {
     }
     struct App {
         value: u64,
-        observed: tokio::sync::mpsc::UnboundedSender<u64>,
+        observed: switchy_async::sync::mpsc::UnboundedSender<u64>,
     }
     impl Program for App {
         type Message = u64;
@@ -958,17 +958,17 @@ mod async_tests {
     }
     async fn started(count: &AtomicUsize) {
         while count.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn actual_image_delivery_keeps_input_live_and_commits_exact_snapshot_without_backlog() {
         let release = Arc::new(AtomicBool::new(false));
         let count = Arc::new(AtomicUsize::new(0));
         let alive = Arc::new(AtomicUsize::new(0));
-        let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
-        let (committed, mut commits) = tokio::sync::mpsc::unbounded_channel();
+        let (observed, mut observations) = switchy_async::sync::mpsc::unbounded_channel();
+        let (committed, mut commits) = switchy_async::sync::mpsc::unbounded_channel();
         let inner = ImageTerminalPresenter::new(
             Terminal::new(Vec::new(), Rect::new(0, 0, 2, 1)),
             paint,
@@ -1020,8 +1020,8 @@ mod async_tests {
             assert_eq!(commits.recv().await, Some(2), "coalesce to latest frame");
             handle.send(99).await.expect("quit");
         };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(Box::pin(runtime.run()), drive)
+        let (result, ()) = switchy_async::time::timeout(Duration::from_secs(3), async {
+            switchy_async::join!(Box::pin(runtime.run()), drive)
         })
         .await
         .expect("bounded runtime");
@@ -1030,9 +1030,9 @@ mod async_tests {
         assert!(count.load(Ordering::SeqCst) <= 3);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn actual_image_failed_flush_preserves_committed_scene_and_drops_candidate() {
-        let (observed, _) = tokio::sync::mpsc::unbounded_channel();
+        let (observed, _) = switchy_async::sync::mpsc::unbounded_channel();
         let commits = Arc::new(AtomicUsize::new(0));
         let committed = Arc::clone(&commits);
         let inner = ImageTerminalPresenter::new(
@@ -1101,7 +1101,7 @@ mod async_tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn partial_kitty_output_is_terminated_before_cleanup_or_restoration() {
         struct PartialOutput {
             bytes: Arc<std::sync::Mutex<Vec<u8>>>,
@@ -1122,7 +1122,7 @@ mod async_tests {
             }
         }
         let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (observed, _) = tokio::sync::mpsc::unbounded_channel();
+        let (observed, _) = switchy_async::sync::mpsc::unbounded_channel();
         let mut app = App { value: 0, observed };
         // Pointer output is not under test; keep it independent of the host
         // terminal (detection would otherwise enable OSC 22 in kitty, ghostty,
@@ -1204,7 +1204,7 @@ mod async_tests {
     }
 
     #[cfg(all(target_os = "linux", feature = "image-kitty", feature = "terminal-io"))]
-    #[tokio::test]
+    #[switchy_async::test]
     #[expect(
         clippy::too_many_lines,
         reason = "single PTY owns probe/upload/timeout teardown sequence end to end"
@@ -1360,13 +1360,13 @@ mod async_tests {
         let id = command_field(&probe, ",i=");
         let ack = format!("\x1b_Gi={id};OK\x1b\\");
         master.write_all(&ack.as_bytes()[..5]).unwrap();
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         master.write_all(&ack.as_bytes()[5..]).unwrap();
         master.write_all(b"\x1b_Gi=0;unmatched\x1b\\q").unwrap();
         let unmatched = crate::input::OpaqueInputQueue::default();
         let mut accepted = false;
         let mut key = false;
-        tokio::time::timeout(Duration::from_secs(2), async {
+        switchy_async::time::timeout(Duration::from_secs(2), async {
             while !accepted || !key {
                 match input.recv().await.unwrap().unwrap() {
                     RawInputPacket::Opaque(frame) => {
@@ -1450,7 +1450,7 @@ mod async_tests {
     }
 
     #[cfg(all(target_os = "linux", feature = "image-kitty"))]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn actual_output_probe_ack_is_connection_local_and_late_ack_falls_back() {
         struct Recorded(Arc<std::sync::Mutex<Vec<u8>>>);
         impl crate::CancellableOutput for Recorded {
@@ -1509,7 +1509,7 @@ mod async_tests {
     }
 
     #[cfg(feature = "image-kitty")]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn actual_midcodec_token_cancellation_reclaims_and_joins_owned_worker() {
         struct EncodingOutput {
             checkpoint: std::sync::mpsc::Sender<()>,
@@ -1575,7 +1575,7 @@ mod async_tests {
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn owned_frame_encoding_runs_on_output_worker_not_input_thread() {
         struct ThreadOutput(std::thread::ThreadId);
         impl crate::CancellableOutput for ThreadOutput {
@@ -1604,12 +1604,12 @@ mod async_tests {
         assert!(completed.terminal.retained_buffer().is_some());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn actual_image_quit_cancels_gated_flush_and_joins_worker() {
         image_quit_cleanup(true).await;
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn image_quit_reports_blocked_cleanup_without_hanging_or_detaching() {
         image_quit_cleanup(false).await;
     }
@@ -1618,7 +1618,7 @@ mod async_tests {
         let release = Arc::new(AtomicBool::new(false));
         let count = Arc::new(AtomicUsize::new(0));
         let alive = Arc::new(AtomicUsize::new(0));
-        let (observed, _) = tokio::sync::mpsc::unbounded_channel();
+        let (observed, _) = switchy_async::sync::mpsc::unbounded_channel();
         let mut terminal = Terminal::new(Vec::new(), Rect::new(0, 0, 2, 1));
         // This regression isolates image cancellation and restoration; pointer
         // stack failure behavior has its own explicit-capability coverage.
@@ -1655,13 +1655,13 @@ mod async_tests {
                 // The cancelled frame's gate remains closed. Open only after
                 // the restoration transaction has acquired the reclaimed owner.
                 while count.load(Ordering::SeqCst) < 2 {
-                    tokio::task::yield_now().await;
+                    switchy_async::task::yield_now().await;
                 }
                 release.store(true, Ordering::SeqCst);
             }
         };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(Box::pin(runtime.run()), drive)
+        let (result, ()) = switchy_async::time::timeout(Duration::from_secs(3), async {
+            switchy_async::join!(Box::pin(runtime.run()), drive)
         })
         .await
         .expect("bounded cancellation");
@@ -1778,7 +1778,7 @@ mod prepared_tests {
             program.scopes.last()
         );
     }
-    #[tokio::test]
+    #[switchy_async::test]
     async fn image_pointer_lifecycle_delegates_through_context_adapter() {
         use crate::presenter::PointerContextPresenter;
         use bmux_terminal_protocol::pointer_output::PointerShapeCapability;

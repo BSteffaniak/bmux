@@ -55,7 +55,7 @@ impl PluginInstance for Delayed {
         Box::pin(async move {
             match contract.as_str() {
                 // Paused-clock long operation: far beyond any former cap.
-                "long" => tokio::time::sleep(Duration::from_secs(45)).await,
+                "long" => switchy_async::time::sleep(Duration::from_secs(45)).await,
                 // Cooperative cancellation that registers no waker of its own.
                 "cooperative" => {
                     std::future::poll_fn(|_| {
@@ -193,7 +193,7 @@ async fn activate(execution: &Arc<LoadedExecution>) -> usize {
         .unwrap();
     // Test guard only: a lost wake fails the test instead of hanging it.
     let (outcome, polls) =
-        tokio::time::timeout(Duration::from_secs(10), observe(execution, activation))
+        switchy_async::time::timeout(Duration::from_secs(10), observe(execution, activation))
             .await
             .expect("activation is woken");
     assert!(matches!(outcome, NativeOutcome::Unit));
@@ -208,7 +208,7 @@ async fn retire(execution: Arc<LoadedExecution>) {
         .await
         .unwrap();
     let (outcome, _) =
-        tokio::time::timeout(Duration::from_secs(10), observe(&execution, deactivation))
+        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, deactivation))
             .await
             .expect("deactivation is woken");
     assert!(matches!(outcome, NativeOutcome::Unit));
@@ -224,7 +224,7 @@ fn load(
     unsafe { DefinitionArtifact::from_process_descriptor(&raw const descriptor.base.base) }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn negotiated_guest_completes_from_its_own_wake_without_repolling() {
     let artifact = load(&native::WAKE).unwrap();
     let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
@@ -289,12 +289,12 @@ async fn retire_static(execution: Arc<LoadedExecution>) {
     execution.destroy().await.unwrap();
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn static_operation_completes_from_its_own_wake_without_repolling() {
     let execution = static_execution();
     let id = extension(&execution, "delayed");
     let started = Instant::now();
-    let (outcome, polls) = tokio::time::timeout(Duration::from_secs(10), observe(&execution, id))
+    let (outcome, polls) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, id))
         .await
         .expect("operation is woken");
     assert!(started.elapsed() >= DELAY);
@@ -305,11 +305,11 @@ async fn static_operation_completes_from_its_own_wake_without_repolling() {
     retire_static(execution).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[switchy_async::test(start_paused = true)]
 async fn static_operation_far_beyond_former_cap_completes() {
     let execution = static_execution();
     let id = extension(&execution, "long");
-    let started = tokio::time::Instant::now();
+    let started = switchy_async::time::Instant::now();
     // No timeout wrapper: the paused clock auto-advances only while every task
     // waits, so this completes exactly when the author's 45s timer fires.
     let (outcome, polls) = observe(&execution, id).await;
@@ -320,13 +320,13 @@ async fn static_operation_far_beyond_former_cap_completes() {
     retire_static(execution).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn cancellation_wakes_observer_of_cooperative_operation() {
     let execution = static_execution();
     let id = extension(&execution, "cooperative");
     let observer = {
         let execution = Arc::clone(&execution);
-        tokio::spawn(async move { observe(&execution, id).await })
+        switchy_async::task::spawn(async move { observe(&execution, id).await })
     };
     // Let the observer reach its waker-driven wait before cancelling.
     while execution
@@ -337,10 +337,10 @@ async fn cancellation_wakes_observer_of_cooperative_operation() {
         .unwrap()
         .is_none()
     {
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
     }
     execution.cancel(id).unwrap();
-    let (outcome, _) = tokio::time::timeout(Duration::from_secs(10), observer)
+    let (outcome, _) = switchy_async::time::timeout(Duration::from_secs(10), observer)
         .await
         .expect("cancellation wakes the observer")
         .unwrap();
@@ -349,7 +349,7 @@ async fn cancellation_wakes_observer_of_cooperative_operation() {
     retire_static(execution).await;
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
     let execution = static_execution();
     let id = extension(&execution, "delayed");
@@ -366,7 +366,7 @@ async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
     // The racing poller restores the slot, then releases contenders.
     *call.state.lock().unwrap() = held;
     drop(ReleaseContended(&call));
-    tokio::time::timeout(Duration::from_secs(10), signal.wait())
+    switchy_async::time::timeout(Duration::from_secs(10), signal.wait())
         .await
         .expect("contended observer is woken")
         .unwrap();

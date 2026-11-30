@@ -131,7 +131,7 @@ impl Sandbox {
             self.env.data_dir.clone(),
             self.env.state_dir.clone(),
         );
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("test runtime");
@@ -149,7 +149,7 @@ impl Sandbox {
             client.enable_event_push().await.expect("enable event push");
             loop {
                 let event =
-                    tokio::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
+                    switchy_async::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
                         .await
                         .expect("the retained presentation is replayed")
                         .expect("event stream open");
@@ -359,7 +359,7 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         sandbox.env.data_dir.clone(),
         sandbox.env.state_dir.clone(),
     );
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("test runtime");
@@ -377,7 +377,7 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         let kind = bmux_plugin::surface::presentation_event_kind("example.presentation");
         loop {
             let event =
-                tokio::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
+                switchy_async::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
                     .await
                     .expect("the retained presentation is replayed")
                     .expect("event stream open");

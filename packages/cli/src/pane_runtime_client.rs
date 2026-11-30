@@ -142,7 +142,7 @@ mod pointer_grid_negotiation_tests {
             _payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
-            futures_util::future::lazy(move |_| {
+            switchy_async::future::lazy(move |_| {
                 assert_eq!(capability, "bmux.pane_runtime.pointer_grid.v1");
                 assert_eq!(interface, "pane-runtime-pointer-grid-v2");
                 assert_eq!(operation, "capabilities");
@@ -168,7 +168,7 @@ mod pointer_grid_negotiation_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn selection_is_explicit_and_only_absent_provider_downgrades() {
         assert!(pointer_grid_available(&mut Probe(1)).await.unwrap());
         assert!(!pointer_grid_available(&mut Probe(2)).await.unwrap());
@@ -482,7 +482,7 @@ mod history_tests {
             _payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
-            futures_util::future::lazy(move |_| {
+            switchy_async::future::lazy(move |_| {
                 use super::AttachState::{HistoryEnd, HistoryFetchError, HistorySliceV1};
                 if operation == "attach-history-slice-v1" {
                     return Ok(bmux_plugin_sdk::encode_service_message(
@@ -527,7 +527,7 @@ mod history_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn tail_joins_paginated_wrapped_rows_with_capture_width_padding() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
@@ -621,7 +621,7 @@ mod history_tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn entry_resolves_physical_boundary_without_fetching_target_or_later_rows() {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 4,
@@ -669,7 +669,7 @@ mod history_tests {
             payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
-            futures_util::future::lazy(move |_| {
+            switchy_async::future::lazy(move |_| {
                 use super::AttachState::{HistoryEnd, HistoryFetchError, HistorySliceV1};
                 #[derive(serde::Deserialize)]
                 struct RowRequest {
@@ -719,7 +719,7 @@ mod history_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn empty_suffix_entry_and_refresh_preserve_boundary() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
@@ -801,7 +801,7 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&backward.rows[0], 2), "  ");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn decoded_line_cache_reuses_admitted_assembly_without_budget_charge() {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
@@ -849,7 +849,7 @@ mod history_tests {
         assert_eq!(admitted, (remaining, requests, styles.len()));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn small_capture_assembles_each_screen_row_once() {
         struct CountingClient(usize);
         impl bmux_plugin_sdk::TypedDispatchClient for CountingClient {
@@ -959,7 +959,7 @@ mod history_tests {
     ) {
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
 
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
         // No responder runs: any accidental service call stalls until the timeout.
         let mut client = bmux_plugin::AsyncServiceClient::bind(1, sender)
             .unwrap()
@@ -969,7 +969,7 @@ mod history_tests {
         // remains; falling through to general assembly would fail this case.
         resident.remaining = 0;
         let revision = resident.revision.clone();
-        let cache = std::sync::Arc::new(tokio::sync::Mutex::new(resident));
+        let cache = std::sync::Arc::new(switchy_async::sync::Mutex::new(resident));
         for offset in [0, 40, 20, 1, 39, 0] {
             let request = Request {
                 boundary: None,
@@ -983,7 +983,7 @@ mod history_tests {
                 anchor: None,
                 delta: 0,
             };
-            let window = tokio::time::timeout(
+            let window = switchy_async::time::timeout(
                 std::time::Duration::from_secs(1),
                 fetch_with_client(&mut client, request, cache.clone()),
             )
@@ -1027,8 +1027,8 @@ mod history_tests {
         cache.retain_images(1, &anchors, &[]);
         cache.remaining = 0;
         let revision = cache.revision.clone();
-        let shared = std::sync::Arc::new(tokio::sync::Mutex::new(cache.clone()));
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let shared = std::sync::Arc::new(switchy_async::sync::Mutex::new(cache.clone()));
+        let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
         let mut client = bmux_plugin::AsyncServiceClient::bind(1, sender)
             .unwrap()
             .with_backpressure();
@@ -1045,7 +1045,7 @@ mod history_tests {
                 anchor: anchors.last().copied(),
                 delta,
             };
-            let window = tokio::time::timeout(
+            let window = switchy_async::time::timeout(
                 std::time::Duration::from_secs(1),
                 fetch_with_client(&mut client, request, shared.clone()),
             )
@@ -1191,7 +1191,7 @@ mod history_tests {
         assert!(!std::sync::Arc::ptr_eq(&revision, &cache.revision));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn captured_tail_boundary_retries_do_not_duplicate_decoded_lines() {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
@@ -1278,7 +1278,7 @@ mod history_tests {
         assert_eq!(remaining, admitted);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn decoded_cache_retains_more_than_256_short_lines_within_byte_budget() {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
@@ -1546,7 +1546,7 @@ mod history_tests {
         assert!(cache.cached_images(80, &other).is_none());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn worker_snapshot_shares_line_index_until_mutation() {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
@@ -1683,7 +1683,7 @@ mod history_tests {
         assert_eq!(styles.as_slice(), &[style, bold]);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn eviction_refetches_missing_lines_without_replacing_capture() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
@@ -1998,7 +1998,7 @@ mod history_tests {
             _payload: Vec<u8>,
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
-            futures_util::future::lazy(move |_| {
+            switchy_async::future::lazy(move |_| {
                 assert!(matches!(
                     operation,
                     "attach-history-slice-v1" | "attach-main-row-slice-v1"
@@ -2062,7 +2062,7 @@ mod history_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn captured_window_preserves_checked_contract_through_read_cache() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
@@ -2093,7 +2093,7 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&window.rows[0], 2), "AB");
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     #[allow(
         clippy::too_many_lines,
         reason = "sequential fetch, resize and navigation assertions share one immutable capture"
@@ -2682,7 +2682,7 @@ impl CapturedHistoryCache {
             isize,
         ),
     ) -> Option<bmux_attach_pipeline::PaneScrollbackWindow> {
-        use futures_util::FutureExt;
+        use switchy_async::future::FutureExt;
         if self.identity != Some(identity) {
             return None;
         }
@@ -4611,11 +4611,11 @@ mod one_way_input_contract_tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn checked_native_input_is_one_way_and_never_waits_for_a_reply() {
         use bmux_ipc::{Envelope, EnvelopeKind, Response, ResponsePayload};
-        let (client_stream, server_stream) = tokio::io::duplex(8192);
-        let server = tokio::spawn(async move {
+        let (client_stream, server_stream) = switchy_async::io::duplex(8192);
+        let server = switchy_async::task::spawn(async move {
             let mut stream = bmux_ipc::transport::ErasedIpcStream::new(Box::new(server_stream));
             let hello = stream.recv_envelope().await.unwrap();
             let bmux_ipc::Request::Hello { contract, .. } =
