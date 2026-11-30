@@ -1058,3 +1058,218 @@ fn if_room_adornments_are_omitted_when_the_first_row_is_full() {
         );
     }
 }
+
+/// Items whose sides (and unified line) carry `lane` content.
+fn lane_items<'a>(text: &'a str, lane: &'a [Span]) -> Vec<DiffRowItem<'a>> {
+    vec![
+        unified(
+            DiffLineKind::Added,
+            DiffRowText::plain(text).with_lane(lane),
+        ),
+        DiffRowItem::SideBySide {
+            old: Some(DiffRowCell::new(
+                DiffLineKind::Removed,
+                Some(1),
+                DiffRowText::plain(text).with_lane(lane),
+            )),
+            new: Some(DiffRowCell::new(
+                DiffLineKind::Added,
+                Some(1),
+                DiffRowText::plain("short"),
+            )),
+        },
+        DiffRowItem::SideBySide {
+            old: None,
+            new: Some(DiffRowCell::new(
+                DiffLineKind::Added,
+                Some(1),
+                DiffRowText::plain(text).with_lane(lane),
+            )),
+        },
+    ]
+}
+
+#[test]
+fn lanes_reserve_the_same_cells_on_every_row_and_paint_where_reported() {
+    let lanes: [&[Span]; 4] = [
+        &[Span::styled("💬2", Style::default().fg(Color::Yellow))],
+        &[Span::raw("#9+")],
+        &[Span::raw("界界界")],
+        &[],
+    ];
+    for lane_content in lanes {
+        let expected: String = lane_content
+            .iter()
+            .map(|span| span.content.clone())
+            .collect();
+        for lane in [1_usize, 3, 4] {
+            for text in TEXTS {
+                for width in 0..48_u16 {
+                    for overflow in OVERFLOWS {
+                        let options = options(DiffGutterShape::LineNumbersThenMarker, overflow)
+                            .with_lane(lane);
+                        for item in lane_items(text, lane_content) {
+                            let layout = layout_diff_row(item, width, options, &style());
+                            let context = format!("{text:?} {width} {lane} {overflow:?}");
+                            for row in layout.rows() {
+                                assert_eq!(painted_width(row), usize::from(width), "{context}");
+                            }
+                            assert_eq!(
+                                diff_row_height(item, width, options),
+                                layout.height(),
+                                "{context}"
+                            );
+                            let buffer = paint(&layout);
+                            for column in layout.columns().iter().filter(|column| column.present) {
+                                let Some(cells) = column.lane.clone() else {
+                                    // Without a lane, the content takes the whole area.
+                                    assert_eq!(column.content.end, column.cells.end, "{context}");
+                                    continue;
+                                };
+                                assert_eq!(cells.len(), lane, "{context}");
+                                assert_eq!(cells.end, column.cells.end, "{context}");
+                                assert!(
+                                    column.content.end + 1 == cells.start
+                                        && column.content.start < column.content.end,
+                                    "a gap and at least one content cell: {context}"
+                                );
+                                // Every row of the column keeps the lane: no source grapheme is
+                                // painted in the gap or the lane.
+                                for segment in layout
+                                    .segments()
+                                    .iter()
+                                    .filter(|segment| segment.side == column.side)
+                                {
+                                    assert_eq!(segment.lane.as_ref(), Some(&cells), "{context}");
+                                    for cell in layout.selection_cells(segment) {
+                                        let end = usize::from(cell.x + cell.width);
+                                        assert!(end < cells.start, "{context}");
+                                    }
+                                    for x in cells.clone() {
+                                        assert_eq!(
+                                            layout.hit(segment.row, x).map(|hit| hit.target),
+                                            Some(DiffRowHitTarget::Lane),
+                                            "{context}"
+                                        );
+                                    }
+                                    if segment.row > 0 {
+                                        let blank = row_text(&buffer, cells.clone(), segment.row);
+                                        assert_eq!(blank.trim(), "", "{context}");
+                                    }
+                                }
+                            }
+                            for painted in layout.lanes() {
+                                assert_eq!(painted.row, 0, "{context}");
+                                let column = layout
+                                    .columns()
+                                    .iter()
+                                    .find(|column| column.side == painted.side)
+                                    .unwrap();
+                                let lane_cells = column.lane.clone().unwrap();
+                                assert_eq!(painted.cells.start, lane_cells.start, "{context}");
+                                assert!(painted.cells.end <= lane_cells.end, "{context}");
+                                let shown = row_text(&buffer, painted.cells.clone(), 0);
+                                assert!(expected.starts_with(&shown), "{shown:?}: {context}");
+                                assert_eq!(
+                                    layout.lane_at(0, painted.cells.start).map(|at| &at.cells),
+                                    Some(&painted.cells),
+                                    "{context}"
+                                );
+                                assert_eq!(layout.lane_at(1, painted.cells.start), None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lane_content_is_clipped_whole_and_a_lane_without_content_stays_blank() {
+    let options = options(
+        DiffGutterShape::LineNumbersThenMarker,
+        DiffRowOverflow::Wrap,
+    )
+    .with_lane(3);
+    let wide = [Span::raw("界界")];
+    let item = unified(
+        DiffLineKind::Added,
+        DiffRowText::plain("x").with_lane(&wide),
+    );
+    let layout = layout_diff_row(item, 40, options, &style());
+    // Two wide graphemes need four cells: only the first is painted, never half of one.
+    let painted = &layout.lanes()[0];
+    assert_eq!(painted.cells.len(), 2);
+    assert_eq!(row_text(&paint(&layout), painted.cells.clone(), 0), "界");
+    let item = unified(DiffLineKind::Added, DiffRowText::plain("x"));
+    let layout = layout_diff_row(item, 40, options, &style());
+    assert_eq!(layout.lanes(), []);
+    let lane = layout.columns()[0].lane.clone().unwrap();
+    assert_eq!(row_text(&paint(&layout), lane, 0).trim(), "");
+}
+
+#[test]
+fn lanes_are_dropped_explicitly_when_a_side_is_too_narrow() {
+    let lane = 4;
+    let options = options(
+        DiffGutterShape::LineNumbersThenMarker,
+        DiffRowOverflow::Wrap,
+    )
+    .with_lane(lane);
+    let gutter = options.gutter.unified_width();
+    let content = [Span::raw("💬2")];
+    let at = |width: usize| {
+        let item = unified(
+            DiffLineKind::Added,
+            DiffRowText::plain("text").with_lane(&content),
+        );
+        layout_diff_row(item, u16::try_from(width).unwrap(), options, &style())
+    };
+    // The narrowest side with a lane keeps one content cell and the gap.
+    let narrowest = gutter + 1 + 1 + lane;
+    assert!(at(narrowest).columns()[0].lane.is_some());
+    let without = at(narrowest - 1);
+    assert_eq!(without.columns()[0].lane, None);
+    assert_eq!(without.lanes(), []);
+    // A lane does not change how a line without one wraps in the same narrow area.
+    assert_eq!(
+        without.segments(),
+        layout_diff_row(
+            unified(DiffLineKind::Added, DiffRowText::plain("text")),
+            u16::try_from(narrowest - 1).unwrap(),
+            options,
+            &style()
+        )
+        .segments()
+    );
+}
+
+#[test]
+fn rows_with_and_without_lane_content_wrap_alike() {
+    // The lane is the document's: a line with lane content and one without wrap identically.
+    let options =
+        options(DiffGutterShape::MarkerThenLineNumber, DiffRowOverflow::Wrap).with_lane(4);
+    let content = [Span::raw("💬1")];
+    for text in TEXTS {
+        for width in 0..48_u16 {
+            let with = layout_diff_row(
+                unified(
+                    DiffLineKind::Context,
+                    DiffRowText::plain(text).with_lane(&content),
+                ),
+                width,
+                options,
+                &style(),
+            );
+            let without = layout_diff_row(
+                unified(DiffLineKind::Context, DiffRowText::plain(text)),
+                width,
+                options,
+                &style(),
+            );
+            assert_eq!(with.segments(), without.segments(), "{text:?} {width}");
+            assert_eq!(with.columns(), without.columns(), "{text:?} {width}");
+        }
+    }
+}

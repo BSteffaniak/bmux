@@ -49,6 +49,9 @@ pub struct DiffRowText<'a> {
     pub syntax: &'a [DiffSyntaxRange],
     /// An adornment after the content on the first row, such as a badge.
     pub trailing: Option<DiffRowTrailing<'a>>,
+    /// Content of the side's lane on the first row ([`DiffRowOptions::lane`]), such as a
+    /// comment marker. Clipped to the lane at grapheme boundaries; ignored without a lane.
+    pub lane: Option<&'a [Span]>,
 }
 
 impl<'a> DiffRowText<'a> {
@@ -60,6 +63,7 @@ impl<'a> DiffRowText<'a> {
             changed_ranges: &[],
             syntax: &[],
             trailing: None,
+            lane: None,
         }
     }
 
@@ -82,6 +86,28 @@ impl<'a> DiffRowText<'a> {
     pub const fn with_trailing(mut self, trailing: DiffRowTrailing<'a>) -> Self {
         self.trailing = Some(trailing);
         self
+    }
+
+    /// Return this text with content for its side's lane on the first row.
+    #[must_use]
+    pub const fn with_lane(mut self, lane: &'a [Span]) -> Self {
+        self.lane = Some(lane);
+        self
+    }
+}
+
+/// Cells between a side's content area and its lane.
+const LANE_GAP: usize = 1;
+
+/// The content area and lane of a side whose cells after the gutter are `area` wide, for a
+/// lane of `lane` cells: `(content cells, lane cells)`. The lane and its gap are reserved only
+/// when at least one content cell is left; otherwise the side has no lane. The single source of
+/// lane geometry for [`layout_diff_row`] and [`diff_row_height`].
+const fn lane_split(area: usize, lane: usize) -> (usize, usize) {
+    if lane > 0 && area > lane + LANE_GAP {
+        (area - lane - LANE_GAP, lane)
+    } else {
+        (area, 0)
     }
 }
 
@@ -309,6 +335,12 @@ pub struct DiffRowOptions {
     /// to the next row whole, and it never occupies more cells than the
     /// content area.
     pub tab_width: u16,
+    /// Cells reserved at the end of every side's content area on every row, after a one-cell
+    /// gap: a lane for per-line markers such as comment indicators. Content wraps, truncates
+    /// or scrolls before it, and every row of the document reserves the same cells, so the
+    /// lane is a straight column. A side whose area cannot hold the lane, its gap and one
+    /// content cell has no lane ([`DiffRowColumn::lane`] is `None`). Zero: no lane.
+    pub lane: usize,
 }
 
 impl DiffRowOptions {
@@ -321,7 +353,15 @@ impl DiffRowOptions {
             overflow: DiffRowOverflow::Wrap,
             columns: DiffSplitColumns::Even,
             tab_width: DEFAULT_DIFF_TAB_WIDTH,
+            lane: 0,
         }
+    }
+
+    /// Return these options with a lane of `cells` at the end of every side's content area.
+    #[must_use]
+    pub const fn with_lane(mut self, cells: usize) -> Self {
+        self.lane = cells;
+        self
     }
 
     /// Return these options with a tab stop interval.
@@ -374,6 +414,8 @@ pub struct DiffRowColumn {
     pub content: Range<usize>,
     /// Gutter presentation.
     pub gutter: DiffGutterMode,
+    /// Cells of the side's lane ([`DiffRowOptions::lane`]) on every row, when it has one.
+    pub lane: Option<Range<usize>>,
 }
 
 /// Source mapping of one row of one column.
@@ -389,6 +431,8 @@ pub struct DiffRowSegment {
     pub cells: Range<usize>,
     /// Cells available to content on this row.
     pub content: Range<usize>,
+    /// Cells of the side's lane on this row, when it has one.
+    pub lane: Option<Range<usize>>,
     /// Column of the first painted grapheme of `bytes`.
     ///
     /// Selection fragments for this row can be registered from
@@ -413,6 +457,8 @@ pub enum DiffRowHitTarget {
     Gutter,
     /// Content cells.
     Content,
+    /// Lane cells ([`DiffRowOptions::lane`]).
+    Lane,
 }
 
 /// Source position under a cell of a laid-out item.
@@ -434,6 +480,17 @@ pub struct DiffRowHit {
 /// Cells covering part of a source range on one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRowCells {
+    /// Row within the item.
+    pub row: usize,
+    /// Covered cells.
+    pub cells: Range<usize>,
+}
+
+/// Cells lane content was painted in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffRowLaneCells {
+    /// Side whose lane it is.
+    pub side: DiffSourceSide,
     /// Row within the item.
     pub row: usize,
     /// Covered cells.
@@ -470,6 +527,7 @@ pub struct DiffRowLayout {
     segments: Vec<DiffRowSegment>,
     placements: Vec<Placement>,
     trailing: Vec<DiffRowTrailingCells>,
+    lanes: Vec<DiffRowLaneCells>,
 }
 
 impl DiffRowLayout {
@@ -516,6 +574,21 @@ impl DiffRowLayout {
         &self.trailing
     }
 
+    /// Cells of the lane content painted, left to right. Content that did not fit at all, and
+    /// sides without a lane, are absent.
+    #[must_use]
+    pub fn lanes(&self) -> &[DiffRowLaneCells] {
+        &self.lanes
+    }
+
+    /// The lane content painted under `column` on `row`, when some is.
+    #[must_use]
+    pub fn lane_at(&self, row: usize, column: usize) -> Option<&DiffRowLaneCells> {
+        self.lanes
+            .iter()
+            .find(|lane| lane.row == row && lane.cells.contains(&column))
+    }
+
     /// The trailing adornment painted under `column` on `row`, when one is.
     #[must_use]
     pub fn trailing_at(&self, row: usize, column: usize) -> Option<&DiffRowTrailingCells> {
@@ -541,6 +614,25 @@ impl DiffRowLayout {
             byte_offset: segment.bytes.start,
             grapheme: segment.graphemes.start,
         };
+        if segment
+            .lane
+            .as_ref()
+            .is_some_and(|lane| lane.contains(&column))
+        {
+            return Some(DiffRowHit {
+                target: DiffRowHitTarget::Lane,
+                ..base
+            });
+        }
+        if column >= segment.content.end && segment.content.end > segment.content.start {
+            // The gap before the lane: after the row's content.
+            return Some(DiffRowHit {
+                target: DiffRowHitTarget::Content,
+                byte_offset: segment.bytes.end,
+                grapheme: segment.graphemes.end,
+                ..base
+            });
+        }
         if !segment.content.contains(&column) {
             return Some(base);
         }
@@ -666,6 +758,7 @@ pub fn layout_diff_row(
         segments: builder.segments,
         placements: builder.placements,
         trailing: builder.trailing,
+        lanes: builder.lanes,
     }
 }
 
@@ -708,7 +801,8 @@ fn cell_height(
     if mode == DiffGutterMode::Empty {
         return 0;
     }
-    let (content_width, _) = reserved_width(width - prefix, text.trailing);
+    let (area, _) = lane_split(width - prefix, options.lane);
+    let (content_width, _) = reserved_width(area, text.trailing);
     match options.overflow {
         DiffRowOverflow::Wrap if content_width > 0 => {
             let mut rows = 1;
@@ -795,6 +889,7 @@ struct Builder {
     segments: Vec<DiffRowSegment>,
     placements: Vec<Placement>,
     trailing: Vec<DiffRowTrailingCells>,
+    lanes: Vec<DiffRowLaneCells>,
 }
 
 #[allow(clippy::too_many_arguments)] // Private adapter of one public item variant.
@@ -821,12 +916,20 @@ fn layout_unified(
         unified: true,
         overflow: options.overflow,
         tab_width: options.tab_width,
+        lane: options.lane,
         pad: style.row(kind),
     };
     let laid = layout_cell(&cell, 0, style, &mut builder.placements);
     builder.columns.push(laid.column.clone());
     if let Some(cells) = laid.trailing.clone() {
         builder.trailing.push(DiffRowTrailingCells {
+            side,
+            row: 0,
+            cells,
+        });
+    }
+    if let Some(cells) = laid.lane.clone() {
+        builder.lanes.push(DiffRowLaneCells {
             side,
             row: 0,
             cells,
@@ -878,6 +981,13 @@ fn layout_side_by_side(
     for laid in [&old_laid, &new_laid] {
         if let Some(cells) = laid.trailing.clone() {
             builder.trailing.push(DiffRowTrailingCells {
+                side: laid.column.side,
+                row: 0,
+                cells,
+            });
+        }
+        if let Some(cells) = laid.lane.clone() {
+            builder.lanes.push(DiffRowLaneCells {
                 side: laid.column.side,
                 row: 0,
                 cells,
@@ -936,6 +1046,7 @@ fn side_cell(
         unified: false,
         overflow: options.overflow,
         tab_width: options.tab_width,
+        lane: options.lane,
         pad: style.row(cell.kind).patch(style.line(cell.kind).2),
     };
     layout_cell(&spec, x, style, &mut builder.placements)
@@ -989,6 +1100,7 @@ struct CellSpec<'a> {
     unified: bool,
     overflow: DiffRowOverflow,
     tab_width: u16,
+    lane: usize,
     pad: Style,
 }
 
@@ -1018,9 +1130,25 @@ struct LaidCell {
     filler: Filler,
     /// Item cells of the trailing adornment on the first row, when it was painted.
     trailing: Option<Range<usize>>,
+    /// Item cells of the lane content on the first row, when some was painted.
+    lane: Option<Range<usize>>,
 }
 
 impl LaidCell {
+    /// A present cell without any cells to lay out.
+    const fn empty(column: DiffRowColumn) -> Self {
+        Self {
+            column,
+            rows: Vec::new(),
+            filler: Filler {
+                spans: Vec::new(),
+                segment: None,
+            },
+            trailing: None,
+            lane: None,
+        }
+    }
+
     fn absent(side: DiffSourceSide, x: usize, width: usize, style: Style) -> Self {
         let spans = blank_spans(width, style);
         Self {
@@ -1034,6 +1162,7 @@ impl LaidCell {
                 } else {
                     DiffGutterMode::Hidden
                 },
+                lane: None,
             },
             rows: vec![CellRow {
                 spans: spans.clone(),
@@ -1044,6 +1173,7 @@ impl LaidCell {
                 segment: None,
             },
             trailing: None,
+            lane: None,
         }
     }
 }
@@ -1068,37 +1198,49 @@ const fn gutter_mode(width: usize, gutter_width: usize) -> (DiffGutterMode, usiz
     }
 }
 
-fn layout_cell(
-    spec: &CellSpec<'_>,
-    x: usize,
-    style: &DiffViewerStyle,
-    placements: &mut Vec<Placement>,
-) -> LaidCell {
+/// The column a present cell of `spec` at `x` occupies (gutter, content area and lane), and
+/// the cells of its gutter.
+fn cell_column(spec: &CellSpec<'_>, x: usize) -> (DiffRowColumn, usize) {
     let gutter_width = if spec.unified {
         spec.gutter.unified_width()
     } else {
         spec.gutter.side_width()
     };
     let (mode, prefix) = gutter_mode(spec.width, gutter_width);
-    let content_width = spec.width - prefix;
+    let (content_width, lane_width) = if mode == DiffGutterMode::Empty {
+        (0, 0)
+    } else {
+        lane_split(spec.width - prefix, spec.lane)
+    };
     let column = DiffRowColumn {
         side: spec.side,
         present: true,
         cells: x..x + spec.width,
-        content: x + prefix..x + spec.width,
+        content: x + prefix..x + prefix + content_width,
         gutter: mode,
+        lane: (lane_width > 0).then(|| x + spec.width - lane_width..x + spec.width),
     };
+    (column, prefix)
+}
+
+fn layout_cell(
+    spec: &CellSpec<'_>,
+    x: usize,
+    style: &DiffViewerStyle,
+    placements: &mut Vec<Placement>,
+) -> LaidCell {
+    let (column, prefix) = cell_column(spec, x);
+    let mode = column.gutter;
     if mode == DiffGutterMode::Empty {
-        return LaidCell {
-            column,
-            rows: Vec::new(),
-            filler: Filler {
-                spans: Vec::new(),
-                segment: None,
-            },
-            trailing: None,
-        };
+        return LaidCell::empty(column);
     }
+    let content_width = column.content.len();
+    let lane_cells = column.lane.clone();
+    let lane = Lane::new(
+        spec.text.lane,
+        lane_cells.as_ref().map_or(0, Range::len),
+        spec.pad,
+    );
     let (text_width, reserved) = reserved_width(content_width, spec.text.trailing);
     let content_rows = place_content(spec.text.text, text_width, spec.overflow, spec.tab_width);
     let trailing = spec.text.trailing.and_then(|trailing| {
@@ -1113,6 +1255,7 @@ fn layout_cell(
         let row_trailing = trailing.filter(|_| index == 0);
         let area = (text_width, content_width);
         push_row_content(spec, &styles, content_row, area, row_trailing, &mut spans);
+        lane.push(index == 0, &mut spans);
         placements.extend(content_row.placements.iter().map(|placement| Placement {
             column: placement.column + x + prefix,
             ..*placement
@@ -1129,6 +1272,7 @@ fn layout_cell(
                 line: spec.line,
                 cells: column.cells.clone(),
                 content: column.content.clone(),
+                lane: lane_cells.clone(),
                 x: painted_x,
                 bytes: content_row.bytes.clone(),
                 graphemes: content_row.graphemes.clone(),
@@ -1145,6 +1289,7 @@ fn layout_cell(
         .map_or(0..0, |row| row.graphemes.end..row.graphemes.end);
     let mut filler_spans = gutter_spans(spec, mode, false, style);
     filler_spans.extend(blank_spans(content_width, spec.pad));
+    lane.push(false, &mut filler_spans);
     let filler = Filler {
         spans: filler_spans,
         segment: Some(DiffRowSegment {
@@ -1153,6 +1298,7 @@ fn layout_cell(
             line: spec.line,
             cells: column.cells.clone(),
             content: column.content.clone(),
+            lane: lane_cells.clone(),
             x: x + prefix,
             bytes: end_bytes,
             graphemes: end_graphemes,
@@ -1168,6 +1314,74 @@ fn layout_cell(
             let at = x + prefix + start;
             at..at + trailing.width()
         }),
+        lane: lane_cells
+            .zip(lane.painted())
+            .map(|(cells, painted)| cells.start..cells.start + painted),
+    }
+}
+
+/// A side's lane: its first row's content clipped to the lane at grapheme boundaries, and the
+/// blank gap and lane of every row.
+struct Lane {
+    /// The first row's content spans, clipped, and the cells they paint.
+    first: Vec<Span>,
+    painted: usize,
+    width: usize,
+    pad: Style,
+}
+
+impl Lane {
+    fn new(content: Option<&[Span]>, width: usize, pad: Style) -> Self {
+        let mut first = Vec::new();
+        let mut painted = 0;
+        if width > 0 {
+            'spans: for span in content.unwrap_or_default() {
+                let mut text = String::new();
+                for grapheme in bmux_unicode_segmentation::graphemes(&span.content) {
+                    let cells = usize::from(painted_grapheme_width(grapheme));
+                    if painted + cells > width {
+                        if !text.is_empty() {
+                            first.push(Span::styled(text, pad.patch(span.style)));
+                        }
+                        break 'spans;
+                    }
+                    painted += cells;
+                    text.push_str(grapheme);
+                }
+                if !text.is_empty() {
+                    first.push(Span::styled(text, pad.patch(span.style)));
+                }
+            }
+        }
+        Self {
+            first,
+            painted,
+            width,
+            pad,
+        }
+    }
+
+    /// Cells the first row's content paints, when it paints any.
+    const fn painted(&self) -> Option<usize> {
+        if self.painted > 0 {
+            Some(self.painted)
+        } else {
+            None
+        }
+    }
+
+    /// Append the gap and the lane's cells of a row (the first row with its content).
+    fn push(&self, first: bool, spans: &mut Vec<Span>) {
+        if self.width == 0 {
+            return;
+        }
+        spans.extend(blank_spans(LANE_GAP, self.pad));
+        if first {
+            spans.extend(self.first.iter().cloned());
+            spans.extend(blank_spans(self.width - self.painted, self.pad));
+        } else {
+            spans.extend(blank_spans(self.width, self.pad));
+        }
     }
 }
 
