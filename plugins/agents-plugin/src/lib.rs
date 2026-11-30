@@ -38,9 +38,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bmux_agents_plugin_api::agent_states::{self, AgentSnapshot, AgentSource, AgentState};
 use bmux_pane_runtime_plugin_api::pane_runtime_state as api_pane_state;
-use bmux_plugin::{ServiceCaller, TypedServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::rt::time::{Instant, sleep, sleep_until};
+use declaration::provides::agents_state::v1::AgentsState;
 
 /// The least time between two passes: a burst of output wakes the observer
 /// once per this, not once per event.
@@ -241,24 +242,25 @@ pub struct AgentsPlugin {
 
 impl Plugin for AgentsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_command("status", |_, context| Self::run_command(context))
-            .blocking_command("report", |_, context| Self::run_command(context))
-            .blocking_command("install", |_, context| Self::run_command(context))
-            .blocking_command("uninstall", |_, context| Self::run_command(context))
-            .blocking_services(Self::invoke_service, None);
+        d.provide::<dyn AgentsState>()
+            .commands::<dyn declaration::Commands>();
     }
-}
 
-impl AgentsPlugin {
-    fn activate(
-        &self,
-        context: &NativeLifecycleContext,
-        async_handle: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> Result<(), PluginCommandError> {
-        let settings = Settings::parse(context.settings.as_ref())
-            .map_err(PluginCommandError::invalid_arguments)?;
-        let Some(events) = bmux_plugin::activation_event_bus(context) else {
+    // `Plugin::activate` is async by signature; activation registers the
+    // state channel and starts the observer, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let settings =
+            Settings::parse(cx.settings()).map_err(PluginCommandError::invalid_arguments)?;
+        // The observer follows and publishes on the host's in-process event
+        // bus, whose channels cannot be shared with a dynamic library's own
+        // copy of their implementation: packaged as one, the plugin serves
+        // its (empty) snapshot and commands but tracks nothing.
+        if bmux_plugin_sdk::rt::is_dynamic_build() {
+            return Ok(());
+        }
+        let context = cx.native_with_capabilities();
+        let Some(events) = bmux_plugin::activation_event_bus(&context) else {
             return Ok(());
         };
         events.register_state_channel::<AgentSnapshot>(
@@ -268,7 +270,7 @@ impl AgentsPlugin {
                 revision: 0,
             },
         );
-        let Some(async_handle) = async_handle else {
+        let (Some(tasks), Ok(host)) = (cx.tasks(), cx.host()) else {
             return Ok(());
         };
         let mut config_dirs = context
@@ -281,30 +283,58 @@ impl AgentsPlugin {
             config_dirs.push(PathBuf::from(&context.connection.config_dir));
         }
         let observer = Observer {
-            caller: Arc::new(TypedServiceCaller::from_lifecycle_context(context)),
+            host,
             tracker: Arc::clone(&self.tracker),
             knowledge: Arc::new(Knowledge::load(&settings, &config_dirs)),
             events,
         };
-        observer.spawn(&async_handle)
+        observer.spawn(tasks)
     }
+}
 
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        let tracker = Arc::clone(&self.tracker);
-        bmux_plugin_sdk::route_service!(context, {
-            "agents-state", "list-agents" => |_req: (), _ctx| {
-                let panes = tracker.lock().map(|tracker| tracker.snapshot()).unwrap_or_default();
-                Ok::<_, ServiceResponse>(AgentSnapshot {
-                    panes,
-                    revision: REVISION.load(std::sync::atomic::Ordering::Relaxed),
-                })
-            },
+impl AgentsState for AgentsPlugin {
+    // Provider methods are `async fn` by signature; the snapshot reads local
+    // state only, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn list_agents(&self, _cx: &Call) -> author::Result<AgentSnapshot> {
+        let panes = self
+            .tracker
+            .lock()
+            .map(|tracker| tracker.snapshot())
+            .unwrap_or_default();
+        Ok(AgentSnapshot {
+            panes,
+            revision: REVISION.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
+}
 
+// Commands run on this instance; none needs the command's callback entry.
+impl declaration::Commands for AgentsPlugin {
+    async fn status(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        status(cx, &context).await
+    }
+
+    // The other commands are synchronous and local to the calling process.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn report(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Self::run_command(&context)
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn install(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Self::run_command(&context)
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn uninstall(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        Self::run_command(&context)
+    }
+}
+
+impl AgentsPlugin {
     fn run_command(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         match context.command.as_str() {
-            "status" => status(context),
             "report" => report(&context.arguments),
             "install" | "uninstall" => {
                 let agent = positional(&context.arguments, 0)
@@ -340,7 +370,7 @@ impl AgentsPlugin {
 
 /// Follows panes and publishes their agents' states.
 struct Observer {
-    caller: Arc<TypedServiceCaller>,
+    host: PluginHostServices,
     tracker: Arc<Mutex<tracker::Tracker>>,
     knowledge: Arc<Knowledge>,
     events: Arc<bmux_plugin::EventBus>,
@@ -351,10 +381,7 @@ impl Observer {
     /// costs nothing, since the pass reads current state); the pass reads
     /// every pane's retained signals and changed screens, settles and
     /// publishes; and jobs are listed on their own, never holding a pass up.
-    fn spawn(
-        self,
-        async_handle: &bmux_plugin_sdk::HostAsyncHandle,
-    ) -> Result<(), PluginCommandError> {
+    fn spawn(self, tasks: &bmux_plugin_sdk::HostAsyncHandle) -> Result<(), PluginCommandError> {
         use bmux_pane_runtime_plugin_api::pane_runtime_events::{self, PaneEvent};
         use bmux_pane_runtime_plugin_api::pane_runtime_terminal_events::{self, TerminalEvent};
         let observer = Arc::new(self);
@@ -362,19 +389,24 @@ impl Observer {
 
         let events = Arc::clone(&observer.events);
         let wake_on_event = Arc::clone(&wake);
-        async_handle
+        tasks
             .spawn_background("agents-wake", move |mut cancellation| async move {
                 let terminal_kind = pane_runtime_terminal_events::EVENT_KIND;
                 let pane_kind = pane_runtime_events::EVENT_KIND;
                 let mut terminal = None;
                 let mut panes = None;
+                // A channel that cannot be followed (an incompatible type)
+                // fails at once and every time: retrying it would spin.
+                let (mut terminal_refused, mut panes_refused) = (false, false);
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
-                        ready = events.subscribe_when_registered::<TerminalEvent>(&terminal_kind), if terminal.is_none() => {
+                        ready = events.subscribe_when_registered::<TerminalEvent>(&terminal_kind), if terminal.is_none() && !terminal_refused => {
+                            terminal_refused = ready.is_err();
                             terminal = ready.ok();
                         }
-                        ready = events.subscribe_when_registered::<PaneEvent>(&pane_kind), if panes.is_none() => {
+                        ready = events.subscribe_when_registered::<PaneEvent>(&pane_kind), if panes.is_none() && !panes_refused => {
+                            panes_refused = ready.is_err();
                             panes = ready.ok();
                         }
                         event = receive(&mut terminal) => {
@@ -395,53 +427,39 @@ impl Observer {
             })
             .map_err(PluginCommandError::failed)?;
 
-        let worker = async_handle.clone();
         let jobs_observer = Arc::clone(&observer);
         let wake_on_jobs = Arc::clone(&wake);
-        async_handle
+        tasks
             .spawn_background("agents-jobs", move |mut cancellation| async move {
-                let mut tick = switchy_async::time::interval(JOBS_INTERVAL);
-                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+                // The first listing is immediate; one that overruns its
+                // period skips the ticks it missed instead of bursting.
+                let mut deadline = Instant::now();
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
-                        _ = tick.tick() => {
-                            let observer = Arc::clone(&jobs_observer);
-                            // `None`: teardown closed the scope first, a normal stop.
-                            let Some(changed) = worker
-                                .run_blocking(move || observer.list_jobs())
-                                .await?
-                            else {
-                                return Ok(());
-                            };
-                            if changed {
+                        () = sleep_until(deadline) => {
+                            // Each listing runs to completion, as a blocking
+                            // one did; after teardown the host refuses it.
+                            if jobs_observer.list_jobs().await {
                                 wake_on_jobs.notify_one();
                             }
+                            deadline = next_deadline(deadline, JOBS_INTERVAL, Instant::now());
                         }
                     }
                 }
             })
             .map_err(PluginCommandError::failed)?;
 
-        let worker = async_handle.clone();
-        async_handle
+        tasks
             .spawn_background("agents-observer", move |mut cancellation| async move {
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         () = wake.notified() => {}
-                        () = switchy_async::time::sleep(SAFETY_PASS) => {}
+                        () = sleep(SAFETY_PASS) => {}
                     }
-                    let pass_observer = Arc::clone(&observer);
-                    // `None`: teardown closed the scope during the pass, a normal stop.
-                    if worker
-                        .run_blocking(move || pass_observer.pass())
-                        .await?
-                        .is_none()
-                    {
-                        return Ok(());
-                    }
-                    switchy_async::time::sleep(MIN_PASS_INTERVAL).await;
+                    observer.pass().await;
+                    sleep(MIN_PASS_INTERVAL).await;
                 }
             })
             .map_err(PluginCommandError::failed)
@@ -449,8 +467,8 @@ impl Observer {
 
     /// List the panes' foreground jobs and identify their agents. Returns
     /// whether that could change any agent.
-    fn list_jobs(&self) -> bool {
-        let Some(jobs) = foreground_jobs(self.caller.as_ref()) else {
+    async fn list_jobs(&self) -> bool {
+        let Some(jobs) = foreground_jobs(&self.host).await else {
             return false;
         };
         let Ok(mut tracker) = self.tracker.lock() else {
@@ -462,9 +480,8 @@ impl Observer {
 
     /// One pass: read every pane's retained signals and its agent's changed
     /// screen, settle, and publish what changed.
-    fn pass(&self) {
-        let caller = self.caller.as_ref();
-        let Some(views) = pane_views(caller) else {
+    async fn pass(&self) {
+        let Some(views) = pane_views(&self.host).await else {
             return;
         };
         let screens = {
@@ -475,7 +492,7 @@ impl Observer {
             tracker.screens_to_read()
         };
         for (session_id, pane_id) in screens {
-            let Some((revision, text)) = screen_text(caller, session_id, pane_id) else {
+            let Some((revision, text)) = screen_text(&self.host, session_id, pane_id).await else {
                 continue;
             };
             let Ok(mut tracker) = self.tracker.lock() else {
@@ -508,15 +525,21 @@ impl Observer {
     }
 }
 
+/// The tick after `deadline`, or one period from `now` when that tick has
+/// already passed: missed ticks are skipped, not run in a burst.
+fn next_deadline(deadline: Instant, period: Duration, now: Instant) -> Instant {
+    let next = deadline + period;
+    if next > now { next } else { now + period }
+}
+
 /// Every pane's retained signals.
-fn pane_views(caller: &(impl ServiceCaller + Sync)) -> Option<Vec<tracker::PaneView>> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    let panes = bmux_plugin::block_on_typed_dispatch(api_pane_state::client::list_pane_signals(
-        &mut client,
-    ))
-    .map_err(|error| tracing::debug!(%error, "cannot list pane signals"))
-    .ok()?
-    .ok()?;
+async fn pane_views(host: &PluginHostServices) -> Option<Vec<tracker::PaneView>> {
+    let panes = api_pane_state::v1::Client::remote(host.clone())
+        .list_pane_signals()
+        .await
+        .map_err(|error| tracing::debug!(%error, "cannot list pane signals"))
+        .ok()?
+        .ok()?;
     Some(
         panes
             .into_iter()
@@ -547,14 +570,13 @@ async fn receive<E: Send + Sync>(
     }
 }
 
-fn foreground_jobs(caller: &(impl ServiceCaller + Sync)) -> Option<Vec<tracker::Job>> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    let jobs = bmux_plugin::block_on_typed_dispatch(api_pane_state::client::list_foreground_jobs(
-        &mut client,
-    ))
-    .map_err(|error| tracing::debug!(%error, "cannot list foreground jobs"))
-    .ok()?
-    .ok()?;
+async fn foreground_jobs(host: &PluginHostServices) -> Option<Vec<tracker::Job>> {
+    let jobs = api_pane_state::v1::Client::remote(host.clone())
+        .list_foreground_jobs()
+        .await
+        .map_err(|error| tracing::debug!(%error, "cannot list foreground jobs"))
+        .ok()?
+        .ok()?;
     Some(
         jobs.into_iter()
             .map(|job| tracker::Job {
@@ -567,20 +589,17 @@ fn foreground_jobs(caller: &(impl ServiceCaller + Sync)) -> Option<Vec<tracker::
     )
 }
 
-fn screen_text(
-    caller: &(impl ServiceCaller + Sync),
+async fn screen_text(
+    host: &PluginHostServices,
     session_id: switchy_uuid::Uuid,
     pane_id: switchy_uuid::Uuid,
 ) -> Option<(u64, String)> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    bmux_plugin::block_on_typed_dispatch(api_pane_state::client::pane_screen_text(
-        &mut client,
-        session_id,
-        pane_id,
-    ))
-    .ok()?
-    .ok()
-    .map(|screen| (screen.revision, screen.text))
+    api_pane_state::v1::Client::remote(host.clone())
+        .pane_screen_text(session_id, pane_id)
+        .await
+        .ok()?
+        .ok()
+        .map(|screen| (screen.revision, screen.text))
 }
 
 fn positional(arguments: &[String], index: usize) -> Option<String> {
@@ -681,12 +700,12 @@ fn base64(text: &str) -> String {
 }
 
 /// `bmux agents status [--json]`.
-fn status(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let snapshot = bmux_plugin::block_on_typed_dispatch(
-        bmux_agents_plugin_api::agents_state::client::list_agents(&mut client),
-    )
-    .map_err(|error| PluginCommandError::unavailable(format!("agents unavailable: {error}")))?;
+async fn status(cx: &Call, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+    let host = cx.require_host("status")?.clone();
+    let snapshot = bmux_agents_plugin_api::agents_state::v1::Client::remote(host)
+        .list_agents()
+        .await
+        .map_err(|error| PluginCommandError::unavailable(format!("agents unavailable: {error}")))?;
     if context
         .arguments
         .iter()

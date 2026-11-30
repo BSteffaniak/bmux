@@ -80,7 +80,6 @@ component {
     name "bmux Agents";
     roles backend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command status "List the panes running coding agents and what each is doing" {

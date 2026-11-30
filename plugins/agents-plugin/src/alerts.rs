@@ -285,7 +285,7 @@ pub fn alert_for(
 
 /// The running agent alerts of one attach runtime; dropping it stops them.
 pub struct AgentAlerts {
-    task: switchy_async::task::JoinHandle<()>,
+    task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
 
 impl Drop for AgentAlerts {
@@ -306,8 +306,9 @@ impl AgentAlerts {
         resources: &AttachPresentationResources,
     ) -> Result<Self, String> {
         let settings = NotifySettings::parse(settings.and_then(|settings| settings.get("notify")))?;
-        let handle = switchy_async::runtime::Handle::try_current()
-            .map_err(|error| format!("agent alerts need an async runtime: {error}"))?;
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            return Err("agent alerts need an async runtime".to_string());
+        }
         let events = Arc::clone(&resources.events);
         let mut status = subscribe::<TabStatusSnapshot>(
             &events,
@@ -331,7 +332,7 @@ impl AgentAlerts {
             .ok()
             .map(|(_, receiver)| receiver);
         let alerts = bmux_plugin::attach_alerts(&resources.states);
-        let task = handle.spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn_named("agent-alerts", async move {
             let mut watch = AgentWatch::default();
             watch.observe(&status.borrow_and_update(), Instant::now());
             loop {
@@ -346,7 +347,12 @@ impl AgentAlerts {
                     }
                     () = async {
                         match next_due {
-                            Some(at) => switchy_async::time::sleep_until(at.into()).await,
+                            Some(at) => {
+                                bmux_plugin_sdk::rt::time::sleep(
+                                    at.saturating_duration_since(Instant::now()),
+                                )
+                                .await;
+                            }
                             None => std::future::pending().await,
                         }
                     } => watch.due(Instant::now()),
