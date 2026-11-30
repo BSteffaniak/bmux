@@ -129,7 +129,12 @@ impl RowEncoder {
             ),
             prev: vec![0; row],
             filtered: vec![0; row + 1],
-            pending: Vec::new(),
+            pending: Vec::with_capacity(
+                usize::try_from(expected / 4)
+                    .unwrap_or(usize::MAX)
+                    .min(chunk_size.saturating_add(64))
+                    .min(1 << 24),
+            ),
             chunk_size: chunk_size.clamp(1, 0x7fff_ffff),
         })
     }

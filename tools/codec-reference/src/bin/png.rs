@@ -33,7 +33,8 @@ fn main() {
         Some("freeze") => freeze(Path::new(&args[2])),
         Some("encode-check") => encode_check(&args[2..]),
         Some("bench") => bench(&args[2..]),
-        _ => panic!("usage: png synth DIR | freeze DIR | encode-check FILE... | bench FILE..."),
+        Some("profile") => profile(&args[2], &args[3], args[4].parse().unwrap()),
+        _ => panic!("usage: png synth DIR | freeze DIR | encode-check FILE... | bench FILE... | profile FILE decode|fast|balanced SECONDS"),
     }
 }
 
@@ -352,37 +353,67 @@ fn encode_check(paths: &[String]) {
     }
 }
 
-fn time<T>(label: &str, mut f: impl FnMut() -> T) -> f64 {
-    let mut best = f64::MAX;
-    let runs = 9;
-    for _ in 0..runs {
+/// Time `reference` and `ours` in alternating trials; print best and median of each.
+fn compare<A, B>(label: &str, mut reference: impl FnMut() -> A, mut ours: impl FnMut() -> B) {
+    let trials = std::env::var("PNG_TRIALS").ok().and_then(|t| t.parse().ok()).unwrap_or(15);
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    std::hint::black_box(reference());
+    std::hint::black_box(ours());
+    for _ in 0..trials {
         let start = Instant::now();
-        std::hint::black_box(f());
-        best = best.min(start.elapsed().as_secs_f64());
+        std::hint::black_box(reference());
+        a.push(start.elapsed().as_secs_f64() * 1e3);
+        let start = Instant::now();
+        std::hint::black_box(ours());
+        b.push(start.elapsed().as_secs_f64() * 1e3);
     }
-    println!("  {label:<34} {:>9.3} ms", best * 1e3);
-    best
+    a.sort_by(f64::total_cmp);
+    b.sort_by(f64::total_cmp);
+    let (ab, am, bb, bm) = (a[0], a[a.len() / 2], b[0], b[b.len() / 2]);
+    println!(
+        "  {label:<16} png best {ab:9.3} med {am:9.3} | ours best {bb:9.3} med {bm:9.3} ms | ratio best {:.3} med {:.3}",
+        bb / ab,
+        bm / am
+    );
 }
 
 fn bench(paths: &[String]) {
+    let only = std::env::var("PNG_BENCH").unwrap_or_default();
+    let wanted = |mode: &str| only.is_empty() || only == mode;
     for path in paths {
         let bytes = std::fs::read(path).unwrap();
         let (w, h, rgba) = rgba_of(path);
-        println!("== {path} ({w}x{h}, {} bytes)", bytes.len());
-        let only = std::env::var("PNG_BENCH").unwrap_or_default();
-        if only.is_empty() || only == "decode" {
-            let a = time("decode png 0.18.1", || decode_rgba(&bytes, 1 << 30).unwrap());
-            let b = time("decode bmux_raster", || bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap());
-            println!("  decode ours/ref {:.3}", b / a);
+        println!("== {} ({w}x{h}, {} bytes)", Path::new(path).file_name().unwrap().to_string_lossy(), bytes.len());
+        if wanted("decode") {
+            compare("decode", || decode_rgba(&bytes, 1 << 30).unwrap(), || {
+                bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap()
+            });
         }
         let layout = bmux_raster::png::Layout { color: bmux_raster::png::ColorType::Rgba, sixteen_bit: false };
-        for (label, theirs, ours) in [("fast", png::Compression::Fast, bmux_raster::png::Compression::Fast), ("balanced", png::Compression::Balanced, bmux_raster::png::Compression::Balanced)] {
-            if !only.is_empty() && only != label {
+        for (label, theirs, ours) in [("encode fast", png::Compression::Fast, bmux_raster::png::Compression::Fast), ("encode balanced", png::Compression::Balanced, bmux_raster::png::Compression::Balanced)] {
+            if !wanted(label.trim_start_matches("encode ")) {
                 continue;
             }
-            let a = time(&format!("encode {label} png 0.18.1"), || reference_encode(w, h, ColorType::Rgba, &rgba, theirs));
-            let b = time(&format!("encode {label} bmux_raster"), || bmux_raster::png::encode(w, h, layout, &rgba, ours).unwrap());
-            println!("  encode {label} ours/ref {:.3}", b / a);
+            compare(label, || reference_encode(w, h, ColorType::Rgba, &rgba, theirs), || {
+                bmux_raster::png::encode(w, h, layout, &rgba, ours).unwrap()
+            });
         }
     }
+}
+
+/// Repeat one operation for a profiler to sample.
+fn profile(path: &str, mode: &str, seconds: f64) {
+    let bytes = std::fs::read(path).unwrap();
+    let (w, h, rgba) = rgba_of(path);
+    let layout = bmux_raster::png::Layout { color: bmux_raster::png::ColorType::Rgba, sixteen_bit: false };
+    let start = Instant::now();
+    let mut n = 0_usize;
+    while start.elapsed().as_secs_f64() < seconds {
+        n += match mode {
+            "decode" => bmux_raster::decode(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap().rgba.len(),
+            "fast" => bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Fast).unwrap().len(),
+            _ => bmux_raster::png::encode(w, h, layout, &rgba, bmux_raster::png::Compression::Balanced).unwrap().len(),
+        };
+    }
+    println!("{n}");
 }

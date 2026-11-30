@@ -82,6 +82,39 @@ pub(crate) const fn dist_symbol(distance: usize) -> usize {
     }
 }
 
+/// [`canonical_codes`] at compile time, each merged with its length: code bits in the low
+/// half, length in the high half.
+pub(crate) const fn merged_codes<const N: usize>(lengths: &[u8; N]) -> [u32; N] {
+    let mut count = [0_u16; 16];
+    let mut i = 0;
+    while i < N {
+        count[lengths[i] as usize] += 1;
+        i += 1;
+    }
+    count[0] = 0;
+    let mut next = [0_u16; 16];
+    let mut code = 0_u16;
+    let mut bits = 1;
+    while bits < 16 {
+        code = (code + count[bits - 1]) << 1;
+        next[bits] = code;
+        bits += 1;
+    }
+    let mut merged = [0_u32; N];
+    let mut symbol = 0;
+    while symbol < N {
+        let length = lengths[symbol];
+        if length > 0 {
+            let code = next[length as usize];
+            next[length as usize] += 1;
+            let reversed = code.reverse_bits() >> (16 - length as u32);
+            merged[symbol] = reversed as u32 | (length as u32) << 16;
+        }
+        symbol += 1;
+    }
+    merged
+}
+
 /// Canonical codes for `lengths`, bit-reversed for LSB-first output (RFC 1951 3.2.2).
 pub(crate) fn canonical_codes(lengths: &[u8], codes: &mut [u16]) {
     let mut count = [0_u16; 16];

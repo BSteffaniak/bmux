@@ -373,10 +373,44 @@ impl<'a> Decoder<'a> {
             bytes: self.bytes,
             pos: self.image_data_at,
         })?;
-        let mut rows = Rows::new(&image_data);
         let raw_bits = usize::from(h.bit_depth) * h.color.channels();
+        let total: usize = passes(h.interlaced)
+            .iter()
+            .map(|pass| {
+                let width = pass.count(h.width as usize, pass.x0, pass.dx);
+                let height = pass.count(h.height as usize, pass.y0, pass.dy);
+                if width == 0 { 0 } else { ((width * raw_bits).div_ceil(8) + 1) * height }
+            })
+            .sum();
+        let mut rows = Rows::new(&image_data, total);
         let bpp = raw_bits.div_ceil(8);
         let transform = self.transform()?;
+        // Rows already in the output layout unfilter straight into place, against the
+        // row above them.
+        let in_place = !h.interlaced
+            && matches!(transform, Transform::Copy)
+            && (convert.is_none() || self.layout.color == ColorType::Rgba);
+        if in_place {
+            for y in 0..h.height as usize {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let filtered = rows.next(stride + 1)?;
+                let (above, rest) = out.split_at_mut(y * stride);
+                let row = &mut rest[..stride];
+                let prev = if y == 0 {
+                    None
+                } else {
+                    Some(&above[(y - 1) * stride..])
+                };
+                match prev {
+                    Some(prev) => unfilter(filtered[0], bpp, &filtered[1..], prev, row),
+                    None => unfilter(filtered[0], bpp, &filtered[1..], &vec![0; stride], row),
+                }
+                .map_err(Error::Format)?;
+            }
+            return Ok(());
+        }
         for pass in passes(h.interlaced) {
             let width = pass.count(h.width as usize, pass.x0, pass.dx);
             let height = pass.count(h.height as usize, pass.y0, pass.dy);
@@ -612,6 +646,7 @@ fn image_data<'a>(chunks: &mut Chunks<'a>) -> Result<Cow<'a, [u8]>, Error> {
 /// Filtered rows, inflated on demand through a recycled window.
 struct Rows<'d> {
     data: &'d [u8],
+    total: usize,
     inflater: Inflater,
     window: Vec<u8>,
     filled: usize,
@@ -622,12 +657,14 @@ struct Rows<'d> {
 }
 
 /// Inflate this much beyond the history at a time.
-const STEP: usize = 64 * 1024;
+const STEP: usize = 256 * 1024;
 
 impl<'d> Rows<'d> {
-    fn new(data: &'d [u8]) -> Self {
+    /// Rows of `data`, `total` filtered bytes in all.
+    fn new(data: &'d [u8], total: usize) -> Self {
         Self {
             data,
+            total,
             inflater: Inflater::new(Format::Zlib).ignoring_checksum(),
             window: Vec::new(),
             filled: 0,
@@ -641,7 +678,9 @@ impl<'d> Rows<'d> {
             if let Some(error) = &self.ended {
                 return Err(error.clone());
             }
-            let wanted = HISTORY + STEP.max(2 * len);
+            // No more room than the whole image needs (with slack for the inflater's
+            // whole-word writes).
+            let wanted = (HISTORY + STEP.max(2 * len)).min(self.total.saturating_add(512));
             if self.window.len() < wanted {
                 self.window.resize(wanted, 0);
             }

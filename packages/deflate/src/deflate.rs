@@ -6,7 +6,7 @@ use crate::tables::{
     CODE_LENGTH_ORDER, CODE_LENGTH_SYMBOLS, DIST_BASE, DIST_EXTRA, DIST_SYMBOLS, END_OF_BLOCK,
     FIXED_DIST_LENGTHS, FIXED_LITLEN_LENGTHS, LENGTH_BASE, LENGTH_EXTRA, LENGTH_SYMBOL,
     LITLEN_SYMBOLS, MAX_CODE_BITS, MAX_CODE_LENGTH_BITS, MAX_DISTANCE, MAX_MATCH, MIN_MATCH,
-    canonical_codes, dist_symbol,
+    canonical_codes, dist_symbol, merged_codes,
 };
 
 /// How hard to look for repeated data.
@@ -40,11 +40,13 @@ impl Level {
     const fn search(self) -> Option<Search> {
         match self {
             Self::Store | Self::RunLength | Self::Fast => None,
+            // miniz's level 6: 128 candidates, a quarter of them once a match reaches 32 bytes,
+            // and a deferred decision on every match shorter than 128.
             Self::Balanced => Some(Search {
                 chain: 128,
-                nice: 128,
-                lazy: 16,
-                good: 8,
+                nice: 258,
+                lazy: 128,
+                good: 32,
             }),
         }
     }
@@ -130,8 +132,13 @@ fn hash_word(word: u32) -> usize {
 
 #[inline]
 fn hash(w: &[u8], pos: usize) -> usize {
-    let third = u32::from(w[pos + 2]) << 16;
-    hash_word(u32::from(w[pos]) | u32::from(w[pos + 1]) << 8 | third)
+    match w.get(pos..pos + 4) {
+        Some(word) => hash_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]])),
+        None => {
+            let third = u32::from(w[pos + 2]) << 16;
+            hash_word(u32::from(w[pos]) | u32::from(w[pos + 1]) << 8 | third)
+        }
+    }
 }
 
 impl Chains {
@@ -186,7 +193,10 @@ impl Chains {
             if c >= pos || pos - c > MAX_DISTANCE {
                 break;
             }
-            if read_u32(w, c) & 0x00ff_ffff == first && w[c + best] == w[pos + best] {
+            // The two bytes ending where a longer match must reach reject most candidates.
+            if read_u16(w, c + best - 1) == read_u16(w, pos + best - 1)
+                && read_u32(w, c) & 0x00ff_ffff == first
+            {
                 let length = common_prefix(w, c, pos, max);
                 if length > best {
                     best = length;
@@ -206,6 +216,11 @@ impl Chains {
 #[inline]
 fn read_u32(w: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([w[i], w[i + 1], w[i + 2], w[i + 3]])
+}
+
+#[inline]
+fn read_u16(w: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([w[i], w[i + 1]])
 }
 
 #[inline]
@@ -300,7 +315,7 @@ impl Deflater {
             started: false,
             engine: match level {
                 Level::Store => Engine::Store(StoreCoder::default()),
-                Level::RunLength => Engine::Runs(Box::new(RunCoder::new())),
+                Level::RunLength => Engine::Runs(Box::new(RunCoder::new(size > RUN_BLOCK))),
                 Level::Fast | Level::Balanced => Engine::Search(Box::new(Lz77::new(level, size))),
             },
             adler: Adler32::new(),
@@ -548,6 +563,11 @@ const RUN_LENGTH_CODE: [u8; LITLEN_SYMBOLS] = [
     9, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 13, 13, 14, 14, 14, 14, 14, 15, 15, 14, 7,
 ];
 
+/// [`RUN_LENGTH_CODE`]'s codes, merged with their lengths.
+const RUN_LENGTH_CODES: [u32; LITLEN_SYMBOLS] = merged_codes(&RUN_LENGTH_CODE);
+/// The run-length coder's distance code: symbols 0 and 1, one bit each; 0 is distance 1.
+const DISTANCE_ONE: u32 = merged_codes(&[1, 1])[0];
+
 /// Symbol frequencies the run-length code is the Huffman code of.
 #[cfg(test)]
 pub(crate) fn run_length_model() -> [u32; LITLEN_SYMBOLS] {
@@ -577,7 +597,7 @@ pub(crate) fn run_length_model() -> [u32; LITLEN_SYMBOLS] {
 
 /// Bytes of input per run-length block: each block's code is the Huffman code of the
 /// previous block's symbols, so the stream adapts in one pass.
-const RUN_BLOCK: usize = 1 << 17;
+const RUN_BLOCK: usize = 1 << 18;
 /// The longest run-length code, so that four literals fit the bit buffer at once.
 const RUN_LITERAL_BITS: u8 = 12;
 
@@ -589,6 +609,8 @@ struct RunCoder {
     /// The current block's codes: bits in the low half, length in the high half.
     litlen: [u32; LITLEN_SYMBOLS],
     distance_one: u32,
+    /// Whether to count symbols for later blocks' codes (not for input of one block).
+    adaptive: bool,
     /// Symbols of the current block, for the next block's code.
     freq: [u32; LITLEN_SYMBOLS],
     /// Input bytes in the current block.
@@ -606,8 +628,9 @@ struct RunCoder {
 const STAGE: usize = 4096;
 
 impl RunCoder {
-    fn new() -> Self {
+    fn new(adaptive: bool) -> Self {
         let mut coder = Self {
+            adaptive,
             litlen: [0; LITLEN_SYMBOLS],
             distance_one: 0,
             freq: [0; LITLEN_SYMBOLS],
@@ -618,7 +641,8 @@ impl RunCoder {
             stage: Box::new([0; STAGE + 8]),
             staged: 0,
         };
-        coder.use_code(&RUN_LENGTH_CODE);
+        coder.litlen = RUN_LENGTH_CODES;
+        coder.distance_one = DISTANCE_ONE;
         coder
     }
 
@@ -701,7 +725,9 @@ impl RunCoder {
     fn literals(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         debug_assert!(bytes.len() <= 4);
         for &byte in bytes {
-            self.freq[usize::from(byte)] += 1;
+            if self.adaptive {
+                self.freq[usize::from(byte)] += 1;
+            }
             self.put(self.litlen[usize::from(byte)]);
         }
         self.flush(out);
@@ -736,7 +762,7 @@ impl RunCoder {
     fn write(&mut self, data: &[u8], out: &mut Vec<u8>) {
         let (words, rest) = data.as_chunks::<8>();
         for chunk in words {
-            if self.block_bytes >= RUN_BLOCK {
+            if self.block_bytes >= RUN_BLOCK && self.adaptive {
                 self.next_block(out);
             }
             self.block_bytes += 8;
@@ -749,13 +775,21 @@ impl RunCoder {
             // nonzero one start the next.
             let leading = (word.trailing_zeros() / 8) as usize;
             let trailing = (word.leading_zeros() / 8) as usize;
-            self.run += leading;
-            if self.run > 0 {
-                self.end_run(out);
-            }
             let body = &chunk[leading..8 - trailing];
-            for group in body.chunks(4) {
-                self.literals(group, out);
+            if self.run + leading > MIN_RUN {
+                self.run += leading;
+                self.end_run(out);
+                for group in body.chunks(4) {
+                    self.literals(group, out);
+                }
+            } else {
+                // Too few zeros for a run: they are literals ahead of the body.
+                let zeros = self.run + leading;
+                let mut bytes = [0_u8; 2 * MIN_RUN + 8];
+                bytes[zeros..zeros + body.len()].copy_from_slice(body);
+                for group in bytes[..zeros + body.len()].chunks(4) {
+                    self.literals(group, out);
+                }
             }
             self.run = trailing;
         }
@@ -877,7 +911,7 @@ fn lazy(
                 chains
                     .longest(w, pos, head, previous, search)
                     // A three-byte match far back costs more than its literals.
-                    .filter(|&(length, distance)| length > MIN_MATCH || distance <= 4096)
+                    .filter(|&(length, distance)| length > MIN_MATCH || distance < 8192)
             } else {
                 None
             }
@@ -1177,5 +1211,12 @@ mod tests {
         let mut lengths = [0; LITLEN_SYMBOLS];
         huffman_lengths(&run_length_model(), MAX_CODE_BITS, &mut lengths);
         assert_eq!(lengths, RUN_LENGTH_CODE);
+    }
+
+    #[test]
+    fn compile_time_codes_match_the_canonical_codes() {
+        let codes = Codes::new(&RUN_LENGTH_CODE, &[1, 1]);
+        assert_eq!(codes.litlen[..LITLEN_SYMBOLS], RUN_LENGTH_CODES);
+        assert_eq!(codes.dist[0], DISTANCE_ONE);
     }
 }

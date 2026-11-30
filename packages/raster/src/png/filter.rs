@@ -122,10 +122,29 @@ pub(crate) fn filter_adaptive(bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8
     best.1
 }
 
-/// Branch-free Paeth predictor (the same choice as [`paeth_predictor`]), so loops over it
-/// vectorize.
+/// The Paeth predictor computed as a running minimum (the same choice as
+/// [`paeth_predictor`]), which compiles to conditional selects.
 #[inline]
 fn paeth_select(a: u8, b: u8, c: u8) -> u8 {
+    let (a16, b16, c16) = (i16::from(a), i16::from(b), i16::from(c));
+    let pa = (b16 - c16).abs();
+    let pb = (a16 - c16).abs();
+    let pc = ((a16 - c16) + (b16 - c16)).abs();
+    let (mut out, mut min) = (a, pa);
+    if pb < min {
+        min = pb;
+        out = b;
+    }
+    if pc < min {
+        out = c;
+    }
+    out
+}
+
+/// The Paeth predictor written with selects only (the same choice as
+/// [`paeth_predictor`]), so loops over it vectorize.
+#[inline]
+fn paeth_bytes(a: u8, b: u8, c: u8) -> u8 {
     let (a16, b16, c16) = (i16::from(a), i16::from(b), i16::from(c));
     let pa = (b16 - c16).abs();
     let pb = (a16 - c16).abs();
@@ -165,7 +184,7 @@ fn apply(filter: u8, bpp: usize, prev: &[u8], row: &[u8], out: &mut [u8]) {
             for ((((o, &r), &left), &p), &up_left) in
                 tail.iter_mut().zip(&row[n..]).zip(row).zip(&prev[n..]).zip(prev)
             {
-                *o = r.wrapping_sub(paeth_select(left, p, up_left));
+                *o = r.wrapping_sub(paeth_bytes(left, p, up_left));
             }
         }
     }
@@ -203,6 +222,7 @@ mod tests {
             for b in (0..=255).step_by(3) {
                 for c in (0..=255).step_by(5) {
                     assert_eq!(paeth_select(a, b, c), paeth_predictor(a, b, c));
+                    assert_eq!(paeth_bytes(a, b, c), paeth_predictor(a, b, c));
                 }
             }
         }
