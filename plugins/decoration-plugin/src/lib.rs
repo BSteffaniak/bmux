@@ -2933,14 +2933,9 @@ fn activate_instance(
     views.bind_states(Arc::clone(&states));
     state.set_states(Some(states));
     // Every channel below lives on the bus this activation was handed;
-    // without one the plugin decorates but publishes nothing. The host's
-    // in-process bus cannot be shared with a dynamic library's own copy of
-    // its channel implementation, so a packaged decoration takes none.
-    state.set_events(if bmux_plugin_sdk::rt::is_dynamic_build() {
-        None
-    } else {
-        bmux_plugin::activation_event_bus(context)
-    });
+    // without one (a dynamic library is handed none) the plugin decorates but
+    // publishes nothing.
+    state.set_events(bmux_plugin::activation_event_bus(context));
     let events = state.events();
     // Register the retained scene channel before any mutator (including
     // the initial publication below) tries to publish. Scene publication
