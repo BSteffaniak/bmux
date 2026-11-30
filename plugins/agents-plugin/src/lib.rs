@@ -252,13 +252,6 @@ impl Plugin for AgentsPlugin {
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let settings =
             Settings::parse(cx.settings()).map_err(PluginCommandError::invalid_arguments)?;
-        // The observer follows and publishes on the host's in-process event
-        // bus, whose channels cannot be shared with a dynamic library's own
-        // copy of their implementation: packaged as one, the plugin serves
-        // its (empty) snapshot and commands but tracks nothing.
-        if bmux_plugin_sdk::rt::is_dynamic_build() {
-            return Ok(());
-        }
         let context = cx.native_with_capabilities();
         let Some(events) = bmux_plugin::activation_event_bus(&context) else {
             return Ok(());
