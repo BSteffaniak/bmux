@@ -9,11 +9,11 @@ for ids and serialization) and rebuilt from them whenever it does not cover them
   bits; seven flag bits).
 - The first 8 keys sit inline in the palette and are compared all at once (no allocation, no
   hashing). The first match is the first id, so duplicated styles need no care.
-- Past 8 styles, an open-addressing table of 8-byte slots (32-bit fingerprint, 32-bit id) behind an
-  `Arc`, shared by clones until one inserts. A fingerprint's top bits pick the home slot, so
-  growing re-homes slots without the keys; a matching fingerprint is confirmed by packing the
-  style at that id again. First table 32 slots, doubling past 7/8 full: tables grow at the same
-  palette sizes as std's map did (28, 56, 112, ...).
+- Past 8 styles, an open-addressing table of 16-byte slots (the key plus one, so an empty slot is
+  zero, and the id) behind an `Arc`, shared by clones until one inserts. A hit is one key
+  comparison; a probe never reads the palette's styles. First table 32 slots, doubling past 7/8
+  full: tables grow at the same palette sizes as std's map did (28, 56, 112, ...), and each is
+  smaller than that map's (16 bytes a slot against 21 a bucket).
 - The hash is fixed (`(key ^ SEED) * MULTIPLIER`, 128-bit product folded): no per-process seed, so
   simulations replay it exactly, and no clock or address reads. Programs choosing the styles can
   choose collisions: a lookup examines at most 64 slots; a style finding no room there grows the
@@ -34,7 +34,8 @@ serialized palette included (`replay-<name> digest`), is identical between legs 
 below. Unit tests (`src/style.rs`, `src/style/index.rs`): a differential test against a first-id
 scan through clones (first lookup and insertion), replica appends with duplicates, `from_styles`
 rebuilds and serde round trips, for palettes of 1 to 700 distinct mixed styles; lossless keys over
-every flag combination and color tag; fixed fingerprints; forced collisions; plus the earlier
+every flag combination and color tag; fixed hashes; forced collisions; a first table built from
+repeated inline keys holding each once; plus the earlier
 `replica_append_and_clone_keep_first_id_across_spill` and `packed_style_words_are_stable`.
 
 ## Workloads
@@ -54,43 +55,48 @@ duplicates, index built on first use). Replays run terminal output through a who
 
 Control is commit `d8fe2e70` (foldhash). Instructions are whole-process retired instructions for
 512 batches (8 replays for `replay-*`), the minimum of 3 alternating runs per leg; `spread` in
-`owned/instructions.txt` is (max - min) / min over those runs, the noise (control: 0.03-1.9%, one
-24.9% outlier sample on churn). Allocation calls, requested bytes and peak live bytes are per
+`owned/instructions.txt` is (max - min) / min over those runs, the noise (control: 0.10-1.31%).
+Allocation calls, requested bytes and peak live bytes are per
 batch (per replay), fixtures excluded (`owned/allocations.txt`).
 
 | Workload | Instr. M control → owned | Δ | Alloc calls | Requested bytes | Peak live bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| none | 43.44 → 42.73 | -1.6% | 4 → 2 | 120 → 55 | 120 → 55 |
-| tiny | 408.27 → 250.01 | -38.8% | 8 → 4 | 568 → 235 | 432 → 160 |
-| indexed | 420.86 → 364.11 | -13.5% | 16 → 11 | 9240 → 5675 | 5112 → 3000 |
-| churn | 1044.53 → 639.98 | -38.7% | 28 → 23 | 589896 → 376715 | 319608 → 188472 |
-| repeat | 407.40 → 249.03 | -38.9% | 6 → 3 | 272 → 115 | 256 → 100 |
-| conflict | 2718.05 → 1911.93 | -29.7% | 30 → 25 | 1179728 → 753563 | 639096 → 376888 |
-| theme | 415.60 → 386.88 | -6.9% | 12 → 7 | 2312 → 1227 | 1368 → 792 |
-| wide | 497.66 → 415.72 | -16.5% | 21 → 16 | 58416 → 31579 | 40056 → 20040 |
-| truecolor | 1219.62 → 852.09 | -30.1% | 27 → 22 | 467016 → 253835 | 319608 → 159816 |
-| clone-hit | 49.03 → 48.20 | -1.7% | 0 → 0 | 0 → 0 | 0 → 0 |
-| clone-insert | 61.24 → 55.99 | -8.6% | 5 → 4 | 89110 → 62430 | 73780 → 47100 |
-| rebuild | 222.50 → 190.86 | -14.2% | 11 → 7 | 86076 → 32624 | 64592 → 24608 |
-| replay-logs | 594.68 → 585.38 | -1.6% | 4086 → 4082 | 572282 → 571949 | 148778 → 148538 |
-| replay-editor | 1340.70 → 1338.75 | -0.1% | 61 → 56 | 126904 → 124995 | 122296 → 121408 |
-| replay-gradient | 2245.71 → 2045.81 | -8.9% | 85 → 80 | 18996760 → 12180867 | 10343616 → 6149248 |
+| none | 43.59 → 43.00 | -1.4% | 4 → 2 | 120 → 55 | 120 → 55 |
+| tiny | 408.72 → 247.77 | -39.4% | 8 → 4 | 568 → 235 | 432 → 160 |
+| indexed | 420.89 → 275.62 | -34.5% | 16 → 11 | 9240 → 7467 | 5112 → 4104 |
+| churn | 1043.64 → 699.09 | -33.0% | 28 → 23 | 589896 → 507531 | 319608 → 258120 |
+| repeat | 407.42 → 247.34 | -39.3% | 6 → 3 | 272 → 115 | 256 → 100 |
+| conflict | 2727.08 → 1829.41 | -32.9% | 30 → 25 | 1179728 → 1015451 | 639096 → 516168 |
+| theme | 415.86 → 291.88 | -29.8% | 12 → 7 | 2312 → 1483 | 1368 → 1048 |
+| wide | 496.67 → 338.75 | -31.8% | 21 → 16 | 58416 → 47707 | 40056 → 32328 |
+| truecolor | 1217.69 → 849.55 | -30.2% | 27 → 22 | 467016 → 384651 | 319608 → 258120 |
+| clone-hit | 48.82 → 46.81 | -4.1% | 0 → 0 | 0 → 0 | 0 → 0 |
+| clone-insert | 61.15 → 57.18 | -6.5% | 5 → 4 | 89110 → 78814 | 73780 → 63484 |
+| rebuild | 222.45 → 189.78 | -14.7% | 11 → 7 | 86076 → 65136 | 64592 → 49184 |
+| replay-logs | 594.54 → 585.43 | -1.5% | 4086 → 4082 | 572282 → 571949 | 148778 → 148538 |
+| replay-editor | 1340.97 → 1320.10 | -1.6% | 61 → 56 | 126904 → 125763 | 122296 → 121920 |
+| replay-gradient | 2256.49 → 2069.14 | -8.3% | 85 → 80 | 18996760 → 16374915 | 10343616 → 8377488 |
 
-`clone-hit` is 64 lookups over a large floor: net of `none`, 5.59M → 5.47M. `replay-editor` is
-neutral (spreads 0.06-0.09%): interning is a small share of a whole grid's work there.
+`clone-hit` is 64 lookups over a large floor: net of `none`, 5.23M → 3.81M.
 
 Render benchmarks (`scripts/perf-render.py`, 420x90, `owned/render.txt`): pane reader
-instructions per frame -0.9% to -1.8% on every corpus except `plain-stream/rewritten` (+0.01%;
-its output rules rewrite every SGR before the grid); client pipeline within ±0.1%, except idle
-decorated frames (about 6.7K instructions a frame, ±40, never interning); allocations and
-allocated bytes identical in every scenario; `check` passes against the committed baselines.
-Units of work per frame (`owned/units-of-work.txt`): -0.37% to -0.62% (reader), -0.25% to 0.00%
-(pipeline), no increase.
+instructions per frame -2.3% to -4.4% on every corpus except `plain-stream/rewritten` (+0.02%;
+its output rules rewrite every SGR before the grid); client pipeline within ±0.2%, except idle
+and animated decorated frames (about 6.8K instructions a frame, +60 to +80, measured at a load
+of about 60: those frames never intern and their units of work are unchanged, so this is the
+macOS counter's kernel share); allocations and allocated bytes identical in every scenario;
+`check` passes against the committed baselines. Units of work per frame
+(`owned/units-of-work.txt`): -0.98% to -1.66% (reader), -0.84% to 0.00% (pipeline), no
+increase.
 
-An intermediate version doubling at 3/4 full instead of 7/8 was 2-7 points faster on table-heavy
+Two intermediate versions were rejected. Doubling at 3/4 full was faster on table-heavy
 workloads but grew its table inside the reader's measured frames (one 4 KiB allocation in
-`su-scroll` and `region-linefeed`, which fails the render gate): 7/8 keeps every growth where the
-old map's was.
+`su-scroll` and `region-linefeed`, failing the render gate); 7/8 keeps every growth where the
+old map's was. 8-byte slots (a 32-bit fingerprint and the id, a match confirmed by packing the
+style at that id again) used less memory but were 3.3% slower at the median on `replay-editor`
+(`owned/latency-v1*.txt`: 30 rounds, 5927 µs against 5736 and 5735 for two copies of control)
+with the same retired instructions: the confirmation read the palette's styles again and
+branched twice more on color tags programs choose at random.
 
 Tail latency: pending a quiet machine (see below).
 
