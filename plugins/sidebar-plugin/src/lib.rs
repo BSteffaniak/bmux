@@ -23,9 +23,9 @@ use bmux_plugin::surface::{
 };
 use bmux_plugin::{
     AttachInputEvent, AttachInputResult, ExtensionRect, RenderColor, RenderNamedColor, RenderStyle,
-    ServiceCallerDispatchClient, block_on_typed_dispatch,
 };
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{TypedServiceEndpoint as _, prelude::*};
 use bmux_presentation_scene::scene::{HitTable, HitTables};
 use bmux_presentation_state::visibility::{
@@ -483,7 +483,7 @@ struct CompanionState {
     layouts: Option<std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>>,
     facts: Option<FactSource>,
     visibility: PresentationVisibility,
-    subscription: Option<switchy_async::task::JoinHandle<()>>,
+    subscription: Option<rt::JoinHandle<()>>,
     allocation: Option<ExtensionRect>,
     allocation_publication_pending: bool,
     presentation_pending: std::cell::Cell<bool>,
@@ -1777,31 +1777,47 @@ pub struct SidebarPlugin;
 
 impl Plugin for SidebarPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(|_, a0, a1| Self::activate(a0, a1))
-            .blocking_services(|_, a0| Self::invoke_service(a0), None);
-        for name in VisibilityCommand::NAMES.into_iter().chain(WIDTH_COMMANDS) {
-            d.blocking_command(name, |_, _| Err(presentation_only_command()));
-        }
+        d.commands::<dyn declaration::Commands>();
+    }
+
+    // Lifecycle hooks are `async fn` by signature; activation only validates
+    // settings, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        // Validate configuration up front. The backend owns no presentation:
+        // attach runtimes install their own `SidebarPresentation`.
+        Settings::parse(cx.settings())?;
+        Ok(())
     }
 }
 
-impl SidebarPlugin {
-    fn activate(
-        context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        // Validate configuration up front. The backend owns no presentation:
-        // attach runtimes install their own `SidebarPresentation`.
-        Settings::parse(context.settings.as_ref())?;
-        Ok(())
+/// Every sidebar command is answered by the presentation inside the attach
+/// client; reaching the plugin means none did.
+impl declaration::Commands for SidebarPlugin {
+    // Command handlers are `async fn` by signature; these only refuse.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn toggle(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
     }
 
-    fn invoke_service(context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "presentation-input", "handle-input" => |event: AttachInputEvent, ctx| {
-                Ok::<_, ServiceResponse>(handle_input(ctx, &event))
-            },
-        })
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn show(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn hide(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn widen(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn narrow(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
     }
 }
 
@@ -1874,8 +1890,9 @@ impl SidebarPresentation {
         resources: &bmux_plugin::AttachPresentationResources,
         facts: FactSource,
     ) -> Result<Self, String> {
-        let handle = switchy_async::runtime::Handle::try_current()
-            .map_err(|error| format!("sidebar companion requires an async runtime: {error}"))?;
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            return Err("sidebar companion requires an async runtime".to_string());
+        }
         let (initial, mut tabs_rx) = resources
             .events
             .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
@@ -1911,10 +1928,9 @@ impl SidebarPresentation {
             companion.replace_tabs(initial.as_ref().clone());
             publish_companion(companion)?;
             let owner = std::sync::Arc::downgrade(&presentation.owner);
-            companion.subscription = Some(handle.spawn(async move {
+            companion.subscription = Some(rt::spawn_named("sidebar-presentation", async move {
                 // Ages and working/done states change with time alone.
-                let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+                let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
                 // The working spinner's frames, only while one can be on screen.
                 let mut frame = spinner_frames();
                 loop {
@@ -1944,8 +1960,15 @@ impl SidebarPresentation {
                         appearance = next_appearance(&mut appearance_rx) => {
                             changes.appearance = Some(appearance);
                         }
-                        _ = tick.tick() => changes.ticked = true,
-                        _ = frame.tick(), if animating => changes.animated = true,
+                        _ = tick.tick() => {
+                            // Late ticks are skipped, not caught up in a burst.
+                            tick.reset();
+                            changes.ticked = true;
+                        }
+                        _ = frame.tick(), if animating => {
+                            frame.reset();
+                            changes.animated = true;
+                        }
                     }
                     if !apply_and_publish(&owner, changes) {
                         break;
@@ -3033,12 +3056,10 @@ fn apply_and_publish(
     true
 }
 
-/// Ticks for the working spinner's frames.
-fn spinner_frames() -> switchy_async::time::Interval {
-    let mut frames =
-        switchy_async::time::interval(std::time::Duration::from_millis(look::SPINNER_FRAME_MS));
-    frames.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
-    frames
+/// Ticks for the working spinner's frames. Its consumer resets it after
+/// each tick, so frames missed while idle or busy are skipped.
+fn spinner_frames() -> rt::time::Interval {
+    rt::time::interval(std::time::Duration::from_millis(look::SPINNER_FRAME_MS))
 }
 
 /// Whether the sidebar `owner` holds shows a working spinner.
@@ -3724,42 +3745,6 @@ fn handle_local_input(
         });
     }
     None
-}
-
-fn handle_input(context: &NativeServiceContext, event: &AttachInputEvent) -> AttachInputResult {
-    if !is_activation(event) {
-        return AttachInputResult::default();
-    }
-    let Some(target) = event
-        .target
-        .as_ref()
-        .and_then(|target| region_tab_id(&target.region))
-    else {
-        return AttachInputResult::default();
-    };
-    let mut client = ServiceCallerDispatchClient::new(context);
-    match block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_activation_v1::client::activate_tab(
-            &mut client,
-            target,
-        ),
-    ) {
-        Ok(Ok(_)) => AttachInputResult {
-            consumed: true,
-            dirty: true,
-            ..AttachInputResult::default()
-        },
-        Ok(Err(error)) => AttachInputResult {
-            consumed: true,
-            status_message: Some(format!("tab switch failed: {error:?}")),
-            ..AttachInputResult::default()
-        },
-        Err(error) => AttachInputResult {
-            consumed: true,
-            status_message: Some(format!("tab switch unavailable: {error}")),
-            ..AttachInputResult::default()
-        },
-    }
 }
 
 bmux_plugin_sdk::plugin!(SidebarPlugin, create = |_| Ok(SidebarPlugin));
@@ -4681,7 +4666,7 @@ mod tests {
             let retained = std::sync::Arc::new(());
             let owned = retained.clone();
             let mut companion = CompanionState::new(shown_settings(), None);
-            companion.subscription = Some(switchy_async::task::spawn(async move {
+            companion.subscription = Some(rt::spawn(async move {
                 let _ = receiver.changed().await;
                 drop(owned);
             }));

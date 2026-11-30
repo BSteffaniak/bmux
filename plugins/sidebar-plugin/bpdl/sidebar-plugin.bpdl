@@ -4,7 +4,10 @@ plugin bmux.sidebar version 1;
 
 /// What `bmux.sidebar` provides to and requires from the host and other plugins.
 world sidebar {
-    provide opaque presentation-input: command capability bmux.sidebar.input;
+    // Pointer and key input is answered by the presentation in each attach
+    // client (local input is not a service); its endpoints carry this
+    // capability.
+    provide capability bmux.sidebar.input;
     require capability bmux.tabs.read;
     require capability bmux.tabs.write;
 
@@ -22,7 +25,6 @@ component {
     name "bmux Sidebar";
     roles backend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 // Visibility commands are answered by the sidebar presentation inside each

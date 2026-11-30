@@ -33,7 +33,8 @@ tracing = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+bmux_plugin_test = { workspace = true }
+serde_json       = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
