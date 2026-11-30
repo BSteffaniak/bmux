@@ -452,6 +452,12 @@ In the simulation itself:
   logged): a session keeps its other panes, its layout closing over the skipped ones and its
   focus, zoom and floating surfaces repaired, and a session left with none is removed. An
   execution's argv is still never replayed.
+- **A snapshot could record an execution's pane as resumable.** It read which panes were
+  executions' under one lock of the runtime manager and the sessions' panes under later
+  ones, so an execution launched in between was recorded resumable, and restoring the
+  snapshot after a power cut brought its pane back, replaying its argv (invariant 19). The
+  runtime's persistence projection (`SessionRuntimeSnapshot::nonresumable_pane_ids`) now
+  names them, read with the panes they belong to.
 
 ### Not done yet
 

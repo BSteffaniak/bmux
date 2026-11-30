@@ -237,7 +237,6 @@ impl PaneRuntimeStateful {
 fn build_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
 ) -> anyhow::Result<PaneRuntimeSnapshotV1> {
-    let managed_programs = crate::runtime::execution::managed_program_ids(host)?;
     let sessions = host.session_handle().0.list_sessions();
     let runtime_manager = host.session_runtime_handle();
     let padding_overrides = host
@@ -266,7 +265,10 @@ fn build_pane_runtime_payload(
                     .and_then(|identity| identity.process_group_id);
 
                 PaneRuntimeSnapshotV1Pane {
-                    resume_policy: if managed_programs.contains(&pane.id) {
+                    // Read with the panes, under the same lock: a program execution's pane
+                    // that appeared after a separate read would be recorded resumable, and a
+                    // restore would replay its argv.
+                    resume_policy: if runtime.nonresumable_pane_ids.contains(&pane.id) {
                         ExecutionResumePolicy::Nonresumable
                     } else {
                         ExecutionResumePolicy::Resumable

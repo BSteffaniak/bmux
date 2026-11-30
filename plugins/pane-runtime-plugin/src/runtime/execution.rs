@@ -474,25 +474,6 @@ impl ExecutionCapture {
     }
 }
 
-pub(crate) fn managed_program_ids(
-    host: &crate::runtime::PaneRuntimeHost,
-) -> anyhow::Result<std::collections::BTreeSet<switchy_uuid::Uuid>> {
-    let handle = host
-        .spawn_runtime_handle()
-        .ok_or_else(|| anyhow::anyhow!("execution runtime unavailable"))?;
-    let manager = handle
-        .0
-        .lock()
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    Ok(manager
-        .runtimes
-        .values()
-        .flat_map(|runtime| runtime.panes.values())
-        .filter(|pane| pane.execution.managed_program.load(Ordering::SeqCst))
-        .map(|pane| pane.meta.id)
-        .collect())
-}
-
 pub(super) fn failed(error: impl std::fmt::Display) -> ExecutionError {
     ExecutionError::OperationFailed {
         reason: error.to_string(),

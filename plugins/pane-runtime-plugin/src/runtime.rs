@@ -5080,6 +5080,8 @@ struct AttachSceneDataSnapshot {
 #[derive(Clone)]
 struct PanePersistenceDataRef {
     meta: PaneRuntimeMeta,
+    /// A program execution's pane, which a snapshot records as nonresumable.
+    managed_program: bool,
     exited: Arc<AtomicBool>,
     process_id: Arc<switchy_thread::sync::Mutex<Option<u32>>>,
     process_group_id: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
@@ -5100,6 +5102,7 @@ struct PersistenceSnapshotParts {
 fn pane_persistence_data_ref(pane: &PaneRuntimeHandle) -> PanePersistenceDataRef {
     PanePersistenceDataRef {
         meta: pane.meta.clone(),
+        managed_program: pane.execution.managed_program.load(Ordering::SeqCst),
         exited: Arc::clone(&pane.exited),
         process_id: Arc::clone(&pane.process_id),
         process_group_id: Arc::clone(&pane.process_group_id),
@@ -13169,6 +13172,12 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             Some(bmux_pane_runtime_state::SessionRuntimeSnapshot {
                 session_id,
                 panes,
+                nonresumable_pane_ids: runtime
+                    .panes
+                    .values()
+                    .filter(|p| p.execution.managed_program.load(Ordering::SeqCst))
+                    .map(|p| p.meta.id)
+                    .collect(),
                 focused_pane_id: runtime.focused_pane_id,
                 zoomed_pane_id: runtime.zoomed_pane_id,
                 layout_root: runtime.layout_root.clone(),
@@ -13197,7 +13206,11 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         // process-table scan per pane. Missing observations preserve metadata.
         let inspection_deadline = Instant::now() + Duration::from_millis(250);
         let mut panes = Vec::with_capacity(parts.panes.len());
+        let mut nonresumable_pane_ids = BTreeSet::new();
         for pane in parts.panes {
+            if pane.managed_program {
+                nonresumable_pane_ids.insert(pane.meta.id);
+            }
             let process_id = pane.process_id.lock().ok().and_then(|v| *v);
             let process_group_id = pane.process_group_id.lock().ok().and_then(|v| *v);
             let version = {
@@ -13256,6 +13269,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         Ok(Some(bmux_pane_runtime_state::SessionRuntimeSnapshot {
             session_id,
             panes,
+            nonresumable_pane_ids,
             focused_pane_id: parts.focused_pane_id,
             zoomed_pane_id: parts.zoomed_pane_id,
             layout_root: parts.layout_root,
@@ -24150,6 +24164,12 @@ exit 7"#
                     RestoreRuntimeRequest::with_focus(pane_ids[0]),
                 )
                 .expect("restore stale pane metadata");
+            // The second pane runs a program execution: the snapshot names it, read with
+            // the panes, as one it cannot resume.
+            manager.runtimes[&session_id].panes[&pane_ids[1]]
+                .execution
+                .managed_program
+                .store(true, Ordering::SeqCst);
             expected_pane_ids.insert(session_id, pane_ids);
         }
 
@@ -24171,6 +24191,7 @@ exit 7"#
                     .iter()
                     .all(|pane| expected.contains(&pane.id) && pane.shell == configured_shell)
             );
+            assert_eq!(snapshot.nonresumable_pane_ids, BTreeSet::from([expected[1]]));
         }
 
         let removed = manager.lock().expect("manager lock").remove_all_runtimes();

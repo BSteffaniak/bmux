@@ -303,6 +303,10 @@ pub struct FloatingPaneRuntimeSummary {
 pub struct SessionRuntimeSnapshot {
     pub session_id: SessionId,
     pub panes: Vec<PaneRuntimeMeta>,
+    /// Those of `panes` whose programs cannot be resumed from a snapshot
+    /// (their process authority dies with the server), read together with
+    /// `panes`, so a snapshot never records one of them as resumable.
+    pub nonresumable_pane_ids: BTreeSet<Uuid>,
     pub focused_pane_id: Uuid,
     /// Pane currently zoomed to fill the scene root, if any. `None`
     /// means the session renders its normal tiled layout.
