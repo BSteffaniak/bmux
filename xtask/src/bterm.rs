@@ -131,7 +131,8 @@ pub fn stage(workspace: &Path, source: &Path, destination: &Path, target: &str) 
         artifacts.push(copy(
             &fonts.join("assets/nerd-fonts").join(&name),
             &root,
-            &Path::new("resources/fonts").join(name),
+            // Manifest paths always use `/`, whatever the host separator.
+            Path::new(&format!("resources/fonts/{name}")),
             "font",
         )?);
     }
@@ -150,7 +151,7 @@ pub fn stage(workspace: &Path, source: &Path, destination: &Path, target: &str) 
         artifacts.push(copy(
             &source,
             &root,
-            &Path::new("notices").join(name),
+            Path::new(&format!("notices/{name}")),
             "notice",
         )?);
     }

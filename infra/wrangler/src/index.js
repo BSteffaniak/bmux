@@ -17,6 +17,7 @@ function staticContentType(pathname) {
   if (pathname.endsWith(".deb")) return "application/vnd.debian.binary-package";
   if (pathname.endsWith(".rpm")) return "application/x-rpm";
   if (pathname.endsWith(".gz")) return "application/gzip";
+  if (pathname.endsWith(".zip")) return "application/zip";
   if (pathname.endsWith(".gpg") || pathname.endsWith(".asc")) {
     return "application/pgp-signature";
   }
@@ -158,6 +159,92 @@ echo "Activated $PREFIX/bin/bmux; prior versions remain intact"
 `;
 }
 
+function powershellInstallScript(host, channel, version) {
+  if (!/^[A-Za-z0-9.-]+$/.test(host) || !CHANNEL_SET.has(channel) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(version)) {
+    throw new Error("Unsafe install metadata");
+  }
+  // String.raw keeps the script's Windows path separators verbatim.
+  return String.raw`# BMUX installer for Windows: irm https://${host}/install.ps1 | iex
+$ErrorActionPreference = 'Stop'
+$Channel = '${channel}'
+$Version = '${version}'
+$HostName = '${host}'
+
+$Arch = $env:PROCESSOR_ARCHITECTURE
+if ($env:PROCESSOR_ARCHITEW6432) { $Arch = $env:PROCESSOR_ARCHITEW6432 }
+if ($Arch -ne 'AMD64') { throw "Unsupported Windows architecture: $Arch (BMUX publishes x86_64 Windows builds)" }
+$Target = 'x86_64-pc-windows-msvc'
+$File = "bmux-$Version-$Target.zip"
+$Base = "https://$HostName/$Channel/artifacts/$Version"
+if ($env:BMUX_INSTALL_PREFIX) { $Prefix = $env:BMUX_INSTALL_PREFIX } else { $Prefix = Join-Path $env:LOCALAPPDATA 'Programs\bmux' }
+
+$Temp = Join-Path ([IO.Path]::GetTempPath()) ('bmux-install-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Temp | Out-Null
+try {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $Archive = Join-Path $Temp 'bmux.zip'
+  $Sums = Join-Path $Temp 'SHA256SUMS'
+  Write-Host "Downloading $Base/$File"
+  Invoke-WebRequest -UseBasicParsing -Uri "$Base/$File" -OutFile $Archive
+  Invoke-WebRequest -UseBasicParsing -Uri "$Base/SHA256SUMS" -OutFile $Sums
+
+  # Exactly one well-formed checksum for this archive, checked before it is opened.
+  $Expected = @(Get-Content -LiteralPath $Sums | ForEach-Object {
+    $Fields = $_ -split '\s+', 2
+    if ($Fields.Count -eq 2 -and $Fields[1].TrimStart('*') -ceq $File) { $Fields[0] }
+  })
+  if ($Expected.Count -ne 1 -or $Expected[0] -cnotmatch '^[0-9a-f]{64}$') { throw 'Missing or ambiguous archive checksum' }
+  $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash.ToLowerInvariant()
+  if ($Actual -ne $Expected[0]) { throw 'Archive checksum mismatch' }
+
+  # Only flat, unique, bounded members; extract after the whole listing passes.
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $Verified = Join-Path $Temp 'verified'
+  New-Item -ItemType Directory -Path $Verified | Out-Null
+  $Zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+  try {
+    $Seen = @{}
+    $Total = 0
+    foreach ($Entry in $Zip.Entries) {
+      $Name = $Entry.FullName
+      if ($Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$' -or $Seen.ContainsKey($Name.ToLowerInvariant()) -or $Seen.Count -ge 128) {
+        throw 'Unsafe, duplicate, or nested archive member'
+      }
+      $Total += $Entry.Length
+      if ($Entry.Length -gt 1GB -or $Total -gt 2GB) { throw 'Unsafe archive size' }
+      $Seen[$Name.ToLowerInvariant()] = $true
+    }
+    foreach ($Required in 'artifacts.json', 'bmux.exe', 'bmux-install.exe') {
+      if (-not $Seen.ContainsKey($Required)) { throw "Archive lacks $Required" }
+    }
+    foreach ($Entry in $Zip.Entries) {
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, (Join-Path $Verified $Entry.FullName))
+    }
+  } finally {
+    $Zip.Dispose()
+  }
+
+  # The repository-owned Rust installer, authenticated by the archive checksum,
+  # validates the complete inventory and activates the version.
+  & (Join-Path $Verified 'bmux-install.exe') install $Verified --prefix $Prefix --version "$Version-$Target"
+  if ($LASTEXITCODE -ne 0) { throw "bmux-install failed with exit code $LASTEXITCODE" }
+
+  $Bin = Join-Path $Prefix 'bin'
+  $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not (@($UserPath -split ';') -contains $Bin)) {
+    $NewPath = (@($UserPath, $Bin) | Where-Object { $_ }) -join ';'
+    [Environment]::SetEnvironmentVariable('Path', $NewPath, 'User')
+    Write-Host "Added $Bin to your user PATH; open a new terminal to use bmux."
+  }
+  Write-Host "Installed verified BMUX version at $Prefix\lib\bmux\versions\$Version-$Target"
+  Write-Host "Activated $Bin\bmux.exe; prior versions remain intact"
+} finally {
+  Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+`;
+}
+
 async function serveStatic(pathname, env) {
   const key = pathname.replace(/^\//, "");
   const object = await env.PACKAGES_BUCKET.get(key);
@@ -176,7 +263,7 @@ async function serveStatic(pathname, env) {
   return new Response(object.body, { headers });
 }
 
-export { installScript };
+export { installScript, powershellInstallScript };
 
 export default {
   async fetch(request, env) {
@@ -212,10 +299,22 @@ export default {
       });
     }
 
+    if (url.pathname === "/install.ps1") {
+      const channel = pickChannel(url);
+      const metadata = await resolveChannelMetadata(host, channel, env);
+      const script = powershellInstallScript(host, channel, metadata.version);
+      return new Response(script, {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
+    }
+
     if (url.pathname === "/" || url.pathname === "") {
       const channel = pickChannel(url);
       return new Response(
-        `bmux package endpoint\n\n- channel: ${channel}\n- install: https://${host}/install?channel=${channel}\n- metadata: https://${host}/channels.json\n`,
+        `bmux package endpoint\n\n- channel: ${channel}\n- install: https://${host}/install?channel=${channel}\n- install (Windows PowerShell): irm https://${host}/install.ps1?channel=${channel} | iex\n- metadata: https://${host}/channels.json\n`,
         { headers: { "content-type": "text/plain; charset=utf-8" } },
       );
     }

@@ -51,6 +51,17 @@ fn executable_root(bundle: &Path, target: &str) -> PathBuf {
     }
 }
 
+/// Flush a file's contents. Windows flushes only through a handle with write
+/// access; Unix needs none, and a read-only file may not grant it.
+fn sync_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    let file = fs::File::open(path)?;
+    #[cfg(not(unix))]
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 fn sync_tree(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
@@ -63,7 +74,7 @@ fn sync_tree(path: &Path) -> Result<()> {
         #[cfg(unix)]
         fs::File::open(path)?.sync_all()?;
     } else if metadata.is_file() {
-        fs::File::open(path)?.sync_all()?;
+        sync_file(path)?;
     } else {
         return Err(error("bundle publication rejects special files"));
     }
@@ -152,7 +163,7 @@ fn refresh(workspace: &Path, source: &Path, bundle: &Path, target: &str) -> Resu
             "schema_version": 1, "bundle_sha256": identity, "bundle": published,
         }))?,
     )?;
-    fs::File::open(&reference)?.sync_all()?;
+    sync_file(&reference)?;
     fs::rename(reference, parent.join("latest.json"))?;
     #[cfg(unix)]
     {

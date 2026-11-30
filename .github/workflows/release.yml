@@ -132,12 +132,18 @@ jobs:
           VERSION="${{ needs.release-metadata.outputs.version }}"
           cargo xtask stage --target '${{ matrix.target }}' --artifact-dir 'target/${{ matrix.target }}/release' --destination dist
           tar -czf "bmux-${VERSION}-${{ matrix.target }}.tar.gz" -C dist .
+          # install.ps1 installs from a flat zip, which PowerShell lists before extracting.
+          if [[ '${{ matrix.target }}' == *-windows-* ]]; then
+            (cd dist && 7z a -tzip "../bmux-${VERSION}-${{ matrix.target }}.zip" *)
+          fi
 
       - name: Upload release archives
         uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.target }}
-          path: bmux-*.tar.gz
+          path: |
+            bmux-*.tar.gz
+            bmux-*.zip
 
   package-linux:
     name: Build deb/rpm packages
@@ -229,6 +235,7 @@ jobs:
         run: |
           mkdir -p release-files
           find artifacts -name '*.tar.gz' -type f -exec cp {} release-files/ \;
+          find artifacts -name 'bmux-*.zip' -type f -exec cp {} release-files/ \;
           find artifacts -name '*.deb' -type f -exec cp {} release-files/ \;
           find artifacts -name '*.rpm' -type f -exec cp {} release-files/ \;
           cp artifacts/web-assets/bmux-web-assets-* release-files/

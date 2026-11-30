@@ -53,6 +53,12 @@ pub fn safe_path(path: &Path) -> Result<()> {
                 cursor.pop();
             }
             Component::CurDir => {}
+            // A Windows drive or verbatim prefix (`D:`, `\\?\D:`) is not a
+            // file; querying it alone fails. Check it with its root.
+            Component::Prefix(_) => {
+                cursor.push(component.as_os_str());
+                continue;
+            }
             _ => cursor.push(component.as_os_str()),
         }
         match fs::symlink_metadata(&cursor) {
@@ -274,7 +280,8 @@ pub fn nfpm(config: &Path, destination: &Path) -> Result<()> {
     let staging = staging(destination)?;
     let path = staging.path().join("config");
     fs::write(&path, text)?;
-    File::open(&path)?.sync_all()?;
+    // Flushing needs write access on Windows.
+    OpenOptions::new().write(true).open(&path)?.sync_all()?;
     fs::rename(path, destination)?;
     sync_dir(destination.parent().unwrap_or_else(|| Path::new(".")))
 }
@@ -385,17 +392,25 @@ pub fn install(source: &Path, destination: &Path, binary_name: Option<&str>) -> 
     publish(&payload, destination)
 }
 
-#[cfg(unix)]
 struct Lock(PathBuf);
-#[cfg(unix)]
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = fs::remove_dir(&self.0);
     }
 }
-#[cfg(unix)]
-pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
-    use std::os::unix::fs::symlink;
+
+/// A version installed immutably under `prefix`, with the install lock held
+/// until activation finishes.
+struct InstalledVersion {
+    _lock: Lock,
+    directory: PathBuf,
+    bin: PathBuf,
+}
+
+/// Install `source` as release `version` under `prefix/lib/bmux/versions`,
+/// refusing an existing version, unsafe names, linked paths and an artifact
+/// for another operating system family.
+fn install_version(source: &Path, prefix: &Path, version: &str) -> Result<InstalledVersion> {
     if !version
         .as_bytes()
         .first()
@@ -406,13 +421,17 @@ pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
     {
         return Err(error("unsafe release version"));
     }
-    if !unix_target(&verify(source)?.target)? {
-        return Err(error("activation requires a Unix BMUX artifact"));
+    if unix_target(&verify(source)?.target)? != cfg!(unix) {
+        return Err(error(if cfg!(unix) {
+            "activation requires a Unix BMUX artifact"
+        } else {
+            "activation requires a Windows BMUX artifact"
+        }));
     }
     safe_path(prefix)?;
     fs::create_dir_all(prefix)?;
     let prefix = fs::canonicalize(prefix)?;
-    let versions = prefix.join("lib/bmux/versions");
+    let versions = prefix.join("lib").join("bmux").join("versions");
     let bin = prefix.join("bin");
     safe_path(&versions)?;
     safe_path(&bin)?;
@@ -420,7 +439,7 @@ pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
     fs::create_dir_all(&bin)?;
     let lock = versions.join(".install-lock");
     fs::create_dir(&lock)?;
-    let _lock = Lock(lock);
+    let lock = Lock(lock);
     let destination = versions.join(version);
     if destination.exists() || fs::symlink_metadata(&destination).is_ok() {
         return Err(error("immutable release version already installed"));
@@ -430,18 +449,73 @@ pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
     install(source, &payload, None)?;
     fs::rename(payload, &destination)?;
     sync_dir(&versions)?;
+    Ok(InstalledVersion {
+        _lock: lock,
+        directory: destination,
+        bin,
+    })
+}
+
+#[cfg(unix)]
+pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let installed = install_version(source, prefix, version)?;
     let link_dir = switchy_fs::standard::temp_dir::Builder::new()
         .prefix(".bmux-link-")
-        .tempdir_in(&bin)?;
+        .tempdir_in(&installed.bin)?;
     let link = link_dir.path().join("bmux");
-    symlink(destination.join("bmux"), &link)?;
+    symlink(installed.directory.join("bmux"), &link)?;
     // The activation pointer is the sole intentional symlink. Atomic rename never follows it.
-    fs::rename(link, bin.join("bmux"))?;
-    sync_dir(&bin)
+    fs::rename(link, installed.bin.join("bmux"))?;
+    sync_dir(&installed.bin)
 }
-#[cfg(not(unix))]
-pub fn activate(_source: &Path, _prefix: &Path, _version: &str) -> Result<()> {
-    Err(error(
-        "atomic symlink activation is Unix-only; use install for Windows",
-    ))
+
+/// Activate by copying the version's `bmux.exe` into `bin`: symlinks need a
+/// privilege on Windows. A running `bmux.exe` can be renamed but not
+/// replaced, so the active copy is retired aside first and removed once
+/// nothing runs it (on a later activation if it is still running now).
+#[cfg(windows)]
+pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
+    let installed = install_version(source, prefix, version)?;
+    let inventory = verify(&installed.directory)?;
+    let binary = inventory
+        .artifacts
+        .iter()
+        .find(|item| item.relative_path == "bmux.exe")
+        .ok_or_else(|| error("inventory contains no bmux.exe"))?;
+    let staging = switchy_fs::standard::temp_dir::Builder::new()
+        .prefix(".bmux-new-")
+        .tempdir_in(&installed.bin)?;
+    let staged = staging.path().join("bmux.exe");
+    if copy(&installed.directory.join("bmux.exe"), &staged)?
+        != (binary.bytes, binary.sha256.clone())
+    {
+        return Err(error("artifact changed while copying"));
+    }
+    let active = installed.bin.join("bmux.exe");
+    let retired = installed
+        .bin
+        .join(format!(".bmux-retired-{}.exe", std::process::id()));
+    let had_active = active.exists();
+    if had_active {
+        fs::rename(&active, &retired)?;
+    }
+    // Under the install lock nothing else creates `bmux.exe` meanwhile.
+    if let Err(failure) = fs::rename(&staged, &active) {
+        if had_active {
+            let _ = fs::rename(&retired, &active);
+        }
+        return Err(failure.into());
+    }
+    for entry in fs::read_dir(&installed.bin)?.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".bmux-retired-")
+        {
+            // Still running copies stay until a later activation.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    sync_dir(&installed.bin)
 }

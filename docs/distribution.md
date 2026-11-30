@@ -9,6 +9,7 @@ bmux distribution is channel-based and hosted on Cloudflare at:
 
 - `GET /install` (defaults to stable)
 - `GET /install?channel=nightly`
+- `GET /install.ps1` and `GET /install.ps1?channel=nightly` (Windows PowerShell)
 - `GET /channels.json`
 - `GET /stable/*` and `GET /nightly/*` package/repository content proxied from R2
 
@@ -122,6 +123,28 @@ Set the slot manifest's `binary` to that exact installed `bmux-stable` path.
 Do not replace a running slot's files. `installation.json` records the renamed
 CLI; `artifacts.json` retains the original release identity. This task does not
 rewrite slot configuration, start/stop servers, or change runtime endpoints.
+
+**Windows installation:** in PowerShell,
+
+```powershell
+irm https://packages.bmux.dev/install.ps1 | iex
+```
+
+`/install.ps1` downloads the release's `bmux-VERSION-x86_64-pc-windows-msvc.zip`
+and verifies exactly one `SHA256SUMS` entry for it before opening the archive.
+It lists every member first and accepts only flat, unique names within the same
+count and size limits as `/install`, requires `artifacts.json`, `bmux.exe` and
+`bmux-install.exe`, and only then extracts. `bmux-install.exe install --prefix
+PREFIX --version VERSION-TARGET` validates the inventory and activates the
+version. The default prefix is `%LOCALAPPDATA%\Programs\bmux`
+(`BMUX_INSTALL_PREFIX` overrides it), and the script adds `PREFIX\bin` to the
+user `PATH`.
+
+Windows activation copies the version's `bmux.exe` into `PREFIX\bin` instead of
+linking it: symlinks need a privilege on Windows. A running `bmux.exe` can be
+renamed but not replaced, so the active copy is moved aside first and removed
+once nothing runs it. Versions under `PREFIX\lib\bmux\versions` stay
+immutable, as on Unix.
 
 **Curl installation:** `/install` requires curl, tar, awk, and a SHA-256 utility
 (`sha256sum` or `shasum`), not Python, jq, or a Rust toolchain. It verifies

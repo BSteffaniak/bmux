@@ -36,7 +36,11 @@ TARGET="$(rustc -vV | awk '/^host:/ { print $2 }')"
 "$CARGO_TARGET_DIR/$TARGET/release/bmux"
 ```
 
-On Windows, use `target\release\bmux.exe`. Use the built binary's full path, or
+On Windows, install a release from PowerShell with
+`irm https://packages.bmux.dev/install.ps1 | iex`. A source build is at
+`%CARGO_TARGET_DIR%\x86_64-pc-windows-msvc\release\bmux.exe` after
+`cargo xtask build --profile release` (or `target\release\bmux.exe` after a
+plain `cargo build --release -p bmux_cli`). Use the built binary's full path, or
 add its directory to `PATH` before using the examples below.
 
 ## Current CLI Workflow

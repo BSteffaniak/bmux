@@ -269,6 +269,64 @@ fn activation_lock_and_symlink_prefix_are_not_bypassed() {
     assert!(artifacts::activate(&stage, &root.path().join("linked-prefix"), "version").is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_activation_replaces_a_running_copy_and_retires_it() {
+    let root = root();
+    let build = fixture(root.path());
+    let stage = root.path().join("stage");
+    artifacts::stage(&build, &stage, "x86_64-pc-windows-msvc").unwrap();
+    let prefix = root.path().join("prefix");
+    artifacts::activate(&stage, &prefix, "first").unwrap();
+    let bin = prefix.join("bin");
+    let active = bin.join("bmux.exe");
+    assert_eq!(fs::read(&active).unwrap(), b"fixture:bmux.exe");
+    assert!(
+        prefix
+            .join("lib/bmux/versions/first/bmux-install.exe")
+            .is_file()
+    );
+    assert!(artifacts::activate(&stage, &prefix, "first").is_err());
+    assert!(artifacts::activate(&stage, &prefix, "../escape").is_err());
+
+    // A running bmux.exe cannot be replaced or deleted, only renamed.
+    fs::copy(std::env::var_os("COMSPEC").unwrap(), &active).unwrap();
+    let mut running = std::process::Command::new(&active)
+        .args(["/C", "ping -n 30 127.0.0.1 >NUL"])
+        .spawn()
+        .unwrap();
+    artifacts::activate(&stage, &prefix, "second").unwrap();
+    assert_eq!(fs::read(&active).unwrap(), b"fixture:bmux.exe");
+    let leftovers = |prefix: &str| {
+        fs::read_dir(&bin)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(prefix)
+            })
+            .count()
+    };
+    assert_eq!(
+        leftovers(".bmux-retired-"),
+        1,
+        "the running copy is kept aside"
+    );
+    running.kill().unwrap();
+    running.wait().unwrap();
+    artifacts::activate(&stage, &prefix, "third").unwrap();
+    assert_eq!(leftovers(".bmux-retired-"), 0);
+    assert_eq!(leftovers(".bmux-new-"), 0);
+
+    let unix_root = switchy_fs::standard::temp_dir::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let unix_stage = staged(unix_root.path());
+    assert!(artifacts::activate(&unix_stage, &prefix, "unix").is_err());
+    assert!(!prefix.join("lib/bmux/versions/unix").exists());
+}
+
 #[test]
 fn occupied_destinations_and_invalid_slots_are_preserved() {
     let root = root();

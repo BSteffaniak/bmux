@@ -9,7 +9,7 @@ import test from "node:test";
 
 // Import the Worker without adding package metadata or requiring a deployment.
 const source = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-const { installScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+const { installScript, powershellInstallScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const target = "aarch64-apple-darwin";
 const filename = `bmux-1.2.3-${target}.tar.gz`;
 
@@ -133,3 +133,23 @@ if (process.platform === "darwin") {
     assert.equal(result.status, 0, result.stderr);
   });
 }
+
+test("PowerShell installer rejects interpolation and keeps its integrity checks", () => {
+  for (const args of [["bad;host", "stable", "1"], ["host", "bad", "1"], ["host", "stable", "$(id)"], ["host", "stable", "1'"]]) {
+    assert.throws(() => powershellInstallScript(...args), /Unsafe/);
+  }
+  const script = powershellInstallScript("packages.bmux.dev", "stable", "1.2.3");
+  assert.match(script, /\$File = "bmux-\$Version-\$Target\.zip"/);
+  assert.match(script, /\$Version = '1\.2\.3'/);
+  assert.match(script, /Missing or ambiguous archive checksum/);
+  assert.match(script, /Archive checksum mismatch/);
+  assert.match(script, /Unsafe, duplicate, or nested archive member/);
+  assert.match(script, /'artifacts\.json', 'bmux\.exe', 'bmux-install\.exe'/);
+  assert.match(script, /bmux-install\.exe'\) install \$Verified --prefix \$Prefix --version "\$Version-\$Target"/);
+  // Windows separators survive the template literal.
+  assert.match(script, /'Programs\\bmux'/);
+  assert.match(script, /\$Bin\\bmux\.exe/);
+  // The checksum is verified before the archive is opened.
+  assert.ok(script.indexOf("Archive checksum mismatch") < script.indexOf("ZipFile]::OpenRead"));
+  assert.doesNotMatch(script, /[\x00-\x08\x0b\x0c\x0e-\x1f]/);
+});
