@@ -11,11 +11,15 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_deflate = { workspace = true }
 gif       = { workspace = true, optional = true }
 libm      = { workspace = true }
-png       = { workspace = true }
 zune-core = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Fixtures record decoded pixels as SHA-256 digests.
+sha2 = { workspace = true }
 
 [features]
 default          = []

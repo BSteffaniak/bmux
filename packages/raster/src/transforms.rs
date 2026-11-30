@@ -164,26 +164,32 @@ pub fn lanczos3_png16(
     target: (u32, u32),
     max_alloc: usize,
 ) -> Result<Raster> {
-    let mut decoder = png::Decoder::new_with_limits(
-        std::io::Cursor::new(bytes),
-        png::Limits { bytes: max_alloc },
-    );
-    decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(Error::other)?;
-    let (color, depth) = reader.output_color_type();
-    if reader.info().size() != size
-        || depth != png::BitDepth::Sixteen
-        || color == png::ColorType::Indexed
-    {
+    let decoder = crate::png::Decoder::new(
+        bytes,
+        &crate::png::Options {
+            max_width: u32::MAX,
+            max_height: u32::MAX,
+            budget: max_alloc as u64,
+            text: true,
+            icc_profile: true,
+        },
+    )
+    .map_err(Error::other)?;
+    let header = decoder.header();
+    let layout = decoder.layout();
+    if (header.width, header.height) != size || !layout.sixteen_bit {
         return Err(Error::other("invalid 16-bit PNG"));
     }
-    let channels = color.samples();
+    let color = layout.color;
+    let channels = color.channels();
     let n = length(size.0, size.1, 2 * channels)?;
-    if reader.output_buffer_size() != Some(n) || n > max_alloc {
+    if decoder.output_len() != Some(n) || n > max_alloc {
         return Err(Error::other("PNG exceeds allocation limit"));
     }
     let mut samples = vec![0; n];
-    reader.next_frame(&mut samples).map_err(Error::other)?;
+    decoder
+        .decode_into(&mut samples, || false)
+        .map_err(Error::other)?;
     let sample = |x, y| {
         let i = (offset(size.0, x, y) / 4) * channels * 2;
         let channel = |c: usize| {
@@ -194,11 +200,13 @@ pub fn lanczos3_png16(
         };
         let first = channel(0);
         match color {
-            png::ColorType::Rgba => [first, channel(1), channel(2), channel(3)],
-            png::ColorType::Rgb => [first, channel(1), channel(2), 65535.],
-            png::ColorType::GrayscaleAlpha => [first, first, first, channel(1)],
-            png::ColorType::Grayscale => [first, first, first, 65535.],
-            png::ColorType::Indexed => unreachable!(),
+            crate::png::ColorType::Rgba => [first, channel(1), channel(2), channel(3)],
+            crate::png::ColorType::Rgb => [first, channel(1), channel(2), 65535.],
+            crate::png::ColorType::GrayAlpha => [first, first, first, channel(1)],
+            // Decoding expands palettes, so only gray remains.
+            crate::png::ColorType::Gray | crate::png::ColorType::Indexed => {
+                [first, first, first, 65535.]
+            }
         }
     };
     let narrow = |v: f32| ((v.clamp(0., 65535.).round() as u32 + 128) / 257) as u8;
@@ -362,15 +370,12 @@ mod resize_cancellation_tests {
                 }
             }
         }
-        let mut bytes = vec![];
-        let mut encoder = png::Encoder::new(&mut bytes, 7, 3);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Sixteen);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&data)
-            .unwrap();
+        let layout = crate::png::Layout {
+            color: crate::png::ColorType::Rgba,
+            sixteen_bit: true,
+        };
+        let bytes =
+            crate::png::encode(7, 3, layout, &data, crate::png::Compression::Fast).unwrap();
         assert_eq!(
             lanczos3_png16(&bytes, (7, 3), (4, 2), 65536).unwrap().rgba,
             [

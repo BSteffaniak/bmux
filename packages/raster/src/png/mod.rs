@@ -1,0 +1,239 @@
+//! PNG decoding and encoding.
+
+mod decode;
+mod encode;
+mod filter;
+#[cfg(test)]
+mod tests;
+
+pub use decode::{Decoder, Error, Header, Layout, Options};
+pub use encode::{Compression, EncodeError, RowEncoder, encode};
+
+use crate::Raster;
+
+pub(crate) const SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+
+/// PNG color types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorType {
+    Gray,
+    Rgb,
+    Indexed,
+    GrayAlpha,
+    Rgba,
+}
+
+impl ColorType {
+    const fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Gray,
+            2 => Self::Rgb,
+            3 => Self::Indexed,
+            4 => Self::GrayAlpha,
+            6 => Self::Rgba,
+            _ => return None,
+        })
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Gray => 0,
+            Self::Rgb => 2,
+            Self::Indexed => 3,
+            Self::GrayAlpha => 4,
+            Self::Rgba => 6,
+        }
+    }
+
+    /// Samples per pixel.
+    #[must_use]
+    pub const fn channels(self) -> usize {
+        match self {
+            Self::Gray | Self::Indexed => 1,
+            Self::GrayAlpha => 2,
+            Self::Rgb => 3,
+            Self::Rgba => 4,
+        }
+    }
+
+    /// The color type of `channels` 1 through 4 (gray, gray-alpha, RGB, RGBA).
+    #[must_use]
+    pub const fn from_channels(channels: u8) -> Option<Self> {
+        Some(match channels {
+            1 => Self::Gray,
+            2 => Self::GrayAlpha,
+            3 => Self::Rgb,
+            4 => Self::Rgba,
+            _ => return None,
+        })
+    }
+
+    const fn allows_depth(self, depth: u8) -> bool {
+        match self {
+            Self::Gray => matches!(depth, 1 | 2 | 4 | 8 | 16),
+            Self::Indexed => matches!(depth, 1 | 2 | 4 | 8),
+            Self::Rgb | Self::GrayAlpha | Self::Rgba => matches!(depth, 8 | 16),
+        }
+    }
+}
+
+/// Encode tightly packed eight-bit grayscale, gray-alpha, RGB, or RGBA samples.
+///
+/// # Errors
+/// Returns an error for invalid dimensions, channel count, or buffer length.
+pub fn encode_png(width: u32, height: u32, channels: u8, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let color = ColorType::from_channels(channels).ok_or("unsupported PNG channel count")?;
+    if width == 0 || height == 0 || byte_len(width, height, channels)? != bytes.len() {
+        return Err("invalid PNG dimensions or buffer length".into());
+    }
+    let layout = Layout {
+        color,
+        sixteen_bit: false,
+    };
+    encode(width, height, layout, bytes, Compression::Fast).map_err(|e| e.to_string())
+}
+
+fn byte_len(width: u32, height: u32, channels: u8) -> Result<usize, String> {
+    (u64::from(width) * u64::from(height))
+        .checked_mul(u64::from(channels))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "PNG buffer length overflow".to_owned())
+}
+
+/// A decoder reading all metadata, within `max_alloc`.
+fn open(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+) -> Result<Decoder<'_>, String> {
+    Decoder::new(
+        bytes,
+        &Options {
+            max_width,
+            max_height,
+            budget: max_alloc,
+            text: true,
+            icc_profile: true,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Read PNG canvas dimensions without decoding the frame payload.
+///
+/// # Errors
+/// Returns an error if the metadata is malformed or exceeds the allocation limit.
+pub fn png_dimensions(bytes: &[u8], max_alloc: u64) -> Result<(u32, u32), String> {
+    let header = *open(bytes, u32::MAX, u32::MAX, max_alloc)?.header();
+    Ok((header.width, header.height))
+}
+
+/// Normalize the image using the same sample layout as the native decode, writing fresh
+/// metadata rather than copying input color-space, EXIF, or text chunks. Sixteen-bit
+/// samples stay sixteen-bit.
+pub(crate) fn transcode_native_png(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+) -> Result<Vec<u8>, crate::TranscodeError> {
+    let decoder = open(bytes, max_width, max_height, max_alloc)?;
+    let Header { width, height, .. } = *decoder.header();
+    let layout = decoder.layout();
+    let samples = read_frame(&decoder, max_alloc, 0)?;
+    encode(width, height, layout, &samples, Compression::Fast)
+        .map_err(|e| crate::TranscodeError::Encode(e.to_string()))
+}
+
+/// Decode into a buffer with room for at least `min_capacity` bytes, all within `max_alloc`.
+fn read_frame(decoder: &Decoder<'_>, max_alloc: u64, min_capacity: usize) -> Result<Vec<u8>, String> {
+    let len = decoder.output_len().ok_or("PNG buffer length overflow")?;
+    let capacity = min_capacity.max(len);
+    if u64::try_from(capacity).map_err(|e| e.to_string())? > max_alloc {
+        return Err("PNG buffer exceeds allocation limit".to_owned());
+    }
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(capacity)
+        .map_err(|e| e.to_string())?;
+    samples.resize(len, 0);
+    decoder
+        .decode_into(&mut samples, || false)
+        .map_err(|e| e.to_string())?;
+    Ok(samples)
+}
+
+/// Decode the PNG, verifying the exact canvas dimensions without expanding the native
+/// samples to an unnecessary RGBA buffer.
+///
+/// # Errors
+/// Returns an error for invalid data, mismatched dimensions, or exceeded limits.
+pub fn validate_png(bytes: &[u8], width: u32, height: u32, max_alloc: u64) -> Result<(), String> {
+    let decoder = open(bytes, width, height, max_alloc)?;
+    let header = decoder.header();
+    if (header.width, header.height) != (width, height) {
+        return Err("image dimensions mismatch".to_owned());
+    }
+    read_frame(&decoder, max_alloc, 0).map(drop)
+}
+
+pub(crate) fn decode_png(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+) -> Result<Raster, String> {
+    let decoder = open(bytes, max_width, max_height, max_alloc)?;
+    let Header { width, height, .. } = *decoder.header();
+    let layout = decoder.layout();
+    let len = byte_len(width, height, 4)?;
+    if !layout.sixteen_bit {
+        // The native samples' size is what an expanding decode would have allocated.
+        let native = decoder.output_len().ok_or("PNG buffer length overflow")?;
+        if u64::try_from(native.max(len)).map_err(|e| e.to_string())? > max_alloc {
+            return Err("PNG buffer exceeds allocation limit".to_owned());
+        }
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(len).map_err(|e| e.to_string())?;
+        rgba.resize(len, 0);
+        decoder
+            .decode_rgba8_into(&mut rgba, || false)
+            .map_err(|e| e.to_string())?;
+        return Ok(Raster {
+            width,
+            height,
+            rgba,
+        });
+    }
+    let channels = layout.color.channels();
+    let mut rgba = read_frame(&decoder, max_alloc, len)?;
+    // PNG samples are big-endian. Round to the nearest eight-bit sample, including alpha,
+    // compacting forward before expanding to four channels.
+    let sample_count = rgba.len() / 2;
+    for i in 0..sample_count {
+        let value = u16::from_be_bytes([rgba[2 * i], rgba[2 * i + 1]]);
+        rgba[i] = ((u32::from(value) + 128) / 257) as u8;
+    }
+    rgba.truncate(sample_count);
+    if layout.color != ColorType::Rgba {
+        rgba.resize(len, 0);
+        // Work backwards so the expanded pixel cannot overwrite unread samples.
+        for i in (0..len / 4).rev() {
+            let p = i * channels;
+            let gray = rgba[p];
+            let pixel = match layout.color {
+                ColorType::Gray => [gray, gray, gray, 255],
+                ColorType::GrayAlpha => [gray, gray, gray, rgba[p + 1]],
+                ColorType::Rgb => [rgba[p], rgba[p + 1], rgba[p + 2], 255],
+                _ => return Err("unsupported expanded PNG color type".into()),
+            };
+            rgba[4 * i..4 * i + 4].copy_from_slice(&pixel);
+        }
+    }
+    Ok(Raster {
+        width,
+        height,
+        rgba,
+    })
+}

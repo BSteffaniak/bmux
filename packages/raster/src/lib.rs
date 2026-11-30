@@ -3,7 +3,7 @@
 
 #[cfg(feature = "formats")]
 mod formats;
-mod png;
+pub mod png;
 pub mod transforms;
 
 pub use png::{encode_png, validate_png};
