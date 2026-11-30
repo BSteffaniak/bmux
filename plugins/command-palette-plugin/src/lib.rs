@@ -20,6 +20,7 @@ use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::prompt::PromptOrderedMatchMode;
+use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{
     ActiveKeybinding, PluginCommand, PluginCommandArgument, PluginCommandArgumentKind,
     PromptFormField, PromptFormSection, PromptFormValue, PromptOption, PromptRequest,
@@ -30,7 +31,7 @@ use tracing::{debug, warn};
 #[derive(Default)]
 pub struct CommandPalettePlugin {
     binding: activation_ports::Binding,
-    task: std::sync::Mutex<Option<switchy_async::task::JoinHandle<()>>>,
+    task: std::sync::Mutex<Option<rt::JoinHandle<()>>>,
 }
 
 impl Drop for CommandPalettePlugin {
@@ -57,7 +58,7 @@ impl CommandPalettePlugin {
         }
     }
 
-    fn show(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+    fn open_palette(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         let (prompt, actions) = self.binding.ports()?;
         show_command_palette(context, &self.task, prompt, actions)
     }
@@ -65,13 +66,15 @@ impl CommandPalettePlugin {
 
 fn show_command_palette(
     context: &NativeCommandContext,
-    task: &std::sync::Mutex<Option<switchy_async::task::JoinHandle<()>>>,
+    task: &std::sync::Mutex<Option<rt::JoinHandle<()>>>,
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) -> Result<i32, PluginCommandError> {
-    let handle = switchy_async::runtime::Handle::try_current().map_err(|_| {
-        PluginCommandError::unavailable("command palette requires a frontend async runtime")
-    })?;
+    if !rt::runtime_available() {
+        return Err(PluginCommandError::unavailable(
+            "command palette requires a frontend async runtime",
+        ));
+    }
     let entries = build_palette_entries(context);
     if entries.is_empty() {
         warn!("command palette: no actions available");
@@ -103,9 +106,10 @@ fn show_command_palette(
     let response = prompt.submit(request).map_err(|error| {
         PluginCommandError::unavailable(format!("command palette prompt unavailable: {error}"))
     })?;
-    *task = Some(handle.spawn(handle_command_palette_response(
-        entries, response, prompt, actions,
-    )));
+    *task = Some(rt::spawn_named(
+        "command-palette",
+        handle_command_palette_response(entries, response, prompt, actions),
+    ));
     drop(task);
     Ok(EXIT_OK)
 }
@@ -542,14 +546,21 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+// Opening the palette only submits its prompt and spawns the response task
+// on plug-rt; the command never suspends.
+impl declaration::Commands for CommandPalettePlugin {
+    fn show(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> impl std::future::Future<Output = author::Result<i32>> + Send {
+        std::future::ready(self.command_now(cx, &context))
+    }
+}
+
 impl Plugin for CommandPalettePlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.native_command(
-            "show",
-            |plugin: &Self, cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.command_now(cx, &context))
-            },
-        );
+        d.commands::<dyn declaration::Commands>();
     }
 
     fn activate(
@@ -586,13 +597,7 @@ impl CommandPalettePlugin {
                 "command palette invocation cancelled",
             ));
         }
-        let entry = self.binding.enter(
-            cx.invocation()
-                .and_then(|call| call.callback_execution.as_ref()),
-        )?;
-        let result = self.show(context);
-        drop(entry);
-        result
+        self.open_palette(context)
     }
 }
 
@@ -961,6 +966,111 @@ mod tests {
         assert_eq!(
             plugin_command_key_hint(&active, "bmux.tabs", "split-pane"),
             Some("Ctrl-A %".to_string())
+        );
+    }
+
+    fn command_context() -> bmux_plugin_sdk::NativeCommandContext {
+        let plugin = bmux_plugin_sdk::RegisteredPluginInfo {
+            id: "bmux.test".into(),
+            display_name: "Test".into(),
+            version: "1".into(),
+            bundled_static: true,
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            commands: vec!["ping".into()],
+            command_schemas: vec![PluginCommand::new("ping", "Ping the test plugin")],
+        };
+        bmux_plugin_sdk::NativeCommandContext {
+            plugin_id: "bmux.command_palette".into(),
+            command: "show".into(),
+            arguments: Vec::new(),
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            services: Vec::new(),
+            available_capabilities: Vec::new(),
+            enabled_plugins: vec![plugin.id.clone()],
+            plugin_search_roots: Vec::new(),
+            registered_plugins: vec![plugin],
+            active_keybindings: Vec::new(),
+            host: bmux_plugin_sdk::HostMetadata {
+                product_name: "test".into(),
+                product_version: "test".into(),
+                plugin_api_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+                plugin_abi_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+            },
+            connection: bmux_plugin_sdk::HostConnectionInfo {
+                config_dir: String::new(),
+                config_dir_candidates: Vec::new(),
+                runtime_dir: String::new(),
+                data_dir: String::new(),
+                state_dir: String::new(),
+            },
+            settings: None,
+            plugin_settings_map: std::collections::BTreeMap::new(),
+            caller_client_id: None,
+            invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource::Unknown,
+            host_kernel_bridge: None,
+            host_service_port: None,
+        }
+    }
+
+    /// The generated `show` handler opens one palette on the activation's
+    /// prompt port, refuses a second while it is open, and dispatches the
+    /// chosen command.
+    #[switchy_async::test]
+    async fn show_command_opens_one_palette_and_dispatches_the_choice() {
+        use super::declaration::Commands as _;
+        use bmux_plugin_sdk::{PromptField, PromptResponse, PromptValue};
+
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        owner.mark_active().unwrap();
+        let (prompt, mut prompts) =
+            bmux_plugin::prompt::PromptPort::channel(owner.clone(), 2).unwrap();
+        let (actions, mut dispatched) =
+            bmux_plugin::action_dispatch::ActionDispatchPort::channel(owner.clone(), 2).unwrap();
+        let plugin = super::CommandPalettePlugin::with_ports(prompt, actions);
+        let scope = bmux_plugin_sdk::definition::PluginCreateContext {
+            cli_command: None,
+            runtime_scope: owner.runtime_id(),
+            instance: owner.instance_id(),
+            role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
+        };
+        plugin
+            .binding
+            .activate(&super::activation_ports::lifecycle(scope, owner.id()))
+            .unwrap();
+
+        let cx = bmux_plugin_sdk::author::Call::default();
+        assert_eq!(plugin.show(&cx, command_context()).await.unwrap(), 0);
+        let error = plugin.show(&cx, command_context()).await.unwrap_err();
+        assert!(error.message.contains("already open"), "{}", error.message);
+
+        let palette = prompts.recv().await.unwrap();
+        let PromptField::SearchSelect { options, .. } = &palette.request().field else {
+            panic!("expected a search-select palette");
+        };
+        let ping = options
+            .iter()
+            .find(|option| {
+                option
+                    .search_text
+                    .as_deref()
+                    .is_some_and(|text| text.ends_with("plugin:bmux.test:ping"))
+            })
+            .expect("the enabled plugin's command is listed")
+            .value
+            .clone();
+        palette
+            .respond(PromptResponse::Submitted(PromptValue::Single(ping)))
+            .unwrap();
+        assert_eq!(
+            dispatched.recv().await.unwrap().action,
+            "plugin:bmux.test:ping"
         );
     }
 }
