@@ -457,7 +457,7 @@ fn ownership_rejection_is_structured_and_does_not_claim_the_launch() {
     let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     let root = OwnedRoot(
-        std::process::Command::new("/bin/sleep")
+        std::process::Command::new("sleep")
             .arg("30")
             .spawn()
             .unwrap(),

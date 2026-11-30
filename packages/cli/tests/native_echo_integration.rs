@@ -51,7 +51,12 @@ fn isolated_command(env: &support::ServerEnv, args: &[&str]) -> Command {
     command
         .env_clear()
         .current_dir(env.root())
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        // The caller's PATH: the workload needs `stty`, which is not under the
+        // FHS directories on every system (NixOS).
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        )
         .env("HOME", env.root().join("home"))
         .env("TMPDIR", env.root().join("tmp"))
         .env("XDG_CONFIG_HOME", &env.config_dir)

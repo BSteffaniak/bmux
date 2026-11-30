@@ -138,7 +138,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
     // OWNED_STOP_TIMEOUT) and is still awaited until it exits within the bound.
     let idle = std::time::Duration::from_millis(200);
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let mut child = switchy_async::process::Command::new("/bin/sleep")
+    let mut child = switchy_async::process::Command::new("sleep")
         .arg("1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -592,6 +592,12 @@ verdict = "restricted"
 reason = "SQLite's C library and its FFI declarations (coverage cannot see calls into them), reached only through rusqlite, which never runs. Forbidden in scanned crates (`libsqlite3_sys`)."
 
 [[audit]]
+name = "linux-raw-sys"
+version = "^0.12"
+verdict = "pure"
+reason = "Linux constants and type definitions for rustix's raw backend, with pointer and bit helpers (CMSG_*, FD_*, ELF accessors): no system calls, I/O, clocks, randomness or threads."
+
+[[audit]]
 name = "litemap"
 version = "=0.8.3"
 verdict = "pure"
@@ -710,6 +716,12 @@ name = "once_cell"
 version = "^1"
 verdict = "not-run"
 reason = "Linked through ahash, dlopen2, netdev and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "openssl-probe"
+version = "^0.2"
+verdict = "not-run"
+reason = "Finds system certificate files for rustls-native-certs, linked through rustls-platform-verifier; neither runs in a run: no line ran in 300 guided runs of each simulation on Linux (2026-11-30), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
 name = "opentelemetry"
@@ -896,6 +908,12 @@ name = "rustls"
 version = "^0.23"
 verdict = "not-run"
 reason = "Linked through hyper-rustls, iroh, iroh-dns and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "rustls-native-certs"
+version = "^0.8"
+verdict = "not-run"
+reason = "Loads the platform's root certificates for rustls-platform-verifier, which never runs in a run: no line ran in 300 guided runs of each simulation on Linux (2026-11-30), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
 name = "rustls-pki-types"

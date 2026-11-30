@@ -196,7 +196,10 @@ mod tests {
                 let state = state.clone();
                 std::thread::spawn(move || {
                     for _ in 0..20 {
-                        let _transaction = acquire(&root, Duration::from_secs(2)).unwrap();
+                        // Polling try_lock is unfair: on a loaded machine one
+                        // writer can lose many rounds in a row. This checks
+                        // exclusion, not latency, so the bound is generous.
+                        let _transaction = acquire(&root, Duration::from_secs(60)).unwrap();
                         let value: u32 = std::fs::read_to_string(&state).unwrap().parse().unwrap();
                         std::fs::write(&state, (value + 1).to_string()).unwrap();
                     }
