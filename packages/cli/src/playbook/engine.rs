@@ -595,7 +595,8 @@ pub(super) struct RealAttachPlaybookRuntime {
     required_frame_after: std::sync::atomic::AtomicU64,
     observer: Option<crate::runtime::attach::observer::AttachObserver>,
     task_exit: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    task: switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>>,
+    task:
+        switchy_async::task::JoinHandle<Result<crate::runtime::attach::runtime::AttachRunOutcome>>,
 }
 
 impl RealAttachPlaybookRuntime {
@@ -648,11 +649,13 @@ impl RealAttachPlaybookRuntime {
                 completed,
             })
             .map_err(|_| anyhow::anyhow!("real attachment exited before accepting input"))?;
-        let committed =
-            switchy_async::time::timeout_at(switchy_async::time::Instant::from_std(deadline), completion)
-                .await
-                .context("real attachment action completion timed out; input target is unresolved")?
-                .context("real attachment exited before committing the submitted action")?;
+        let committed = switchy_async::time::timeout_at(
+            switchy_async::time::Instant::from_std(deadline),
+            completion,
+        )
+        .await
+        .context("real attachment action completion timed out; input target is unresolved")?
+        .context("real attachment exited before committing the submitted action")?;
         self.input_resolved
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(committed)
@@ -820,7 +823,8 @@ async fn start_cli_attach_runtime(
                             frame: bmux_web_renderer::encode_binary(&frame)?,
                         };
                         let root = root.clone();
-                        switchy_async::task::spawn_blocking(move || packet.publish(&root)).await??;
+                        switchy_async::task::spawn_blocking(move || packet.publish(&root))
+                            .await??;
                     }
                 }
                 std::future::pending::<Result<()>>().await
@@ -1216,10 +1220,7 @@ mod tests {
         runtime.task.abort();
 
         let (mut terminal, runtime) = acknowledged_test_runtime();
-        let send = runtime.send_event(
-            TermEvent::Paste("lost".into()),
-            Instant::now() + HANG_GUARD,
-        );
+        let send = runtime.send_event(TermEvent::Paste("lost".into()), Instant::now() + HANG_GUARD);
         switchy_async::pin!(send);
         assert!(matches!(
             switchy_async::poll!(&mut send),
