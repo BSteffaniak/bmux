@@ -3,30 +3,26 @@ async fn publisher_repair_reason_requires_selected_subprotocol() {
     for offered in [Some("bmux-observe-v1"), None] {
         let fixture = Fixture::new().await;
         let authority = fixture.app.relay.lock().await.authority.clone();
-        let mut request = format!("{}/v1/publisher/ws", fixture.url)
-            .into_client_request()
-            .unwrap();
-        for (name, value) in [
-            ("authorization", "Bearer publisher-test-key".to_owned()),
-            ("x-bmux-epoch", authority.epoch.unwrap().to_string()),
-            ("x-bmux-fence", authority.fence.to_string()),
-        ] {
-            request.headers_mut().insert(name, value.parse().unwrap());
-        }
-        if let Some(protocol) = offered {
-            request
-                .headers_mut()
-                .insert("sec-websocket-protocol", protocol.parse().unwrap());
-        }
-        let (mut client, response) = connect_async(request).await.unwrap();
+        let protocols: Vec<&str> = offered.into_iter().collect();
+        let (mut client, response) = connect_async_with(
+            &format!("{}/v1/publisher/ws", fixture.url),
+            &[
+                ("authorization", "Bearer publisher-test-key".to_owned()),
+                ("x-bmux-epoch", authority.epoch.unwrap().to_string()),
+                ("x-bmux-fence", authority.fence.to_string()),
+            ],
+            &protocols,
+        )
+        .await
+        .unwrap();
         let negotiated = offered == Some("bmux-observe-v1");
         assert_eq!(
-            response.headers().get("sec-websocket-protocol").is_some(),
+            response.headers.contains("sec-websocket-protocol"),
             negotiated
         );
         client
             .send(ClientMessage::Binary(
-                b"BMWP\x05malformed-private-content".to_vec().into(),
+                b"BMWP\x05malformed-private-content".to_vec(),
             ))
             .await
             .unwrap();
@@ -74,11 +70,8 @@ async fn diagnostics_requires_independent_auth_and_explicit_version_and_redacts(
             .unwrap_err(),
         StatusCode::UNAUTHORIZED
     );
-    headers.insert(
-        "authorization",
-        "Bearer publisher-test-key".parse().unwrap(),
-    );
-    headers.insert("x-bmux-diagnostics-version", "1".parse().unwrap());
+    headers.insert("authorization", "Bearer publisher-test-key").unwrap();
+    headers.insert("x-bmux-diagnostics-version", "1").unwrap();
     assert_eq!(
         diagnostics(State(fixture.app.clone()), headers.clone())
             .await
@@ -91,7 +84,7 @@ async fn diagnostics_requires_independent_auth_and_explicit_version_and_redacts(
             .unwrap_err(),
         StatusCode::UNAUTHORIZED
     );
-    headers.insert("authorization", "Bearer metrics-test-key".parse().unwrap());
+    headers.insert("authorization", "Bearer metrics-test-key").unwrap();
     headers.remove("x-bmux-diagnostics-version");
     assert_eq!(
         diagnostics(State(fixture.app.clone()), headers.clone())
@@ -99,24 +92,22 @@ async fn diagnostics_requires_independent_auth_and_explicit_version_and_redacts(
             .unwrap_err(),
         StatusCode::NOT_ACCEPTABLE
     );
-    headers.insert("x-bmux-diagnostics-version", "2".parse().unwrap());
+    headers.insert("x-bmux-diagnostics-version", "2").unwrap();
     assert_eq!(
         diagnostics(State(fixture.app.clone()), headers.clone())
             .await
             .unwrap_err(),
         StatusCode::NOT_ACCEPTABLE
     );
-    headers.insert("x-bmux-diagnostics-version", "1".parse().unwrap());
+    headers.insert("x-bmux-diagnostics-version", "1").unwrap();
     let connection = fixture.app.telemetry.connection(Role::Viewer);
     connection.sent(7);
     let authority = fixture.app.relay.lock().await.authority.clone();
     let response = diagnostics(State(fixture.app.clone()), headers.clone())
         .await
         .unwrap();
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
+    assert_eq!(response.head.headers.get("cache-control"), Some("no-store"));
+    let bytes = response.body;
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["version"], 1);
     assert_eq!(
@@ -139,9 +130,7 @@ async fn diagnostics_requires_independent_auth_and_explicit_version_and_redacts(
     let response = metrics(State(fixture.app.clone()), headers.clone())
         .await
         .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
-        .await
-        .unwrap();
+    let bytes = response.body;
     assert!(
         !String::from_utf8(bytes.to_vec())
             .unwrap()
@@ -160,7 +149,7 @@ async fn stale_revision_malformed_delta_and_full_repair_keep_legacy_envelopes() 
     let first = frame(1);
     let second = frame(2);
     publisher
-        .send(ClientMessage::Binary(encode_binary(&first).unwrap().into()))
+        .send(ClientMessage::Binary(encode_binary(&first).unwrap()))
         .await
         .unwrap();
     let _ = message(&mut publisher).await;
@@ -171,7 +160,7 @@ async fn stale_revision_malformed_delta_and_full_repair_keep_legacy_envelopes() 
     ];
     for (bytes, reason) in cases {
         publisher
-            .send(ClientMessage::Binary(bytes.into()))
+            .send(ClientMessage::Binary(bytes))
             .await
             .unwrap();
         let response = message(&mut publisher).await.into_text().unwrap();
@@ -198,7 +187,7 @@ async fn stale_revision_malformed_delta_and_full_repair_keep_legacy_envelopes() 
     }
     publisher
         .send(ClientMessage::Binary(
-            encode_binary(&second).unwrap().into(),
+            encode_binary(&second).unwrap(),
         ))
         .await
         .unwrap();
@@ -226,7 +215,7 @@ async fn stale_ack_has_specific_disconnect_reason() {
     let mut publisher = fixture.publisher().await;
     publisher
         .send(ClientMessage::Binary(
-            encode_binary(&frame(1)).unwrap().into(),
+            encode_binary(&frame(1)).unwrap(),
         ))
         .await
         .unwrap();
@@ -250,7 +239,7 @@ async fn lost_viewer_ack_disconnects_instead_of_queuing_and_has_reason() {
     let mut publisher = fixture.publisher().await;
     publisher
         .send(ClientMessage::Binary(
-            encode_binary(&frame(1)).unwrap().into(),
+            encode_binary(&frame(1)).unwrap(),
         ))
         .await
         .unwrap();
@@ -292,7 +281,7 @@ async fn ingress_throttle_has_bounded_disconnect_reason() {
     }
     publisher
         .send(ClientMessage::Binary(
-            encode_binary(&frame(1)).unwrap().into(),
+            encode_binary(&frame(1)).unwrap(),
         ))
         .await
         .unwrap();

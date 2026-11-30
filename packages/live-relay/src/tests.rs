@@ -2,14 +2,47 @@ use super::*;
 include!("observability_tests.rs");
 use bmux_tui::{damage::Damage, geometry::Rect, presentation::PresentationState};
 use bmux_web_renderer::{BrowserFrame, decode_binary, encode_binary, encode_delta};
-use futures_util::SinkExt;
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Message as ClientMessage, client::IntoClientRequest},
-};
+use switchy_http::ws::Message as ClientMessage;
+use switchy_http_wire::Url;
 
-type Client =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Client = switchy_http::ws::WebSocket<switchy_http::native::Transport>;
+type Connected = std::result::Result<
+    (Client, switchy_http_wire::Response),
+    switchy_http::native::WsConnectError,
+>;
+/// Open a WebSocket to the fixture with these request fields and offered subprotocols.
+async fn connect_async_with(url: &str, fields: &[(&str, String)], protocols: &[&str]) -> Connected {
+    let mut headers = HeaderMap::new();
+    for (name, value) in fields {
+        headers.append(name, value).unwrap();
+    }
+    switchy_http::native::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .websocket(
+            &Url::parse(url).unwrap(),
+            protocols,
+            &headers,
+            MAX_BYTES,
+            MAX_BYTES,
+        )
+        .await
+}
+async fn connect_async(url: String) -> Connected {
+    connect_async_with(&url, &[], &[]).await
+}
+trait IntoText {
+    fn into_text(self) -> std::result::Result<String, ClientMessage>;
+}
+impl IntoText for ClientMessage {
+    fn into_text(self) -> std::result::Result<String, ClientMessage> {
+        match self {
+            ClientMessage::Text(text) => Ok(text),
+            other => Err(other),
+        }
+    }
+}
 fn frame(revision: u64) -> BrowserFrame {
     let state = PresentationState::new(Rect::new(0, 0, 8, 2));
     let prepared = state.prepare(Damage::Full, |_| {}).unwrap();
@@ -29,7 +62,7 @@ async fn message(client: &mut Client) -> ClientMessage {
         }
     }
 }
-async fn binary(client: &mut Client) -> axum::body::Bytes {
+async fn binary(client: &mut Client) -> Vec<u8> {
     loop {
         if let ClientMessage::Binary(bytes) = message(client).await {
             return bytes;
@@ -40,8 +73,7 @@ async fn ack(client: &mut Client, revision: u64) {
     client
         .send(ClientMessage::Text(
             json!({"type":"ack", "generation":"ws-test", "revision":revision.to_string()})
-                .to_string()
-                .into(),
+                .to_string(),
         ))
         .await
         .unwrap();
@@ -99,7 +131,9 @@ impl Fixture {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let server = app.clone();
         let task = tokio::spawn(async move {
-            axum::serve(listener, router(server)).await.unwrap();
+            serve(listener, server, std::future::pending())
+                .await
+                .unwrap();
         });
         Self {
             app,
@@ -109,31 +143,29 @@ impl Fixture {
         }
     }
     async fn viewer(&self) -> Client {
-        let mut request = format!("{}/v1/viewer/ws", self.url)
-            .into_client_request()
-            .unwrap();
-        request
-            .headers_mut()
-            .insert("origin", "https://bmux.dev".parse().unwrap());
-        connect_async(request).await.unwrap().0
+        connect_async_with(
+            &format!("{}/v1/viewer/ws", self.url),
+            &[("origin", "https://bmux.dev".to_owned())],
+            &[],
+        )
+        .await
+        .unwrap()
+        .0
     }
     async fn publisher(&self) -> Client {
         let authority = self.app.relay.lock().await.authority.clone();
-        let mut request = format!("{}/v1/publisher/ws", self.url)
-            .into_client_request()
-            .unwrap();
-        request.headers_mut().insert(
-            "authorization",
-            "Bearer publisher-test-key".parse().unwrap(),
-        );
-        request.headers_mut().insert(
-            "x-bmux-epoch",
-            authority.epoch.unwrap().to_string().parse().unwrap(),
-        );
-        request
-            .headers_mut()
-            .insert("x-bmux-fence", authority.fence.to_string().parse().unwrap());
-        connect_async(request).await.unwrap().0
+        connect_async_with(
+            &format!("{}/v1/publisher/ws", self.url),
+            &[
+                ("authorization", "Bearer publisher-test-key".to_owned()),
+                ("x-bmux-epoch", authority.epoch.unwrap().to_string()),
+                ("x-bmux-fence", authority.fence.to_string()),
+            ],
+            &[],
+        )
+        .await
+        .unwrap()
+        .0
     }
 }
 #[tokio::test]
@@ -161,10 +193,7 @@ async fn late_viewer_receives_complete_current_frame_after_deltas() {
         encode_delta(&second, &first).unwrap(),
         encode_delta(&third, &second).unwrap(),
     ] {
-        publisher
-            .send(ClientMessage::Binary(bytes.into()))
-            .await
-            .unwrap();
+        publisher.send(ClientMessage::Binary(bytes)).await.unwrap();
         assert!(
             message(&mut publisher)
                 .await
@@ -182,7 +211,7 @@ async fn late_viewer_receives_complete_current_frame_after_deltas() {
     let fourth = make(4, "ABcDEFGHretainED");
     publisher
         .send(ClientMessage::Binary(
-            encode_delta(&fourth, &third).unwrap().into(),
+            encode_delta(&fourth, &third).unwrap(),
         ))
         .await
         .unwrap();
@@ -214,7 +243,7 @@ async fn real_ws_full_delta_ack_and_slow_viewer_snapshot_repair() {
     let second = frame(2);
     let third = frame(3);
     publisher
-        .send(ClientMessage::Binary(encode_binary(&first).unwrap().into()))
+        .send(ClientMessage::Binary(encode_binary(&first).unwrap()))
         .await
         .unwrap();
     assert!(
@@ -229,7 +258,7 @@ async fn real_ws_full_delta_ack_and_slow_viewer_snapshot_repair() {
     // Hold viewer ACK while publisher advances twice. No per-viewer delta queue.
     publisher
         .send(ClientMessage::Binary(
-            encode_delta(&second, &first).unwrap().into(),
+            encode_delta(&second, &first).unwrap(),
         ))
         .await
         .unwrap();
@@ -242,7 +271,7 @@ async fn real_ws_full_delta_ack_and_slow_viewer_snapshot_repair() {
     );
     publisher
         .send(ClientMessage::Binary(
-            encode_delta(&third, &second).unwrap().into(),
+            encode_delta(&third, &second).unwrap(),
         ))
         .await
         .unwrap();
@@ -264,7 +293,7 @@ async fn real_ws_full_delta_ack_and_slow_viewer_snapshot_repair() {
     let fourth = frame(4);
     publisher
         .send(ClientMessage::Binary(
-            encode_delta(&fourth, &third).unwrap().into(),
+            encode_delta(&fourth, &third).unwrap(),
         ))
         .await
         .unwrap();
@@ -297,12 +326,15 @@ async fn origins_authentication_and_viewer_limit_are_enforced_over_http_upgrade(
             .await
             .is_err()
     );
-    let mut bad = format!("{}/v1/viewer/ws", fixture.url)
-        .into_client_request()
-        .unwrap();
-    bad.headers_mut()
-        .insert("origin", "https://evil.example".parse().unwrap());
-    assert!(connect_async(bad).await.is_err());
+    assert!(
+        connect_async_with(
+            &format!("{}/v1/viewer/ws", fixture.url),
+            &[("origin", "https://evil.example".to_owned())],
+            &[],
+        )
+        .await
+        .is_err()
+    );
     assert!(
         connect_async(format!("{}/v1/publisher/ws", fixture.url))
             .await
@@ -310,13 +342,15 @@ async fn origins_authentication_and_viewer_limit_are_enforced_over_http_upgrade(
     );
     let _first = fixture.viewer().await;
     let _second = fixture.viewer().await;
-    let mut third = format!("{}/v1/viewer/ws", fixture.url)
-        .into_client_request()
-        .unwrap();
-    third
-        .headers_mut()
-        .insert("origin", "https://bmux.dev".parse().unwrap());
-    assert!(connect_async(third).await.is_err());
+    assert!(
+        connect_async_with(
+            &format!("{}/v1/viewer/ws", fixture.url),
+            &[("origin", "https://bmux.dev".to_owned())],
+            &[],
+        )
+        .await
+        .is_err()
+    );
 }
 #[tokio::test]
 async fn pause_fences_an_already_connected_publisher() {
@@ -328,9 +362,7 @@ async fn pause_fences_an_already_connected_publisher() {
         fixture.app.updates.send_replace(relay.view());
     }
     publisher
-        .send(ClientMessage::Binary(
-            encode_binary(&frame(1)).unwrap().into(),
-        ))
+        .send(ClientMessage::Binary(encode_binary(&frame(1)).unwrap()))
         .await
         .unwrap();
     let response = timeout(Duration::from_secs(2), publisher.next())
@@ -344,9 +376,9 @@ fn exact_key_authorization_and_rate_limits() {
     let expected: [u8; 32] = Sha256::digest(b"test-key").into();
     let mut headers = HeaderMap::new();
     assert!(authorize(&headers, &expected).is_err());
-    headers.insert("authorization", "Bearer wrong".parse().unwrap());
+    headers.insert("authorization", "Bearer wrong").unwrap();
     assert!(authorize(&headers, &expected).is_err());
-    headers.insert("authorization", "Bearer test-key".parse().unwrap());
+    headers.insert("authorization", "Bearer test-key").unwrap();
     assert!(authorize(&headers, &expected).is_ok());
     let mut rate = Rate::new();
     assert!(rate.admit(10, 2, 20));
@@ -362,9 +394,7 @@ async fn stop_and_expiry_revoke_socket_and_notify_viewer() {
         let _ = message(&mut viewer).await;
         let mut publisher = fixture.publisher().await;
         publisher
-            .send(ClientMessage::Binary(
-                encode_binary(&frame(1)).unwrap().into(),
-            ))
+            .send(ClientMessage::Binary(encode_binary(&frame(1)).unwrap()))
             .await
             .unwrap();
         let _ = message(&mut publisher).await;
@@ -408,7 +438,7 @@ async fn publisher_reconnect_requires_new_full_even_with_retained_baseline() {
     let second = frame(2);
     let mut publisher = fixture.publisher().await;
     publisher
-        .send(ClientMessage::Binary(encode_binary(&first).unwrap().into()))
+        .send(ClientMessage::Binary(encode_binary(&first).unwrap()))
         .await
         .unwrap();
     let _ = message(&mut publisher).await;
@@ -423,7 +453,7 @@ async fn publisher_reconnect_requires_new_full_even_with_retained_baseline() {
     let mut publisher = fixture.publisher().await;
     publisher
         .send(ClientMessage::Binary(
-            encode_delta(&second, &first).unwrap().into(),
+            encode_delta(&second, &first).unwrap(),
         ))
         .await
         .unwrap();
@@ -431,9 +461,7 @@ async fn publisher_reconnect_requires_new_full_even_with_retained_baseline() {
         serde_json::from_str(&message(&mut publisher).await.into_text().unwrap()).unwrap();
     assert_eq!(repair["type"], "repair");
     publisher
-        .send(ClientMessage::Binary(
-            encode_binary(&second).unwrap().into(),
-        ))
+        .send(ClientMessage::Binary(encode_binary(&second).unwrap()))
         .await
         .unwrap();
     let ack: Value =
@@ -461,19 +489,19 @@ async fn one_cell_bmwp4_patch_is_forwarded_unchanged_and_tiny() {
     let _ = message(&mut viewer).await;
     let mut publisher = fixture.publisher().await;
     publisher
-        .send(ClientMessage::Binary(encode_binary(&first).unwrap().into()))
+        .send(ClientMessage::Binary(encode_binary(&first).unwrap()))
         .await
         .unwrap();
     let _ = message(&mut publisher).await;
     let _ = binary(&mut viewer).await;
     ack(&mut viewer, 1).await;
     publisher
-        .send(ClientMessage::Binary(patch.clone().into()))
+        .send(ClientMessage::Binary(patch.clone()))
         .await
         .unwrap();
     let _ = message(&mut publisher).await;
     let received = binary(&mut viewer).await;
-    assert_eq!(received.as_ref(), patch.as_slice());
+    assert_eq!(received.as_slice(), patch.as_slice());
     assert_eq!(decode_binary(&received, Some(&first)).unwrap(), second);
 }
 
@@ -499,10 +527,7 @@ async fn tiny_viewer_budget_bounds_repair_snapshots() {
     let full = encode_binary(&frame(1)).unwrap();
     let fixture = Fixture::with_egress(full.len() as u64, 1024 * 1024).await;
     let mut publisher = fixture.publisher().await;
-    publisher
-        .send(ClientMessage::Binary(full.into()))
-        .await
-        .unwrap();
+    publisher.send(ClientMessage::Binary(full)).await.unwrap();
     let _ = message(&mut publisher).await;
     let mut viewer = fixture.viewer().await;
     let _ = binary(&mut viewer).await;
@@ -527,10 +552,7 @@ async fn aggregate_budget_survives_snapshot_reconnect() {
     let full = encode_binary(&frame(1)).unwrap();
     let fixture = Fixture::with_egress(1024 * 1024, full.len() as u64).await;
     let mut publisher = fixture.publisher().await;
-    publisher
-        .send(ClientMessage::Binary(full.into()))
-        .await
-        .unwrap();
+    publisher.send(ClientMessage::Binary(full)).await.unwrap();
     let _ = message(&mut publisher).await;
     let mut first = fixture.viewer().await;
     let _ = binary(&mut first).await;
@@ -563,4 +585,72 @@ async fn egress_admission_exact_limit_patch_and_window_reset() {
     assert!(admit_egress(&fixture.app, &mut first, 10).await);
     assert_eq!(fixture.app.viewer_throttled.load(Ordering::Relaxed), 1);
     assert_eq!(fixture.app.aggregate_throttled.load(Ordering::Relaxed), 1);
+}
+
+/// The status a raw HTTP/1.1 request gets from the fixture.
+async fn http_status(fixture: &Fixture, request: String) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let address = fixture.url.trim_start_matches("ws://").to_owned();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    String::from_utf8_lossy(&response)[9..12].parse().unwrap()
+}
+
+#[tokio::test]
+async fn http_routes_methods_bodies_and_media_types_keep_their_statuses() {
+    let fixture = Fixture::new().await;
+    let auth = "Authorization: Bearer publisher-test-key\r\n";
+    let post = |path: &str, headers: &str, body: &str| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: relay\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let get =
+        |path: &str| format!("GET {path} HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\r\n");
+    assert_eq!(http_status(&fixture, get("/health")).await, 200);
+    assert_eq!(http_status(&fixture, get("/missing")).await, 404);
+    assert_eq!(http_status(&fixture, post("/health", "", "")).await, 405);
+    assert_eq!(http_status(&fixture, get("/v1/publisher/pause")).await, 405);
+    assert_eq!(http_status(&fixture, get("/v1/publisher/start")).await, 405);
+    // Bodies: media type (415), syntax (400), shape (422), size (413) before auth.
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/start", "", "{}")).await,
+        415
+    );
+    let json = "Content-Type: application/json\r\n";
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/start", json, "{")).await,
+        400
+    );
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/start", json, "{\"other\":1}")).await,
+        422
+    );
+    assert_eq!(
+        http_status(
+            &fixture,
+            post("/v1/publisher/start", json, &"x".repeat(2048))
+        )
+        .await,
+        413
+    );
+    // Authenticated, well-formed, but a lease is already active.
+    let start = format!("{json}{auth}");
+    let body = format!("{{\"publisher_id\":\"{}\"}}", Uuid::new_v4());
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/start", &start, &body)).await,
+        409
+    );
+    assert_eq!(
+        http_status(&fixture, post("/v1/publisher/start", json, &body)).await,
+        401
+    );
+    // A WebSocket route without an upgrade.
+    assert_eq!(http_status(&fixture, get("/v1/viewer/ws")).await, 400);
 }

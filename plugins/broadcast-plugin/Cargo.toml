@@ -39,7 +39,7 @@ rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-switchy_http = { workspace = true, features = ["json", "native"] }
+switchy_http = { workspace = true, features = ["json", "net-tokio"] }
 switchy_http_wire = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [

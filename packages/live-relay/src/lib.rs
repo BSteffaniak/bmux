@@ -62,15 +62,18 @@ impl Authority {
     }
 }
 
+/// A frame's encoded full snapshot, or why it could not be encoded.
+type Snapshot = Result<Arc<[u8]>, &'static str>;
+
 #[derive(Clone)]
 pub struct Delivery {
     pub frame: Arc<BrowserFrame>,
-    full: Arc<OnceLock<Result<axum::body::Bytes, &'static str>>>,
-    pub patch: axum::body::Bytes,
+    full: Arc<OnceLock<Snapshot>>,
+    pub patch: Arc<[u8]>,
     pub base: Option<(String, u64)>,
 }
 impl Delivery {
-    pub fn snapshot(&self) -> Result<axum::body::Bytes, &'static str> {
+    pub fn snapshot(&self) -> Result<Arc<[u8]>, &'static str> {
         self.full
             .get_or_init(|| {
                 let bytes = encode_binary(&self.frame).map_err(|_| "encode")?;
@@ -240,7 +243,7 @@ impl Relay {
         self.commit(next, action != "heartbeat")?;
         Ok(true)
     }
-    pub fn ingest(&mut self, bytes: axum::body::Bytes, fresh: bool) -> Result<(), &'static str> {
+    pub fn ingest(&mut self, bytes: Vec<u8>, fresh: bool) -> Result<(), &'static str> {
         self.ingest_detailed(bytes, fresh)
             .map_err(|reason| match reason {
                 IngestReason::Oversize | IngestReason::PoisonedAuthority => {
@@ -253,11 +256,7 @@ impl Relay {
             })
     }
     /// Typed local diagnostics; publisher ACK/repair wire envelopes remain unchanged.
-    pub fn ingest_detailed(
-        &mut self,
-        bytes: axum::body::Bytes,
-        fresh: bool,
-    ) -> Result<(), IngestReason> {
+    pub fn ingest_detailed(&mut self, bytes: Vec<u8>, fresh: bool) -> Result<(), IngestReason> {
         if bytes.len() > MAX_BYTES {
             return Err(IngestReason::Oversize);
         }
@@ -287,6 +286,8 @@ impl Relay {
         }
         // Detect full versus delta through the canonical decoder, not a parallel wire parser.
         let is_full = decode_binary(&bytes, None).is_ok();
+        // Shared by the retained snapshot and every viewer's send without copying.
+        let bytes: Arc<[u8]> = bytes.into();
         let full = Arc::new(OnceLock::new());
         if is_full {
             let _ = full.set(Ok(bytes.clone()));

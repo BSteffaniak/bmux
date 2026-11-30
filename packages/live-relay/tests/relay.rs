@@ -32,12 +32,10 @@ fn durable_restart_requires_full_and_preserves_exclusive_owner() {
     let old_fence = relay.authority.fence;
     let first = frame(1);
     let second = frame(2);
-    relay
-        .ingest(encode_binary(&first).unwrap().into(), true)
-        .unwrap();
+    relay.ingest(encode_binary(&first).unwrap(), true).unwrap();
     let durable_before = fs::read(dir.path()).unwrap();
     relay
-        .ingest(encode_delta(&second, &first).unwrap().into(), false)
+        .ingest(encode_delta(&second, &first).unwrap(), false)
         .unwrap();
     assert_eq!(
         durable_before,
@@ -52,11 +50,11 @@ fn durable_restart_requires_full_and_preserves_exclusive_owner() {
     assert!(reopened.delivery.is_none());
     assert!(
         reopened
-            .ingest(encode_delta(&second, &first).unwrap().into(), true)
+            .ingest(encode_delta(&second, &first).unwrap(), true)
             .is_err()
     );
     reopened
-        .ingest(encode_binary(&second).unwrap().into(), true)
+        .ingest(encode_binary(&second).unwrap(), true)
         .unwrap();
 }
 #[test]
@@ -67,7 +65,7 @@ fn pause_stop_expiry_fence_and_clear_baselines() {
     let epoch = relay.authority.epoch.unwrap();
     let fence = relay.authority.fence;
     relay
-        .ingest(encode_binary(&frame(1)).unwrap().into(), true)
+        .ingest(encode_binary(&frame(1)).unwrap(), true)
         .unwrap();
     relay.control("pause", 2000).unwrap();
     assert_eq!(relay.authority.state, Phase::Paused);
@@ -93,7 +91,7 @@ fn old_binary_versions_cannot_replace_admitted_v5_baseline() {
     let second = frame(2);
     let snapshot = encode_binary(&first).unwrap();
     assert_eq!(&snapshot[..5], b"BMWP\x05");
-    relay.ingest(snapshot.into(), true).unwrap();
+    relay.ingest(snapshot, true).unwrap();
     let epoch = relay.authority.epoch;
     for bytes in [
         encode_binary(&second).unwrap(),
@@ -102,13 +100,13 @@ fn old_binary_versions_cannot_replace_admitted_v5_baseline() {
         for version in 1..=4 {
             let mut legacy = bytes.clone();
             legacy[4] = version;
-            assert!(relay.ingest(legacy.into(), false).is_err());
+            assert!(relay.ingest(legacy, false).is_err());
             assert_eq!(relay.delivery.as_ref().unwrap().frame.as_ref(), &first);
             assert_eq!(relay.authority.epoch, epoch);
         }
     }
     relay
-        .ingest(encode_delta(&second, &first).unwrap().into(), false)
+        .ingest(encode_delta(&second, &first).unwrap(), false)
         .unwrap();
     assert_eq!(relay.delivery.as_ref().unwrap().frame.as_ref(), &second);
 }
@@ -121,23 +119,17 @@ fn malformed_gap_and_oversize_do_not_replace_baseline() {
     let first = frame(1);
     let second = frame(2);
     let third = frame(3);
-    relay
-        .ingest(encode_binary(&first).unwrap().into(), true)
-        .unwrap();
+    relay.ingest(encode_binary(&first).unwrap(), true).unwrap();
     assert!(
         relay
-            .ingest(encode_delta(&third, &second).unwrap().into(), false)
+            .ingest(encode_delta(&third, &second).unwrap(), false)
             .is_err()
     );
-    assert!(relay.ingest(vec![0; MAX_BYTES + 1].into(), false).is_err());
-    assert!(
-        relay
-            .ingest(b"BMWP\x03garbage".to_vec().into(), false)
-            .is_err()
-    );
+    assert!(relay.ingest(vec![0; MAX_BYTES + 1], false).is_err());
+    assert!(relay.ingest(b"BMWP\x03garbage".to_vec(), false).is_err());
     assert_eq!(relay.delivery.as_ref().unwrap().frame.revision(), 1);
     relay
-        .ingest(encode_delta(&second, &first).unwrap().into(), false)
+        .ingest(encode_delta(&second, &first).unwrap(), false)
         .unwrap();
     let delivery = relay.delivery.as_ref().unwrap();
     assert_eq!(delivery.base, Some(("relay-test".into(), 1)));
@@ -151,7 +143,7 @@ fn malformed_gap_and_oversize_do_not_replace_baseline() {
     assert_eq!(decode_binary(&a, None).unwrap().revision(), 2);
     assert!(
         relay
-            .ingest(encode_binary(&second).unwrap().into(), false)
+            .ingest(encode_binary(&second).unwrap(), false)
             .is_err()
     );
 }
@@ -194,8 +186,8 @@ fn inherited_image_resource_is_not_retransmitted_by_tiny_patch() {
     assert!(patch.len() < 1024);
     assert!(full.len() > 4096);
     assert!(!patch.windows(32).any(|window| window == [123_u8; 32]));
-    relay.ingest(full.into(), true).unwrap();
-    relay.ingest(patch.clone().into(), false).unwrap();
+    relay.ingest(full, true).unwrap();
+    relay.ingest(patch.clone(), false).unwrap();
     let delivery = relay.delivery.as_ref().unwrap();
     assert_eq!(delivery.patch.as_ref(), patch.as_slice());
     assert_eq!(delivery.frame.as_ref(), &second);

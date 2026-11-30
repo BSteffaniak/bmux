@@ -1,15 +1,4 @@
-use axum::{
-    Json, Router,
-    extract::{
-        DefaultBodyLimit, Path, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
-    },
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
 use bmux_live_relay::{Authority, LEASE_MS, MAX_BYTES, Phase, Relay, View};
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -23,6 +12,10 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use switchy_http::{
+    server::{self as http, Reply},
+    ws::Message,
+};
 use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch},
     time::{Instant, interval, timeout},
@@ -34,7 +27,56 @@ mod logging;
 mod observability;
 
 type Result<T> = std::result::Result<T, StatusCode>;
+type Response = http::Response;
+type HeaderMap = switchy_http_wire::Headers;
+type WebSocket = switchy_http::ws::WebSocket<http::Connection>;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Request bodies are small JSON control envelopes.
+const BODY_LIMIT: u64 = 1024;
+
+/// An HTTP status, as the handlers' error type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StatusCode(u16);
+impl StatusCode {
+    const BAD_REQUEST: Self = Self(400);
+    const UNAUTHORIZED: Self = Self(401);
+    const FORBIDDEN: Self = Self(403);
+    const NOT_FOUND: Self = Self(404);
+    const METHOD_NOT_ALLOWED: Self = Self(405);
+    const NOT_ACCEPTABLE: Self = Self(406);
+    const REQUEST_TIMEOUT: Self = Self(408);
+    const CONFLICT: Self = Self(409);
+    const UNSUPPORTED_MEDIA_TYPE: Self = Self(415);
+    const UNPROCESSABLE_ENTITY: Self = Self(422);
+    const TOO_MANY_REQUESTS: Self = Self(429);
+    const SERVICE_UNAVAILABLE: Self = Self(503);
+    fn into_response(self) -> Response {
+        Response::status(self.0)
+    }
+}
+/// The shared application state a handler runs against.
+struct State<T>(T);
+fn json_response(value: &Value) -> Response {
+    Response::json(200, value)
+}
+/// A JSON request body: `application/json`, then syntax (400) before shape (422).
+fn json_body<T: serde::de::DeserializeOwned>(request: &http::Request) -> Result<T> {
+    let json = request.header("content-type").is_some_and(|value| {
+        let mime = value.split(';').next().unwrap_or_default().trim();
+        mime.eq_ignore_ascii_case("application/json")
+            || mime.to_ascii_lowercase().ends_with("+json")
+    });
+    if !json {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    serde_json::from_slice(&request.body).map_err(|error| {
+        if error.is_data() {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    })
+}
 #[derive(Clone)]
 struct App {
     telemetry: Arc<Observability>,
@@ -129,7 +171,6 @@ fn hash_config(name: &str) -> std::result::Result<[u8; 32], Box<dyn std::error::
 fn authorize(headers: &HeaderMap, expected: &[u8; 32]) -> Result<()> {
     let key = headers
         .get("authorization")
-        .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .filter(|s| !s.is_empty() && s.len() <= 1024)
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -147,7 +188,7 @@ fn authorize(headers: &HeaderMap, expected: &[u8; 32]) -> Result<()> {
 fn publisher_auth(app: &App, headers: &HeaderMap) -> Result<()> {
     authorize(headers, &app.publisher_key)
         .inspect_err(|_| app.telemetry.publisher_auth_denied())?;
-    if headers.contains_key("origin") {
+    if headers.contains("origin") {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(())
@@ -158,12 +199,10 @@ fn metrics_auth(app: &App, headers: &HeaderMap) -> Result<()> {
 fn owner(headers: &HeaderMap) -> Result<(Uuid, u64)> {
     let epoch = headers
         .get("x-bmux-epoch")
-        .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse().ok())
         .ok_or(StatusCode::CONFLICT)?;
     let fence = headers
         .get("x-bmux-fence")
-        .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse().ok())
         .ok_or(StatusCode::CONFLICT)?;
     Ok((epoch, fence))
@@ -182,11 +221,7 @@ fn permit(semaphore: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
 struct Start {
     publisher_id: Uuid,
 }
-async fn start(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(body): Json<Start>,
-) -> Result<Response> {
+async fn start(State(app): State<App>, headers: HeaderMap, body: Start) -> Result<Response> {
     let _request = permit(&app.requests)?;
     publisher_auth(&app, &headers)?;
     let mut relay = app.relay.lock().await;
@@ -197,17 +232,9 @@ async fn start(
         return Err(StatusCode::CONFLICT);
     }
     app.updates.send_replace(relay.view());
-    Ok((
-        [("x-bmux-publisher-observability", "1")],
-        Json(status(&relay.authority)),
-    )
-        .into_response())
+    Ok(json_response(&status(&relay.authority)).header("x-bmux-publisher-observability", "1"))
 }
-async fn control(
-    State(app): State<App>,
-    Path(action): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Value>> {
+async fn control(State(app): State<App>, action: String, headers: HeaderMap) -> Result<Response> {
     let _request = permit(&app.requests)?;
     publisher_auth(&app, &headers)?;
     let (epoch, fence) = owner(&headers)?;
@@ -222,20 +249,19 @@ async fn control(
         return Err(StatusCode::BAD_REQUEST);
     }
     app.updates.send_replace(relay.view());
-    Ok(Json(status(&relay.authority)))
+    Ok(json_response(&status(&relay.authority)))
 }
-async fn publisher_status(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn publisher_status(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     publisher_auth(&app, &headers)?;
     let epoch: Uuid = headers
         .get("x-bmux-epoch")
-        .and_then(|h| h.to_str().ok())
         .and_then(|s| s.parse().ok())
         .ok_or(StatusCode::CONFLICT)?;
     let relay = app.relay.lock().await;
     if !relay.authority.active(now()) || relay.authority.epoch != Some(epoch) {
         return Err(StatusCode::CONFLICT);
     }
-    Ok(Json(status(&relay.authority)))
+    Ok(json_response(&status(&relay.authority)))
 }
 async fn metrics(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     metrics_auth(&app, &headers)?;
@@ -256,36 +282,46 @@ async fn metrics(State(app): State<App>, headers: HeaderMap) -> Result<Response>
         app.aggregate_throttled.load(Ordering::Relaxed)
     ) + &body;
     let body = app.telemetry.metrics() + &body;
-    Ok(([("content-type", "text/plain; version=0.0.4")], body).into_response())
+    Ok(Response::body(200, "text/plain; version=0.0.4", body))
 }
 /// Explicitly selected v1 read-only diagnostics; never shares publisher authority.
 async fn diagnostics(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
     metrics_auth(&app, &headers)?;
-    if headers
-        .get("x-bmux-diagnostics-version")
-        .and_then(|v| v.to_str().ok())
-        != Some("1")
-    {
+    if headers.get("x-bmux-diagnostics-version") != Some("1") {
         return Err(StatusCode::NOT_ACCEPTABLE);
     }
     let body = json!({"version":1, "build":{"package_version":env!("CARGO_PKG_VERSION"),
         "revision":option_env!("BMUX_BUILD_REVISION"),
         "binary_wire_version":bmux_web_renderer::BINARY_WIRE_VERSION},
         "progress":app.telemetry.diagnostics()});
-    Ok((
-        [
-            ("cache-control", "no-store"),
-            ("vary", "authorization, x-bmux-diagnostics-version"),
-        ],
-        Json(body),
-    )
-        .into_response())
+    Ok(json_response(&body)
+        .header("cache-control", "no-store")
+        .header("vary", "authorization, x-bmux-diagnostics-version"))
+}
+/// Accept a WebSocket with `protocols` supported and the given size limits.
+fn accept_ws<F>(
+    upgrade: switchy_http_wire::ws::Upgrade,
+    protocols: &[&str],
+    max_bytes: usize,
+    session: impl FnOnce(WebSocket) -> F + Send + 'static,
+) -> Reply
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let protocol = upgrade.select(protocols);
+    Reply::Upgrade {
+        upgrade,
+        protocol,
+        max_frame: max_bytes,
+        max_message: max_bytes,
+        on_upgrade: Box::new(move |socket| Box::pin(session(socket))),
+    }
 }
 async fn publisher_ws(
     State(app): State<App>,
     headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Result<Response> {
+    ws: switchy_http_wire::ws::Upgrade,
+) -> Result<Reply> {
     publisher_auth(&app, &headers)?;
     let (epoch, fence) = owner(&headers)?;
     let permit = permit(&app.publisher)?;
@@ -295,11 +331,10 @@ async fn publisher_ws(
             return Err(StatusCode::CONFLICT);
         }
     }
-    Ok(ws
-        .protocols(["bmux-observe-v1"])
-        .max_message_size(app.limits.message_bytes)
-        .max_frame_size(app.limits.message_bytes)
-        .on_upgrade(move |socket| publisher_loop(app, socket, epoch, fence, permit)))
+    let limit = app.limits.message_bytes;
+    Ok(accept_ws(ws, &["bmux-observe-v1"], limit, move |socket| {
+        publisher_loop(app, socket, epoch, fence, permit)
+    }))
 }
 async fn bounded_send<E>(
     budget: Duration,
@@ -314,6 +349,9 @@ async fn bounded_send<E>(
 async fn send(socket: &mut WebSocket, message: Message) -> std::result::Result<(), Disconnect> {
     bounded_send(IO_TIMEOUT, socket.send(message)).await
 }
+async fn send_binary(socket: &mut WebSocket, bytes: &[u8]) -> std::result::Result<(), Disconnect> {
+    bounded_send(IO_TIMEOUT, socket.send_binary(bytes)).await
+}
 async fn send_observed(
     socket: &mut WebSocket,
     message: Message,
@@ -325,7 +363,7 @@ async fn send_observed(
     result
 }
 fn text(value: Value) -> Message {
-    Message::Text(value.to_string().into())
+    Message::Text(value.to_string())
 }
 async fn publisher_loop(
     app: App,
@@ -391,20 +429,16 @@ async fn publisher_loop(
 async fn viewer_ws(
     State(app): State<App>,
     headers: HeaderMap,
-    ws: WebSocketUpgrade,
-) -> Result<Response> {
-    let origin = headers
-        .get("origin")
-        .and_then(|h| h.to_str().ok())
-        .ok_or(StatusCode::FORBIDDEN)?;
+    ws: switchy_http_wire::ws::Upgrade,
+) -> Result<Reply> {
+    let origin = headers.get("origin").ok_or(StatusCode::FORBIDDEN)?;
     if !app.origins.contains(origin) {
         return Err(StatusCode::FORBIDDEN);
     }
     let permit = permit(&app.viewers)?;
-    Ok(ws
-        .max_message_size(1024)
-        .max_frame_size(1024)
-        .on_upgrade(move |socket| viewer_loop(app, socket, permit)))
+    Ok(accept_ws(ws, &[], 1024, move |socket| {
+        viewer_loop(app, socket, permit)
+    }))
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
@@ -502,9 +536,10 @@ async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePer
                     connection.exit(reason);
                     break;
                 }
-                if let Err(reason) =
-                    send_observed(&mut socket, Message::Binary(bytes), &connection).await
-                {
+                connection.sending(true);
+                let result = send_binary(&mut socket, &bytes).await;
+                connection.sending(false);
+                if let Err(reason) = result {
                     connection.exit(reason);
                     break;
                 }
@@ -545,38 +580,107 @@ async fn viewer_loop(app: App, mut socket: WebSocket, _permit: OwnedSemaphorePer
     drop(connection);
     let _ = send(&mut socket, Message::Close(None)).await;
 }
-async fn request_budget(
-    State(app): State<App>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    if request.uri().path() != "/health" && !app.http_rate.lock().await.admit(0, 32, u64::MAX) {
+/// Per-request admission (all but `/health`), concurrency and time budget.
+async fn request_budget(app: App, request: http::Request) -> Reply {
+    if request.path() != "/health" && !app.http_rate.lock().await.admit(0, 32, u64::MAX) {
         app.telemetry.http_throttled();
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return StatusCode::TOO_MANY_REQUESTS.into_response().into();
     }
     let Ok(_permit) = permit(&app.requests) else {
         app.telemetry.http_throttled();
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return StatusCode::TOO_MANY_REQUESTS.into_response().into();
     };
-    match timeout(IO_TIMEOUT, next.run(request)).await {
-        Ok(response) => response,
+    match timeout(IO_TIMEOUT, route(app.clone(), request)).await {
+        Ok(reply) => reply,
         Err(_) => {
             app.telemetry.http_timeout();
-            StatusCode::REQUEST_TIMEOUT.into_response()
+            StatusCode::REQUEST_TIMEOUT.into_response().into()
         }
     }
 }
-fn router(app: App) -> Router {
-    Router::new().route("/health", get(|| async { Json(json!({"status":"ok", "renderer":format!("bmwp-{}", bmux_web_renderer::BINARY_WIRE_VERSION)})) }))
-        .route("/metrics", get(metrics))
-        .route("/v1/diagnostics", get(diagnostics))
-        .route("/v1/publisher/start", post(start))
-        .route("/v1/publisher/status", get(publisher_status))
-        .route("/v1/publisher/ws", get(publisher_ws))
-        .route("/v1/publisher/{action}", post(control))
-        .route("/v1/viewer/ws", get(viewer_ws))
-        .layer(DefaultBodyLimit::max(1024))
-        .layer(axum::middleware::from_fn_with_state(app.clone(), request_budget)).with_state(app)
+fn reply<T: Into<Reply>>(result: Result<T>) -> Reply {
+    match result {
+        Ok(value) => value.into(),
+        Err(status) => status.into_response().into(),
+    }
+}
+/// A WebSocket route: validate the upgrade before anything else, as an extractor would.
+fn upgrade(request: &http::Request) -> std::result::Result<switchy_http_wire::ws::Upgrade, Reply> {
+    if request.method() != "GET" {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response().into());
+    }
+    http::websocket_upgrade(request).map_err(Reply::from)
+}
+fn method_not_allowed(allow: &str) -> Reply {
+    StatusCode::METHOD_NOT_ALLOWED
+        .into_response()
+        .header("allow", allow)
+        .into()
+}
+async fn route(app: App, request: http::Request) -> Reply {
+    let headers = request.head.headers.clone();
+    let method = request.method().to_owned();
+    match (request.path(), method.as_str()) {
+        ("/health", "GET" | "HEAD") => json_response(&json!({"status":"ok", "renderer":format!("bmwp-{}", bmux_web_renderer::BINARY_WIRE_VERSION)})).into(),
+        ("/metrics", "GET" | "HEAD") => reply(metrics(State(app), headers).await),
+        ("/v1/diagnostics", "GET" | "HEAD") => reply(diagnostics(State(app), headers).await),
+        ("/v1/publisher/start", "POST") => match json_body(&request) {
+            Ok(body) => reply(start(State(app), headers, body).await),
+            Err(status) => status.into_response().into(),
+        },
+        ("/v1/publisher/status", "GET" | "HEAD") => {
+            reply(publisher_status(State(app), headers).await)
+        }
+        ("/v1/publisher/ws", _) => match upgrade(&request) {
+            Ok(ws) => reply(publisher_ws(State(app), headers, ws).await),
+            Err(rejection) => rejection,
+        },
+        ("/v1/viewer/ws", _) => match upgrade(&request) {
+            Ok(ws) => reply(viewer_ws(State(app), headers, ws).await),
+            Err(rejection) => rejection,
+        },
+        ("/health" | "/metrics" | "/v1/diagnostics" | "/v1/publisher/status", _) => {
+            method_not_allowed("GET,HEAD")
+        }
+        ("/v1/publisher/start", _) => method_not_allowed("POST"),
+        (path, method) => match path.strip_prefix("/v1/publisher/") {
+            Some(action) if !action.is_empty() && !action.contains('/') => {
+                if method == "POST" {
+                    reply(control(State(app), action.to_owned(), headers).await)
+                } else {
+                    method_not_allowed("POST")
+                }
+            }
+            _ => StatusCode::NOT_FOUND.into_response().into(),
+        },
+    }
+}
+fn server_config() -> http::ServerConfig {
+    http::ServerConfig {
+        max_body: BODY_LIMIT,
+        ..http::ServerConfig::default()
+    }
+}
+/// Serve the relay on a Tokio listener until `shutdown`.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: App,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
+    struct Listener(tokio::net::TcpListener);
+    impl http::Acceptor for Listener {
+        async fn accept(&self) -> std::io::Result<(http::Connection, std::net::SocketAddr)> {
+            let (stream, peer) = self.0.accept().await?;
+            Ok((Box::new(stream), peer))
+        }
+    }
+    http::serve(
+        Listener(listener),
+        server_config(),
+        move |request| request_budget(app.clone(), request),
+        shutdown,
+    )
+    .await
 }
 #[cfg(test)]
 mod tests;
@@ -681,10 +785,9 @@ async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         }
     });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
-    axum::serve(listener, router(app))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    serve(listener, app, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }
