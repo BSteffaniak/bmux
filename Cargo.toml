@@ -48,6 +48,7 @@ members = [
     "packages/config-doc-derive",
     "packages/context-state",
     "packages/diagnostic-log",
+    "packages/error",
     "packages/event/models",
     "packages/ipc",
     "packages/markdown",
@@ -279,6 +280,7 @@ bmux_config_doc_derive = { version = "0.0.1-alpha.4", default-features = false, 
 bmux_context_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/context-state" }
 bmux_diagnostic_log = { version = "0.0.1-alpha.4", default-features = false, path = "packages/diagnostic-log" }
 bmux_env = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bmux-env" }
+bmux_error = { version = "0.0.1-alpha.4", default-features = false, path = "packages/error" }
 bmux_event_models = { version = "0.0.1-alpha.4", default-features = false, path = "packages/event/models" }
 bmux_example_counter_plugin = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin" }
 bmux_example_counter_plugin_api = { version = "0.0.1-alpha.4", default-features = false, path = "examples/counter-plugin-api" }

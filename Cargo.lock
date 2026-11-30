@@ -5331,6 +5331,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_error"
+version = "0.0.1-alpha.4"
+
+[[package]]
 name = "bmux_event_models"
 version = "0.0.1-alpha.4"
 dependencies = [

@@ -6775,4 +6775,50 @@ mod tests {
             r#"{"changed":{"full_resync":true,"revision":0,"scopes":["sessions","contexts","bindings"]}}"#,
         );
     }
+
+    #[test]
+    fn service_invocation_error_code_finds_typed_failures_behind_context() {
+        use bmux_plugin_sdk::PluginError;
+        let code = |error: anyhow::Error| service_invocation_error_code(&error.context("invoking"));
+        assert_eq!(
+            code(anyhow::Error::new(ServiceCompatibilityError(
+                "old provider"
+            ))),
+            ErrorCode::ServiceIncompatible
+        );
+        assert_eq!(
+            code(anyhow::Error::new(PluginError::ServiceProtocol {
+                details: String::new(),
+            })),
+            ErrorCode::ServiceIncompatible
+        );
+        assert_eq!(
+            code(anyhow::Error::new(PluginError::HostTimeout {
+                details: String::new(),
+            })),
+            ErrorCode::Timeout
+        );
+        assert_eq!(
+            code(anyhow::Error::new(PluginError::HostUnavailable {
+                details: String::new(),
+            })),
+            ErrorCode::Unavailable
+        );
+        assert_eq!(code(anyhow::anyhow!("plain")), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn frame_too_large_is_found_anywhere_in_the_chain() {
+        let too_large = || {
+            IpcTransportError::FrameEncode(bmux_ipc::frame::FrameEncodeError::PayloadTooLarge {
+                actual: 2,
+                max: 1,
+            })
+        };
+        assert!(is_frame_too_large_error(&anyhow::Error::new(too_large())));
+        assert!(is_frame_too_large_error(
+            &anyhow::Error::new(too_large()).context("sending reply")
+        ));
+        assert!(!is_frame_too_large_error(&anyhow::anyhow!("other")));
+    }
 }

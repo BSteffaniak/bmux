@@ -720,3 +720,39 @@ async fn timeout_keeps_startup_owned_until_child_exits_without_killing_it() {
     .await
     .unwrap();
 }
+
+#[test]
+fn launch_failure_classification_sees_client_errors_behind_context() {
+    use bmux_client::ClientError;
+    use bmux_ipc::transport::IpcTransportError;
+    let io = |kind| {
+        anyhow::Error::new(ClientError::Transport(IpcTransportError::Io(
+            std::io::Error::from(kind),
+        )))
+        .context("connecting")
+    };
+    assert!(transport_unavailable(&io(std::io::ErrorKind::NotFound)));
+    assert!(!transport_unavailable(&io(std::io::ErrorKind::BrokenPipe)));
+    assert!(retryable_disconnect(&io(std::io::ErrorKind::BrokenPipe)));
+    assert!(retryable_disconnect(&io(
+        std::io::ErrorKind::ConnectionRefused
+    )));
+    assert!(!retryable_disconnect(&io(
+        std::io::ErrorKind::PermissionDenied
+    )));
+    assert!(!retryable_disconnect(&anyhow::anyhow!("plain")));
+
+    let refused = anyhow::Error::new(ClientError::ServerError {
+        code: bmux_ipc::ErrorCode::ServiceIncompatible,
+        message: "provider too old".to_string(),
+    })
+    .context("probing");
+    assert_eq!(
+        runtime_incompatibility(&refused).as_deref(),
+        Some("provider too old")
+    );
+    assert_eq!(
+        runtime_incompatibility(&io(std::io::ErrorKind::NotFound)),
+        None
+    );
+}
