@@ -782,3 +782,62 @@ fn reentrant_binding_keeps_ancestry_depth_limit() {
         "re-entry opt-in must not lift the ancestry depth limit"
     );
 }
+/// Whether a callback entered from a host task (not the thread that issued
+/// the command) can capture an async command route.
+async fn route_reached_from_a_task(binding: &CallbackBinding, instance: PluginInstanceId) -> bool {
+    let context = binding.context();
+    switchy_async::task::spawn(async move {
+        let entry = context.enter_adapter_entry(instance).unwrap();
+        context
+            .execute_entered(
+                instance,
+                entry,
+                Box::new(|| {
+                    crate::capture_async_command_route(crate::ASYNC_SERVICE_ROUTE_V1)
+                        .map(drop)
+                        .map_err(PluginCommandError::unavailable)
+                }),
+            )
+            .await
+    })
+    .await
+    .unwrap()
+    .is_ok()
+}
+/// A generated async command handler runs as a host task, not on the thread
+/// that issued the command (where the attach client installed its async
+/// route), so the route travels with the command's binding: its
+/// `blocking_entered` callbacks reach it from any thread.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callbacks_entered_from_a_task_reach_the_carried_command_route() {
+    let execution = crate::loader::scoped::tests::fixture();
+    let instance = execution.scope.id();
+    let route = || {
+        let (sender, requests) = switchy_async::sync::mpsc::channel(1);
+        (
+            crate::AsyncServiceClient::bind(crate::ASYNC_SERVICE_ROUTE_V1, sender).unwrap(),
+            requests,
+        )
+    };
+    let (carried, _carried_requests) = route();
+    let command = binding(&execution)
+        .with_async_command_route(carried)
+        .unwrap();
+    assert!(route_reached_from_a_task(&command, instance).await);
+    drop(command);
+
+    // A route on the binding's thread alone is not carried: only the host
+    // gives an invocation its command route.
+    let (installed, _installed_requests) = route();
+    let uncarried = {
+        let _route = crate::enter_async_command_route(installed);
+        binding(&execution)
+    };
+    assert!(!route_reached_from_a_task(&uncarried, instance).await);
+
+    // The route is fixed before the invocation is shared.
+    let (late, _late_requests) = route();
+    let shared = uncarried.clone();
+    assert!(uncarried.with_async_command_route(late).is_err());
+    drop(shared);
+}

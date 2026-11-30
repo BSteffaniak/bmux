@@ -234,6 +234,7 @@ impl LoaderCallbackHost {
             cancellation,
             parent,
             reentry,
+            async_command_route: None,
             entry: Mutex::new(Weak::new()),
         })))
     }
@@ -249,6 +250,9 @@ struct Binding {
     cancellation: ServiceCancellation,
     parent: Option<WeakCallbackEntryLease>,
     reentry: CallbackReentry,
+    /// The async service route of the command this invocation runs, if the
+    /// host issued it with one. Never inherited by nested bindings.
+    async_command_route: Option<crate::AsyncServiceClient>,
     entry: Mutex<Weak<Entry>>,
 }
 
@@ -665,6 +669,27 @@ impl CallbackBinding {
             .execution = Some(execution);
         Ok(binding)
     }
+    /// Carry the async service route the host issued this command with into
+    /// every callback the invocation runs. Author code reaches it with
+    /// [`crate::capture_async_command_route`] inside its callback entry, on
+    /// whichever thread the entry runs, so an async command body running as a
+    /// host task reaches the same route a blocking body does.
+    /// # Errors
+    /// Rejects a binding already shared or already carrying a route: the route
+    /// is fixed before the invocation starts.
+    pub fn with_async_command_route(
+        mut self,
+        route: crate::AsyncServiceClient,
+    ) -> super::Result<Self> {
+        let binding = Arc::get_mut(&mut self.0).ok_or_else(|| {
+            super::failure("async command route must be carried before the invocation starts")
+        })?;
+        if binding.async_command_route.is_some() {
+            return Err(super::failure("callback binding already carries a route"));
+        }
+        binding.async_command_route = Some(route);
+        Ok(self)
+    }
     fn check(&self) -> PluginResult<()> {
         if self.0.cancellation.is_cancelled()
             || self
@@ -859,11 +884,12 @@ impl PluginCallbackExecution for SelectedExecutor {
     ) -> PluginCallbackSettlement {
         let binding = self.binding.clone();
         let selected = self.authority.clone();
-        // The callback body runs on the selected runtime's blocking pool.
-        // Carry the issuing command's async service route (a thread-local on
-        // the scheduling thread) across that hop so work the body leaves
-        // running can still reach host services after the command returns.
-        let async_route = crate::capture_async_command_route(crate::ASYNC_SERVICE_ROUTE_V1).ok();
+        // The callback body runs on the selected runtime's blocking pool, and
+        // is scheduled from wherever the author entered it (for an async
+        // command, a host task). The issuing command's async service route
+        // travels with the invocation's binding, so the body can capture it
+        // for work it leaves running after the command returns.
+        let async_route = binding.0.async_command_route.clone();
         Box::pin(async move {
             entry.validate_for(&selected, instance)?;
             entry.validate_for(&authority, instance)?;

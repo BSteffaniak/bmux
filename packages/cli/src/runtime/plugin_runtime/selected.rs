@@ -1061,6 +1061,18 @@ impl ProductionPlugin {
                 } else {
                     execution.bind_root_callback(invocation.clone(), cancellation)
                 }
+                .and_then(|binding| {
+                    // The issuing thread holds this command's async service
+                    // route; the command body may run elsewhere (an async
+                    // handler is a host task), so the route travels with
+                    // the invocation instead of the thread.
+                    match bmux_plugin::capture_async_command_route(
+                        bmux_plugin::ASYNC_SERVICE_ROUTE_V1,
+                    ) {
+                        Ok(route) => binding.with_async_command_route(route),
+                        Err(_) => Ok(binding),
+                    }
+                })
                 .map_err(|error| abandon_unstarted(&invocation, error))?;
                 let kernel = self
                     .kernel_grant
