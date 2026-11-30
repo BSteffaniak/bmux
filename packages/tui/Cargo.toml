@@ -20,9 +20,9 @@ bmux_terminal             = { workspace = true, optional = true }
 bmux_terminal_protocol    = { workspace = true }
 bmux_text_edit            = { workspace = true, features = ["keyboard"] }
 bmux_unicode_segmentation = { workspace = true }
+bmux_wipe                 = { workspace = true }
 serde                     = { workspace = true, optional = true, features = ["derive", "rc"] }
 serde_json                = { workspace = true }
-zeroize                   = { workspace = true, features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -37,6 +37,7 @@ fail-on-warnings = [
     "bmux_keyboard/fail-on-warnings",
     "bmux_terminal?/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
+    "bmux_wipe/fail-on-warnings",
 ]
 serde = ["dep:serde", "bmux_keyboard/serde", "bmux_text_edit/serde"]
 terminal-io = ["dep:bmux_terminal",]

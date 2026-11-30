@@ -43,7 +43,7 @@ impl ReplayLog {
         if self.file.is_some() {
             let applied = now_ns();
             self.pending.extend(
-                bmux_bench::corpus::markers(bytes)
+                bmux_replay_marker::markers(bytes)
                     .into_iter()
                     .map(|(frame, written)| (frame, written, applied)),
             );

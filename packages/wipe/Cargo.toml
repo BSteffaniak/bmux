@@ -1,0 +1,17 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Wipes secret bytes from memory in a way the optimizer cannot remove, for bmux"
+edition     = { workspace = true }
+keywords    = ["bmux", "secret", "memory", "wipe"]
+license     = { workspace = true }
+name        = "bmux_wipe"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []

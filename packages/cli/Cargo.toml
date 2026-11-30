@@ -16,7 +16,6 @@ path = "src/main.rs"
 
 [dependencies]
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_bench             = { workspace = true }
 bmux_bench_cli         = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
 bmux_frontend_runtime  = { workspace = true }
@@ -53,6 +52,7 @@ bmux_recording_bootstrap = { workspace = true }
 bmux_recording_plugin_api = { workspace = true }
 bmux_recording_protocol = { workspace = true }
 bmux_recording_runtime = { workspace = true }
+bmux_replay_marker = { workspace = true }
 bmux_scene_protocol = { workspace = true }
 bmux_server = { workspace = true }
 bmux_session_models = { workspace = true, features = ["serde"] }
@@ -268,6 +268,7 @@ fail-on-warnings = [
     "bmux_connections_admin?/fail-on-warnings",
     "bmux_recording_plugin_api/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
+    "bmux_replay_marker/fail-on-warnings",
     "bmux_scene_protocol/fail-on-warnings",
     "bmux_session_models/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",

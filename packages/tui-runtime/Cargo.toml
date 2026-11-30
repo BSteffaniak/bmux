@@ -49,7 +49,7 @@ bmux_image             = { workspace = true, optional = true }
 bmux_keyboard          = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
 bmux_tui               = { workspace = true }
-zeroize                = { workspace = true }
+bmux_wipe              = { workspace = true }
 
 [features]
 # Image protocol bundle, independent of the terminal input/lifecycle backend.
@@ -59,6 +59,7 @@ fail-on-warnings = [
     "bmux_image?/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
+    "bmux_wipe/fail-on-warnings",
 ]
 image-iterm2 = ["images", "bmux_image/iterm2"]
 image-kitty = ["images", "bmux_image/kitty"]

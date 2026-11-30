@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use zeroize::{Zeroize, Zeroizing};
+use bmux_wipe::{Wipe, WipeOnDrop};
 
 /// Maximum UTF-8 bytes accepted by a private control.
 pub const MAX_PRIVATE_INPUT_BYTES: usize = 4096;
@@ -13,7 +13,7 @@ pub const MAX_PRIVATE_INPUT_BYTES: usize = 4096;
 /// Fixed-capacity secret storage with no clone, serialization, or edit history.
 /// All storage, including deleted bytes, is wiped on destruction.
 pub struct SensitiveInputBuffer {
-    bytes: Zeroizing<Box<[u8]>>,
+    bytes: WipeOnDrop<Box<[u8]>>,
     len: usize,
 }
 
@@ -26,7 +26,7 @@ impl fmt::Debug for SensitiveInputBuffer {
 impl Default for SensitiveInputBuffer {
     fn default() -> Self {
         Self {
-            bytes: Zeroizing::new(vec![0; MAX_PRIVATE_INPUT_BYTES].into_boxed_slice()),
+            bytes: WipeOnDrop::new(vec![0; MAX_PRIVATE_INPUT_BYTES].into_boxed_slice()),
             len: 0,
         }
     }
@@ -56,31 +56,31 @@ impl SensitiveInputBuffer {
         let start = bmux_unicode_segmentation::grapheme_indices(text)
             .next_back()
             .map_or(0, |(start, _)| start);
-        self.bytes[start..self.len].zeroize();
+        self.bytes[start..self.len].wipe();
         self.len = start;
     }
 
     /// Wipe the entire allocation, including any removed text.
     pub fn clear(&mut self) {
-        self.bytes.zeroize();
+        self.bytes.wipe();
         self.len = 0;
     }
 
     /// Consume the control's input for one private delivery. Empty input is refused.
-    /// The returned storage is zeroizing and must not enter logs or ordinary events.
+    /// The returned storage is wiped on drop and must not enter logs or ordinary events.
     #[must_use]
     pub fn into_private_bytes(mut self) -> Option<PrivateInputBytes> {
         if self.len == 0 {
             return None;
         }
-        let bytes = Zeroizing::new(self.bytes[..self.len].to_vec());
+        let bytes = WipeOnDrop::new(self.bytes[..self.len].to_vec());
         self.clear();
         Some(PrivateInputBytes(bytes))
     }
 }
 
 /// One-shot owned bytes, deliberately neither cloneable nor serializable.
-pub struct PrivateInputBytes(Zeroizing<Vec<u8>>);
+pub struct PrivateInputBytes(WipeOnDrop<Vec<u8>>);
 impl fmt::Debug for PrivateInputBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PrivateInputBytes([REDACTED])")
@@ -93,7 +93,7 @@ impl PrivateInputBytes {
         &self.0
     }
 
-    /// Transfer ownership into another zeroizing private transport type, without copying.
+    /// Transfer ownership, without copying, into another private type that wipes on drop.
     /// The recipient must immediately adopt and wipe this allocation on every path.
     #[must_use]
     pub fn into_transport_bytes(mut self) -> Vec<u8> {

@@ -830,7 +830,7 @@ secret field for API keys and passwords:
   so nothing can be copied out. Word and hard-line motions and deletions span
   the whole secret so the cursor does not reveal its structure.
 - `Debug` prints `<redacted>` and `snapshot()` records no text or cursor.
-- `wipe()` and dropping a masked state zeroize the text and its undo snapshots.
+- `wipe()` and dropping a masked state wipe the text and its undo snapshots.
 
 `TextInputPolicy::secret_field()` is a single-row preset where Enter submits and
 only click-to-cursor is enabled. Read the value with `state.buffer().text()`,

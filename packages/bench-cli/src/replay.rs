@@ -49,7 +49,7 @@ fn play(frames: &[Frame], fps: u32) -> Result<BTreeMap<u64, u128>, String> {
         let at = now_ns();
         write(
             &mut stdout,
-            &corpus::with_marker(frame, &corpus::marker(index, at)),
+            &corpus::with_marker(frame, &bmux_replay_marker::marker(index, at)),
         )?;
         written.insert(index, at);
     }

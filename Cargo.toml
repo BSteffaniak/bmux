@@ -25,6 +25,7 @@ members = [
     "packages/attach_pipeline",
     "packages/attach_pipeline/models",
     "packages/bench",
+    "packages/replay-marker",
     "packages/bench-cli",
     "packages/bmux",
     "packages/bterm",
@@ -97,6 +98,7 @@ members = [
     "packages/cell-geometry",
     "packages/unicode-segmentation",
     "packages/text-edit",
+    "packages/wipe",
     "packages/tui",
     "packages/tui-components",
     "packages/tui-runtime",
@@ -207,6 +209,8 @@ accesskit_winit = { version = "0.34.2", default-features = false }
 arc-swap = { version = "1.9", default-features = false }
 bmux_bench = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bench" }
 bmux_bench_cli = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bench-cli" }
+bmux_replay_marker = { version = "0.0.1-alpha.4", default-features = false, path = "packages/replay-marker" }
+bmux_wipe = { version = "0.0.1-alpha.4", default-features = false, path = "packages/wipe" }
 bmux_frontend_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/frontend-runtime" }
 bterm_native_platform = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-platform" }
 bterm_native_renderer = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-renderer" }
@@ -526,7 +530,6 @@ zune-jpeg = { version = "0.5.15" }
 # Dev-only: validates BPDL-to-WIT lowering against the reference WIT parser.
 wit-parser = { version = "0.263.0", default-features = false }
 x11rb      = { version = "0.14.0", default-features = false }
-zeroize    = { version = "1.9.2", default-features = false, features = ["std"] }
 zstd       = { version = "0.14", default-features = false }
 
 # File-system watcher for config / theme / decoration-script hot-reload.

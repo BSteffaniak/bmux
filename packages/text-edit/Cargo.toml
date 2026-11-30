@@ -14,8 +14,8 @@ version     = { workspace = true }
 bmux_cell_geometry        = { workspace = true }
 bmux_keyboard             = { workspace = true, optional = true }
 bmux_unicode_segmentation = { workspace = true }
+bmux_wipe                 = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"], optional = true }
-zeroize                   = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = { workspace = true }
@@ -25,7 +25,7 @@ serde_json = { workspace = true }
 
 [features]
 default          = []
-fail-on-warnings = ["bmux_keyboard?/fail-on-warnings"]
+fail-on-warnings = ["bmux_keyboard?/fail-on-warnings", "bmux_wipe/fail-on-warnings"]
 keyboard         = ["dep:bmux_keyboard"]
 serde            = ["dep:serde", "bmux_keyboard?/serde"]
 

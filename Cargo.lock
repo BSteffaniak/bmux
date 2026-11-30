@@ -4622,6 +4622,7 @@ dependencies = [
 name = "bmux_bench"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_replay_marker",
  "bmux_terminal_grid",
  "bmux_tui",
  "libc",
@@ -4637,6 +4638,7 @@ name = "bmux_bench_cli"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_bench",
+ "bmux_replay_marker",
  "bmux_terminal",
  "bmux_tui",
  "bmux_tui_components",
@@ -4715,7 +4717,6 @@ dependencies = [
  "bmux_attach_pipeline",
  "bmux_attach_token_state",
  "bmux_attach_view_protocol",
- "bmux_bench",
  "bmux_bench_cli",
  "bmux_broadcast_plugin",
  "bmux_broadcast_plugin_api",
@@ -4776,6 +4777,7 @@ dependencies = [
  "bmux_recording_plugin_api",
  "bmux_recording_protocol",
  "bmux_recording_runtime",
+ "bmux_replay_marker",
  "bmux_scene_protocol",
  "bmux_server",
  "bmux_session_models",
@@ -5639,6 +5641,7 @@ dependencies = [
  "bmux_pty",
  "bmux_recording_protocol",
  "bmux_recording_runtime",
+ "bmux_replay_marker",
  "bmux_session_models",
  "bmux_session_state",
  "bmux_sessions_plugin_api",
@@ -6257,6 +6260,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_replay_marker"
+version = "0.0.1-alpha.4"
+
+[[package]]
 name = "bmux_sandbox_harness"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -6613,10 +6620,10 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
  "bmux_unicode_segmentation",
+ "bmux_wipe",
  "serde",
  "serde_json",
  "web-time",
- "zeroize",
 ]
 
 [[package]]
@@ -6655,12 +6662,12 @@ dependencies = [
  "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_unicode_segmentation",
+ "bmux_wipe",
  "libc",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "web-time",
- "zeroize",
 ]
 
 [[package]]
@@ -6737,8 +6744,8 @@ dependencies = [
  "bmux_text_edit",
  "bmux_tui",
  "bmux_tui_components",
+ "bmux_wipe",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "zeroize",
 ]
 
 [[package]]
@@ -6792,6 +6799,10 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
 ]
+
+[[package]]
+name = "bmux_wipe"
+version = "0.0.1-alpha.4"
 
 [[package]]
 name = "bmux_workspaces_plugin"

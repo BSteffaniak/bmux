@@ -16,7 +16,6 @@ bmux_application_resurrection_plugin_api = { workspace = true }
 bmux_attach_image_protocol = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_attach_token_state = { workspace = true }
-bmux_bench = { workspace = true }
 bmux_client = { workspace = true }
 bmux_client_state = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
@@ -35,6 +34,7 @@ bmux_presentation_state = { workspace = true }
 bmux_pty = { workspace = true, features = ["native"] }
 bmux_recording_protocol = { workspace = true }
 bmux_recording_runtime = { workspace = true }
+bmux_replay_marker = { workspace = true }
 bmux_session_models = { workspace = true }
 bmux_session_state = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
@@ -59,6 +59,7 @@ tracing   = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+bmux_bench                = { workspace = true }
 switchy_async_cargo       = { workspace = true }
 
 [features]
@@ -92,6 +93,7 @@ fail-on-warnings = [
     "bmux_pty/fail-on-warnings",
     "bmux_recording_protocol/fail-on-warnings",
     "bmux_recording_runtime/fail-on-warnings",
+    "bmux_replay_marker/fail-on-warnings",
     "bmux_session_models/fail-on-warnings",
     "bmux_session_state/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",

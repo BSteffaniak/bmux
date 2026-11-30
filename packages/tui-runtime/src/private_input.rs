@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use bmux_tui::event::{Event, FocusEvent};
 use bmux_tui::sensitive_input::{PrivateInputBytes, SensitiveInputController};
-use zeroize::Zeroize;
+use bmux_wipe::Wipe;
 
 /// Owner of every input capture boundary surrounding this terminal.
 /// Implementations must suppress raw recordings AND key/paste traces upstream.
@@ -144,7 +144,7 @@ impl PrivateInputGate {
         match &mut event {
             Event::Paste(text) => {
                 controller.insert(text);
-                text.zeroize();
+                text.wipe();
             }
             Event::Key(stroke) => {
                 use bmux_keyboard::KeyCode;
@@ -163,7 +163,7 @@ impl PrivateInputGate {
                             ch
                         };
                         controller.insert(ch.encode_utf8(&mut bytes));
-                        bytes.zeroize();
+                        bytes.wipe();
                     }
                     KeyCode::Space => {
                         controller.insert(" ");
@@ -194,7 +194,7 @@ impl PrivateInputGate {
             // Private input is modal: no background hit target receives pointer input.
             Event::Mouse(_) => {}
             Event::User(text) => {
-                text.zeroize();
+                text.wipe();
             }
         }
         wipe_event(&mut event);
@@ -223,7 +223,7 @@ impl PrivateInputGate {
 
 fn wipe_event(event: &mut Event) {
     match event {
-        Event::Paste(text) | Event::User(text) => text.zeroize(),
+        Event::Paste(text) | Event::User(text) => text.wipe(),
         Event::Key(stroke) => stroke.key = bmux_keyboard::KeyCode::Escape,
         _ => {}
     }
@@ -250,7 +250,7 @@ impl Drop for PrivateInputLease {
 
 /// Securely discard a route rejected by an application lifecycle fence.
 impl PrivateInputRoute {
-    /// Wipe a rejected public payload; private buffers zeroize on drop.
+    /// Wipe a rejected public payload; private buffers wipe on drop.
     pub fn discard(self) {
         if let Self::Public(mut event) = self {
             wipe_event(&mut event);

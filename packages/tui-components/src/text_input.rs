@@ -47,7 +47,7 @@ use crate::scroll_view::{ScrollView, ScrollViewComponent, ScrollViewState};
 ///   can be copied out of the field. Word and hard-line motions/deletions act on
 ///   the whole buffer so the cursor does not reveal word or line structure.
 /// * `Debug` output and [`TextInputState::snapshot`] omit the text.
-/// * The text and its undo history are zeroized on [`TextInputState::wipe`] and
+/// * The text and its undo history are wiped on [`TextInputState::wipe`] and
 ///   when the state is dropped.
 ///
 /// The application still reads the value through [`TextInputState::buffer`].

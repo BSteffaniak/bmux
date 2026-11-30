@@ -302,18 +302,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bmux_bench"
-version = "0.0.1-alpha.4"
-dependencies = [
- "libc",
- "rustc-demangle",
- "serde",
- "serde_json",
- "sha2",
- "toml",
-]
-
-[[package]]
 name = "bmux_cell_geometry"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -532,7 +520,6 @@ dependencies = [
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
  "bmux_attach_token_state",
- "bmux_bench",
  "bmux_client",
  "bmux_client_state",
  "bmux_clients_plugin_api",
@@ -550,6 +537,7 @@ dependencies = [
  "bmux_pty",
  "bmux_recording_protocol",
  "bmux_recording_runtime",
+ "bmux_replay_marker",
  "bmux_session_models",
  "bmux_session_state",
  "bmux_sessions_plugin_api",
@@ -753,6 +741,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_replay_marker"
+version = "0.0.1-alpha.4"
+
+[[package]]
 name = "bmux_scene_protocol"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -880,8 +872,8 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
  "bmux_unicode_segmentation",
+ "bmux_wipe",
  "web-time",
- "zeroize",
 ]
 
 [[package]]
@@ -896,11 +888,11 @@ dependencies = [
  "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_unicode_segmentation",
+ "bmux_wipe",
  "libc",
  "serde_json",
  "switchy_async",
  "web-time",
- "zeroize",
 ]
 
 [[package]]
@@ -918,6 +910,10 @@ dependencies = [
 
 [[package]]
 name = "bmux_unicode_segmentation"
+version = "0.0.1-alpha.4"
+
+[[package]]
+name = "bmux_wipe"
 version = "0.0.1-alpha.4"
 
 [[package]]
@@ -3739,12 +3735,6 @@ dependencies = [
  "libsqlite3-sys",
  "smallvec",
 ]
-
-[[package]]
-name = "rustc-demangle"
-version = "0.1.28"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"

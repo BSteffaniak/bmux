@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::event::Event;
 use bmux_keyboard::{KeyCode, KeyStroke, legacy};
-use zeroize::Zeroize;
+use bmux_wipe::Wipe;
 
 static OWNED: AtomicBool = AtomicBool::new(false);
 const CAPACITY: usize = 8192;
@@ -71,7 +71,7 @@ impl LinuxInputEvent {
 impl LinuxInputEvent {
     fn wipe(&mut self) {
         match &mut self.event {
-            Event::Paste(text) | Event::User(text) => text.zeroize(),
+            Event::Paste(text) | Event::User(text) => text.wipe(),
             Event::Key(stroke) => stroke.key = KeyCode::Escape,
             _ => {}
         }
@@ -160,7 +160,7 @@ impl LinuxInputReader {
         let mut scratch = [0u8; 256];
         for _ in 0..32 {
             let result = self.tty.read(&mut scratch);
-            scratch.zeroize();
+            scratch.wipe();
             match result {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -228,7 +228,7 @@ impl LinuxInputReader {
             }
             Err(_) => Err(LinuxInputError::Terminal),
         };
-        scratch.zeroize();
+        scratch.wipe();
         result
     }
     /// Resolve only a standalone ESC after a bounded application timeout.
@@ -269,7 +269,7 @@ impl Decoder {
         }
     }
     fn reset(&mut self) {
-        self.bytes.zeroize();
+        self.bytes.wipe();
         self.len = 0;
     }
     fn push(&mut self, bytes: &[u8]) -> Result<(), LinuxInputError> {
@@ -282,9 +282,9 @@ impl Decoder {
         Ok(())
     }
     fn consume(&mut self, n: usize) {
-        self.bytes[..n].zeroize();
+        self.bytes[..n].wipe();
         self.bytes.copy_within(n..self.len, 0);
-        self.bytes[self.len - n..self.len].zeroize();
+        self.bytes[self.len - n..self.len].wipe();
         self.len -= n;
     }
     fn next(&mut self) -> Result<Option<Event>, LinuxInputError> {
@@ -310,7 +310,7 @@ impl Decoder {
             let Some(mut decoded) = legacy::decode_escape(bytes) else {
                 return Ok(None);
             };
-            decoded.raw.zeroize();
+            decoded.raw.wipe();
             // The legacy decoder's fallback ESC would admit an unknown CSI tail
             // as text. Reject it instead; never split unsupported protocols.
             if decoded.consumed == 1 {
@@ -327,7 +327,7 @@ impl Decoder {
             if bytes[0].is_ascii_uppercase() {
                 stroke.key = KeyCode::Char(char::from(bytes[0]));
             }
-            raw.zeroize();
+            raw.wipe();
             self.consume(1);
             return Ok(Some(Event::Key(stroke)));
         }

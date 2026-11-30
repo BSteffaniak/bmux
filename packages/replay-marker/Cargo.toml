@@ -1,0 +1,17 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "The private OSC marker that times replayed frames end to end in bmux"
+edition     = { workspace = true }
+keywords    = ["bmux", "terminal", "benchmark", "latency"]
+license     = { workspace = true }
+name        = "bmux_replay_marker"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+
+[features]
+default          = []
+fail-on-warnings = []

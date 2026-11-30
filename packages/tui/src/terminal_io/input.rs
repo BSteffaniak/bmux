@@ -53,8 +53,8 @@ impl RawInputPacket {
             } => None,
             Self::Key { stroke, .. } => Some(Event::Key(stroke)),
             Self::Opaque(mut bytes) => {
-                use zeroize::Zeroize;
-                bytes.zeroize();
+                use bmux_wipe::Wipe;
+                bytes.wipe();
                 None
             }
         }
@@ -102,8 +102,8 @@ impl Default for Decoder {
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.pending.zeroize();
+        use bmux_wipe::Wipe;
+        self.pending.wipe();
     }
 }
 impl Decoder {
@@ -131,10 +131,10 @@ impl Decoder {
         packet: RawInputPacket,
         now: Instant,
     ) -> Option<RawInputPacket> {
-        use zeroize::Zeroize;
+        use bmux_wipe::Wipe;
         let len = self.pending.len();
         self.pending.copy_within(count.., 0);
-        self.pending[len - count..].zeroize();
+        self.pending[len - count..].wipe();
         self.pending.truncate(len - count);
         self.since = (!self.pending.is_empty()).then_some(now);
         Some(packet)
@@ -618,7 +618,7 @@ impl RawInput {
 
     /// Feed whatever the tty has; `false` when nothing was there.
     fn read_available(&mut self, now: Instant) -> io::Result<bool> {
-        let mut bytes = zeroize::Zeroizing::new([0u8; 4096]);
+        let mut bytes = bmux_wipe::WipeOnDrop::new([0u8; 4096]);
         match self.file.read(&mut bytes[..]) {
             Ok(0) => Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -659,9 +659,9 @@ impl RawInput {
     /// # Errors
     /// Returns a terminal flush failure, leaving the caller responsible for quarantine.
     pub fn drain_and_reset(&mut self) -> io::Result<()> {
+        use bmux_wipe::Wipe;
         use std::os::fd::AsRawFd;
-        use zeroize::Zeroize;
-        self.decoder.pending.zeroize();
+        self.decoder.pending.wipe();
         self.decoder = Decoder::default();
         // SAFETY: the descriptor is live and exclusively owned by this reader.
         if unsafe { libc::tcflush(self.file.as_raw_fd(), libc::TCIFLUSH) } != 0 {

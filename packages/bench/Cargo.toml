@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_replay_marker = { workspace = true }
 bmux_terminal_grid = { workspace = true, optional = true }
 bmux_tui           = { workspace = true, optional = true }
 rustc-demangle     = { workspace = true }
@@ -32,6 +33,7 @@ path = "src/bin/work.rs"
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_replay_marker/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_tui?/fail-on-warnings",
 ]

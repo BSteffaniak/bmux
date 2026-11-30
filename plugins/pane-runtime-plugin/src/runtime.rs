@@ -1265,7 +1265,7 @@ fn note_replay_markers_read(bytes: &[u8]) -> Vec<(u64, u128)> {
     let Some(file) = log.as_ref() else {
         return Vec::new();
     };
-    let markers = bmux_bench::corpus::markers(bytes);
+    let markers = bmux_replay_marker::markers(bytes);
     if markers.is_empty() {
         return markers;
     }
@@ -11483,7 +11483,7 @@ fn frames_for_panes(
         let replay_markers = replica
             .replay_markers
             .drain(..)
-            .flat_map(|(frame, written)| bmux_bench::corpus::marker(frame, written))
+            .flat_map(|(frame, written)| bmux_replay_marker::marker(frame, written))
             .collect();
         let clipboard_writes = replica
             .clipboard_writes

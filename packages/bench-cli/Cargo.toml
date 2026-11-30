@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 bmux_bench = { workspace = true }
+bmux_replay_marker = { workspace = true }
 bmux_terminal = { workspace = true }
 bmux_tui = { workspace = true, features = ["terminal-io"] }
 bmux_tui_components = { workspace = true, features = ["badge"] }
@@ -35,6 +36,7 @@ libc = { workspace = true }
 default = ["internal"]
 fail-on-warnings = [
     "bmux_bench/fail-on-warnings",
+    "bmux_replay_marker/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
 ]

@@ -137,7 +137,7 @@ struct RetainedState {
 // by eviction, merging, redo invalidation, `clear_history` or buffer drop.
 impl Drop for RetainedState {
     fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.state.text);
+        bmux_wipe::Wipe::wipe(&mut self.state.text);
     }
 }
 
@@ -449,7 +449,7 @@ impl TextEditBuffer {
     /// wiped: bytes left behind by earlier `String` reallocations while the text
     /// grew are outside the buffer's control. The undo grouping policy is kept.
     pub fn wipe(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.text);
+        bmux_wipe::Wipe::wipe(&mut self.text);
         self.cursor = 0;
         self.selection_anchor = None;
         self.desired_visual_col = None;

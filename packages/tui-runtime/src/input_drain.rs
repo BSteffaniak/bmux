@@ -8,7 +8,7 @@ use switchy_async::{
     future::FutureExt,
     stream::{Stream, StreamExt},
 };
-use zeroize::Zeroize;
+use bmux_wipe::Wipe;
 
 /// Backend/admission owners must provide real fences, never configuration flags.
 pub trait InputDrainOwner {
@@ -59,7 +59,7 @@ pub fn drain_paused<S: Stream<Item = Result<Event, std::io::Error>> + Unpin>(
 
 fn wipe(event: &mut Event) {
     match event {
-        Event::Paste(text) | Event::User(text) => text.zeroize(),
+        Event::Paste(text) | Event::User(text) => text.wipe(),
         Event::Key(key) => key.key = bmux_keyboard::KeyCode::Escape,
         _ => {}
     }

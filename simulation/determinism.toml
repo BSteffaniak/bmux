@@ -892,12 +892,6 @@ verdict = "not-run"
 reason = "Linked through switchy_database; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
-name = "rustc-demangle"
-version = "=0.1.28"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
-
-[[audit]]
 name = "rustix"
 version = "^1"
 verdict = "restricted"
