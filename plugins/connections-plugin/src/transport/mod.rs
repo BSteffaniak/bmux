@@ -65,11 +65,17 @@ pub fn endpoint_addr(
 }
 
 /// `direct` or `relay` for the selected path, with its RTT.
+///
+/// iroh records the selection from the transmit addresses, which the
+/// accepting side may never match to one of its paths; with no selection the
+/// open path is reported instead, a direct one first.
 pub fn path_of(connection: &iroh::endpoint::Connection) -> (&'static str, Option<Duration>) {
-    connection
-        .paths()
+    let paths = connection.paths();
+    paths
         .iter()
         .find(iroh::endpoint::Path::is_selected)
+        .or_else(|| paths.iter().find(iroh::endpoint::Path::is_ip))
+        .or_else(|| paths.iter().next())
         .map_or(("unknown", None), |path| {
             (
                 if path.is_relay() { "relay" } else { "direct" },
