@@ -11,7 +11,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const RENDERER_SHA256: &str = env!("BMUX_WEB_RENDERER_SHA256");
 pub const WASM_BINDGEN_VERSION: &str = env!("BMUX_WEB_WASM_BINDGEN_VERSION");
@@ -272,7 +271,7 @@ fn verify_bundle(directory: &Path) -> io::Result<()> {
 }
 fn verify_entry(entry: &Entry, bytes: &[u8]) -> io::Result<()> {
     if bytes.len() as u64 != entry.size
-        || provenance::hex(&Sha256::digest(bytes)) != entry.sha256
+        || provenance::hex(&switchy_digest::sha256(bytes)) != entry.sha256
         || (entry.name.ends_with(".wasm") && !bytes.starts_with(b"\0asm\x01\0\0\0"))
     {
         return Err(io::Error::other(
@@ -302,7 +301,7 @@ fn write_manifest(directory: &Path) -> io::Result<()> {
         entries.push(Entry {
             name: name.into(),
             size: bytes.len() as u64,
-            sha256: provenance::hex(&Sha256::digest(&bytes)),
+            sha256: provenance::hex(&switchy_digest::sha256(&bytes)),
         });
     }
     let manifest = Manifest {
@@ -397,7 +396,7 @@ fn build_source(root: &Path, output: &Path, cache: &Path) -> io::Result<()> {
             .path()
             .join(format!("bin/wasm-bindgen{}", std::env::consts::EXE_SUFFIX));
         check_bindgen_version(&private_binary)?;
-        let digest = provenance::hex(&Sha256::digest(read_regular(
+        let digest = provenance::hex(&switchy_digest::sha256(read_regular(
             &private_binary,
             128 * 1024 * 1024,
         )?));
@@ -472,7 +471,10 @@ fn check_bindgen(path: &Path) -> io::Result<()> {
         return Err(io::Error::other("private tool cache must not be a symlink"));
     }
     let expected = read_regular(&tools.join("sha256"), 64)?;
-    let actual = provenance::hex(&Sha256::digest(read_regular(path, 128 * 1024 * 1024)?));
+    let actual = provenance::hex(&switchy_digest::sha256(read_regular(
+        path,
+        128 * 1024 * 1024,
+    )?));
     if actual.as_bytes() != expected {
         return Err(io::Error::other(
             "corrupt private wasm-bindgen; explicitly repair the tool cache",
@@ -525,7 +527,7 @@ mod tests {
     fn hex_encoder_preserves_leading_zeroes_and_known_sha256() {
         assert_eq!(provenance::hex(&[0, 1, 15, 16, 255]), "00010f10ff");
         assert_eq!(
-            provenance::hex(&Sha256::digest(b"abc")),
+            provenance::hex(&switchy_digest::sha256(b"abc")),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -687,7 +689,7 @@ mod tests {
                     let entry = Entry {
                         name: "index.html".into(),
                         size: 5,
-                        sha256: provenance::hex(&Sha256::digest(b"hello")),
+                        sha256: provenance::hex(&switchy_digest::sha256(b"hello")),
                     };
                     verify_entry(&entry, &bytes).unwrap();
                     assert!(verify_entry(&entry, b"jello").is_err());

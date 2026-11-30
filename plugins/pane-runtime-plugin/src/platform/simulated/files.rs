@@ -2,7 +2,6 @@
 //! file system, which models POSIX (permissions, symbolic links, durability), so the native Unix
 //! behaviour applies whatever the kernel's personality. This process's executable is a stand-in
 //! file in that file system.
-use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use switchy_fs::sync::{File, OpenOptions, Permissions};
@@ -63,7 +62,7 @@ fn executable_sha256(path: &Path) -> Result<String, String> {
         return Err("executable is not a regular file".into());
     }
     let bytes = switchy_fs::sync::read(path).map_err(|error| error.to_string())?;
-    Ok(Sha256::digest(bytes)
+    Ok(switchy_digest::sha256(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut output, byte| {
             write!(&mut output, "{byte:02x}").expect("writing to a string cannot fail");

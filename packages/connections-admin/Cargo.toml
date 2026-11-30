@@ -16,7 +16,7 @@ bmux_error = { workspace = true }
 bmux_config = { workspace = true }
 serde       = { workspace = true, features = ["derive"] }
 serde_json  = { workspace = true }
-sha2        = { workspace = true }
+switchy_digest = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]

@@ -1,5 +1,4 @@
 //! Opaque encoded representations and bounded publication resource manifests.
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -137,9 +136,7 @@ pub(crate) fn validate(
         let valid_content = if existing.is_some() {
             unchanged
         } else {
-            let digest = Sha256::digest(&resource.bytes);
-            let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-            id == &expected
+            id == &switchy_digest::sha256_hex(&resource.bytes)
         };
         if !valid_content {
             return Err(invalid(
@@ -166,10 +163,7 @@ mod retained_resource_tests {
     use crate::snapshot_feed;
 
     fn manifest(bytes: Arc<[u8]>) -> BTreeMap<String, Resource> {
-        let id = Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let id = switchy_digest::sha256_hex(&bytes);
         BTreeMap::from([(
             id,
             Resource {

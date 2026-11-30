@@ -106,13 +106,7 @@ fn legacy_inventory_with_helper_metadata_still_verifies_and_installs() {
     let root = root();
     let stage = staged(root.path());
     write_executable(&stage.join("legacy-helper"), b"legacy helper");
-    let digest = {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(b"legacy helper")
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
+    let digest = { switchy_digest::sha256_hex(b"legacy helper") };
     change_inventory(&stage, |value| {
         value["unavailable_auxiliary_executables"] = json!([{"id": "windows-only"}]);
         value["artifacts"].as_array_mut().unwrap().push(json!({

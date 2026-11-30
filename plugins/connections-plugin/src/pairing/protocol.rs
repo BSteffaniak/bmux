@@ -13,7 +13,7 @@ use crate::link::Secret;
 use crate::trust::Role;
 use bmux_error::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use switchy_digest::Sha256;
 use switchy_uuid::Uuid;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -101,8 +101,8 @@ pub fn transcript(
     hash.update(host_key.as_bytes());
     hash.update(device_key.as_bytes());
     hash.update([role_byte(role)]);
-    hash.update(Sha256::digest(secret.0));
-    hash.finalize().into()
+    hash.update(switchy_digest::sha256(secret.0));
+    hash.finalize()
 }
 
 fn keyed(label: &[u8], secret: &Secret, transcript: &[u8; 32]) -> [u8; 32] {
@@ -110,7 +110,7 @@ fn keyed(label: &[u8], secret: &Secret, transcript: &[u8; 32]) -> [u8; 32] {
     hash.update(label);
     hash.update(secret.0);
     hash.update(transcript);
-    hash.finalize().into()
+    hash.finalize()
 }
 
 pub fn proof(secret: &Secret, transcript: &[u8; 32]) -> [u8; 32] {

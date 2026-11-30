@@ -167,8 +167,8 @@ impl RuntimeRoots {
     }
 
     fn for_target_boot(&self, target: &str, boot: &str) -> Result<Self> {
-        use sha2::{Digest as _, Sha256};
         use std::fmt::Write as _;
+        use switchy_digest::Sha256;
         ensure!(
             target.len() == 64
                 && target

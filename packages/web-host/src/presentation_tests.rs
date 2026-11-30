@@ -51,8 +51,6 @@ fn rejection_preserves_feed_generation_and_recovery_revision() {
 
 #[test]
 fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic() {
-    use sha2::{Digest, Sha256};
-
     let (feed_writer, feed) = snapshot_feed(128).unwrap();
     let (viewport, _requests) = Viewport::new(ViewportMode::Resizable);
     let viewport = Arc::new(viewport);
@@ -83,10 +81,7 @@ fn optional_delta_admission_failure_repairs_with_full_and_resources_are_atomic()
             .is_none()
     );
     let bytes = Arc::<[u8]>::from([4_u8, 5]);
-    let id = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let id = switchy_digest::sha256_hex(&bytes);
     let resources = BTreeMap::from([(
         id.clone(),
         Resource {

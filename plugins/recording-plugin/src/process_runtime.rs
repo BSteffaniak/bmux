@@ -54,8 +54,7 @@ fn launch_intent(
     >,
 ) -> Result<Vec<u8>> {
     if environment.is_some() {
-        use sha2::{Digest, Sha256};
-        Ok(Sha256::digest(serde_json::to_vec(&(
+        Ok(switchy_digest::sha256(serde_json::to_vec(&(
             "complete-environment-v1",
             id,
             mutation,
@@ -145,8 +144,8 @@ fn closed_original_events(
     value: &process::RunStatus,
     watermark: u64,
 ) -> Result<OriginalWriterClosure> {
-    use sha2::{Digest, Sha256};
     use std::io::Read;
+    use switchy_digest::Sha256;
     let bytes = std::fs::read(directory.join("manifest.json"))?;
     let manifest: crate::recording_runtime::Manifest = serde_json::from_slice(&bytes)?;
     ensure!(
@@ -206,7 +205,7 @@ fn closed_original_events(
             .clone()
             .context("original closure lacks execution identity")?,
         watermark,
-        manifest_hash: Sha256::digest(bytes).to_vec(),
+        manifest_hash: switchy_digest::sha256(bytes).to_vec(),
         segments,
     })
 }

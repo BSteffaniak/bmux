@@ -884,12 +884,13 @@ impl Controller {
 }
 
 fn content_key(frame: &bmux_web_renderer::BrowserFrame) -> Result<[u8; 32], &'static str> {
-    use sha2::{Digest, Sha256};
     let mut value = serde_json::to_value(frame).map_err(|_| "invalid_frame")?;
     let object = value.as_object_mut().ok_or("invalid_frame")?;
     object.remove("revision");
     object.remove("damage");
-    Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| "invalid_frame")?).into())
+    Ok(switchy_digest::sha256(
+        serde_json::to_vec(&value).map_err(|_| "invalid_frame")?,
+    ))
 }
 
 fn owned_publication(

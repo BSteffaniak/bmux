@@ -2,7 +2,6 @@
 use crate::analysis::{report, summarize, validate};
 use crate::model::{BenchResult, RunRecord, RunSummary, SCHEMA_VERSION, Sample};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -30,7 +29,7 @@ struct Manifest {
 
 fn digest(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let hash = Sha256::digest(bytes);
+    let hash = switchy_digest::sha256(bytes);
     let mut encoded = String::with_capacity(hash.len() * 2);
     for byte in hash {
         encoded.push(char::from(HEX[usize::from(byte >> 4)]));

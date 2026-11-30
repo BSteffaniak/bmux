@@ -10,11 +10,11 @@
 use bmux_config::ConfigPaths;
 use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use switchy_digest::Sha256;
 
 /// Environment handoff selector; its value is the absolute descriptor path.
 pub const CONTEXT_ENV: &str = "BTERM_EXECUTION_CONTEXT";

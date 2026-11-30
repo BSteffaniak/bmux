@@ -1,5 +1,4 @@
 //! A real private launch image for the managed-startup integration test.
-use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 
 pub(super) struct Image {
@@ -11,7 +10,7 @@ pub(super) struct Image {
 fn digest(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in switchy_digest::sha256(bytes) {
         write!(&mut result, "{byte:02x}").unwrap();
     }
     result

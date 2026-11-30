@@ -1,7 +1,6 @@
 use bmux_live_relay::{Authority, LEASE_MS, MAX_BYTES, Phase, Relay, View};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     env,
@@ -181,7 +180,7 @@ fn authorize(headers: &HeaderMap, expected: &[u8; 32]) -> Result<()> {
         .and_then(|h| h.strip_prefix("Bearer "))
         .filter(|s| !s.is_empty() && s.len() <= 1024)
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let actual = Sha256::digest(key.as_bytes());
+    let actual = switchy_digest::sha256(key.as_bytes());
     if actual
         .iter()
         .zip(expected)

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use switchy_digest::Sha256;
 
 pub fn inputs(root: &Path) -> io::Result<Vec<PathBuf>> {
     confined_file(root, Path::new("Cargo.toml"))?;

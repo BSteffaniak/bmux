@@ -576,11 +576,7 @@ fn readiness_failure_context(outcome: RuntimeLaunchOutcome, spec: &RuntimeLaunch
 }
 
 fn configuration_digest(bytes: &[u8]) -> String {
-    use sha2::{Digest as _, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    switchy_digest::sha256_hex(bytes)
 }
 
 fn write_configuration_snapshot(path: &std::path::Path, bytes: &[u8]) -> Result<()> {

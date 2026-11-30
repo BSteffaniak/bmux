@@ -15,7 +15,6 @@ use bmux_tui::{
     style::Style,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{BrowserFrame, DecodeError, Limits};
 
@@ -156,7 +155,7 @@ fn resource_id(payload: &ImagePayload) -> String {
     };
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut id = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in switchy_digest::sha256(bytes) {
         id.push(char::from(HEX[usize::from(byte >> 4)]));
         id.push(char::from(HEX[usize::from(byte & 15)]));
     }

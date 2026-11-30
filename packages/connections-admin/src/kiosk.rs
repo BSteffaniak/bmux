@@ -1,10 +1,10 @@
 use bmux_config::{BmuxConfig, ConfigPaths, KioskProfileConfig, KioskRole, KioskSandboxMode};
 use bmux_error::{Context, Result};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use switchy_digest::Sha256;
 use switchy_uuid::{Uuid, uuid::new_v4 as native_v4};
 
 #[derive(Debug, Clone, serde::Serialize)]

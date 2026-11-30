@@ -7,7 +7,7 @@
 use crate::control_codec::{decode_control_command, encode_control_response};
 use crate::control_state::ControlState;
 use crate::membership::NodeId;
-use sha2::{Digest, Sha256};
+use switchy_digest::Sha256;
 
 const SNAPSHOT_FORMAT_VERSION: u16 = 1;
 pub(crate) const MAX_SNAPSHOT_FILE_BYTES: usize = 300 * 1024 * 1024;
@@ -108,7 +108,7 @@ fn validate_snapshot_id(snapshot_id: &str) -> Result<(), ConsensusStorageError> 
 }
 
 fn snapshot_checksum(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+    switchy_digest::sha256(bytes)
 }
 
 pub(crate) fn encode_owned_snapshot(
@@ -187,9 +187,7 @@ pub(crate) fn decode_owned_snapshot_reader(
     }
     let mut checksum = [0; 32];
     input.read_exact(&mut checksum).map_err(invalid)?;
-    if <[u8; 32]>::from(hash.finalize()) != checksum
-        || input.read(&mut chunk[..1]).map_err(invalid)? != 0
-    {
+    if hash.finalize() != checksum || input.read(&mut chunk[..1]).map_err(invalid)? != 0 {
         return Err(ConsensusStorageError::CorruptRecord("snapshot checksum"));
     }
     input.rewind().map_err(invalid)?;

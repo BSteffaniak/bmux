@@ -1,7 +1,7 @@
 //! BMUX-authored deterministic terminal workloads. Bytes and protocol acknowledgements
 //! are not evidence that a terminal has visibly presented a frame.
 use crate::model::{BenchResult, CaseSpec, Geometry, Workload};
-use sha2::{Digest, Sha256};
+use switchy_digest::Sha256;
 
 pub(crate) const MIN_BYTES: usize = 4096;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;

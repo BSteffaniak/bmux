@@ -31,8 +31,7 @@ pub fn serving_invocation<R>(caller: Arc<TypedServiceCaller>, work: impl FnOnce(
 /// resurrection checkpoint) belongs to one execution and must not be found by
 /// the next generation. Derived, so relaunching an execution finds its pane.
 fn execution_pane_id(execution_id: switchy_uuid::Uuid) -> switchy_uuid::Uuid {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.execution-pane.v1\0");
     digest.update(execution_id.as_bytes());
     let bytes: [u8; 16] = digest.finalize()[..16]

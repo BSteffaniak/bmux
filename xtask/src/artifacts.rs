@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fmt::Write as _,
@@ -8,6 +7,7 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+use switchy_digest::Sha256;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn error(message: impl Into<String>) -> Box<dyn std::error::Error> {

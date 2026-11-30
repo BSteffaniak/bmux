@@ -8,7 +8,6 @@ use bmux_cluster_plugin_api::cluster_types::{
     PendingWorkflow, WorkspaceId, WorkspaceRecord,
 };
 use control_state_codec::{decode_snapshot, encode_snapshot};
-use sha2::Digest as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CONTROL_SCHEMA_VERSION: u16 = 1;
@@ -439,7 +438,7 @@ impl ControlState {
             expected_serial,
             expected_revision,
         )?;
-        let fingerprint: [u8; 32] = sha2::Sha256::digest(&payload).into();
+        let fingerprint: [u8; 32] = switchy_digest::sha256(&payload);
         if let Some((recorded, revision)) = self.refresh_outcomes.get(&command_id) {
             return if recorded == &fingerprint {
                 Ok(*revision)
@@ -540,7 +539,7 @@ impl ControlState {
         expected_revision: u64,
     ) -> Result<PrincipalBootstrapRecord, String> {
         let payload = crate::principal_bootstrap::signing_payload(statement)?;
-        let fingerprint: [u8; 32] = sha2::Sha256::digest(&payload).into();
+        let fingerprint: [u8; 32] = switchy_digest::sha256(&payload);
         if let Some(existing) = &self.principal_bootstrap {
             return if existing.command_id == statement.command_id.value
                 && existing.statement_fingerprint == fingerprint
@@ -738,7 +737,7 @@ impl ControlState {
             command_id: command.command_id.value,
         };
         let encoded = crate::control_codec::encode_feature_activation(command);
-        let fingerprint: [u8; 32] = sha2::Sha256::digest(&encoded).into();
+        let fingerprint: [u8; 32] = switchy_digest::sha256(&encoded);
         if let Some(existing) = self.feature_dedup.get(&key) {
             return if existing.fingerprint == fingerprint {
                 existing.response.clone()
@@ -2283,7 +2282,7 @@ mod tests {
         state.feature_dedup.insert(
             key,
             FeatureDedupRecord {
-                fingerprint: sha2::Sha256::digest(&encoded_activation).into(),
+                fingerprint: switchy_digest::sha256(&encoded_activation),
                 issued_at_unix_ms: activation.issued_at_unix_ms,
                 command: activation.clone(),
                 response: ControlResponse {

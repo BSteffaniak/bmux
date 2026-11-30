@@ -4,7 +4,6 @@ use std::{sync::Arc, time::Duration};
 use bmux_broadcast_plugin_api::{
     broadcast_control_v1 as control, broadcast_output_v1 as output, broadcast_turnkey_v1 as turnkey,
 };
-use sha2::{Digest, Sha256};
 use switchy_async::sync::watch;
 
 // Hash semantic output, not producer bookkeeping. Keep execution generation and
@@ -14,7 +13,7 @@ fn content_key(frame: &bmux_web_renderer::BrowserFrame) -> Option<[u8; 32]> {
     let object = value.as_object_mut()?;
     object.remove("revision");
     object.remove("damage");
-    Some(Sha256::digest(serde_json::to_vec(&value).ok()?).into())
+    Some(switchy_digest::sha256(serde_json::to_vec(&value).ok()?))
 }
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -284,8 +283,9 @@ async fn run(
                 sent = Some((state.refresh, revision));
                 continue;
             }
-            let mut encoded =
-                switchy_async::task::spawn_blocking(move || bmux_web_renderer::encode_binary(&frame));
+            let mut encoded = switchy_async::task::spawn_blocking(move || {
+                bmux_web_renderer::encode_binary(&frame)
+            });
             let mut lease = switchy_async::time::interval(Duration::from_secs(1));
             let mut invalidated = false;
             let bytes = loop {

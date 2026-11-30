@@ -326,9 +326,7 @@ fn read_source_closure(source: &Path, allowed: &Path) -> Result<SourceClosure> {
 }
 
 fn closure_sha256(closure: &SourceClosure) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-    let mut hash = Sha256::new();
+    let mut hash = switchy_digest::Sha256::new();
     hash.update(b"bmux-playbook-closure-v1\0");
     let entry = closure.entry.as_os_str().as_encoded_bytes();
     hash.update((entry.len() as u64).to_le_bytes());
@@ -340,11 +338,7 @@ fn closure_sha256(closure: &SourceClosure) -> String {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     }
-    let mut result = String::with_capacity(64);
-    for byte in hash.finalize() {
-        let _ = write!(result, "{byte:02x}");
-    }
-    result
+    switchy_digest::hex(&hash.finalize())
 }
 
 fn write_source_closure(closure: &SourceClosure, destination: &Path) -> Result<PathBuf> {

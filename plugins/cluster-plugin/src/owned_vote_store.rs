@@ -12,7 +12,6 @@ use redb::ReadableTableMetadata;
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, StorageBackend, TableDefinition,
 };
-use sha2::{Digest, Sha256};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::path::PathBuf;
@@ -739,7 +738,7 @@ fn owned_header(cluster: &str) -> io::Result<[u8; HEADER_BYTES]> {
     header[..8].copy_from_slice(HEADER_MAGIC);
     header[8..16].copy_from_slice(&(cluster.len() as u64).to_le_bytes());
     header[16..16 + cluster.len()].copy_from_slice(cluster.as_bytes());
-    let digest = Sha256::digest(&header[..HEADER_BYTES - 32]);
+    let digest = switchy_digest::sha256(&header[..HEADER_BYTES - 32]);
     header[HEADER_BYTES - 32..].copy_from_slice(&digest);
     Ok(header)
 }
@@ -3186,7 +3185,7 @@ mod tests {
         // Durable header: eight-byte magic, then the u16 format version.
         unsupported[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
         let payload = unsupported.len() - 32;
-        let checksum = Sha256::digest(&unsupported[..payload]);
+        let checksum = switchy_digest::sha256(&unsupported[..payload]);
         unsupported[payload..].copy_from_slice(&checksum);
         assert!(source.install_snapshot(expected, &unsupported).is_err());
         assert!(!source.failed);
@@ -4110,7 +4109,7 @@ mod tests {
                 .copy_from_slice(switchy_uuid::Uuid::from_u128(u128::from(sequence)).as_bytes());
             receipt[16..48].copy_from_slice(boundary.leader.as_bytes());
             receipt[64..72].copy_from_slice(&sequence.to_le_bytes());
-            receipt[72..104].copy_from_slice(&Sha256::digest(&bytes));
+            receipt[72..104].copy_from_slice(&switchy_digest::sha256(&bytes));
             receipt[104..152].copy_from_slice(&encode_position(Some(boundary)));
             receipt[152..160].copy_from_slice(&store.state().term.0.to_le_bytes());
             if sequence == 0 {

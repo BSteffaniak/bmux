@@ -14,7 +14,7 @@ fn fixture() -> (
     std::fs::write(&source, bytes).unwrap();
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
     let cache = root.path().join("images");
-    let hash = hex(&Sha256::digest(bytes));
+    let hash = hex(&switchy_digest::sha256(bytes));
     (root, source, cache, hash)
 }
 
@@ -78,7 +78,7 @@ fn owner_and_artifact_identity_are_independent() {
     let other = retain(&source, &cache, "second", &hash).unwrap();
     assert_ne!(first, other);
     std::fs::write(&source, b"new bytes").unwrap();
-    let next_hash = hex(&Sha256::digest(b"new bytes"));
+    let next_hash = hex(&switchy_digest::sha256(b"new bytes"));
     let next = retain(&source, &cache, "first", &next_hash).unwrap();
     assert_ne!(first, next);
     verify(&first, &hash).unwrap();

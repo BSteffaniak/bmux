@@ -6,10 +6,10 @@ use super::{
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 #[cfg(not(windows))]
 use std::io::Write;
+use switchy_digest::Sha256;
 
 #[cfg(windows)]
 mod windows;

@@ -62,10 +62,7 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
         std::fs::Permissions::from_mode(0o700)
     })
     .unwrap();
-    let sha256 = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let sha256 = switchy_digest::sha256_hex(bytes);
     let long_runtime = root.path().join("runtime".repeat(30));
     let selection = RuntimeSelection {
         executable,

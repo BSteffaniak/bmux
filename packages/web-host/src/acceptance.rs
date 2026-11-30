@@ -128,7 +128,6 @@ async fn static_asset_queries_preserve_exact_paths_and_bootstrap_authentication(
 #[tokio::test]
 async fn negotiated_document_is_atomic_and_repairs_latest_full() {
     use crate::{DocumentPublication, Resource};
-    use sha2::Digest;
     use std::collections::BTreeMap;
     let (directory, mut config) = fixture();
     config.limits.max_snapshot_bytes = 4096;
@@ -142,10 +141,7 @@ async fn negotiated_document_is_atomic_and_repairs_latest_full() {
         bytes: Arc::from(b"opaque resource".as_slice()),
         mime_type: "application/octet-stream".into(),
     };
-    let id: String = sha2::Sha256::digest(&resource.bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let id: String = switchy_digest::sha256_hex(&resource.bytes);
     let publish = |transport, revision| {
         publisher.publish_document(
             transport,
@@ -217,7 +213,6 @@ async fn negotiated_document_is_atomic_and_repairs_latest_full() {
 #[tokio::test]
 async fn negotiated_binary_resources_and_repair() {
     use crate::{BinaryPresentation, Resource};
-    use sha2::Digest;
     use std::collections::BTreeMap;
     let (_directory, publisher, host) = host().await;
     let address = host.address();
@@ -237,10 +232,7 @@ async fn negotiated_binary_resources_and_repair() {
         bytes: Arc::from(b"resource".as_slice()),
         mime_type: "application/octet-stream".into(),
     };
-    let id: String = sha2::Sha256::digest(&resource.bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let id: String = switchy_digest::sha256_hex(&resource.bytes);
     let resource_path = format!("/resource/{id}");
     publish(1, None, BTreeMap::from([(id.clone(), resource.clone())])).unwrap();
     publish(

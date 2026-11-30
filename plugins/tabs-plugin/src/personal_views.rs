@@ -67,7 +67,6 @@ use bmux_tabs_plugin_api::tabs_personal_views::{
     PersonalMember, PersonalView, PersonalViewError, PersonalViewSummary, PersonalWorkspace,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use switchy_uuid::Uuid;
 
@@ -567,7 +566,7 @@ pub enum Command {
 impl Command {
     fn fingerprint(&self) -> Result<String> {
         let canonical = serde_json::to_vec(self).map_err(corrupt)?;
-        Ok(Sha256::digest(canonical).iter().take(16).fold(
+        Ok(switchy_digest::sha256(canonical).iter().take(16).fold(
             String::with_capacity(32),
             |mut hex, byte| {
                 use std::fmt::Write as _;

@@ -1,7 +1,6 @@
 //! The compact pairing link: `bmux-pair:` followed by lowercase base32 of
 //! `version | host key | secret | relay hint | direct addresses | checksum`.
 use bmux_error::{Result, bail, ensure};
-use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub const PREFIX: &str = "bmux-pair:";
@@ -108,7 +107,7 @@ impl PairingLink {
             }
             bytes.extend_from_slice(&addr.port().to_be_bytes());
         }
-        let checksum = Sha256::digest(&bytes);
+        let checksum = switchy_digest::sha256(&bytes);
         bytes.extend_from_slice(&checksum[..4]);
         Ok(format!("{PREFIX}{}", base32_encode(&bytes)))
     }
@@ -125,7 +124,7 @@ impl PairingLink {
         ensure!(bytes.len() > 4, "pairing link is damaged");
         let (payload, checksum) = bytes.split_at(bytes.len() - 4);
         ensure!(
-            Sha256::digest(payload)[..4] == *checksum,
+            switchy_digest::sha256(payload)[..4] == *checksum,
             "pairing link is damaged (checksum mismatch); copy it again"
         );
         let mut reader = Reader(payload);

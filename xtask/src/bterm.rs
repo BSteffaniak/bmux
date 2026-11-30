@@ -2,13 +2,13 @@
 //! Hashes detect incomplete/corrupt bundles; they are not signatures or provenance.
 use crate::artifacts::{Result, error};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
 };
+use switchy_digest::Sha256;
 
 const MANIFEST: &str = "bterm-bundle.json";
 const COMPATIBILITY: &str = "bterm-bmux-v1";

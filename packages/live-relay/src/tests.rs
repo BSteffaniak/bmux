@@ -103,8 +103,8 @@ impl Fixture {
             telemetry: Arc::new(Observability::default()),
             relay: Arc::new(Mutex::new(relay)),
             updates,
-            publisher_key: Sha256::digest(b"publisher-test-key").into(),
-            metrics_key: Sha256::digest(b"metrics-test-key").into(),
+            publisher_key: switchy_digest::sha256(b"publisher-test-key"),
+            metrics_key: switchy_digest::sha256(b"metrics-test-key"),
             origins: Arc::new(HashSet::from(["https://bmux.dev".to_owned()])),
             viewers: Arc::new(Semaphore::new(2)),
             publisher: Arc::new(Semaphore::new(1)),
@@ -373,7 +373,7 @@ async fn pause_fences_an_already_connected_publisher() {
 }
 #[test]
 fn exact_key_authorization_and_rate_limits() {
-    let expected: [u8; 32] = Sha256::digest(b"test-key").into();
+    let expected: [u8; 32] = switchy_digest::sha256(b"test-key");
     let mut headers = HeaderMap::new();
     assert!(authorize(&headers, &expected).is_err());
     headers.insert("authorization", "Bearer wrong").unwrap();

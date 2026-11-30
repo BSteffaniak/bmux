@@ -1,7 +1,7 @@
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use switchy_digest::Sha256;
 
 fn fingerprint(path: &Path, hash: &mut Sha256) {
     let mut files = fs::read_dir(path)
@@ -27,11 +27,7 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     hash.update(fs::read("Cargo.toml").expect("read benchmark manifest"));
     hash.update(fs::read("build.rs").expect("read build identity source"));
-    let digest: String = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest: String = switchy_digest::hex(&hash.finalize());
     println!("cargo:rustc-env=BMUX_BENCH_SOURCE_SHA256={digest}");
     let revision = Command::new("git")
         .args(["rev-parse", "HEAD"])

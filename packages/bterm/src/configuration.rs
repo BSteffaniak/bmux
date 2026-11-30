@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use bmux_config::{BmuxConfig, ConfigFamily, ConfigScopeTarget, ConfigSource};
 use bmux_error::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
+use switchy_digest::Sha256;
 
 use crate::runtime_paths::BtermPaths;
 
@@ -531,7 +531,7 @@ fn absolute(cwd: &Path, path: &Path) -> PathBuf {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(&switchy_digest::sha256(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {

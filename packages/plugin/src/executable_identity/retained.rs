@@ -6,10 +6,10 @@ use super::open_verified_executable;
 #[cfg(all(test, unix))]
 #[path = "retained/tests.rs"]
 mod tests;
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use switchy_digest::Sha256;
 
 /// Atomically retain a verified executable under an owner-scoped digest path.
 /// Existing images are verified and never overwritten; no automatic pruning occurs.
@@ -114,7 +114,7 @@ fn owner_directory(root: &Path, owner: &str) -> Result<PathBuf, String> {
         return Err("executable image root must be absolute".into());
     }
     // Hash owner names rather than interpreting arbitrary plugin IDs as paths.
-    let directory = root.join(hex(&Sha256::digest(owner.as_bytes())));
+    let directory = root.join(hex(&switchy_digest::sha256(owner.as_bytes())));
     private_directory(root)?;
     private_directory(&directory)?;
     directory.canonicalize().map_err(|error| error.to_string())

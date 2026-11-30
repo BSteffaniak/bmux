@@ -4,10 +4,10 @@ use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
 use bmux_plugin_sdk::NativeCommandContext;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use switchy_digest::Sha256;
 use switchy_uuid::Uuid;
 
 // Process waits may run for 30 seconds; leave bounded transport headroom without
@@ -323,9 +323,10 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     tracing::info!("recording.bootstrap.server_start");
     let start_root = root.clone();
     let start_executable = executable.clone();
-    let output = switchy_async::task::spawn_blocking(move || start_owned(&start_root, &start_executable))
-        .await
-        .context("server bootstrap worker failed")??;
+    let output =
+        switchy_async::task::spawn_blocking(move || start_owned(&start_root, &start_executable))
+            .await
+            .context("server bootstrap worker failed")??;
     tracing::info!("recording.bootstrap.server_start_complete");
     if !output.status.success() {
         let cleanup = stop_owned(&root);
@@ -496,10 +497,11 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
                 "owned runtime executable/config identity changed; refusing restart"
             );
             let start_root = root.clone();
-            let output =
-                switchy_async::task::spawn_blocking(move || start_owned(&start_root, &identity.executable))
-                    .await
-                    .context("owned restart worker failed")??;
+            let output = switchy_async::task::spawn_blocking(move || {
+                start_owned(&start_root, &identity.executable)
+            })
+            .await
+            .context("owned restart worker failed")??;
             ensure!(
                 output.status.success(),
                 "owned daemon restart failed after {connect_error}: {}; retained root {}",
@@ -807,7 +809,7 @@ mod tests {
 
 fn fingerprint(args: &[String]) -> Result<String> {
     use std::fmt::Write;
-    let digest = Sha256::digest(serde_json::to_vec(args)?);
+    let digest = switchy_digest::sha256(serde_json::to_vec(args)?);
     let mut encoded = String::with_capacity(digest.len() * 2);
     for byte in digest {
         write!(&mut encoded, "{byte:02x}")?;

@@ -37,7 +37,7 @@ libc = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-sha2 = { workspace = true }
+switchy_digest = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 ttf-parser = { workspace = true }

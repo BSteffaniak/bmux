@@ -2,8 +2,8 @@
 #[cfg(test)]
 #[path = "terminal_tests.rs"]
 mod tests;
-use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use switchy_digest::Sha256;
 use switchy_uuid::Uuid;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -34,7 +34,7 @@ impl RuntimeSelection {
             }
             hash.update(&buffer[..count]);
         }
-        let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let digest: String = switchy_digest::hex(&hash.finalize());
         if digest != self.sha256 {
             return Err("runtime_identity");
         }

@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use bmux_error::{Result, ensure};
-use sha2::{Digest as _, Sha256};
+use switchy_digest::Sha256;
 
 use crate::zoom::{ZoomAction, ZoomConfiguration, ZoomController};
 

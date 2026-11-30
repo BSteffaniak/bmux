@@ -20,7 +20,6 @@ use bmux_tui::presentation::{
 use bmux_tui::style::Style;
 use bmux_tui_components::progress_bar::{ProgressBarComponent, ProgressBarValue};
 use bmux_web_renderer::{BrowserFrame, encode_json};
-use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -31,7 +30,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 fn sha256_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in switchy_digest::sha256(bytes) {
         result.push(char::from(HEX[usize::from(byte >> 4)]));
         result.push(char::from(HEX[usize::from(byte & 15)]));
     }
@@ -280,7 +279,7 @@ impl AudienceRenderer {
         {
             self.identity.as_ref().ok_or("missing audience identity")?.2
         } else {
-            Sha256::digest(content.as_bytes()).into()
+            switchy_digest::sha256(content.as_bytes())
         };
         if let Some((previous_generation, previous_revision, previous_digest)) = &self.identity
             && previous_generation == &generation

@@ -22,7 +22,6 @@ use bmux_cluster_plugin_api::cluster_consensus_transfer_types::{
     StoredMembership as WireMembership, TransferError, TransferHeader, TransferPurpose,
     TransferRequest, VoterConfiguration,
 };
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{self, Read, Seek};
@@ -211,11 +210,10 @@ fn transfer_key(
     source: NodeId,
     header: &TransferHeader,
 ) -> Result<(TransferKey, [u8; 32]), TransferError> {
-    let binding = Sha256::digest(
+    let binding = switchy_digest::sha256(
         bmux_plugin_sdk::encode_service_message(header)
             .map_err(|_| TransferError::InvalidObject)?,
-    )
-    .into();
+    );
     Ok((
         TransferKey {
             peer: *source.as_bytes(),
@@ -318,7 +316,7 @@ fn sealed_bytes(
     file.rewind()
         .and_then(|()| file.read_exact(&mut bytes))
         .map_err(|_| InstallRejection::InvalidSnapshot)?;
-    if Sha256::digest(&bytes).as_slice() != reference.checksum.as_slice() {
+    if switchy_digest::sha256(&bytes).as_slice() != reference.checksum.as_slice() {
         return Err(InstallRejection::InvalidSnapshot);
     }
     Ok(bytes)
@@ -368,7 +366,7 @@ pub(super) fn snapshot_header(
             },
         },
         total_bytes: u64::try_from(snapshot.bytes.len()).ok()?,
-        checksum: Sha256::digest(&snapshot.bytes).to_vec(),
+        checksum: switchy_digest::sha256(&snapshot.bytes).to_vec(),
     })
 }
 

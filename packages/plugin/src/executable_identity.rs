@@ -1,9 +1,9 @@
 //! Verified executable identity: hash an exact executable file and retain
 //! content-addressed private copies of it. No discovery or executable search.
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use switchy_digest::Sha256;
 
 #[path = "executable_identity/retained.rs"]
 mod retained;

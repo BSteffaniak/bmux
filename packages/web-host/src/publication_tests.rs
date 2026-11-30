@@ -13,8 +13,7 @@ fn resources(count: usize, size: usize) -> BTreeMap<String, Resource> {
         .map(|index| {
             let mut bytes = vec![0; size.max(8)];
             bytes[..8].copy_from_slice(&u64::try_from(index).unwrap().to_le_bytes());
-            let digest = Sha256::digest(&bytes);
-            let id = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            let id = switchy_digest::sha256_hex(&bytes);
             (
                 id,
                 Resource {

@@ -2,7 +2,6 @@
 //! No renderer output cache is used. Run only in a dedicated benchmark process.
 use std::{
     error::Error,
-    fmt::Write as _,
     io::{self, BufRead, Write},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -12,7 +11,6 @@ use bmux_mermaid_render::{
     MermaidCancellationToken, MermaidRenderError, MermaidRenderRequest, MermaidRendered,
     MermaidRenderedOutput, WasmMermaidRenderer,
 };
-use sha2_010::{Digest, Sha256};
 
 type RenderResult = Result<MermaidRendered, MermaidRenderError>;
 
@@ -133,11 +131,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (bytes, digest, status) = match &result {
             Ok(rendered) => {
                 let MermaidRenderedOutput::Svg(svg) = &rendered.output;
-                let mut digest = String::with_capacity(64);
-                for byte in Sha256::digest(svg) {
-                    write!(digest, "{byte:02x}")?;
-                }
-                (svg.len(), digest, "ok".to_owned())
+                (svg.len(), switchy_digest::sha256_hex(svg), "ok".to_owned())
             }
             Err(error) => (
                 0,

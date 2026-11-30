@@ -916,8 +916,8 @@ impl SelectedPluginCandidate {
     /// # Errors
     /// Returns an error for absent/unreadable entries, bundled selection, or pin mismatch.
     pub fn validate_artifact_path(&self) -> Result<String> {
-        use sha2::{Digest, Sha256};
         use std::io::Read;
+        use switchy_digest::Sha256;
         if self.candidate.plugin.bundled_static {
             return Err(candidate_error(
                 "bundled artifacts require host executable identity",

@@ -13,7 +13,7 @@ bmux_web_renderer = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }
-sha2 = { workspace = true }
+switchy_digest = { workspace = true }
 switchy_http = { workspace = true, features = ["json", "net-tokio", "server"] }
 switchy_http_wire = { workspace = true }
 tokio = { workspace = true, features = [

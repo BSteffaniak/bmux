@@ -9,7 +9,6 @@ use bmux_cluster_plugin_api::cluster_types::{
     WorkerExecutionState, WorkerLaunchResult, WorkerOperationClass, WorkerQueryResult,
     WorkerRegistryStats, WorkerServiceError,
 };
-use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -686,7 +685,7 @@ fn fingerprint(value: &impl serde::Serialize) -> Result<Vec<u8>, WorkerServiceEr
             reason: format!("worker request encoding failed: {error}"),
         }
     })?;
-    Ok(sha2::Sha256::digest(encoded).to_vec())
+    Ok(switchy_digest::sha256(encoded).to_vec())
 }
 
 fn existing_outcome<T: Clone>(

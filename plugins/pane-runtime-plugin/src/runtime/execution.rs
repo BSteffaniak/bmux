@@ -7,11 +7,11 @@ use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
 };
 use bmux_session_models::SessionId;
 use std::time::Duration;
+use switchy_async::sync::Semaphore;
 use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use switchy_async::sync::Semaphore;
 
 use crate::platform::{self, StopAction};
 
@@ -480,7 +480,10 @@ pub(super) fn failed(error: impl std::fmt::Display) -> ExecutionError {
     }
 }
 
-fn validate_token(actual: switchy_uuid::Uuid, reference: &ExecutionRef) -> Result<(), ExecutionError> {
+fn validate_token(
+    actual: switchy_uuid::Uuid,
+    reference: &ExecutionRef,
+) -> Result<(), ExecutionError> {
     if actual != reference.execution_token {
         return Err(ExecutionError::StaleExecution);
     }
@@ -1312,10 +1315,9 @@ fn presentation_revision(
     screen: &ExecutionScreen,
     state: &ExecutionStatus,
 ) -> Result<Vec<u8>, ExecutionError> {
-    use sha2::{Digest, Sha256};
     // Include protocol/parser state and geometry even when no output byte was
     // appended. Lifecycle changes wake completion without inventing output.
-    Ok(Sha256::digest(serde_json::to_vec(&(screen, state)).map_err(failed)?).to_vec())
+    Ok(switchy_digest::sha256(serde_json::to_vec(&(screen, state)).map_err(failed)?).to_vec())
 }
 
 pub(crate) fn wait_present(

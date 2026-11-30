@@ -995,7 +995,8 @@ impl ClusterAttachSession {
             )),
             ObserveError::Worker(WorkerServiceError::Unavailable { .. })
             | ObserveError::Link(_) => {
-                self.reobserve_at = Some(switchy_async::time::Instant::now() + OBSERVE_RETRY_INTERVAL);
+                self.reobserve_at =
+                    Some(switchy_async::time::Instant::now() + OBSERVE_RETRY_INTERVAL);
                 Ok(None)
             }
             error => Err(error.into_session_error()),
@@ -2420,8 +2421,7 @@ fn action_stream_command_id(
     action_command_id: &str,
     stream_id: &AttachStreamId,
 ) -> switchy_uuid::Uuid {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.attach-action-stream.v1\0");
     digest.update(action_command_id.as_bytes());
     digest.update(b"\0");
@@ -2433,8 +2433,7 @@ fn action_stream_command_id(
 }
 
 fn command_id_from_text(value: &str) -> switchy_uuid::Uuid {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.attach-action.v1\0");
     digest.update(value.as_bytes());
     let bytes: [u8; 16] = digest.finalize()[..16]
@@ -2448,8 +2447,7 @@ fn command_id(
     sequence: u64,
     stream_id: &AttachStreamId,
 ) -> bmux_cluster_plugin_api::cluster_types::CommandId {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.attach-command.v2\0");
     digest.update(attach_nonce.as_bytes());
     digest.update(sequence.to_be_bytes());

@@ -56,11 +56,10 @@ fn process_instance() -> &'static str {
 }
 // Generation strings are source-controlled opaque values: never echo them into logs/diagnostics.
 fn generation_fingerprint(generation: &str) -> String {
-    use sha2::{Digest, Sha256};
     use std::fmt::Write;
     let mut fingerprint = String::with_capacity(71);
     fingerprint.push_str("sha256:");
-    for byte in Sha256::digest(generation.as_bytes()) {
+    for byte in switchy_digest::sha256(generation.as_bytes()) {
         // Writing to a String is infallible.
         write!(fingerprint, "{byte:02x}").expect("String formatting is infallible");
     }

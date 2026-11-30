@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use bmux_error::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
+use switchy_digest::Sha256;
 
 use crate::compatibility::VerifiedCompanion;
 use crate::configuration::ResolvedConfiguration;

@@ -510,12 +510,11 @@ const fn availability_tag(availability: PaneAvailability) -> u8 {
 }
 
 fn derived_command_id(original: switchy_uuid::Uuid, purpose: &[u8]) -> CommandId {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.workflow-command.v1\0");
     digest.update(original.as_bytes());
     digest.update(purpose);
-    let bytes: [u8; 32] = digest.finalize().into();
+    let bytes: [u8; 32] = digest.finalize();
     let mut id = [0; 16];
     id.copy_from_slice(&bytes[..16]);
     CommandId {

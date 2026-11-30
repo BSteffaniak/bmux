@@ -1,6 +1,6 @@
 //! Identity of the executable actually running this command, never PATH discovery.
-use sha2::{Digest, Sha256};
 use std::{io::Read, path::PathBuf, process::Stdio, time::Duration};
+use switchy_digest::Sha256;
 pub(crate) async fn installed(
     explicit: Option<&str>,
 ) -> Result<(PathBuf, String, String), &'static str> {
@@ -24,11 +24,7 @@ pub(crate) async fn installed(
         }
         hash.update(&buffer[..count]);
     }
-    let digest = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = switchy_digest::hex(&hash.finalize());
     let output = tokio::time::timeout(
         Duration::from_secs(3),
         tokio::process::Command::new(&executable)

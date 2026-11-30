@@ -5,13 +5,13 @@
 //! `switchy_async::time`, so staging runs unchanged on the native backend and
 //! under deterministic simulation.
 
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use switchy_async::time::Instant;
+use switchy_digest::Sha256;
 use switchy_fs::sync::{Dir, File, FileKind, Metadata, OpenOptions};
 use switchy_uuid::Uuid;
 
@@ -441,7 +441,7 @@ impl TransferStaging {
         if transfer.failed || transfer.sealed || data.is_empty() || data.len() > 64 * 1024 {
             return Err(io::Error::other("invalid chunk or transfer state"));
         }
-        let digest: [u8; 32] = Sha256::digest(data).into();
+        let digest: [u8; 32] = switchy_digest::sha256(data);
         if transfer.last == Some((offset, data.len(), digest)) {
             return Ok(transfer.offset);
         }
@@ -490,7 +490,7 @@ impl TransferStaging {
                     .validation
                     .load(std::sync::atomic::Ordering::SeqCst))
             || transfer.offset != transfer.total
-            || <[u8; 32]>::from(transfer.hash.clone().finalize()) != transfer.digest
+            || transfer.hash.clone().finalize() != transfer.digest
         {
             return Err(io::Error::other("incomplete or corrupt transfer"));
         }
@@ -689,7 +689,7 @@ mod tests {
                 key,
                 [0; 32],
                 4,
-                Sha256::digest(b"data").into(),
+                switchy_digest::sha256(b"data"),
                 now,
             )
             .unwrap();
@@ -734,7 +734,7 @@ mod tests {
                 key,
                 [0; 32],
                 4,
-                Sha256::digest(b"data").into(),
+                switchy_digest::sha256(b"data"),
                 now,
             )
             .unwrap();
@@ -776,7 +776,7 @@ mod tests {
                 key,
                 [0; 32],
                 4,
-                Sha256::digest(b"bad!").into(),
+                switchy_digest::sha256(b"bad!"),
                 now,
             )
             .unwrap();
@@ -857,7 +857,7 @@ mod tests {
                 key,
                 [2; 32],
                 4,
-                Sha256::digest(b"abcd").into(),
+                switchy_digest::sha256(b"abcd"),
                 Instant::now(),
             )
             .unwrap();
@@ -879,7 +879,7 @@ mod tests {
             sequence: 1,
         };
         let now = Instant::now();
-        let digest = Sha256::digest(b"abcd").into();
+        let digest = switchy_digest::sha256(b"abcd");
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let directory = open_directory(root.path()).unwrap();
         staging

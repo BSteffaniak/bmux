@@ -5,7 +5,6 @@ use bmux_cluster_plugin_api::cluster_types::{
     ExecutionAssignment, LogicalPaneRecord, LogicalTabRecord, PaneAvailability, PaneRestartPolicy,
     PlacementIntent, PlacementLabel, WorkspaceId, WorkspaceRecord,
 };
-use sha2::{Digest, Sha256};
 
 const CODEC_MAGIC: &[u8; 8] = b"BMCMD001";
 const FEATURE_COMMAND_MAGIC: &[u8; 8] = b"BMCMD002";
@@ -58,7 +57,7 @@ pub fn request_fingerprint(command: &ControlCommand) -> [u8; 32] {
     validate_command(command).expect("typed control command must satisfy canonical limits");
     let mut writer = Writer::default();
     encode_request(&mut writer, &command.request);
-    Sha256::digest(writer.bytes).into()
+    switchy_digest::sha256(writer.bytes)
 }
 
 /// Private inventory of canonical application payloads understood by owned apply.
@@ -935,7 +934,7 @@ pub fn canonical_members_digest(members: &[ClusterMember]) -> Result<Vec<u8>, St
             return Err("membership plan exceeds supported size".into());
         }
     }
-    Ok(Sha256::digest(writer.into_bytes()).to_vec())
+    Ok(switchy_digest::sha256(writer.into_bytes()).to_vec())
 }
 
 fn encode_member(writer: &mut Writer, member: &ClusterMember) {

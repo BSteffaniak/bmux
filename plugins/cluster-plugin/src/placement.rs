@@ -215,8 +215,7 @@ fn deterministic_execution_id(
     pane_id: &LogicalPaneId,
     generation: u64,
 ) -> switchy_uuid::Uuid {
-    use sha2::Digest;
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.execution.v1\0");
     digest.update(command_id.value.as_bytes());
     digest.update(pane_id.value.as_bytes());

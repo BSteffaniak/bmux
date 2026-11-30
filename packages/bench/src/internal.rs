@@ -12,12 +12,12 @@ use bmux_tui::buffer::Buffer;
 use bmux_tui::geometry::Rect;
 use bmux_tui::layout::{Constraint, Direction, split};
 use bmux_tui::text::Line;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use switchy_digest::Sha256;
 
 const ADAPTER_REVISION: u32 = 1;
 const PROCESS_QUANTUM: usize = 4096;
@@ -69,10 +69,7 @@ fn identity(workload: &Workload) -> String {
     let mut hash = Sha256::new();
     hash.update(b"bmux-internal-adapter-v1\0default-grid-limits\0plain-text-tui\0quantum-4096\0");
     hash.update(workload.payload_hash.as_bytes());
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    switchy_digest::hex(&hash.finalize())
 }
 fn unsupported(workload: &Workload, geometry: Geometry) -> Option<String> {
     if workload.spec.requires_sync {

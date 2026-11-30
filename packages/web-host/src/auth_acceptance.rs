@@ -1,7 +1,6 @@
 //! Token-free loopback policy acceptance; fixtures explicitly select ephemeral ports.
 use super::*;
 use crate::{AuthMode, BinaryPresentation, Resource, ViewportMode};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 fn no_auth_request(address: SocketAddr, method: &str, path: &str, headers: &str) -> String {
@@ -32,10 +31,7 @@ async fn tokenless_output_control_and_origin_guards() {
     assert_eq!(host.bootstrap_url(), format!("http://{address}/"));
     assert!(host.token.is_none());
     let bytes: Arc<[u8]> = Arc::from(b"blob".as_slice());
-    let id: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let id: String = switchy_digest::sha256_hex(&bytes);
     let resource_path = format!("/resource/{id}");
     publisher
         .publish_representations(

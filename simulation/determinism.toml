@@ -1120,6 +1120,12 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_digest"
+version = "*"
+verdict = "pure"
+reason = "SHA-256: pure functions of their input. Reads only the CPU's feature set (std's runtime detection, fixed per machine) to pick hardware or portable compression; every backend computes the same digest."
+
+[[audit]]
 name = "switchy_env"
 version = "*"
 verdict = "controlled"

@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::{NegotiatedProtocol, ProtocolContract};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use switchy_digest::Sha256;
 
 use crate::runtime_paths::validate_absolute;
 
@@ -110,7 +110,8 @@ impl VerifiedCompanion {
             serde_json::from_reader(File::open(source_root.join(BUNDLE_MANIFEST))?)?;
         manifest.validate_contract()?;
         ensure!(
-            hex_digest(&Sha256::digest(serde_json::to_vec(&manifest)?)) == self.artifact_set_sha256,
+            hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?))
+                == self.artifact_set_sha256,
             "bundle manifest changed before immutable image preparation"
         );
         let destination = cache.join(format!("image-{}", self.artifact_set_sha256));
@@ -245,7 +246,9 @@ impl VerifiedCompanion {
         );
         Ok(Self {
             executable: verified_path,
-            artifact_set_sha256: hex_digest(&Sha256::digest(serde_json::to_vec(&manifest)?)),
+            artifact_set_sha256: hex_digest(&switchy_digest::sha256(serde_json::to_vec(
+                &manifest,
+            )?)),
             bundle_id: manifest.compatibility_id,
             sha256,
             protocol: frontend_contract(),
@@ -502,12 +505,12 @@ mod tests {
                 BundleArtifact {
                     role: "frontend".into(),
                     path: "bterm".into(),
-                    sha256: hex_digest(&Sha256::digest(frontend)),
+                    sha256: hex_digest(&switchy_digest::sha256(frontend)),
                 },
                 BundleArtifact {
                     role: "companion".into(),
                     path: "bmux".into(),
-                    sha256: hex_digest(&Sha256::digest(companion)),
+                    sha256: hex_digest(&switchy_digest::sha256(companion)),
                 },
             ],
         };
@@ -532,7 +535,7 @@ mod tests {
         with_plugin.artifacts.push(BundleArtifact {
             role: "plugin".into(),
             path: "plugin.so".into(),
-            sha256: hex_digest(&Sha256::digest(b"plugin bytes")),
+            sha256: hex_digest(&switchy_digest::sha256(b"plugin bytes")),
         });
         std::fs::write(
             root.join(BUNDLE_MANIFEST),

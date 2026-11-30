@@ -1,9 +1,9 @@
 //! Activation-time readiness and conservative execution admission fencing.
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::RuntimeReadiness;
 use bmux_plugin_sdk::NativeLifecycleContext;
-use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
+use switchy_digest::Sha256;
 use switchy_thread::sync::Mutex;
 
 /// One activation's readiness: published once by `activate`, owned by that
@@ -336,13 +336,13 @@ mod tests {
             }
         }
         let bytes = vec![b'x'; 1024 * 1024 + 17];
-        let expected =
-            Sha256::digest(&bytes)
-                .iter()
-                .fold(String::with_capacity(64), |mut output, byte| {
-                    write!(&mut output, "{byte:02x}").unwrap();
-                    output
-                });
+        let expected = switchy_digest::sha256(&bytes).iter().fold(
+            String::with_capacity(64),
+            |mut output, byte| {
+                write!(&mut output, "{byte:02x}").unwrap();
+                output
+            },
+        );
         assert_eq!(sha256_reader(bytes.as_slice()).unwrap(), expected);
         assert_eq!(
             sha256_reader(&b""[..]).unwrap(),

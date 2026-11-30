@@ -1,7 +1,7 @@
 //! Explicit, plugin-owned deployment entry point; no startup/cloud side effects.
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use switchy_digest::Sha256;
 
 const ASSETS: &[(&str, &[u8])] = &[
     (
@@ -57,11 +57,7 @@ fn installer(state: &Path) -> Result<PathBuf, PluginCommandError> {
     }
     let parent = state.join("broadcast-deploy-installer");
     private_directory(&parent)?;
-    let hash = identity
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hash = switchy_digest::hex(&identity.finalize());
     let root = parent.join(hash);
     private_directory(&root)?;
     for (name, bytes) in ASSETS {

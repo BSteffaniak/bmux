@@ -405,7 +405,6 @@ impl<'a> WireClosure<'a> {
     }
 
     fn finish(self, mut out: Vec<u8>) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
         for (key, bytes) in self.definitions {
             text(&mut out, &key.0);
             text(&mut out, &key.1);
@@ -413,7 +412,7 @@ impl<'a> WireClosure<'a> {
             count(&mut out, bytes.len());
             out.extend_from_slice(&bytes);
         }
-        Sha256::digest(&out).to_vec()
+        switchy_digest::sha256(&out).to_vec()
     }
 }
 

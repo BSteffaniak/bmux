@@ -9,7 +9,6 @@ mod stable_executable;
 
 use serde_json::Value;
 use serial_test::serial;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -18,7 +17,7 @@ use std::process::{Command, Stdio};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in switchy_digest::sha256(bytes) {
         write!(&mut encoded, "{byte:02x}").expect("writing SHA-256 into String");
     }
     encoded

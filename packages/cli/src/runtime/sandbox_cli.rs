@@ -2,11 +2,11 @@ use bmux_cli_schema::SandboxEnvModeArg;
 use bmux_config::ConfigPaths;
 use bmux_error::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use switchy_digest::Sha256;
 
 use crate::sandbox_meta::{
     LOCK_FILE, MANIFEST_FILE, SandboxManifest, SandboxManifestPaths,

@@ -143,13 +143,13 @@ pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Opt
 mod macos_attestation {
     use bmux_error::{Context as _, Result, ensure};
     use serde::{Deserialize, Serialize};
-    use sha2::{Digest as _, Sha256};
     use std::collections::BTreeSet;
     use std::fs::{File, OpenOptions};
     use std::io::Read as _;
     use std::os::darwin::fs::MetadataExt as _;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::path::{Component, Path, PathBuf};
+    use switchy_digest::Sha256;
 
     // Darwin proc_info.h PROC_PIDREGIONPATHINFO layout. libc exposes the
     // vnode portion, but not this enclosing VM region structure.
@@ -300,7 +300,7 @@ mod macos_attestation {
                 && manifest.target == format!("{}-apple-darwin", std::env::consts::ARCH),
             "unsupported managed bundle contract"
         );
-        let artifact_set = hex_digest(&Sha256::digest(serde_json::to_vec(&manifest)?));
+        let artifact_set = hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?));
         ensure!(
             identity["artifact_set_sha256"].as_str() == Some(artifact_set.as_str()),
             "managed bundle manifest differs from selected target"
@@ -362,7 +362,7 @@ mod macos_attestation {
         fn sha256_encoding_is_lowercase_full_width() {
             assert_eq!(hex_digest(&[0, 15, 16, 255]), "000f10ff");
             assert_eq!(
-                hex_digest(&Sha256::digest(b"abc")),
+                hex_digest(&switchy_digest::sha256(b"abc")),
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             );
         }

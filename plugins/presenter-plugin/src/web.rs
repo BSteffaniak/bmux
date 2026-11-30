@@ -30,8 +30,7 @@ struct DeliveryState {
 }
 
 fn publication_identity(value: &impl serde::Serialize) -> Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
-    Ok(Sha256::digest(serde_json::to_vec(value)?).into())
+    Ok(switchy_digest::sha256(serde_json::to_vec(value)?))
 }
 
 fn frame_identity(frame: &bmux_web_renderer::BrowserFrame) -> Result<serde_json::Value> {
@@ -436,7 +435,6 @@ fn audience_document(
     bmux_presenter::audience::AudienceDocument,
     std::collections::BTreeMap<String, bmux_web_host::Resource>,
 )> {
-    use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     if let Some(projection) = cache.as_ref().filter(|projection| {
         projection.source == player.deck
@@ -501,7 +499,7 @@ fn audience_document(
             );
             bytes.extend(chunk);
         }
-        let id = Sha256::digest(&bytes)
+        let id = switchy_digest::sha256(&bytes)
             .iter()
             .flat_map(|byte| {
                 const HEX: &[u8; 16] = b"0123456789abcdef";

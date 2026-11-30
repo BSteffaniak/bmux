@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use bmux_error::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
+use switchy_digest::Sha256;
 
 use crate::configuration::ResolvedConfiguration;
 use crate::pane_zoom::PaneViewRestoreToken;

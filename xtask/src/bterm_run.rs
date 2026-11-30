@@ -84,7 +84,7 @@ fn sync_tree(path: &Path) -> Result<()> {
 /// Stage and verify before publishing a content-addressed immutable bundle.
 /// Existing generations stay in place for live daemons.
 fn refresh(workspace: &Path, source: &Path, bundle: &Path, target: &str) -> Result<PathBuf> {
-    use sha2::{Digest as _, Sha256};
+    use switchy_digest::Sha256;
     let parent = bundle
         .parent()
         .ok_or_else(|| error("bundle needs a parent"))?;
@@ -112,11 +112,7 @@ fn refresh(workspace: &Path, source: &Path, bundle: &Path, target: &str) -> Resu
             Err(error) => return Err(error.into()),
         }
     }
-    let identity = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let identity = switchy_digest::hex(&hasher.finalize());
     let generations = parent.join("bundles");
     crate::artifacts::safe_path(&generations)?;
     fs::create_dir_all(&generations)?;
@@ -180,9 +176,8 @@ fn refresh(workspace: &Path, source: &Path, bundle: &Path, target: &str) -> Resu
 /// established workspace mapping so rebuilding never silently abandons durable
 /// development data or switches to the canonical installed Bterm's roots.
 fn managed_root(workspace: &Path) -> Result<PathBuf> {
-    use sha2::{Digest as _, Sha256};
     let workspace = workspace.canonicalize()?;
-    let digest = Sha256::digest(workspace.as_os_str().as_encoded_bytes());
+    let digest = switchy_digest::sha256(workspace.as_os_str().as_encoded_bytes());
     let identity = digest[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))

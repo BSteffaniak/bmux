@@ -162,8 +162,8 @@ impl BundledExecutableCache {
 }
 impl BundledExecutableArtifact {
     fn capture(path: &Path) -> Result<Self> {
-        use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
+        use switchy_digest::Sha256;
         let mut input = std::fs::File::open(path)?;
         let before = input.metadata()?;
         if !before.is_file() {
@@ -211,8 +211,8 @@ impl BundledExecutableArtifact {
     fn identity(&self) -> Result<&str> {
         self.identity
             .get_or_init(|| {
-                use sha2::{Digest, Sha256};
                 use std::io::{Read, Seek};
+                use switchy_digest::Sha256;
                 // A separate handle on the same snapshot: its offset is shared,
                 // and only this initializer reads it.
                 let mut snapshot = self
@@ -481,8 +481,8 @@ impl DefinitionArtifact {
         owner: &BundledExecutableCache,
         definition: Option<PluginDefinition>,
     ) -> Result<Self> {
-        use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
+        use switchy_digest::Sha256;
         let plugin = &selected.candidate().plugin;
         if definition.is_some() && !plugin.bundled_static {
             return Err(failure(
@@ -3992,7 +3992,6 @@ mod tests {
         crate::SelectedPluginCandidate,
         String,
     ) {
-        use sha2::{Digest, Sha256};
         let source = std::env::var_os("BMUX_VERIFIED_NATIVE_ARTIFACT").expect(
             "set BMUX_VERIFIED_NATIVE_ARTIFACT to a native component with embedded manifest",
         );
@@ -4005,7 +4004,7 @@ mod tests {
         let entry = root.path().join(source.file_name().unwrap());
         std::fs::copy(&source, &entry).unwrap();
         let bytes = std::fs::read(&entry).unwrap();
-        let digest = hex_digest(&Sha256::digest(&bytes));
+        let digest = hex_digest(&switchy_digest::sha256(&bytes));
         // Inspect the fixture image, not the selected copy: the latter must
         // remain replaceable even where a loaded DLL locks its backing file.
         let bare = unsafe { DefinitionArtifact::load(&source) }.unwrap();
@@ -4086,9 +4085,10 @@ mod tests {
             .path()
             .join(source.file_name().unwrap());
         {
-            use sha2::{Digest, Sha256};
             assert_eq!(
-                hex_digest(&Sha256::digest(std::fs::read(&retained_path).unwrap())),
+                hex_digest(&switchy_digest::sha256(
+                    std::fs::read(&retained_path).unwrap()
+                )),
                 digest
             );
         }

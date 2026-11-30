@@ -66,8 +66,8 @@ fn shared_bundle() -> &'static Path {
         let companion = staging.join("bmux");
         std::fs::write(&companion, b"inspection-only companion artifact").unwrap();
         let digest = |path: &Path| {
-            use sha2::{Digest as _, Sha256};
             use std::fmt::Write as _;
+            use switchy_digest::Sha256;
             let mut hasher = Sha256::new();
             let mut file = std::fs::File::open(path).unwrap();
             let mut buffer = vec![0_u8; 1024 * 1024];
@@ -419,8 +419,6 @@ fn bterm_environment_overlay_and_cli_overlay_have_explicit_priority() {
 
 #[test]
 fn clean_sandbox_handoff_uses_only_captured_roots() {
-    use sha2::{Digest, Sha256};
-
     let inspection = Inspection::new();
     let root = inspection.root.join("sandbox");
     for directory in [
@@ -435,10 +433,7 @@ fn clean_sandbox_handoff_uses_only_captured_roots() {
         std::fs::create_dir_all(root.join(directory)).unwrap();
     }
     let artifact = inspection.write("sandbox/bmux-artifact", "fixture artifact, never executed");
-    let digest = Sha256::digest(std::fs::read(&artifact).unwrap())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let digest = switchy_digest::sha256_hex(std::fs::read(&artifact).unwrap());
     let manifest = serde_json::json!({
         "id": "sandbox", "source": "sandbox-cli", "created_at_unix_ms": 1,
         "updated_at_unix_ms": 1, "pid": 1, "bmux_bin": artifact,

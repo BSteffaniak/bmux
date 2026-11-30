@@ -7,7 +7,6 @@ use bmux_cluster_plugin_api::cluster_types::{
     ClusterConsensusRole, ClusterMember, ClusterMemberState, ConsensusVoterChangeAction,
     ConsensusVoterChangeAuthorization,
 };
-use sha2::Digest as _;
 use std::collections::BTreeMap;
 
 const VOTER_CHANGE_DOMAIN: &[u8] = b"bmux.cluster.voter-change.v2\0";
@@ -418,13 +417,13 @@ pub(crate) fn preflight_publication(
 }
 
 fn membership_command_id(member: &ClusterMember) -> Result<switchy_uuid::Uuid, String> {
-    let mut digest = sha2::Sha256::new();
+    let mut digest = switchy_digest::Sha256::new();
     digest.update(b"bmux.cluster.membership-command.v1\0");
     digest.update(member.cluster_id.as_bytes());
     digest.update(member.node_id.as_bytes());
     digest.update(member.credential_serial.as_bytes());
     digest.update(format!("{:?}", member.state).as_bytes());
-    let bytes: [u8; 32] = digest.finalize().into();
+    let bytes: [u8; 32] = digest.finalize();
     Ok(switchy_uuid::Uuid::from_bytes(
         bytes[..16]
             .try_into()

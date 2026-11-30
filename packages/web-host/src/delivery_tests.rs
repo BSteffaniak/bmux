@@ -172,13 +172,7 @@ async fn document_gzip_preserves_v1_json_and_png_resources_remain_identity() {
     let host = start(config, feed).await.unwrap();
     let mut png = vec![0; 2048];
     png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
-    let id = {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(&png)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
+    let id = switchy_digest::sha256_hex(&png);
     publisher
         .publish_document(
             1,
