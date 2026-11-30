@@ -68,12 +68,7 @@ impl UdpProxy {
                             })
                             .clone()
                     };
-                    if upstream.send(&buffer[..len]).is_ok() {
-                        shared.forwarded.fetch_add(1, Ordering::SeqCst);
-                        shared
-                            .forwarded_bytes
-                            .fetch_add(len as u64, Ordering::SeqCst);
-                    }
+                    shared.forward(len, || upstream.send(&buffer[..len]));
                 }
                 for reply in replies.lock().expect("reply threads").drain(..) {
                     let _ = reply.join();
@@ -126,6 +121,20 @@ impl Drop for UdpProxy {
     }
 }
 
+impl Shared {
+    /// Sends one datagram and counts it as forwarded. The count is taken before the send,
+    /// so a peer that has received the datagram never observes a count that excludes it;
+    /// a failed send takes its count back.
+    fn forward(&self, len: usize, send: impl FnOnce() -> std::io::Result<usize>) {
+        self.forwarded.fetch_add(1, Ordering::SeqCst);
+        self.forwarded_bytes.fetch_add(len as u64, Ordering::SeqCst);
+        if send().is_err() {
+            self.forwarded.fetch_sub(1, Ordering::SeqCst);
+            self.forwarded_bytes.fetch_sub(len as u64, Ordering::SeqCst);
+        }
+    }
+}
+
 fn bind_toward(target: SocketAddr) -> UdpSocket {
     let local: SocketAddr = if target.is_ipv4() {
         ([127, 0, 0, 1], 0).into()
@@ -156,12 +165,7 @@ fn spawn_reply(
                 shared.dropped.fetch_add(1, Ordering::SeqCst);
                 continue;
             }
-            if front.send_to(&buffer[..len], source).is_ok() {
-                shared.forwarded.fetch_add(1, Ordering::SeqCst);
-                shared
-                    .forwarded_bytes
-                    .fetch_add(len as u64, Ordering::SeqCst);
-            }
+            shared.forward(len, || front.send_to(&buffer[..len], source));
         }
     })
 }
