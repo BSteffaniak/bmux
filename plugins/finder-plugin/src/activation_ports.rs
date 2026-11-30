@@ -148,23 +148,6 @@ impl Binding {
         result
     }
 
-    /// Enter this instance's selected callback authority for one command.
-    /// Host services the command calls require this live author entry; the
-    /// guard is held for the command's synchronous work.
-    pub fn enter(
-        &self,
-        execution: Option<&bmux_plugin_sdk::PluginCallbackContext>,
-    ) -> Result<bmux_plugin_sdk::PluginCallbackEntryGuard, PluginCommandError> {
-        let instance = self
-            .expected
-            .as_ref()
-            .map(|scope| scope.instance)
-            .ok_or_else(|| unavailable("frontend command has no created instance"))?;
-        execution
-            .ok_or_else(|| unavailable("frontend command callback authority missing"))?
-            .enter_adapter_entry(instance)
-    }
-
     pub fn ports(&self) -> Result<Ports, PluginCommandError> {
         let phase = self
             .phase
@@ -230,13 +213,19 @@ impl Binding {
 }
 
 #[cfg(test)]
+pub use tests::lifecycle;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
     use bmux_plugin_sdk::{ApiVersion, HostConnectionInfo, HostMetadata, NativeLifecycleContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn lifecycle(scope: PluginCreateContext, activation: ActivationId) -> PluginLifecycleContext {
+    pub fn lifecycle(
+        scope: PluginCreateContext,
+        activation: ActivationId,
+    ) -> PluginLifecycleContext {
         PluginLifecycleContext {
             callback_execution: None,
             capabilities: bmux_plugin_sdk::definition::ActivationCapabilities::default(),

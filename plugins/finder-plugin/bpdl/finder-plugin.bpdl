@@ -18,7 +18,9 @@ component {
     name "bmux Finder";
     roles frontend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
+    // The attach host hands it prompt and action ports as in-process
+    // activation capabilities, which a dynamic library cannot receive.
+    bundled-only "needs the attach host's in-process prompt and action ports";
 }
 
 cli-command show "Search tabs across workspaces" {

@@ -4094,9 +4094,10 @@ fn presentations_take_tab_order_from_the_personal_projection() {
         "the sidebar must arrange the catalog through the personal projection"
     );
     let finder = read("plugins/finder-plugin/src/lib.rs");
+    let finder = production_section(&finder);
     assert!(
-        production_section(&finder)
-            .contains("tabs_personal_views::client::get_view(&mut client, binding.view_id)"),
+        finder.contains("tabs_personal_views::v1::Client::remote")
+            && finder.contains(".get_view(binding.view_id)"),
         "the finder must read view membership from the attachment's own view"
     );
 }
@@ -4119,7 +4120,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("blocking_activate", 14),
     ("blocking_deactivate", 9),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 151),
+    ("block_on_typed_dispatch", 145),
     ("typed_services", 8),
     ("native_services", 0),
     ("bundled_only", 18),

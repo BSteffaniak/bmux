@@ -12,14 +12,18 @@ pub mod declaration {
 
 mod activation_ports;
 
+use bmux_contexts_plugin_api::contexts_visits_v1;
 use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::prompt::{PromptOrderedMatchMode, PromptSearchOrder};
+use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{
-    PromptOption, PromptRequest, PromptResponse, PromptSearchMatchMode, PromptValue,
+    PluginHostServices, PromptOption, PromptRequest, PromptResponse, PromptSearchMatchMode,
+    PromptValue,
 };
 use bmux_tabs_plugin_api::tabs_list::TabListEntry;
+use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_personal_attachment, tabs_personal_views};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,7 +44,7 @@ pub struct FinderPlugin {
 #[derive(Default)]
 struct FinderTasks {
     open: Arc<AtomicBool>,
-    running: std::sync::Mutex<Vec<switchy_async::task::JoinHandle<()>>>,
+    running: std::sync::Mutex<Vec<rt::JoinHandle<()>>>,
 }
 
 /// Releases the open finder when its response is delivered or its task drops.
@@ -76,18 +80,36 @@ impl FinderPlugin {
         }
     }
 
-    fn show(
+    async fn open_finder(
         &self,
+        cx: &Call,
         context: &NativeCommandContext,
         mode: FinderMode,
     ) -> Result<i32, PluginCommandError> {
         let (prompt, actions) = self.binding.ports()?;
-        show_finder(context, &self.tasks, &prompt, actions, mode)
+        let host = cx.require_host(&context.command)?;
+        show_finder(host, context, &self.tasks, &prompt, actions, mode).await
     }
 
-    fn views(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+    async fn open_views(
+        &self,
+        cx: &Call,
+        context: &NativeCommandContext,
+    ) -> Result<i32, PluginCommandError> {
         let (prompt, actions) = self.binding.ports()?;
-        show_views(context, &self.tasks, prompt, actions)
+        let host = cx.require_host(&context.command)?;
+        show_views(host, &self.tasks, prompt, actions).await
+    }
+}
+
+/// Response tasks run on plug-rt, which needs the host runtime.
+fn require_runtime() -> Result<(), PluginCommandError> {
+    if rt::runtime_available() {
+        Ok(())
+    } else {
+        Err(PluginCommandError::unavailable(
+            "finder requires a frontend async runtime",
+        ))
     }
 }
 
@@ -126,18 +148,17 @@ impl ViewMembership {
 /// The invoking attachment's view membership, or `None` when it has no
 /// personal view (no attachment or principal, or a tabs plugin without
 /// personal views); the finder then works on shared tabs alone.
-fn load_view(context: &NativeCommandContext) -> Option<ViewMembership> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let binding = bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_personal_attachment::client::current_binding(&mut client),
-    )
-    .ok()?
-    .ok()?;
-    let view = bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_personal_views::client::get_view(&mut client, binding.view_id),
-    )
-    .ok()?
-    .ok()?;
+async fn load_view(host: &PluginHostServices) -> Option<ViewMembership> {
+    let binding = tabs_personal_attachment::v1::Client::remote(host.clone())
+        .current_binding()
+        .await
+        .ok()?
+        .ok()?;
+    let view = tabs_personal_views::v1::Client::remote(host.clone())
+        .get_view(binding.view_id)
+        .await
+        .ok()?
+        .ok()?;
     let arranged = view
         .workspaces
         .iter()
@@ -234,29 +255,31 @@ fn view_action(choice: &str, name: Option<&str>) -> Option<String> {
 /// The view picker: a searchable list of the caller's tab views. Choosing
 /// one switches this attachment to it; the two "New …" choices ask for a
 /// name, then create the view and switch to it.
-fn show_views(
-    context: &NativeCommandContext,
+async fn show_views(
+    host: &PluginHostServices,
     tasks: &FinderTasks,
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) -> Result<i32, PluginCommandError> {
-    let handle = switchy_async::runtime::Handle::try_current()
-        .map_err(|_| PluginCommandError::unavailable("finder requires a frontend async runtime"))?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let current = bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_personal_attachment::client::current_binding(&mut client),
-    )
-    .ok()
-    .and_then(Result::ok)
-    .map(|binding| binding.view_id)
-    .ok_or_else(|| PluginCommandError::unavailable("this attachment has no personal tab view"))?;
-    let views = bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_personal_views::client::list_views(&mut client),
-    )
-    .map_err(|error| PluginCommandError::unavailable(format!("tab views unavailable: {error}")))?
-    .map_err(|error| {
-        PluginCommandError::unavailable(format!("tab views unavailable: {error:?}"))
-    })?;
+    require_runtime()?;
+    let current = tabs_personal_attachment::v1::Client::remote(host.clone())
+        .current_binding()
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|binding| binding.view_id)
+        .ok_or_else(|| {
+            PluginCommandError::unavailable("this attachment has no personal tab view")
+        })?;
+    let views = tabs_personal_views::v1::Client::remote(host.clone())
+        .list_views()
+        .await
+        .map_err(|error| {
+            PluginCommandError::unavailable(format!("tab views unavailable: {error}"))
+        })?
+        .map_err(|error| {
+            PluginCommandError::unavailable(format!("tab views unavailable: {error:?}"))
+        })?;
     let request = PromptRequest::search_select("Tab Views", view_options(&views, Some(current)))
         .width_range(60, 60)
         .max_height(20)
@@ -275,7 +298,7 @@ fn show_views(
     let response = prompt.submit(request).map_err(|error| {
         PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
     })?;
-    running.push(handle.spawn(async move {
+    running.push(rt::spawn_named("finder-views", async move {
         let Ok(PromptResponse::Submitted(PromptValue::Single(choice))) = response.await else {
             return;
         };
@@ -313,13 +336,12 @@ fn show_views(
 
 // Commands may run outside the process owning the reactive catalog. Query
 // the provider so discovery also reflects the invoking client's selection.
-fn load_windows(context: &NativeCommandContext) -> Result<Vec<TabListEntry>, PluginCommandError> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let tabs = bmux_plugin::block_on_typed_dispatch(
-        bmux_tabs_plugin_api::tabs_catalog_v1::client::list_tabs(&mut client),
-    )
-    .map_err(|error| PluginCommandError::unavailable(format!("tab list unavailable: {error}")))?
-    .map_err(PluginCommandError::unavailable)?;
+async fn load_windows(host: &PluginHostServices) -> Result<Vec<TabListEntry>, PluginCommandError> {
+    let tabs = tabs_catalog_v1::v1::Client::remote(host.clone())
+        .list_tabs()
+        .await
+        .map_err(|error| PluginCommandError::unavailable(format!("tab list unavailable: {error}")))?
+        .map_err(PluginCommandError::unavailable)?;
     tabs.into_iter()
         .map(|tab| {
             Ok(TabListEntry {
@@ -336,24 +358,24 @@ fn load_windows(context: &NativeCommandContext) -> Result<Vec<TabListEntry>, Plu
 }
 
 #[allow(clippy::too_many_lines)] // One prompt request assembled from settings, catalog, view and visits.
-fn show_finder(
+async fn show_finder(
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     tasks: &FinderTasks,
     prompt: &prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
     mode: FinderMode,
 ) -> Result<i32, PluginCommandError> {
-    let handle = switchy_async::runtime::Handle::try_current()
-        .map_err(|_| PluginCommandError::unavailable("finder requires a frontend async runtime"))?;
+    require_runtime()?;
     let _workspace_contract = bmux_workspaces_plugin_api::workspaces_state::INTERFACE_ID.as_str();
     let settings =
         FinderSettings::parse(context.settings.as_ref()).map_err(PluginCommandError::failed)?;
-    let tabs = load_windows(context)?;
+    let tabs = load_windows(host).await?;
     let active_workspace_id = tabs
         .iter()
         .find(|tab| tab.active)
         .map(|tab| tab.workspace_id);
-    let view = load_view(context);
+    let view = load_view(host).await;
     if mode == FinderMode::AddToView && view.is_none() {
         return Err(PluginCommandError::unavailable(
             "this attachment has no personal tab view to add to",
@@ -370,14 +392,13 @@ fn show_finder(
     let visits = if settings.sort_order == SortOrder::LastVisited
         || settings.filtered_sort_order == FilteredSortOrder::Order(SortOrder::LastVisited)
     {
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        bmux_plugin::block_on_typed_dispatch(
-            bmux_contexts_plugin_api::contexts_visits_v1::client::list_visits(&mut client),
-        )
-        .map_err(|error| {
-            PluginCommandError::unavailable(format!("visit history unavailable: {error}"))
-        })?
-        .map_err(PluginCommandError::unavailable)?
+        contexts_visits_v1::v1::Client::remote(host.clone())
+            .list_visits()
+            .await
+            .map_err(|error| {
+                PluginCommandError::unavailable(format!("visit history unavailable: {error}"))
+            })?
+            .map_err(PluginCommandError::unavailable)?
     } else {
         Vec::new()
     };
@@ -415,7 +436,10 @@ fn show_finder(
         PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
     })?;
     let action = move |context_id| finder_action(mode, view.is_some(), context_id);
-    running.push(handle.spawn(handle_response(entries, response, actions, open, action)));
+    running.push(rt::spawn_named(
+        "finder",
+        handle_response(entries, response, actions, open, action),
+    ));
     drop(running);
     Ok(EXIT_OK)
 }
@@ -761,30 +785,39 @@ async fn handle_response(
     }
 }
 
+impl declaration::Commands for FinderPlugin {
+    async fn show(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        not_cancelled(cx)?;
+        self.open_finder(cx, &context, FinderMode::Open).await
+    }
+
+    async fn add_to_view(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        not_cancelled(cx)?;
+        self.open_finder(cx, &context, FinderMode::AddToView).await
+    }
+
+    async fn views(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        not_cancelled(cx)?;
+        self.open_views(cx, &context).await
+    }
+}
+
+/// A cancelled invocation opens nothing.
+fn not_cancelled(cx: &Call) -> author::Result<()> {
+    if cx
+        .cancellation()
+        .is_some_and(bmux_plugin_sdk::ServiceCancellation::is_cancelled)
+    {
+        return Err(PluginCommandError::unavailable(
+            "finder invocation cancelled",
+        ));
+    }
+    Ok(())
+}
+
 impl Plugin for FinderPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.native_command(
-            "show",
-            |plugin: &Self, cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.command_now(cx, &context, |plugin, context| {
-                    plugin.show(context, FinderMode::Open)
-                }))
-            },
-        );
-        d.native_command(
-            "add-to-view",
-            |plugin: &Self, cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.command_now(cx, &context, |plugin, context| {
-                    plugin.show(context, FinderMode::AddToView)
-                }))
-            },
-        );
-        d.native_command(
-            "views",
-            |plugin: &Self, cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.command_now(cx, &context, Self::views))
-            },
-        );
+        d.commands::<dyn declaration::Commands>();
     }
 
     fn activate(
@@ -805,31 +838,6 @@ impl Plugin for FinderPlugin {
             let _ = task.await;
         }
         self.binding.drained(cx.lifecycle())
-    }
-}
-
-impl FinderPlugin {
-    fn command_now(
-        &self,
-        cx: &Call,
-        context: &NativeCommandContext,
-        run: impl FnOnce(&Self, &NativeCommandContext) -> Result<i32, PluginCommandError>,
-    ) -> author::Result<i32> {
-        if cx
-            .cancellation()
-            .is_some_and(bmux_plugin_sdk::ServiceCancellation::is_cancelled)
-        {
-            return Err(PluginCommandError::unavailable(
-                "finder invocation cancelled",
-            ));
-        }
-        let entry = self.binding.enter(
-            cx.invocation()
-                .and_then(|call| call.callback_execution.as_ref()),
-        )?;
-        let result = run(self, context);
-        drop(entry);
-        result
     }
 }
 
@@ -983,6 +991,83 @@ mod tests {
         received.recv().await.unwrap();
         assert!(!open.load(Ordering::Acquire));
         task.await.unwrap();
+    }
+
+    /// A command without host services fails before prompting, and leaves
+    /// the finder closed for the next invocation.
+    #[switchy_async::test]
+    async fn commands_without_host_services_open_nothing() {
+        use super::declaration::Commands as _;
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        owner.mark_active().unwrap();
+        let (prompt, mut prompts) = prompt::PromptPort::channel(owner.clone(), 2).unwrap();
+        let (actions, _received) =
+            action_dispatch::ActionDispatchPort::channel(owner.clone(), 2).unwrap();
+        let plugin = FinderPlugin::with_ports(prompt, actions);
+        let scope = bmux_plugin_sdk::definition::PluginCreateContext {
+            cli_command: None,
+            runtime_scope: owner.runtime_id(),
+            instance: owner.instance_id(),
+            role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
+        };
+        plugin
+            .binding
+            .activate(&activation_ports::lifecycle(scope, owner.id()))
+            .unwrap();
+        let cx = Call::default();
+        let context = |command: &str| NativeCommandContext {
+            plugin_id: "bmux.finder".into(),
+            command: command.into(),
+            arguments: Vec::new(),
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            services: Vec::new(),
+            available_capabilities: Vec::new(),
+            enabled_plugins: Vec::new(),
+            plugin_search_roots: Vec::new(),
+            registered_plugins: Vec::new(),
+            active_keybindings: Vec::new(),
+            host: bmux_plugin_sdk::HostMetadata {
+                product_name: "test".into(),
+                product_version: "test".into(),
+                plugin_api_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+                plugin_abi_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+            },
+            connection: bmux_plugin_sdk::HostConnectionInfo {
+                config_dir: String::new(),
+                config_dir_candidates: Vec::new(),
+                runtime_dir: String::new(),
+                data_dir: String::new(),
+                state_dir: String::new(),
+            },
+            settings: None,
+            plugin_settings_map: BTreeMap::new(),
+            caller_client_id: None,
+            invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource::Unknown,
+            host_kernel_bridge: None,
+            host_service_port: None,
+        };
+        for error in [
+            plugin.show(&cx, context("show")).await.unwrap_err(),
+            plugin
+                .add_to_view(&cx, context("add-to-view"))
+                .await
+                .unwrap_err(),
+            plugin.views(&cx, context("views")).await.unwrap_err(),
+        ] {
+            assert!(
+                error.message.contains("needs host services"),
+                "{}",
+                error.message
+            );
+        }
+        assert!(!plugin.tasks.open.load(Ordering::Acquire));
+        assert!(matches!(prompts.try_recv(), Ok(None)));
     }
 
     #[switchy_async::test]
