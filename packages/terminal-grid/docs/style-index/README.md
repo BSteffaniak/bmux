@@ -98,7 +98,40 @@ style at that id again) used less memory but were 3.3% slower at the median on `
 with the same retired instructions: the confirmation read the palette's styles again and
 branched twice more on color tags programs choose at random.
 
-Tail latency: pending a quiet machine (see below).
+## Tail latency
+
+`owned/latency.txt`: 15 rounds of every workload, each round running control, a second copy of
+control (`control-b`, the noise reference) and owned in rotating order. It started at a 1-minute
+load of 2.9 and ended at 8.4. `owned/latency-replay30.txt` has 30 more rounds of the replays, at
+loads of 8 to 13. The figures are µs per batch (per replay). The medians are taken across rounds
+of each process's p50 and p99 (512 timed batches after 32 warmups).
+
+| Workload | med p50: control / control-b / owned | med p99: control / control-b / owned |
+| --- | ---: | ---: |
+| tiny | 25.9 / 26.1 / 10.5 | 34.3 / 36.0 / 14.6 |
+| indexed | 27.1 / 27.1 / 11.9 | 34.6 / 35.6 / 15.2 |
+| churn | 111.5 / 111.8 / 53.3 | 148.8 / 142.8 / 81.6 |
+| repeat | 21.7 / 21.6 / 10.5 | 27.2 / 27.7 / 12.0 |
+| conflict | 259.9 / 254.5 / 139.4 | 342.4 / 300.3 / 199.0 |
+| theme | 27.7 / 27.7 / 14.6 | 35.3 / 32.6 / 19.5 |
+| wide | 41.4 / 41.5 / 19.6 | 50.8 / 52.5 / 29.3 |
+| truecolor | 160.1 / 160.0 / 62.0 | 195.9 / 193.7 / 139.7 |
+| clone-hit | 0.4 / 0.4 / 0.2 | 0.5 / 0.5 / 0.3 |
+| clone-insert | 1.6 / 1.7 / 1.4 | 2.0 / 2.0 / 1.8 |
+| rebuild | 17.8 / 17.7 / 10.5 | 23.9 / 25.1 / 15.9 |
+| replay-logs | 2557.2 / 2547.7 / 2492.9 | 2860.4 / 2910.3 / 2907.4 |
+| replay-editor | 5732.3 / 5755.4 / 5687.8 | 6688.6 / 6567.2 / 6790.2 |
+| replay-gradient | 11696.5 / 11467.0 / 10894.4 | 23191.9 / 16413.0 / 15448.7 |
+| replay-logs (30 rounds) | 3635.1 / 3635.4 / 3413.5 | 4610.2 / 4442.9 / 4138.5 |
+| replay-editor (30 rounds) | 6730.6 / 6807.5 / 6655.6 | 8999.5 / 8640.5 / 8519.1 |
+| replay-gradient (30 rounds) | 13840.2 / 13540.3 / 11813.4 | 24471.4 / 24442.6 / 18864.9 |
+
+Owned's median p50 is lower than both controls on every workload. On the palette workloads, its
+median p99 is about half of control's. Two replay p99s in the 15-round run came out above one or
+both controls: replay-logs (+1.6% over control) and replay-editor (+1.5% and +3.4%). Neither held
+up: in the 30-round run owned's median p99 is the lowest of the three on all three replays
+(replay-editor -5.3% and -1.4%). Worst p99 and the slowest single batch differ by up to 17x
+between the two controls, so they cannot rank the legs. They are recorded in the files.
 
 ## Reproducing
 
