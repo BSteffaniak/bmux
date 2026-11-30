@@ -58,3 +58,9 @@ switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }

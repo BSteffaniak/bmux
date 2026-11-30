@@ -88,6 +88,57 @@ configuration, fuel variants, AOT/JIT identity checks, and compiler failure
 propagation remain intact. No global compiler environment/stack override is
 used.
 
+## Local IPC (named pipes)
+
+`packages/ipc/src/transport/windows.rs` keeps the server's named pipe private
+to the current user:
+
+- Every pipe instance, the first and each successor, is created with a
+  protected DACL whose owner and only grantee is the current user's SID
+  (`O:<sid>D:P(A;;GA;;;<sid>)`). Other accounts can neither connect nor create
+  instances under the name. Remote (SMB) clients are rejected.
+- The pipe name (`\\.\pipe\bmux-<user>-<runtime hash>`) is predictable, so
+  a client checks the opened pipe's owner SID before speaking. Only the account
+  that created a pipe (or an administrator) can own it, so a pipe another user
+  created first under the name is refused with `PermissionDenied`.
+- `first_pipe_instance` still makes a second server on the same name fail
+  instead of sharing it.
+
+## Server daemon
+
+`bmux server start --daemon` starts the server with `CreateProcessW` directly
+(`runtime/bootstrap/daemon_windows.rs`), not `std::process::Command`:
+
+- `DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB`: no console, and outside the
+  caller's job (an SSH session's, for example).
+- `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` limits inheritance to the daemon's own
+  NUL stdin/stdout and startup-log stderr. A Windows child otherwise inherits
+  every inheritable handle of its parent, and `std` always enables
+  inheritance: the daemon then held the caller's stdout/stderr pipes for its
+  whole life, so an SSH command or a script capturing `server start --daemon`
+  never saw end of file and hung until the server stopped. The caller cannot
+  clear those handles itself, because its shell keeps more inheritable copies
+  than its standard handles.
+
+## Default shell
+
+Without `general.default_shell`, panes run `SHELL` when it names a native
+program, then `pwsh.exe`, then `powershell.exe` (each only from an absolute
+`PATH` entry), then `COMSPEC`, then `cmd.exe`. A POSIX `SHELL` exported by Git
+Bash or MSYS (`/usr/bin/bash`) is ignored.
+
+## Known gaps
+
+- Cluster snapshot staging verifies ownership with Unix uids and modes; on
+  Windows it is refused, so starting a cluster consensus runtime fails. Its
+  tests are Unix-only until staging has an owner-SID check.
+- `bmux drive` does not detect a dead session process on Windows
+  (`process_alive` is always false), so a session whose server died must be
+  removed by hand from the drive home.
+- Pane working-directory and foreground-process tracking, cooperative stop and
+  signals, application resurrection and the bare terminal mode are not
+  implemented on Windows.
+
 ## Mechanical guard and review scope
 
 Run:
@@ -119,10 +170,20 @@ all preexisting core code is domain-free. Recheck added lines if scope changes.
 
 ## Validation status
 
-The parent reported the native Windows production build passing and web-host
-native tests passing (78 passed, one intentionally ignored). Full workspace
-failures were still under investigation at this checkpoint. These results do not
-establish that all tests pass, Unix behavior is fully regression-free, or every
-Windows capability has parity. The guard tests establish only the documented
-syntactic boundary; the parent retains responsibility for full validation and
-native integration evidence.
+Checked natively on Windows 10 (19045) and Windows 11 (26300), x86_64, with the
+flake's Rust version installed through rustup:
+
+- `cargo clippy --all-targets -- -D warnings` passes for the whole workspace.
+- `bmux_ipc` tests (including the named-pipe DACL and owner checks), the
+  `bmux_cli` bootstrap tests (daemon handle inheritance and startup
+  observation) and the `xtask` tests (including Windows activation) pass.
+- A release build starts a daemon over SSH and returns, attaches, renders,
+  runs a ConPTY shell and splits panes (`bmux drive`).
+- Remote pairing works in both directions between Linux and Windows hosts:
+  pairing phrases match, the device saves the host, `--target HOST` commands
+  and `remote doctor` succeed, and a Windows device attaches to a Linux host.
+- `install.ps1` installs and activates a release zip, refuses a reinstalled
+  version and refuses a tampered archive before opening it.
+
+Most `bmux_cli` integration tests remain Unix-only (`#![cfg(unix)]`), so Windows
+behavior beyond the checks above is not covered by automated tests yet.

@@ -13,7 +13,7 @@ use bmux_server::BmuxServer;
 use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Command as ProcessCommand;
 use switchy_uuid::Uuid;
 use tracing::{Level, warn};
 
@@ -291,25 +291,57 @@ fn startup_diagnostics_tail(path: &std::path::Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn detach_daemon_process(child: &mut ProcessCommand) {
+#[cfg(windows)]
+#[path = "bootstrap/daemon_windows.rs"]
+mod daemon_windows;
+
+#[cfg(unix)]
+type DaemonChild = std::process::Child;
+#[cfg(windows)]
+use daemon_windows::DaemonChild;
+
+/// Start the background server detached from the caller, with null stdin and
+/// stdout and `stderr` as its standard error.
+#[cfg_attr(
+    windows,
+    allow(
+        clippy::needless_pass_by_ref_mut,
+        clippy::needless_pass_by_value,
+        reason = "the Unix backend configures the command and consumes the file"
+    )
+)]
+fn spawn_daemon(
+    command: &mut ProcessCommand,
+    stderr: std::fs::File,
+) -> std::io::Result<DaemonChild> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         // Terminal Ctrl-C targets the foreground process group, not the daemon.
-        child.process_group(0);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(stderr))
+            .process_group(0)
+            .spawn()
     }
+    // Outside the caller's SSH job and console lifetime, inheriting none of
+    // its handles. Failure to detach is explicit; never retry attached.
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
-        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS};
-        // Do not inherit a caller-owned SSH job or console lifetime. Failure to
-        // detach is explicit; never retry attached to the caller's job.
-        child.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
+        daemon_windows::spawn(command, &stderr)
     }
 }
 
+#[cfg_attr(
+    windows,
+    allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "a Unix daemon is a std child, whose status queries need it mutable"
+    )
+)]
 async fn observe_daemon_startup<F, Fut, Interrupt>(
-    child: &mut std::process::Child,
+    child: &mut DaemonChild,
     startup_log: &std::path::Path,
     mut probe: F,
     interrupt: Interrupt,
@@ -536,12 +568,8 @@ async fn run_server_start_inner(
         }
         let startup_log = paths.runtime_dir.join("server-startup.log");
         let startup_output = open_server_startup_log(&paths.runtime_dir)?;
-        child
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(startup_output));
-        detach_daemon_process(&mut child);
-        let mut child = child.spawn().context("failed to spawn background server")?;
+        let mut child = spawn_daemon(&mut child, startup_output)
+            .context("failed to spawn background server")?;
 
         // Wait until verified readiness, process exit, or explicit user cancellation.
         if !observe_daemon_startup(
@@ -1132,16 +1160,45 @@ fn resolve_pane_runtime_shell(config: &BmuxConfig) -> String {
     {
         return shell.clone();
     }
+    // Git Bash and MSYS export `SHELL` as a POSIX path native Windows cannot run.
     if let Ok(shell) = std::env::var("SHELL")
         && !shell.trim().is_empty()
+        && !(cfg!(windows) && shell.starts_with('/'))
     {
         return shell;
     }
     if cfg!(windows) {
-        "cmd.exe".to_string()
+        windows_default_shell(
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("COMSPEC"),
+        )
     } else {
         "/bin/sh".to_string()
     }
+}
+
+/// The shell Windows terminals default to: PowerShell 7, then Windows
+/// PowerShell, then the command interpreter (`COMSPEC`, else `cmd.exe`).
+fn windows_default_shell(
+    path: Option<&std::ffi::OsStr>,
+    comspec: Option<std::ffi::OsString>,
+) -> String {
+    let found = |program: &str| {
+        path.into_iter()
+            .flat_map(std::env::split_paths)
+            .map(|directory| directory.join(program))
+            .find(|candidate| candidate.is_absolute() && candidate.is_file())
+    };
+    ["pwsh.exe", "powershell.exe"]
+        .into_iter()
+        .find_map(found)
+        .and_then(|program| program.into_os_string().into_string().ok())
+        .or_else(|| {
+            comspec
+                .and_then(|comspec| comspec.into_string().ok())
+                .filter(|comspec| !comspec.trim().is_empty())
+        })
+        .unwrap_or_else(|| "cmd.exe".to_string())
 }
 
 fn resolve_pane_runtime_term(config: &BmuxConfig) -> String {
@@ -1650,6 +1707,37 @@ mod tests {
         assert_eq!(log.matches("command-log-final-record").count(), 1);
     }
 
+    #[test]
+    fn windows_default_shell_prefers_powershell_then_command_interpreter() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let (pwsh_dir, legacy_dir) = (root.path().join("pwsh"), root.path().join("legacy"));
+        std::fs::create_dir_all(&pwsh_dir).unwrap();
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("powershell.exe"), b"").unwrap();
+        let comspec = || Some(std::ffi::OsString::from(r"C:\Windows\System32\cmd.exe"));
+
+        let path = std::env::join_paths([&legacy_dir, &pwsh_dir]).unwrap();
+        assert_eq!(
+            windows_default_shell(Some(&path), comspec()),
+            legacy_dir.join("powershell.exe").to_string_lossy()
+        );
+        std::fs::write(pwsh_dir.join("pwsh.exe"), b"").unwrap();
+        assert_eq!(
+            windows_default_shell(Some(&path), comspec()),
+            pwsh_dir.join("pwsh.exe").to_string_lossy()
+        );
+
+        let empty = std::env::join_paths([root.path()]).unwrap();
+        assert_eq!(
+            windows_default_shell(Some(&empty), comspec()),
+            r"C:\Windows\System32\cmd.exe"
+        );
+        assert_eq!(windows_default_shell(None, None), "cmd.exe");
+        // Relative PATH entries are never searched.
+        let relative = std::env::join_paths(["pwsh"]).unwrap();
+        assert_eq!(windows_default_shell(Some(&relative), None), "cmd.exe");
+    }
+
     #[switchy_async::test]
     async fn daemon_observation_preserves_starting_owner_then_accepts_readiness_and_exit() {
         use crate::runtime::startup_ownership::StartupOwnership;
@@ -1668,12 +1756,13 @@ mod tests {
                 "--exact",
                 "runtime::startup_ownership::tests::lifecycle_child_before_readiness",
             ])
-            .env("BMUX_LIFETIME_TEST_ROOT", root.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        detach_daemon_process(&mut command);
-        let mut child = command.spawn().unwrap();
+            .env("BMUX_LIFETIME_TEST_ROOT", root.path());
+        let stderr = std::fs::File::create(root.path().join("child-stderr.log")).unwrap();
+        #[cfg(unix)]
+        let mut child = spawn_daemon(&mut command, stderr).unwrap();
+        // The test runner's job forbids the production breakaway.
+        #[cfg(windows)]
+        let mut child = daemon_windows::spawn_in_caller_job(&command, &stderr).unwrap();
         #[cfg(unix)]
         {
             // The actual detachment used by production shields the child from

@@ -27,7 +27,7 @@ use thiserror::Error;
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 #[cfg(windows)]
-use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
+use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 
 /// Local IPC listener abstraction.
 ///
@@ -163,9 +163,7 @@ impl LocalIpcListener {
         #[cfg(windows)]
         {
             if let IpcEndpoint::WindowsNamedPipe(pipe_name) = endpoint {
-                let pending = ServerOptions::new()
-                    .first_pipe_instance(true)
-                    .create(pipe_name)?;
+                let pending = platform::create_server(pipe_name, true)?;
                 return Ok(Self {
                     inner: ListenerInner::WindowsNamedPipe {
                         pipe_name: pipe_name.clone(),
@@ -217,7 +215,7 @@ impl LocalIpcListener {
                     pending.connect().await?;
                     // Create the successor while the connected instance still
                     // owns the name. On failure retain ownership and report it.
-                    let next = ServerOptions::new().create(pipe_name)?;
+                    let next = platform::create_server(pipe_name, false)?;
                     std::mem::replace(&mut *pending, next)
                 };
                 Ok(LocalIpcStream {
@@ -1261,7 +1259,23 @@ mod tests {
         drop(server);
         assert!(LocalIpcListener::bind(&endpoint).is_err());
         drop(listener);
-        assert!(LocalIpcListener::bind(&endpoint).is_ok());
+        // Dropping a Tokio pipe whose overlapped connect is still pending closes
+        // its handle only once that operation completes on the I/O driver, so
+        // the name is released shortly after, not at the drop.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let rebound = loop {
+            match LocalIpcListener::bind(&endpoint) {
+                Ok(listener) => break listener,
+                Err(error) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "name never released: {error}"
+                    );
+                    switchy_async::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        };
+        drop(rebound);
     }
 
     #[cfg(unix)]

@@ -5509,6 +5509,7 @@ dependencies = [
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
  "zstd 0.14.4",
 ]
 
