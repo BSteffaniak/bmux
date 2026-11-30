@@ -10,8 +10,11 @@ use crate::component::{
     IntoElementObject, LayoutCx, LayoutId, LayoutNode, LogicalSize, combine_child_revisions,
 };
 use crate::geometry::Rect;
+use crate::hit::{HitId, HitRegion, HitRole};
 use crate::paint::{LocalRect, PaintCx};
-use crate::selection::{SelectionContentId, SelectionScopeId, plain_text_fragments};
+use crate::selection::{
+    SelectionContentId, SelectionScopeId, painted_text_cells, plain_text_fragments,
+};
 use crate::source_map::SourceMapped;
 use crate::style::Style;
 use crate::text::{Line, Text, TextWrap, TextWrapGeometry};
@@ -222,6 +225,87 @@ impl SourceMapped<usize> for TextSourceRows<'_> {
     }
 }
 
+/// A clickable UTF-8 source byte range of a [`TextBlock`], such as an inline
+/// link. See [`TextBlock::span_hits`].
+///
+/// The range uses the block's source coordinates: byte offsets into the
+/// newline-separated source text, as [`TextBlock::row_for_source_offset`] and
+/// [`TextBlock::source_range_for_row`] do.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TextSpanHit {
+    range: Range<usize>,
+    id: HitId,
+    role: HitRole,
+    hoverable: bool,
+    focusable: bool,
+    tab_order: i32,
+}
+
+impl TextSpanHit {
+    /// A span registering `id` as an [`HitRole::Action`] over the source bytes
+    /// in `range`.
+    #[must_use]
+    pub fn new(range: Range<usize>, id: impl Into<HitId>) -> Self {
+        Self {
+            range,
+            id: id.into(),
+            role: HitRole::Action,
+            hoverable: false,
+            focusable: false,
+            tab_order: 0,
+        }
+    }
+
+    /// Set the role of the registered regions.
+    #[must_use]
+    pub const fn role(mut self, role: HitRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Mark whether the registered regions accept hover/move events.
+    #[must_use]
+    pub const fn hoverable(mut self, hoverable: bool) -> Self {
+        self.hoverable = hoverable;
+        self
+    }
+
+    /// Mark whether the registered regions participate in keyboard focus
+    /// traversal. A span painted on several rows is one focus target.
+    #[must_use]
+    pub const fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Set explicit focus ordering relative to sibling regions.
+    #[must_use]
+    pub const fn tab_order(mut self, tab_order: i32) -> Self {
+        self.tab_order = tab_order;
+        self
+    }
+
+    /// Source byte range covered by the span.
+    #[must_use]
+    pub const fn source_range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    /// Identifier of the registered regions.
+    #[must_use]
+    pub const fn hit_id(&self) -> &HitId {
+        &self.id
+    }
+
+    fn region(&self, area: Rect) -> HitRegion {
+        HitRegion::new(self.id.clone(), area)
+            .role(self.role)
+            .hoverable(self.hoverable)
+            .focusable(self.focusable)
+            .tab_order(self.tab_order)
+    }
+}
+
 /// A measurable rich-text component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextBlock {
@@ -238,6 +322,11 @@ pub struct TextBlock {
     wrap: TextWrap,
     trim: bool,
     vertical_scroll: usize,
+    /// Clickable source ranges, ordered by start.
+    span_hits: Vec<TextSpanHit>,
+    /// Running maximum of `span_hits` ends, for locating the first span that
+    /// can intersect a row by binary search even when spans overlap.
+    span_hit_ends: Vec<usize>,
 }
 
 impl TextBlock {
@@ -294,6 +383,8 @@ impl TextBlock {
             wrap: TextWrap::Word,
             trim: false,
             vertical_scroll: 0,
+            span_hits: Vec::new(),
+            span_hit_ends: Vec::new(),
         }
     }
 
@@ -339,6 +430,39 @@ impl TextBlock {
         self
     }
 
+    /// Register clickable source ranges, replacing any set before.
+    ///
+    /// When painted, every visible row registers one [`HitRegion`] per span
+    /// intersecting the row's source range, over exactly the cells painted for
+    /// the span's bytes on that row (the same units as
+    /// [`painted_text_cells`]). Rows come from the retained layout geometry, so
+    /// a span that wraps registers one region per row with the same id, and
+    /// bytes painted on no row (line separators, whitespace consumed by word
+    /// wrapping or trimming) register nothing. Rows outside the paint clip
+    /// register nothing, and the cost per painted row is logarithmic in the
+    /// span count plus the spans on that row. Spans may overlap (each
+    /// registers its own regions, in source order), but a span enclosing others
+    /// makes each row it covers also visit the enclosed spans starting before
+    /// the row. Empty ranges are ignored.
+    #[must_use]
+    pub fn span_hits(mut self, hits: impl IntoIterator<Item = TextSpanHit>) -> Self {
+        let mut hits = hits
+            .into_iter()
+            .filter(|hit| hit.range.start < hit.range.end)
+            .collect::<Vec<_>>();
+        hits.sort_by_key(|hit| hit.range.start);
+        let mut end = 0usize;
+        self.span_hit_ends = hits
+            .iter()
+            .map(|hit| {
+                end = end.max(hit.range.end);
+                end
+            })
+            .collect();
+        self.span_hits = hits;
+        self
+    }
+
     /// Return this component's canonical rich text.
     #[must_use]
     pub const fn text(&self) -> &Text {
@@ -367,6 +491,9 @@ impl TextBlock {
             })
             .hash(state);
             self.vertical_scroll.hash(state);
+            if !self.span_hits.is_empty() {
+                self.span_hits.hash(state);
+            }
         });
         ComponentRevision::new(layout, paint)
     }
@@ -577,6 +704,71 @@ impl TextBlock {
         }
     }
 
+    /// Spans that may intersect `source`: every span whose range intersects
+    /// it, plus (only when spans overlap) spans nested before it.
+    fn span_hit_candidates(&self, source: &Range<usize>) -> &[TextSpanHit] {
+        let first = self
+            .span_hit_ends
+            .partition_point(|end| *end <= source.start);
+        let last = self
+            .span_hits
+            .partition_point(|hit| hit.range.start < source.end);
+        self.span_hits.get(first..last).unwrap_or(&[])
+    }
+
+    /// Register the hit regions of spans painted on one row at local row `y`.
+    /// `x` is the row's alignment offset.
+    fn push_row_span_hits(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        line: &Line,
+        source: &Range<usize>,
+        x: u64,
+        y: i64,
+        width: u64,
+    ) {
+        let candidates = self.span_hit_candidates(source);
+        if candidates.is_empty() {
+            return;
+        }
+        let text = line.plain_text();
+        let available = u16::try_from(width.saturating_sub(x)).unwrap_or(u16::MAX);
+        let cells = painted_text_cells(&text, source.start, available);
+        // A row painting no grapheme yields one boundary unit over the row;
+        // spans on it are not painted, so they are not clickable.
+        if cells.len() == 1
+            && !bmux_unicode_segmentation::grapheme_indices(&text)
+                .any(|(_, grapheme)| crate::buffer::grapheme_width(grapheme) > 0)
+        {
+            return;
+        }
+        let x = u16::try_from(x).unwrap_or(u16::MAX);
+        cx.with_child(
+            0,
+            y,
+            LocalRect::new(0, 0, u16::try_from(width).unwrap_or(u16::MAX), 1),
+            |cx| {
+                for hit in candidates {
+                    let first = cells.partition_point(|cell| cell.end <= hit.range.start);
+                    let end = cells.partition_point(|cell| cell.start < hit.range.end);
+                    // Cells are ordered by source, so the span's cells are
+                    // the contiguous run `first..end`.
+                    if first >= end {
+                        continue;
+                    }
+                    let left = cells[first].x;
+                    let right = cells[end - 1].x.saturating_add(cells[end - 1].width);
+                    cx.push_hit(hit.region(Rect::new(
+                        x.saturating_add(left),
+                        0,
+                        right.saturating_sub(left),
+                        1,
+                    )));
+                }
+            },
+        );
+    }
+
     fn measured_rows<'a>(
         &'a self,
         layout: &'a LayoutNode,
@@ -775,13 +967,21 @@ impl Component for TextBlock {
             return;
         }
         let first = self.vertical_scroll.saturating_add(visible.start);
-        for (index, mut line) in self
+        for (index, row) in self
             .measured_rows(layout, first)
-            .map(|row| row.line)
             .take(visible.len())
             .enumerate()
         {
+            let TextProjectionRow {
+                mut line,
+                source_range,
+                ..
+            } = row;
             let x = self.row_alignment_offset(&line, layout.size.width);
+            if !self.span_hits.is_empty() {
+                let y = i64::try_from(visible.start.saturating_add(index)).unwrap_or(i64::MAX);
+                self.push_row_span_hits(cx, &line, &source_range, x, y, layout.size.width);
+            }
             if x > 0 {
                 line.spans.insert(
                     0,
@@ -2575,7 +2775,7 @@ impl<C: ?Sized + ElementObject> Component for Column<'_, C> {
 mod tests {
     use super::{
         Align, Clip, Column, Fill, Flex, HitArea, HorizontalAlignment, Keyed, Padding, Row,
-        SizeBox, Stack, StyleScope, Surface, TextBlock, VerticalAlignment, Visibility,
+        SizeBox, Stack, StyleScope, Surface, TextBlock, TextSpanHit, VerticalAlignment, Visibility,
     };
     use crate::buffer::Buffer;
     use crate::chrome::Border;
@@ -3747,6 +3947,213 @@ mod tests {
         assert_eq!(hit.region.id.as_str(), "status.activity");
         assert_eq!(hit.region.area, Rect::new(2, 0, 4, 1));
         assert!(frame.hits().hit_test(Point::new(1, 0)).is_none());
+    }
+
+    /// Lay out `block` at `width`, paint it into a `width` x `height` buffer
+    /// and return the registered hit regions as `(id, area)`.
+    fn span_hit_regions(block: &TextBlock, width: u16, height: u16) -> Vec<(String, Rect)> {
+        let layout = block.layout(
+            Constraints::for_width(u64::from(width)),
+            &mut LayoutCx::new(),
+        );
+        let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+        let mut frame = Frame::new(&mut buffer);
+        block.paint(&layout, &mut PaintCx::new(&mut frame));
+        frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| (region.id.as_str().to_owned(), region.area))
+            .collect()
+    }
+
+    #[test]
+    fn span_hit_registers_its_painted_cells_on_one_row() {
+        let block =
+            TextBlock::new("see the docs here")
+                .span_hits([TextSpanHit::new(8..12, "docs").focusable(true).tab_order(3)]);
+        let layout = block.layout(Constraints::for_width(20), &mut LayoutCx::new());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 1));
+        let mut frame = Frame::new(&mut buffer);
+        block.paint(&layout, &mut PaintCx::new(&mut frame));
+        let regions = frame.hits().regions();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].id.as_str(), "docs");
+        assert_eq!(regions[0].area, Rect::new(8, 0, 4, 1));
+        assert_eq!(regions[0].role, crate::hit::HitRole::Action);
+        assert!(regions[0].focusable);
+        assert_eq!(regions[0].tab_order, 3);
+        assert_eq!(
+            frame.buffer().row_symbols(0).as_deref(),
+            Some("see the docs here   ")
+        );
+    }
+
+    #[test]
+    fn wrapped_span_hit_registers_one_region_per_row_with_one_id() {
+        let untrimmed =
+            TextBlock::new("read more about it")
+                .span_hits([TextSpanHit::new(5..15, "link").role(crate::hit::HitRole::ListItem)]);
+        // Untrimmed, the wrap point's space is painted at the end of row 0.
+        assert_eq!(
+            span_hit_regions(&untrimmed, 10, 2),
+            vec![
+                ("link".to_owned(), Rect::new(5, 0, 5, 1)),
+                ("link".to_owned(), Rect::new(0, 1, 5, 1)),
+            ]
+        );
+        let block = untrimmed.trim(true);
+        let layout = block.layout(Constraints::for_width(10), &mut LayoutCx::new());
+        // Trimmed, the space at byte 9 belongs to no row.
+        assert_eq!(block.source_range_for_row(&layout, 0), Some(0..9));
+        assert_eq!(block.source_range_for_row(&layout, 1), Some(10..18));
+        assert_eq!(
+            span_hit_regions(&block, 10, 2),
+            vec![
+                ("link".to_owned(), Rect::new(5, 0, 4, 1)),
+                ("link".to_owned(), Rect::new(0, 1, 5, 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn span_hits_follow_alignment_and_overlapping_unsorted_spans() {
+        let block = TextBlock::new("ab cd")
+            .alignment(crate::text_block::Alignment::Right)
+            .span_hits([
+                TextSpanHit::new(3..5, "inner"),
+                TextSpanHit::new(0..5, "outer"),
+                TextSpanHit::new(2..2, "empty"),
+            ]);
+        let layout = block.layout(
+            Constraints::tight(crate::geometry::Size::new(8, 1)),
+            &mut LayoutCx::new(),
+        );
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
+        let mut frame = Frame::new(&mut buffer);
+        block.paint(&layout, &mut PaintCx::new(&mut frame));
+        let regions = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| (region.id.as_str(), region.area))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            regions,
+            vec![
+                ("outer", Rect::new(3, 0, 5, 1)),
+                ("inner", Rect::new(6, 0, 2, 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn span_hits_register_only_rows_inside_the_viewport() {
+        let hits = || {
+            [
+                TextSpanHit::new(2..6, "l0"),
+                TextSpanHit::new(9..13, "l1"),
+                TextSpanHit::new(16..20, "l2"),
+            ]
+        };
+        let block = TextBlock::new("a link\nb link\nc link").span_hits(hits());
+        let layout = block.layout(Constraints::for_width(6), &mut LayoutCx::new());
+        assert_eq!(layout.size.height, 3);
+        // A clip exposing only the middle row of the content.
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame).with_child(
+            0,
+            -1,
+            crate::paint::LocalRect::new(0, 1, 6, 1),
+            |cx| block.paint(&layout, cx),
+        );
+        let regions = frame
+            .hits()
+            .regions()
+            .iter()
+            .map(|region| (region.id.as_str().to_owned(), region.area))
+            .collect::<Vec<_>>();
+        assert_eq!(regions, vec![("l1".to_owned(), Rect::new(2, 0, 4, 1))]);
+
+        // A scrolled block painting its last row only.
+        let scrolled = TextBlock::new("a link\nb link\nc link")
+            .vertical_scroll(2)
+            .span_hits(hits());
+        assert_eq!(
+            span_hit_regions(&scrolled, 6, 1),
+            vec![("l2".to_owned(), Rect::new(2, 0, 4, 1))]
+        );
+    }
+
+    #[test]
+    fn span_hits_beyond_the_terminal_row_limit_use_logical_rows() {
+        let source = format!("{}z link", "a\n".repeat(70_000));
+        let start = source.len() - 4;
+        let block = TextBlock::new(source).span_hits([TextSpanHit::new(start..start + 4, "deep")]);
+        let layout = block.layout(Constraints::for_width(6), &mut LayoutCx::new());
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let mut frame = Frame::new(&mut buffer);
+        PaintCx::new(&mut frame).with_child(
+            0,
+            -70_000,
+            crate::paint::LocalRect::new(0, 70_000, 6, 1),
+            |cx| block.paint(&layout, cx),
+        );
+        let regions = frame.hits().regions();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].area, Rect::new(2, 0, 4, 1));
+    }
+
+    #[test]
+    fn span_hits_after_wide_graphemes_use_painted_columns() {
+        // "日本" is six bytes painted in four cells; a zero-width space
+        // paints nothing and joins the preceding cell.
+        let source = "日本\u{200b} link";
+        let start = source.find("link").unwrap();
+        let block = TextBlock::new(source).span_hits([
+            TextSpanHit::new(start..start + 4, "link"),
+            TextSpanHit::new(3..6, "wide"),
+        ]);
+        assert_eq!(
+            span_hit_regions(&block, 12, 1),
+            vec![
+                ("wide".to_owned(), Rect::new(2, 0, 2, 1)),
+                ("link".to_owned(), Rect::new(5, 0, 4, 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn span_hits_on_unpainted_rows_register_nothing() {
+        let block = TextBlock::new("x\n\u{200b}").span_hits([TextSpanHit::new(2..5, "invisible")]);
+        assert_eq!(span_hit_regions(&block, 4, 2), Vec::new());
+    }
+
+    #[test]
+    fn text_block_without_span_hits_is_unchanged() {
+        let plain = TextBlock::new("read more about it");
+        let empty = TextBlock::new("read more about it").span_hits([]);
+        assert_eq!(plain.revision(), empty.revision());
+        assert_eq!(plain, empty);
+        let with_hits =
+            TextBlock::new("read more about it").span_hits([TextSpanHit::new(5..9, "more")]);
+        assert_eq!(plain.revision().layout, with_hits.revision().layout);
+        assert_ne!(plain.revision().paint, with_hits.revision().paint);
+
+        let paint = |block: &TextBlock| {
+            let layout = block.layout(Constraints::for_width(10), &mut LayoutCx::new());
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2));
+            let mut frame = Frame::new(&mut buffer);
+            block.paint(&layout, &mut PaintCx::new(&mut frame));
+            let hits = frame.hits().regions().len();
+            drop(frame);
+            (buffer, hits)
+        };
+        let (plain_buffer, plain_hits) = paint(&plain);
+        let (hit_buffer, _) = paint(&with_hits);
+        assert_eq!(plain_hits, 0);
+        assert_eq!(plain_buffer, hit_buffer);
     }
 
     #[test]

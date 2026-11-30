@@ -75,7 +75,7 @@ pub mod prelude {
     pub use crate::composition::{
         Align, Clip, Column, Fill, Flex, HitArea, HorizontalAlignment, Keyed, Padding, Row,
         SizeBox, Stack, StyleScope, Surface, TextBlock, TextProjectionRow, TextProjectionWindow,
-        TextSourceRows, VerticalAlignment, Visibility,
+        TextSourceRows, TextSpanHit, VerticalAlignment, Visibility,
     };
     pub use crate::damage::{Damage, DamagePolicy};
     pub use crate::event::{

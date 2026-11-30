@@ -227,6 +227,38 @@ or not a selection controller reads the scene. `painted_text_cells` (behind
 of a row painted through `Line`; layouts that place graphemes themselves can
 build the units from their own placements.
 
+Inline clickable spans, such as links in a wrapped paragraph, belong to the
+`TextBlock` itself rather than a `HitArea` around it (which makes the whole
+block one region):
+
+```rust,ignore
+// bmux_tui::composition
+impl TextSpanHit {
+    pub fn new(range: Range<usize>, id: impl Into<HitId>) -> Self; // role Action
+    pub const fn role(self, role: HitRole) -> Self;
+    pub const fn hoverable(self, hoverable: bool) -> Self;
+    pub const fn focusable(self, focusable: bool) -> Self;
+    pub const fn tab_order(self, tab_order: i32) -> Self;
+}
+impl TextBlock {
+    pub fn span_hits(self, hits: impl IntoIterator<Item = TextSpanHit>) -> Self;
+}
+```
+
+Ranges are UTF-8 byte ranges in the block's newline-separated source, the
+coordinates of `row_for_source_offset`, `source_range_for_row` and
+`TextSourceRows`. Painting reads the retained row geometry (nothing is wrapped
+again): each visible row registers one `HitRegion` per span intersecting its
+source range, over the cells `painted_text_cells` gives those bytes, so wide
+graphemes, zero-width characters and alignment agree with the painted text.
+A span that wraps registers one region per row under the same id (focus
+traversal treats it as one target); bytes painted on no row (separators,
+whitespace consumed by wrapping or trimming) register nothing, and nor do
+rows outside the paint clip. Spans are kept sorted, so each painted row finds
+its spans by binary search (overlap is allowed, but a span enclosing many
+others makes the rows it covers visit them). A block without span hits paints and revises
+exactly as before.
+
 Clicks and drags over selectable content are separated by
 `bmux_tui::gesture::PointerGestureRecognizer`. A left press and release is a
 `PointerGesture::Click { region, .. }` when the pointer never travelled beyond
@@ -253,8 +285,9 @@ the UTF-8 byte range it renders. It does not retain rendered rows or styles.
 Everything after layout reads that retained geometry and is bounded by the
 rows it touches, not by the block:
 
-- painting and selection registration locate the first visible row in constant
-  time (including deep scroll positions) and materialize only visible rows;
+- painting (including span hit registration) and selection registration
+  locate the first visible row in constant time (including deep scroll
+  positions) and materialize only visible rows;
 - `TextBlock::projection_window(layout, rows)` returns a
   `TextProjectionWindow` with the styled rows and source ranges of one row
   range, materializing only those rows;
