@@ -11,7 +11,6 @@ repository.workspace = true
 version.workspace    = true
 
 [dependencies]
-anyhow                    = { workspace = true, features = ["std"] }
 bmux_config               = { workspace = true }
 bmux_recording_plugin_api = { workspace = true }
 bmux_recording_protocol   = { workspace = true }

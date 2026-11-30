@@ -5,17 +5,49 @@ use bmux_recording_plugin_api::{
 };
 use bmux_recording_protocol::RecordingRollingStartOptions;
 
+/// A rolling recording request that cannot be satisfied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollingStartError {
+    /// `--rolling-window-secs 0`.
+    ZeroWindowOption,
+    /// Rolling capture was asked for explicitly while the effective window is 0s.
+    ZeroWindow,
+    /// Rolling capture is enabled with no event kinds selected.
+    NoEventKinds,
+}
+
+impl std::fmt::Display for RollingStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ZeroWindowOption => "--rolling-window-secs must be greater than 0",
+            Self::ZeroWindow => {
+                "rolling recording was explicitly enabled but window is 0s; set `recording.rolling_window_secs` in config or pass `--rolling-window-secs <secs>`"
+            }
+            Self::NoEventKinds => {
+                "rolling recording is enabled but no rolling event kinds are selected; enable rolling capture flags or pass --rolling-event-kind/--rolling-event-kind-all"
+            }
+        })
+    }
+}
+
+impl std::error::Error for RollingStartError {}
+
 /// Resolve capture intent separately from server startup and process ownership.
+///
+/// # Errors
+///
+/// Returns [`RollingStartError`] when the request contradicts itself or the
+/// effective settings.
 pub fn rolling_auto_start(
     configured_enabled: bool,
     rolling_enabled_override: Option<bool>,
     rolling_options: &RecordingRollingStartOptions,
     effective_rolling_settings: &RollingRecordingSettings,
-) -> anyhow::Result<bool> {
+) -> Result<bool, RollingStartError> {
     if let Some(window_secs) = rolling_options.window_secs
         && window_secs == 0
     {
-        anyhow::bail!("--rolling-window-secs must be greater than 0")
+        return Err(RollingStartError::ZeroWindowOption);
     }
     let explicit_rolling_event_selection = rolling_options.event_kinds.is_some()
         || rolling_options.capture_input.is_some()
@@ -33,9 +65,7 @@ pub fn rolling_auto_start(
             || rolling_options.window_secs.is_some()
             || explicit_rolling_event_selection)
     {
-        anyhow::bail!(
-            "rolling recording was explicitly enabled but window is 0s; set `recording.rolling_window_secs` in config or pass `--rolling-window-secs <secs>`"
-        )
+        return Err(RollingStartError::ZeroWindow);
     }
     let effective_rolling_enabled = if rolling_enabled_override == Some(false) {
         false
@@ -45,9 +75,7 @@ pub fn rolling_auto_start(
         rolling_enabled_override.unwrap_or(configured_enabled)
     } && effective_rolling_settings.window_secs > 0;
     if effective_rolling_enabled && effective_rolling_settings.event_kinds.is_empty() {
-        anyhow::bail!(
-            "rolling recording is enabled but no rolling event kinds are selected; enable rolling capture flags or pass --rolling-event-kind/--rolling-event-kind-all"
-        )
+        return Err(RollingStartError::NoEventKinds);
     }
     Ok(effective_rolling_enabled)
 }
@@ -109,9 +137,19 @@ mod tests {
                 .to_string()
                 .contains("window is 0s")
         );
+        let settings = RollingRecordingSettings {
+            window_secs: 5,
+            event_kinds: vec![],
+        };
+        assert_eq!(
+            rolling_auto_start(false, Some(true), &options, &settings)
+                .unwrap_err()
+                .to_string(),
+            "rolling recording is enabled but no rolling event kinds are selected; enable rolling capture flags or pass --rolling-event-kind/--rolling-event-kind-all"
+        );
         let options = RecordingRollingStartOptions {
             window_secs: Some(0),
-            ..options
+            ..RecordingRollingStartOptions::default()
         };
         assert_eq!(
             rolling_auto_start(true, Some(false), &options, &settings)

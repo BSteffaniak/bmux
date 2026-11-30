@@ -7,10 +7,32 @@
 //! needs to parse the `ended_epoch_ms` timestamp, so we avoid pulling
 //! in the full `RecordingRuntime` / manifest structure.
 
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MANIFEST_FILE_NAME: &str = "manifest.json";
+
+/// The recordings root exists but could not be listed.
+#[derive(Debug)]
+pub struct RecordingsDirUnreadable {
+    pub root_dir: PathBuf,
+    /// Included in the message, so it is not also reported as a cause.
+    pub error: std::io::Error,
+}
+
+impl fmt::Display for RecordingsDirUnreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "failed reading recordings dir {}: {}",
+            self.root_dir.display(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for RecordingsDirUnreadable {}
 
 /// Prune completed recordings older than the retention cutoff.
 ///
@@ -22,9 +44,12 @@ const MANIFEST_FILE_NAME: &str = "manifest.json";
 ///
 /// # Errors
 ///
-/// Returns an error if the recordings root directory exists but
-/// cannot be read.
-pub fn prune_old_recordings(root_dir: &Path, retention_days: u64) -> anyhow::Result<usize> {
+/// Returns [`RecordingsDirUnreadable`] if the recordings root directory
+/// exists but cannot be read.
+pub fn prune_old_recordings(
+    root_dir: &Path,
+    retention_days: u64,
+) -> Result<usize, RecordingsDirUnreadable> {
     if retention_days == 0 {
         return Ok(0);
     }
@@ -35,8 +60,9 @@ pub fn prune_old_recordings(root_dir: &Path, retention_days: u64) -> anyhow::Res
     let cutoff_ms = epoch_millis_now().saturating_sub(retention_days * 24 * 60 * 60 * 1000);
     let mut deleted = 0;
 
-    let entries = std::fs::read_dir(root_dir).map_err(|e| {
-        anyhow::anyhow!("failed reading recordings dir {}: {e}", root_dir.display())
+    let entries = std::fs::read_dir(root_dir).map_err(|error| RecordingsDirUnreadable {
+        root_dir: root_dir.to_path_buf(),
+        error,
     })?;
 
     for entry in entries {

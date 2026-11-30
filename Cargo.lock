@@ -5046,7 +5046,6 @@ dependencies = [
 name = "bmux_config"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_config_composition",
  "bmux_config_doc",
  "bmux_config_doc_derive",
@@ -5524,9 +5523,6 @@ dependencies = [
 [[package]]
 name = "bmux_keybind"
 version = "0.0.1-alpha.4"
-dependencies = [
- "anyhow",
-]
 
 [[package]]
 name = "bmux_keyboard"
@@ -6180,7 +6176,6 @@ dependencies = [
 name = "bmux_recording_bootstrap"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_config",
  "bmux_recording_plugin_api",
  "bmux_recording_protocol",
@@ -6229,7 +6224,6 @@ dependencies = [
 name = "bmux_recording_plugin_api"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_codec",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",

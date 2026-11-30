@@ -1,9 +1,64 @@
 //! Shared browser configuration precedence and asset location resolution.
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use std::env::VarError;
+use std::fmt;
+use std::net::AddrParseError;
+use std::num::ParseIntError;
 
 use crate::{WebAuth, WebConfig};
+
+/// A browser setting from the environment that cannot be used.
+#[derive(Debug)]
+pub enum WebSettingsError {
+    /// An address variable (named) that does not parse.
+    InvalidAddress {
+        name: String,
+        source: AddrParseError,
+    },
+    /// `BMUX_WEB_PORT` is not a port number.
+    InvalidPort(ParseIntError),
+    /// `BMUX_WEB_AUTH` is neither `none` nor `token`.
+    InvalidAuth,
+    /// No bind host from any source.
+    MissingHost,
+    /// A variable that is set but not Unicode.
+    Environment(VarError),
+}
+
+impl fmt::Display for WebSettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAddress { name, .. } => {
+                write!(f, "{name} must be an IPv4 or IPv6 address")
+            }
+            Self::InvalidPort(_) => f.write_str("BMUX_WEB_PORT must be a port from 0 to 65535"),
+            Self::InvalidAuth => f.write_str("web authentication must be none or token"),
+            Self::MissingHost => f.write_str("missing browser bind host"),
+            Self::Environment(error) => fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for WebSettingsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidAddress { source, .. } => Some(source),
+            Self::InvalidPort(source) => Some(source),
+            Self::InvalidAuth | Self::MissingHost => None,
+            // Shown as the variable error itself, so its causes follow directly.
+            Self::Environment(error) => error.source(),
+        }
+    }
+}
+
+impl From<VarError> for WebSettingsError {
+    fn from(error: VarError) -> Self {
+        Self::Environment(error)
+    }
+}
+
+type Result<T, E = WebSettingsError> = std::result::Result<T, E>;
 
 /// Explicit command-line overrides; absent values inherit environment/configuration.
 #[derive(Clone, Copy, Default)]
@@ -23,11 +78,12 @@ fn select_ip(
 ) -> Result<Option<std::net::IpAddr>> {
     match (cli, env) {
         (Some(ip), _) => Ok(Some(ip)),
-        (None, Ok(value)) => {
-            Ok(Some(value.parse().with_context(|| {
-                format!("{name} must be an IPv4 or IPv6 address")
-            })?))
-        }
+        (None, Ok(value)) => Ok(Some(value.parse().map_err(|source| {
+            WebSettingsError::InvalidAddress {
+                name: name.to_owned(),
+                source,
+            }
+        })?)),
         (None, Err(std::env::VarError::NotPresent)) => Ok(configured),
         (None, Err(error)) => Err(error.into()),
     }
@@ -49,7 +105,7 @@ pub fn resolve(config: WebConfig, options: WebOptions<'_>) -> Result<WebConfig> 
         Some(config.host),
         "BMUX_WEB_HOST",
     )?
-    .context("missing browser bind host")?;
+    .ok_or(WebSettingsError::MissingHost)?;
     settings.public_host = select_ip(
         options.public_host,
         std::env::var("BMUX_WEB_PUBLIC_HOST"),
@@ -93,9 +149,7 @@ fn select_web_settings(
     let port = match options.0 {
         Some(port) => port,
         None => match port_env {
-            Ok(value) => value
-                .parse()
-                .context("BMUX_WEB_PORT must be a port from 0 to 65535")?,
+            Ok(value) => value.parse().map_err(WebSettingsError::InvalidPort)?,
             Err(std::env::VarError::NotPresent) => config.port,
             Err(error) => return Err(error.into()),
         },
@@ -112,7 +166,7 @@ fn select_web_settings(
         None => config.auth,
         Some("none") => WebAuth::None,
         Some("token") => WebAuth::Token,
-        Some(_) => anyhow::bail!("web authentication must be none or token"),
+        Some(_) => return Err(WebSettingsError::InvalidAuth),
     };
     Ok(WebConfig {
         port,
@@ -152,6 +206,60 @@ fn select_assets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The error and its causes joined as the CLI reports them (`{:#}`).
+    fn reported(error: &dyn std::error::Error) -> String {
+        let mut text = error.to_string();
+        let mut cause = error.source();
+        while let Some(next) = cause {
+            text = format!("{text}: {next}");
+            cause = next.source();
+        }
+        text
+    }
+
+    #[test]
+    fn invalid_environment_settings_report_the_variable_and_cause() {
+        let port = select_web_settings(
+            WebConfig::default(),
+            (None, None),
+            Ok("70000".to_owned()),
+            Err(VarError::NotPresent),
+        )
+        .unwrap_err();
+        assert_eq!(
+            reported(&port),
+            "BMUX_WEB_PORT must be a port from 0 to 65535: number too large to fit in target type"
+        );
+        let auth = select_web_settings(
+            WebConfig::default(),
+            (None, None),
+            Err(VarError::NotPresent),
+            Ok("basic".to_owned()),
+        )
+        .unwrap_err();
+        assert_eq!(reported(&auth), "web authentication must be none or token");
+        let host = select_ip(None, Ok("nowhere".to_owned()), None, "BMUX_WEB_HOST").unwrap_err();
+        assert_eq!(
+            reported(&host),
+            "BMUX_WEB_HOST must be an IPv4 or IPv6 address: invalid IP address syntax"
+        );
+        let unicode = select_ip(
+            None,
+            Err(VarError::NotUnicode("\u{fffd}".into())),
+            None,
+            "BMUX_WEB_HOST",
+        )
+        .unwrap_err();
+        assert_eq!(
+            reported(&unicode),
+            VarError::NotUnicode("\u{fffd}".into()).to_string()
+        );
+        assert_eq!(
+            WebSettingsError::MissingHost.to_string(),
+            "missing browser bind host"
+        );
+    }
 
     #[test]
     fn browser_cache_honors_selected_state_and_explicit_override() {

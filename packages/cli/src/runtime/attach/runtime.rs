@@ -16391,7 +16391,7 @@ async fn handle_attach_action_dispatch(
         Ok(action) => action,
         Err(error) => {
             if strict {
-                return Err(error);
+                return Err(error.into());
             }
             warn!(action = %action_str, %error, "invalid dispatched attach action");
             view_state.set_transient_status(

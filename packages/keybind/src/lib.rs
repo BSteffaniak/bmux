@@ -2,7 +2,63 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use anyhow::{Result, bail};
+use std::fmt;
+
+/// Why a keymap action string did not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionParseError {
+    /// No action has this name.
+    Unknown(String),
+    /// `enter_mode` without a mode id.
+    MissingModeId(String),
+    /// `switch_profile` without a profile id.
+    MissingProfileId(String),
+    /// `plugin:` without the `:<command>` separator.
+    MalformedPluginAction(String),
+    /// `plugin:` with an empty plugin id or command.
+    MissingPluginParts(String),
+    /// `plugin:<id>:` whose command name is empty.
+    MissingPluginCommand(String),
+    /// Plugin action arguments with an unterminated quote.
+    UnterminatedQuote,
+}
+
+impl fmt::Display for ActionParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unknown(action) => write!(f, "unknown keymap action '{action}'"),
+            Self::MissingModeId(action) => {
+                write!(
+                    f,
+                    "invalid enter_mode action '{action}' (mode id is required)"
+                )
+            }
+            Self::MissingProfileId(action) => write!(
+                f,
+                "invalid switch_profile action '{action}' (profile id is required)"
+            ),
+            Self::MalformedPluginAction(action) => write!(
+                f,
+                "invalid plugin keymap action '{action}' (expected plugin:<plugin-id>:<command>)"
+            ),
+            Self::MissingPluginParts(action) => write!(
+                f,
+                "invalid plugin keymap action '{action}' (plugin id and command are required)"
+            ),
+            Self::MissingPluginCommand(action) => write!(
+                f,
+                "invalid plugin keymap action '{action}' (command name is required)"
+            ),
+            Self::UnterminatedQuote => {
+                f.write_str("invalid plugin keymap action arguments (unterminated quote)")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ActionParseError {}
+
+type Result<T, E = ActionParseError> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeAction {
@@ -697,7 +753,7 @@ pub fn parse_action(value: &str) -> Result<RuntimeAction> {
     {
         return Ok(spec.target.to_runtime_action());
     }
-    bail!("unknown keymap action '{trimmed}'")
+    Err(ActionParseError::Unknown(trimmed.to_string()))
 }
 
 fn plugin_command_vec(plugin_id: &str, command_name: &str, args: &[&str]) -> RuntimeAction {
@@ -715,9 +771,7 @@ fn parse_enter_mode_action(value: &str) -> Option<Result<RuntimeAction>> {
     }
     let mode_id = target_mode.trim();
     if mode_id.is_empty() {
-        return Some(Err(anyhow::anyhow!(
-            "invalid enter_mode action '{value}' (mode id is required)"
-        )));
+        return Some(Err(ActionParseError::MissingModeId(value.to_string())));
     }
     Some(Ok(RuntimeAction::EnterMode(mode_id.to_ascii_lowercase())))
 }
@@ -729,9 +783,7 @@ fn parse_switch_profile_action(value: &str) -> Option<Result<RuntimeAction>> {
     }
     let profile_id = target_profile.trim();
     if profile_id.is_empty() {
-        return Some(Err(anyhow::anyhow!(
-            "invalid switch_profile action '{value}' (profile id is required)"
-        )));
+        return Some(Err(ActionParseError::MissingProfileId(value.to_string())));
     }
     Some(Ok(RuntimeAction::SwitchProfile(
         profile_id.to_ascii_lowercase(),
@@ -790,7 +842,7 @@ fn split_shell_words(value: &str) -> Result<Vec<String>> {
         current.push('\\');
     }
     if quote.is_some() {
-        bail!("invalid plugin keymap action arguments (unterminated quote)");
+        return Err(ActionParseError::UnterminatedQuote);
     }
     if !current.is_empty() {
         words.push(current);
@@ -807,14 +859,12 @@ fn parse_plugin_action(value: &str) -> Option<Result<RuntimeAction>> {
     }
     let rest = &value[prefix.len()..];
     let Some((plugin_id, remainder)) = rest.split_once(':') else {
-        return Some(Err(anyhow::anyhow!(
-            "invalid plugin keymap action '{value}' (expected plugin:<plugin-id>:<command>)"
+        return Some(Err(ActionParseError::MalformedPluginAction(
+            value.to_string(),
         )));
     };
     if plugin_id.trim().is_empty() || remainder.trim().is_empty() {
-        return Some(Err(anyhow::anyhow!(
-            "invalid plugin keymap action '{value}' (plugin id and command are required)"
-        )));
+        return Some(Err(ActionParseError::MissingPluginParts(value.to_string())));
     }
     let (command_name, args) = match remainder.split_once(' ') {
         Some((cmd, args_str)) => match split_shell_words(args_str) {
@@ -824,8 +874,8 @@ fn parse_plugin_action(value: &str) -> Option<Result<RuntimeAction>> {
         None => (remainder, Vec::new()),
     };
     if command_name.trim().is_empty() {
-        return Some(Err(anyhow::anyhow!(
-            "invalid plugin keymap action '{value}' (command name is required)"
+        return Some(Err(ActionParseError::MissingPluginCommand(
+            value.to_string(),
         )));
     }
     Some(Ok(RuntimeAction::PluginCommand {
@@ -1181,6 +1231,24 @@ mod tests {
         assert_eq!(
             action_to_config_name(&RuntimeAction::SwitchProfile("zellij_compat".to_string())),
             "switch_profile zellij_compat"
+        );
+    }
+
+    #[test]
+    fn parse_errors_keep_their_messages() {
+        let message = |value: &str| parse_action(value).unwrap_err().to_string();
+        assert_eq!(message("nope"), "unknown keymap action 'nope'");
+        assert_eq!(
+            message("plugin:only"),
+            "invalid plugin keymap action 'plugin:only' (expected plugin:<plugin-id>:<command>)"
+        );
+        assert_eq!(
+            message("plugin: :cmd"),
+            "invalid plugin keymap action 'plugin: :cmd' (plugin id and command are required)"
+        );
+        assert_eq!(
+            message("plugin:id:cmd 'open"),
+            "invalid plugin keymap action arguments (unterminated quote)"
         );
     }
 }

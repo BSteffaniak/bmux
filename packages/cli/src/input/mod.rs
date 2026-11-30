@@ -912,7 +912,7 @@ impl InputProcessor {
 ///
 /// Returns an error if the action name is not recognized.
 pub fn parse_runtime_action_name(value: &str) -> Result<RuntimeAction> {
-    parse_action(value)
+    Ok(parse_action(value)?)
 }
 
 /// Parse a key chord string into a sequence of keystrokes.
