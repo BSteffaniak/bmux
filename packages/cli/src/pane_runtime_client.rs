@@ -2318,7 +2318,8 @@ mod history_tests {
     reason = "bounded fetch, projection and budget accounting form one ordered window assembly workflow"
 )]
 pub enum CapturedWindowOutcome {
-    Window(bmux_attach_pipeline::PaneScrollbackWindow),
+    /// Boxed: a window carries its captured palette and is far larger than `Unavailable`.
+    Window(Box<bmux_attach_pipeline::PaneScrollbackWindow>),
     Unavailable,
 }
 
@@ -2426,7 +2427,7 @@ pub async fn captured_history_window(
         )
         .await?
         {
-            CapturedWindowOutcome::Window(window) => Some(window),
+            CapturedWindowOutcome::Window(window) => Some(*window),
             CapturedWindowOutcome::Unavailable => None,
         },
     )
@@ -2755,7 +2756,7 @@ impl CapturedHistoryCache {
             working.changed();
             *self = working;
         }
-        Some(window)
+        Some(*window)
     }
 
     /// A cached empty response proves absence over every subrange. Nonempty
@@ -3315,7 +3316,7 @@ pub async fn captured_history_window_cached(
     }
     selected.reverse();
     anchors.reverse();
-    Ok(CapturedWindowOutcome::Window(
+    Ok(CapturedWindowOutcome::Window(Box::new(
         bmux_attach_pipeline::PaneScrollbackWindow {
             images: Vec::new(),
             projection_width: width,
@@ -3330,7 +3331,7 @@ pub async fn captured_history_window_cached(
             },
             total_scrolled_rows: pin.total_scrolled_rows,
         },
-    ))
+    )))
 }
 
 /// Project captured tail lines without resizing the replica.

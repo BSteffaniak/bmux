@@ -295,7 +295,7 @@ async fn fetch_captured(
             }
             if let Some(images) = cache.cached_images(request.width, &window.row_anchors) {
                 window.images = images;
-                return Ok(window);
+                return Ok(*window);
             }
             let origin = window.row_anchors.first().ok_or("missing capture origin")?;
             let reply = bmux_pane_runtime_plugin_api::attach_runtime_state::client::attach_history_images_v3(
@@ -312,7 +312,7 @@ async fn fetch_captured(
             window.images =
                 serde_json::from_slice(&reply.encoded).map_err(|error| error.to_string())?;
             cache.retain_images(request.width, &window.row_anchors, &window.images);
-            Ok(window)
+            Ok(*window)
         }
         // Never degrade a capture-bound request to a text-only live
         // snapshot, losing its graphics and logical source identity.
