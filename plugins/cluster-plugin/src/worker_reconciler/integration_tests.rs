@@ -146,7 +146,7 @@ impl crate::ClusterRuntimeOps for UnusedRuntimeOps {
     }
 }
 
-fn capabilities(worker: bool) -> ClusterNodeCapabilities {
+const fn capabilities(worker: bool) -> ClusterNodeCapabilities {
     ClusterNodeCapabilities {
         consensus_role: ClusterConsensusRole::Voter,
         worker,

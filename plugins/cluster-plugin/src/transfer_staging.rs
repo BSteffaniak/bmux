@@ -122,7 +122,7 @@ impl StagingDirectory {
 
 /// Open and validate the same directory handle used for all subsequent I/O.
 /// Unknown leftovers require explicit recovery; this never deletes them.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn open_directory(path: &Path) -> io::Result<StagingDirectory> {
     let (owner, _) = lock_directory(path)?;
     if owner
@@ -629,7 +629,9 @@ impl TransferStaging {
     }
 }
 
-#[cfg(test)]
+// Snapshot staging verifies ownership with Unix uids and modes; Windows
+// staging is refused until it has an owner-SID check.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

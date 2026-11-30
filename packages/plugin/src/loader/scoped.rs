@@ -3962,7 +3962,6 @@ fn read_bounded(mut read: impl FnMut(&mut [u8], &mut usize) -> i32) -> Result<Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)] // Only the Unix tests wait.
     use std::time::Duration;
 
     #[test]

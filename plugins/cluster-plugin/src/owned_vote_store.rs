@@ -837,7 +837,7 @@ pub struct AppliedBatch {
     pub more: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn validate_staging_directory(directory: &Path) -> io::Result<()> {
     crate::transfer_staging::open_directory(directory).map(|_| ())
 }
@@ -2214,6 +2214,7 @@ fn application_crash(point: &str) {
 #[cfg(test)]
 mod tests {
 
+    #[cfg(unix)] // Staging ownership checks are Unix-only for now.
     #[test]
     fn staging_directory_rejects_leftovers_without_deleting_them() {
         let parent = std::env::temp_dir().canonicalize().unwrap();

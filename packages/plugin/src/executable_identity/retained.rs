@@ -154,6 +154,10 @@ fn publish(
     File::open(directory)
         .and_then(|file| file.sync_all())
         .map_err(|error| error.to_string())?;
+    // A directory cannot be opened as a file to flush it on Windows; NTFS
+    // journals the rename itself.
+    #[cfg(not(unix))]
+    let _ = directory;
     if !published {
         verify(destination, expected)?;
     }

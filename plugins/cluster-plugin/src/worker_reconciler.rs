@@ -10,9 +10,9 @@ use bmux_cluster_plugin_api::cluster_types::{
     LogicalPaneId, PaneAvailability, WorkerAuthority, WorkerLaunchResult, WorkerOperationClass,
     WorkerServiceError, WorkspaceId,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use bmux_cluster_plugin_api::cluster_worker_command::ClusterWorkerCommandService;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use bmux_cluster_plugin_api::cluster_worker_state::ClusterWorkerStateService;
 use bmux_plugin::ServiceCaller;
 use std::sync::Arc;
@@ -131,14 +131,14 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // Used only by the Unix-only integration tests.
 pub(crate) struct TestWorkerClient<R, V, C> {
     endpoint: String,
     service: Arc<crate::worker_runtime::WorkerServiceHandle<R, V, C>>,
     launch_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // Used only by the Unix-only integration tests.
 impl<R, V, C> Clone for TestWorkerClient<R, V, C> {
     fn clone(&self) -> Self {
         Self {
@@ -149,7 +149,7 @@ impl<R, V, C> Clone for TestWorkerClient<R, V, C> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // Used only by the Unix-only integration tests.
 impl<R, V, C> TestWorkerClient<R, V, C> {
     pub(crate) fn new(
         endpoint: impl Into<String>,
@@ -172,7 +172,7 @@ impl<R, V, C> TestWorkerClient<R, V, C> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // Used only by the Unix-only integration tests.
 impl<R, V, C> WorkerWorkflowClient for TestWorkerClient<R, V, C>
 where
     R: crate::worker_runtime::WorkerPaneRuntime + 'static,
@@ -531,7 +531,9 @@ fn control_error(error: &ControlServiceError) -> String {
     format!("workflow control mutation failed: {error:?}")
 }
 
-#[cfg(test)]
+// Snapshot staging verifies ownership with Unix uids and modes; Windows
+// staging is refused until it has an owner-SID check.
+#[cfg(all(test, unix))]
 mod integration_tests;
 
 #[cfg(test)]

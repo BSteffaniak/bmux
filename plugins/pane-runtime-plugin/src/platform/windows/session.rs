@@ -272,7 +272,7 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(
             session
-                .commit_record(root.path(), crate::ids::new_uuid())
+                .commit_record(root.path(), crate::ids::new_uuid(), &Owner::new())
                 .unwrap()
                 .is_none()
         );

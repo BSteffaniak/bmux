@@ -25,6 +25,10 @@ pub(crate) fn create(path: &Path) -> std::io::Result<switchy_fs::sync::File> {
 
 /// Make the entries of directory `directory` durable: nothing to do, since Windows journals
 /// directory entries itself (NTFS metadata) and has no directory flush.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "shares the fallible signature of the Unix and simulated backends"
+)]
 pub(crate) fn sync_directory(_directory: &Path) -> std::io::Result<()> {
     Ok(())
 }

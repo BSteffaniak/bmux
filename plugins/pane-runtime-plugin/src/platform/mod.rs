@@ -74,6 +74,13 @@ pub(crate) enum RecordRecovery {
     /// Nothing of the session is left to a dead server: the record can go.
     Swept,
     /// The session may still belong to a running server: left alone, record kept.
+    #[cfg_attr(
+        all(windows, not(feature = "simulator")),
+        allow(
+            dead_code,
+            reason = "native Windows keeps no crash records: a dead server's job object ends its sessions"
+        )
+    )]
     Owned,
 }
 

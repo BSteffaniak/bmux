@@ -5458,6 +5458,7 @@ fn is_frame_too_large_error(err: &anyhow::Error) -> bool {
 )]
 mod tests {
     use super::*;
+    #[cfg(unix)] // Only the Unix lane fixtures hold raw transport streams.
     use bmux_ipc::transport::LocalIpcStream;
     use serde::{Deserialize, Serialize};
 

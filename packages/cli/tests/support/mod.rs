@@ -220,6 +220,9 @@ impl ServerEnv {
         #[cfg(unix)]
         std::os::unix::fs::symlink(shared, runtime.join("shell-integration"))
             .expect("link the shared shell-callback image root");
+        // Directory symlinks need a privilege on Windows: keep one image per server.
+        #[cfg(not(unix))]
+        let _ = shared;
     }
 
     #[allow(dead_code)] // This shared fixture module is compiled separately by each integration target.

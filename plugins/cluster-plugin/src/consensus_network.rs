@@ -2028,7 +2028,9 @@ impl bmux_cluster_plugin_api::cluster_consensus_snapshot::ClusterConsensusSnapsh
     }
 }
 
-#[cfg(test)]
+// Snapshot staging verifies ownership with Unix uids and modes; Windows
+// staging is refused until it has an owner-SID check.
+#[cfg(all(test, unix))]
 #[path = "consensus_network_tests.rs"]
 mod forwarding_tests;
 

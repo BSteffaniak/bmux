@@ -2,3 +2,9 @@
 xtask = "run --package xtask --"
 # Deterministic simulations (simulation/): `cargo sim pty`, `cargo sim pty -- --tui`.
 sim = "xtask sim"
+
+# A debug `bmux_cli` test binary's PDB is close to 4 GiB, the limit at the
+# linker's default 4 KiB PDB page size; past it, linking fails with LNK1318.
+# 8 KiB pages raise the limit to 8 GiB (MSVC linker 16.11 and later).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/PDBPAGESIZE:8192"]

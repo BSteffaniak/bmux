@@ -34,7 +34,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-#[cfg(test)]
+// Snapshot staging verifies ownership with Unix uids and modes; Windows
+// staging is refused until it has an owner-SID check.
+#[cfg(all(test, unix))]
 pub(crate) mod tests;
 
 /// A quorum confirmation that has not completed by now reports quorum loss.
@@ -277,8 +279,18 @@ fn open_or_initialize(
 /// re-walks it without following links and checks every ancestor's ownership.
 /// Leftovers from a previous run are discarded: staging is disposable.
 fn open_staging(path: &Path) -> io::Result<Arc<SnapshotStaging>> {
-    use std::os::unix::fs::DirBuilderExt;
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    // Elsewhere the directory inherits its parent's access; `SnapshotStaging`
+    // then refuses it until ownership can be verified on that platform.
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    match builder.create(path) {
         Ok(()) => {
             if let Some(parent) = path.parent() {
                 switchy_fs::sync::sync_directory(parent)?;

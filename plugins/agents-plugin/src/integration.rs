@@ -235,7 +235,11 @@ fn make_executable(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn make_executable(_: &Path) -> Result<(), String> {
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "shares the fallible signature of the Unix version"
+)]
+const fn make_executable(_: &Path) -> Result<(), String> {
     Ok(())
 }
 

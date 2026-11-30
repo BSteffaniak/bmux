@@ -30,7 +30,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 mod snapshot;
-#[cfg(test)]
+// Snapshot staging verifies ownership with Unix uids and modes; Windows
+// staging is refused until it has an owner-SID check.
+#[cfg(all(test, unix))]
 pub(crate) mod tests;
 
 pub use snapshot::SnapshotStaging;
