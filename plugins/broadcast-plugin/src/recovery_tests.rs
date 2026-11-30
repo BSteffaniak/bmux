@@ -5,6 +5,62 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+/// The server end of a WebSocket over a blocking socket, for the fixture relay.
+struct BlockingWebSocket {
+    stream: std::net::TcpStream,
+    decoder: switchy_http_wire::ws::Decoder,
+    buffer: Vec<u8>,
+}
+impl BlockingWebSocket {
+    fn accept(mut stream: std::net::TcpStream) -> Self {
+        use switchy_http_wire::{Limits, Parsed, parse_request, ws::Upgrade};
+        let mut buffer = Vec::new();
+        let (upgrade, used) = loop {
+            let mut chunk = [0; 1024];
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0);
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Parsed::Complete(request, used) =
+                parse_request(&buffer, &Limits::DEFAULT).unwrap()
+            {
+                break (Upgrade::from_request(&request).unwrap(), used);
+            }
+        };
+        let mut response = Vec::new();
+        upgrade.accept(None).encode(&mut response);
+        stream.write_all(&response).unwrap();
+        Self {
+            stream,
+            decoder: switchy_http_wire::ws::Decoder::new(
+                switchy_http_wire::ws::Role::Server,
+                crate::relay::MAX_FRAME_BYTES,
+                crate::relay::MAX_FRAME_BYTES,
+            ),
+            buffer: buffer[used..].to_vec(),
+        }
+    }
+    /// The next message, or `None` once the connection fails or closes.
+    fn read(&mut self) -> Option<switchy_http::ws::Message> {
+        loop {
+            if let Some((message, used)) = self.decoder.decode(&self.buffer).ok()? {
+                self.buffer.drain(..used);
+                return Some(message);
+            }
+            let mut chunk = [0; 16384];
+            let read = self.stream.read(&mut chunk).ok()?;
+            if read == 0 {
+                return None;
+            }
+            self.buffer.extend_from_slice(&chunk[..read]);
+        }
+    }
+    fn send(&mut self, message: &switchy_http::ws::Message) {
+        let mut frame = Vec::new();
+        switchy_http_wire::ws::encode(message, None, &mut frame);
+        self.stream.write_all(&frame).unwrap();
+    }
+}
+
 pub(super) struct TestRelay {
     pub events: std::sync::mpsc::Receiver<(String, Vec<u8>)>,
     stopped: Arc<AtomicBool>,
@@ -55,23 +111,23 @@ impl TestRelay {
                     let send = send.clone();
                     let stop = stop.clone();
                     sockets.push(std::thread::spawn(move || {
-                        use tokio_tungstenite::tungstenite::{accept, Message};
-                        let mut socket = accept(stream).unwrap();
+                        use switchy_http::ws::Message;
+                        let mut socket = BlockingWebSocket::accept(stream);
                         let mut base = None;
                         let mut repair = repair_once;
                         while !stop.load(Ordering::SeqCst) {
-                            let message = match socket.read() { Ok(value) => value, Err(_) => break };
+                            let message = match socket.read() { Some(value) => value, None => break };
                             let Message::Binary(bytes) = message else { continue; };
                             send.send(("frame".into(), bytes.to_vec())).unwrap();
                             let frame = bmux_web_renderer::decode_binary(&bytes, base.as_ref()).unwrap();
                             if repair {
                                 repair = false;
-                                socket.send(Message::Text("{\"type\":\"repair\"}".into())).unwrap();
+                                socket.send(&Message::Text("{\"type\":\"repair\"}".into()));
                                 base = None;
                                 continue;
                             }
                             let ack = serde_json::json!({"type":"ack", "generation":frame.generation(), "revision":frame.revision().to_string()});
-                            socket.send(Message::Text(ack.to_string().into())).unwrap();
+                            socket.send(&Message::Text(ack.to_string()));
                             base = Some(frame);
                         }
                     }));

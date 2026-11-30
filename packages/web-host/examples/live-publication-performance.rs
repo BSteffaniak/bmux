@@ -229,7 +229,7 @@ mod harness {
         runtime: Runtime,
         host: HostHandle,
         publisher: BrowserPublisher,
-        client: reqwest::blocking::Client,
+        client: switchy_http::blocking::Client,
     }
     impl Fixture {
         fn new(assets: &std::path::Path) -> Result<Self> {
@@ -241,7 +241,7 @@ mod harness {
             config.port = 0;
             let host = runtime.block_on(bmux_web_host::start(config, feed))?;
             let publisher = BrowserPublisher::new(writer, host.view_control());
-            let client = reqwest::blocking::Client::builder()
+            let client = switchy_http::blocking::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(10))
                 .build()?;
@@ -258,7 +258,7 @@ mod harness {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let worker = std::thread::spawn(move || {
                 let result = (|| -> Result<Vec<u8>> {
-                    let response = client.get(url).send()?.error_for_status()?;
+                    let response = client.get(&url).send()?.error_for_status()?;
                     let mut bytes = Vec::new();
                     response.take(MAX_BODY + 1).read_to_end(&mut bytes)?;
                     ensure!(bytes.len() as u64 <= MAX_BODY, "HTTP body bound exceeded");
@@ -560,7 +560,7 @@ mod harness {
 
     pub fn run() -> Result<()> {
         // Match the CLI/resolver provider selection before either native or --serve
-        // mode constructs a reqwest client. An already-installed provider is retained.
+        // mode constructs an HTTPS client. An already-installed provider is retained.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut args = std::env::args_os().skip(1);
         let assets =

@@ -34,13 +34,13 @@ bmux_tui_components = { workspace = true, features = [
 ] }
 bmux_tui_runtime = { workspace = true, features = ["terminal-io"] }
 bmux_web_renderer = { workspace = true }
-futures-util = { workspace = true, features = ["sink"] }
 libc = { workspace = true }
-reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+switchy_http = { workspace = true, features = ["json", "native"] }
+switchy_http_wire = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
@@ -50,12 +50,9 @@ tokio = { workspace = true, features = [
     "io-util",
     "process",
 ] }
-tokio-tungstenite = { workspace = true, features = [
-    "connect",
-    "rustls-tls-webpki-roots",
-] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
 bmux_codec = { workspace = true }

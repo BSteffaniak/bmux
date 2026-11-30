@@ -14,7 +14,6 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 pub type SharedHost = Arc<Mutex<Host>>;
 
@@ -44,14 +43,7 @@ pub async fn serve_tls(
     config: NetworkConfig,
     shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    serve(
-        listener,
-        host,
-        Some(TlsAcceptor::from(tls)),
-        config,
-        shutdown,
-    )
-    .await
+    serve(listener, host, Some(tls), config, shutdown).await
 }
 
 pub async fn serve_local(
@@ -72,7 +64,7 @@ pub async fn serve_local(
 async fn serve(
     listener: TcpListener,
     host: SharedHost,
-    tls: Option<TlsAcceptor>,
+    tls: Option<Arc<rustls::ServerConfig>>,
     config: NetworkConfig,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
@@ -104,7 +96,7 @@ async fn serve(
                 connections.spawn(async move {
                     let _permit = permit;
                     if let Some(tls) = tls {
-                        if let Ok(Ok(stream)) = timeout(config.handshake_timeout, tls.accept(socket)).await {
+                        if let Ok(Ok(stream)) = timeout(config.handshake_timeout, switchy_rustls::accept(tls, socket)).await {
                             let _result = connection(stream, host, config).await;
                         }
                     } else { let _result = connection(socket, host, config).await; }
@@ -243,7 +235,7 @@ impl Client {
             .map_err(|_| invalid("invalid TLS server name"))?;
         let stream = timeout(deadline, async {
             let socket = TcpStream::connect(address).await?;
-            TlsConnector::from(tls).connect(name, socket).await
+            switchy_rustls::connect(tls, name, socket).await
         })
         .await
         .map_err(|_| {

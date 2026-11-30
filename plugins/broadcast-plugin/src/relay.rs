@@ -1,16 +1,16 @@
 //! Fenced publisher transport. Only acknowledged frames become delta bases.
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use std::{io::Read, path::Path, time::Duration};
-use tokio::sync::Mutex;
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest},
+use std::{io::Read, path::Path, sync::Arc, time::Duration};
+use switchy_http::{
+    native::{Client, Transport, WsConnectError},
+    ws::{Message, WebSocket},
 };
+use switchy_http_wire::{Headers, Scheme, Url};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket = WebSocket<Transport>;
 #[derive(Default)]
 struct Stream {
     socket: Option<(Socket, bool)>,
@@ -18,8 +18,11 @@ struct Stream {
 }
 pub struct Relay {
     observations: crate::diagnostics::Shared,
-    client: reqwest::Client,
-    base: reqwest::Url,
+    client: Client,
+    /// Publisher WebSockets verify against the bundled Mozilla roots (`webpki-roots`),
+    /// as they always have; HTTP requests use the platform trust store.
+    ws_client: Client,
+    base: Url,
     key: String,
     publisher: Uuid,
     observe_protocol: bool,
@@ -44,15 +47,17 @@ impl Relay {
         let base = validate_endpoint(endpoint, channel)?;
         let key = credential_key(credential)?;
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        let client = Client::builder()
+            .redirect_limit(0)
             .timeout(Duration::from_secs(3))
             .connect_timeout(Duration::from_secs(2))
             .build()
             .map_err(|_| "transport_unavailable")?;
+        let ws_client = ws_client().map_err(|_| "transport_unavailable")?;
         Ok(Self {
             observations: crate::diagnostics::Shared::default(),
             client,
+            ws_client,
             base,
             key,
             publisher: Uuid::new_v4(),
@@ -76,17 +81,18 @@ impl Relay {
     ) -> Result<(), &'static str> {
         let response = self
             .client
-            .post(self.base.join("start").map_err(|_| "invalid_endpoint")?)
+            .request_to(
+                "POST",
+                self.base.join("start").map_err(|_| "invalid_endpoint")?,
+            )
             .bearer_auth(&self.key)
             .json(&serde_json::json!({"publisher_id":self.publisher}))
             .send()
             .await
             .map_err(http_failure)?;
-        attempt.http_status(response.status().as_u16());
-        let supports_observe = response
-            .headers()
-            .get("x-bmux-publisher-observability")
-            .is_some_and(|value| value == "1");
+        attempt.http_status(response.status());
+        let supports_observe =
+            response.headers().get("x-bmux-publisher-observability") == Some("1");
         let authority = authority(response).await?;
         self.observe_protocol = supports_observe;
         self.epoch = authority.epoch;
@@ -142,14 +148,17 @@ impl Relay {
         let fence = self.fence.lock().await.clone().ok_or("not_started")?;
         let response = self
             .client
-            .post(self.base.join(operation).map_err(|_| "invalid_endpoint")?)
+            .request_to(
+                "POST",
+                self.base.join(operation).map_err(|_| "invalid_endpoint")?,
+            )
             .bearer_auth(&self.key)
-            .header("X-Bmux-Epoch", epoch.to_string())
-            .header("X-Bmux-Fence", fence)
+            .header("X-Bmux-Epoch", &epoch.to_string())
+            .header("X-Bmux-Fence", &fence)
             .send()
             .await
             .map_err(http_failure)?;
-        attempt.http_status(response.status().as_u16());
+        attempt.http_status(response.status());
         let next = match authority(response).await {
             Err("relay_epoch_lost" | "http_auth_rejected") if operation == "heartbeat" => {
                 self.discover_fence(attempt).await?;
@@ -170,13 +179,19 @@ impl Relay {
     ) -> Result<(), &'static str> {
         let response = self
             .client
-            .get(self.base.join("status").map_err(|_| "invalid_endpoint")?)
+            .request_to(
+                "GET",
+                self.base.join("status").map_err(|_| "invalid_endpoint")?,
+            )
             .bearer_auth(&self.key)
-            .header("X-Bmux-Epoch", self.epoch.ok_or("not_started")?.to_string())
+            .header(
+                "X-Bmux-Epoch",
+                &self.epoch.ok_or("not_started")?.to_string(),
+            )
             .send()
             .await
             .map_err(http_failure)?;
-        attempt.http_status(response.status().as_u16());
+        attempt.http_status(response.status());
         let next = authority(response).await?;
         if next.epoch != self.epoch {
             return Err("relay_epoch_lost");
@@ -239,68 +254,56 @@ impl Relay {
         &self,
         attempt: &crate::diagnostics::Attempt,
     ) -> Result<(Socket, bool), &'static str> {
-        let mut url = self.base.join("ws").map_err(|_| "invalid_endpoint")?;
-        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-        url.set_scheme(scheme).map_err(|_| "invalid_endpoint")?;
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|_| "invalid_endpoint")?;
-        let headers = request.headers_mut();
+        let url = self.base.join("ws").map_err(|_| "invalid_endpoint")?;
+        let scheme = if url.scheme() == Scheme::Https {
+            Scheme::Wss
+        } else {
+            Scheme::Ws
+        };
+        let url = url.with_scheme(scheme);
         // Offer only after an authenticated start advertises support. Legacy
         // relays retain their original handshake and repair envelope.
-        if self.observe_protocol {
-            headers.insert(
-                "Sec-WebSocket-Protocol",
-                "bmux-observe-v1".parse().expect("fixed protocol"),
-            );
-        }
-        headers.insert(
-            "Authorization",
-            format!("Bearer {}", self.key)
-                .parse()
-                .map_err(|_| "invalid_credential")?,
-        );
-        headers.insert(
-            "X-Bmux-Epoch",
-            self.epoch
-                .ok_or("not_started")?
-                .to_string()
-                .parse()
-                .map_err(|_| "not_started")?,
-        );
-        headers.insert(
-            "X-Bmux-Fence",
-            self.fence
-                .lock()
-                .await
-                .clone()
-                .ok_or("not_started")?
-                .parse()
-                .map_err(|_| "not_started")?,
-        );
-        let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-            .max_message_size(Some(MAX_FRAME_BYTES))
-            .max_frame_size(Some(MAX_FRAME_BYTES));
+        let protocols: &[&str] = if self.observe_protocol {
+            &["bmux-observe-v1"]
+        } else {
+            &[]
+        };
+        let mut headers = Headers::new();
+        headers
+            .append("Authorization", format!("Bearer {}", self.key))
+            .map_err(|_| "invalid_credential")?;
+        headers
+            .append("X-Bmux-Epoch", self.epoch.ok_or("not_started")?.to_string())
+            .map_err(|_| "not_started")?;
+        headers
+            .append(
+                "X-Bmux-Fence",
+                self.fence.lock().await.clone().ok_or("not_started")?,
+            )
+            .map_err(|_| "not_started")?;
         tokio::time::timeout(
             Duration::from_secs(3),
-            tokio_tungstenite::connect_async_with_config(request, Some(config), false),
+            self.ws_client
+                .websocket(&url, protocols, &headers, MAX_FRAME_BYTES, MAX_FRAME_BYTES),
         )
         .await
         .map_err(|_| "ws_connect_timeout")?
         .map(|(socket, response)| {
-            attempt.http_status(response.status().as_u16());
-            let observed = response
-                .headers()
-                .get("sec-websocket-protocol")
-                .is_some_and(|value| value == "bmux-observe-v1");
+            attempt.http_status(response.status);
+            let observed = socket.protocol() == Some("bmux-observe-v1");
             (socket, observed)
         })
-        .map_err(|error| {
-            if let tokio_tungstenite::tungstenite::Error::Http(response) = &error {
-                attempt.http_status(response.status().as_u16());
+        .map_err(|error| match error {
+            WsConnectError::Rejected(status) => {
+                attempt.http_status(status);
+                if matches!(status, 401 | 403) {
+                    "ws_auth_rejected"
+                } else {
+                    "ws_upgrade_rejected"
+                }
             }
-            ws_failure(error)
+            WsConnectError::Handshake(_) => "ws_protocol_error",
+            WsConnectError::Http(_) => "ws_transport_failed",
         })
     }
     async fn publish(
@@ -336,7 +339,7 @@ impl Relay {
         let mut repair_sending = false;
         let result = tokio::time::timeout(Duration::from_secs(3), async {
             socket
-                .send(Message::Binary(body.into()))
+                .send(Message::Binary(body))
                 .await
                 .map_err(|_| "ws_send_failed")?;
             sent = true;
@@ -353,7 +356,7 @@ impl Relay {
                             return Err("ack_control_oversized");
                         }
                         let control: serde_json::Value =
-                            serde_json::from_str(text.as_str()).map_err(|_| "ack_invalid_json")?;
+                            serde_json::from_str(&text).map_err(|_| "ack_invalid_json")?;
                         if observed && control["type"].as_str() == Some("repair") {
                             attempt.peer_repair(repair_reason(&control)?);
                         }
@@ -370,7 +373,7 @@ impl Relay {
                                 attempt.repair();
                                 repair_sending = true;
                                 socket
-                                    .send(Message::Binary(bytes.to_vec().into()))
+                                    .send(Message::Binary(bytes.to_vec()))
                                     .await
                                     .map_err(|_| "repair_send_failed")?;
                                 repair_sending = false;
@@ -411,15 +414,16 @@ impl Relay {
         result
     }
 }
-async fn authority(response: reqwest::Response) -> Result<Authority, &'static str> {
-    if !response.status().is_success() {
-        return Err(if matches!(response.status().as_u16(), 401 | 403) {
+async fn authority(response: switchy_http::native::Response) -> Result<Authority, &'static str> {
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        return Err(if matches!(status, 401 | 403) {
             "http_auth_rejected"
-        } else if matches!(response.status().as_u16(), 409 | 410) {
+        } else if matches!(status, 409 | 410) {
             "relay_epoch_lost"
-        } else if response.status().as_u16() == 429 {
+        } else if status == 429 {
             "http_rate_limited"
-        } else if response.status().is_server_error() {
+        } else if (500..600).contains(&status) {
             "http_server_error"
         } else {
             "http_status_rejected"
@@ -446,10 +450,7 @@ async fn authority(response: reqwest::Response) -> Result<Authority, &'static st
     }
     Ok(value)
 }
-pub(crate) fn validate_endpoint(
-    endpoint: &str,
-    channel: &str,
-) -> Result<reqwest::Url, &'static str> {
+pub(crate) fn validate_endpoint(endpoint: &str, channel: &str) -> Result<Url, &'static str> {
     if channel.is_empty()
         || channel.len() > 48
         || !channel.as_bytes()[0].is_ascii_lowercase() && !channel.as_bytes()[0].is_ascii_digit()
@@ -459,14 +460,13 @@ pub(crate) fn validate_endpoint(
     {
         return Err("invalid_channel");
     }
-    let mut base = reqwest::Url::parse(endpoint).map_err(|_| "invalid_endpoint")?;
-    let loopback = base.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    });
-    if !(base.scheme() == "https" || base.scheme() == "http" && loopback)
+    let mut base = Url::parse(endpoint).map_err(|_| "invalid_endpoint")?;
+    let host = base.host_str();
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !(base.scheme() == Scheme::Https || base.scheme() == Scheme::Http && loopback)
         || !base.username().is_empty()
         || base.password().is_some()
         || base.query().is_some()
@@ -475,7 +475,8 @@ pub(crate) fn validate_endpoint(
     {
         return Err("invalid_endpoint");
     }
-    base.set_path("/v1/publisher/");
+    base.set_path("/v1/publisher/")
+        .map_err(|_| "invalid_endpoint")?;
     Ok(base)
 }
 pub(crate) fn credential_key(path: &Path) -> Result<String, &'static str> {
@@ -547,7 +548,7 @@ fn legacy_failure(reason: &'static str) -> &'static str {
         other => other,
     }
 }
-fn http_failure(error: reqwest::Error) -> &'static str {
+fn http_failure(error: switchy_http::native::Error) -> &'static str {
     if error.is_timeout() {
         "http_timeout"
     } else if error.is_connect() {
@@ -556,17 +557,33 @@ fn http_failure(error: reqwest::Error) -> &'static str {
         "http_transport_failed"
     }
 }
-fn ws_failure(error: tokio_tungstenite::tungstenite::Error) -> &'static str {
-    use tokio_tungstenite::tungstenite::Error;
+fn ws_failure(error: switchy_http::ws::Error) -> &'static str {
+    use switchy_http::ws::Error;
     match error {
-        Error::Http(response) if matches!(response.status().as_u16(), 401 | 403) => {
-            "ws_auth_rejected"
-        }
-        Error::Http(_) => "ws_upgrade_rejected",
-        Error::Protocol(_) | Error::Capacity(_) | Error::Utf8(_) => "ws_protocol_error",
-        Error::AlreadyClosed | Error::ConnectionClosed => "ws_closed_before_ack",
-        _ => "ws_transport_failed",
+        Error::Protocol(_) => "ws_protocol_error",
+        Error::Closed => "ws_closed_before_ack",
+        Error::Io(_) => "ws_transport_failed",
     }
+}
+
+/// The publisher WebSocket client: the bundled Mozilla roots, as the WebSocket transport
+/// has always verified against.
+fn ws_client() -> Result<Client, switchy_http::native::Error> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(switchy_http::native::Error::Tls)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Client::builder()
+        .no_proxy()
+        .tls_config(Arc::new(config))
+        .build()
 }
 
 #[cfg(test)]
@@ -599,8 +616,9 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut relay = Relay {
             observations: crate::diagnostics::Shared::default(),
-            client: reqwest::Client::new(),
-            base: reqwest::Url::parse("http://127.0.0.1:1/v1/publisher/").unwrap(),
+            client: Client::new().unwrap(),
+            ws_client: ws_client().unwrap(),
+            base: Url::parse("http://127.0.0.1:1/v1/publisher/").unwrap(),
             key: "unused".into(),
             publisher: Uuid::new_v4(),
             observe_protocol: false,
@@ -626,6 +644,37 @@ mod tests {
         assert!(relay.stream.lock().await.base.is_none());
     }
 
+    /// Accept one WebSocket on a server-side TCP stream.
+    async fn accept_websocket(
+        mut stream: tokio::net::TcpStream,
+    ) -> WebSocket<tokio::net::TcpStream> {
+        use switchy_http_wire::{Limits, Parsed, parse_request, ws::Upgrade};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut buffer = Vec::new();
+        let (upgrade, used) = loop {
+            let mut chunk = [0; 1024];
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert!(read > 0);
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Parsed::Complete(request, used) =
+                parse_request(&buffer, &Limits::DEFAULT).unwrap()
+            {
+                break (Upgrade::from_request(&request).unwrap(), used);
+            }
+        };
+        let mut response = Vec::new();
+        upgrade.accept(None).encode(&mut response);
+        stream.write_all(&response).await.unwrap();
+        WebSocket::new(
+            stream,
+            switchy_http::ws::Role::Server,
+            buffer[used..].to_vec(),
+            None,
+            MAX_FRAME_BYTES,
+            MAX_FRAME_BYTES,
+        )
+    }
+
     async fn control_fixture(
         messages: &[&str],
         lost_ack: bool,
@@ -639,11 +688,11 @@ mod tests {
         let messages: Vec<String> = messages.iter().map(|s| (*s).into()).collect();
         let worker = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut socket = accept_websocket(stream).await;
             socket.next().await.unwrap().unwrap();
             for (index, message) in messages.into_iter().enumerate() {
                 let repair = message.contains("repair");
-                socket.send(Message::Text(message.into())).await.unwrap();
+                socket.send(Message::Text(message)).await.unwrap();
                 if repair && index == 0 {
                     socket.next().await.unwrap().unwrap();
                 }
@@ -652,15 +701,24 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(4)).await;
             }
         });
-        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        let (socket, _) = Client::new()
+            .unwrap()
+            .websocket(
+                &Url::parse(&format!("ws://{address}")).unwrap(),
+                &[],
+                &Headers::new(),
+                MAX_FRAME_BYTES,
+                MAX_FRAME_BYTES,
+            )
             .await
             .unwrap();
         let observations = crate::diagnostics::Shared::default();
         observations.lock().unwrap().source(1, false);
         let relay = Relay {
             observations: observations.clone(),
-            client: reqwest::Client::new(),
-            base: reqwest::Url::parse("http://127.0.0.1:1/").unwrap(),
+            client: Client::new().unwrap(),
+            ws_client: ws_client().unwrap(),
+            base: Url::parse("http://127.0.0.1:1/").unwrap(),
             key: "PRIVATE-CREDENTIAL".into(),
             publisher: Uuid::new_v4(),
             observe_protocol: false,
@@ -815,8 +873,11 @@ mod tests {
                 let _ = stream.read(&mut request).unwrap();
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             });
-            let response = reqwest::Client::new()
-                .get(format!("http://{address}"))
+            let response = Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(&format!("http://{address}"))
                 .send()
                 .await
                 .unwrap();

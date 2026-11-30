@@ -8,8 +8,9 @@ fn failed(code: &'static str) -> PluginCommandError {
 }
 pub(crate) fn viewer_url(endpoint: &str, channel: &str) -> Result<String, &'static str> {
     let mut url = relay::validate_endpoint(endpoint, channel)?;
-    url.set_path("/live");
-    url.set_query(Some(&format!("channel={channel}")));
+    url.set_path("/live").map_err(|_| "invalid_endpoint")?;
+    url.set_query(Some(&format!("channel={channel}")))
+        .map_err(|_| "invalid_channel")?;
     Ok(url.to_string())
 }
 fn options(args: &[String]) -> Result<BTreeMap<String, String>, PluginCommandError> {
@@ -96,19 +97,20 @@ async fn value(
 async fn connectivity(endpoint: &str, channel: &str) -> Result<(), PluginCommandError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut url = relay::validate_endpoint(endpoint, channel).map_err(failed)?;
-    url.set_path("/health");
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    url.set_path("/health")
+        .map_err(|_| failed("invalid endpoint"))?;
+    let client = switchy_http::native::Client::builder()
+        .redirect_limit(0)
         .timeout(std::time::Duration::from_secs(3))
         .connect_timeout(std::time::Duration::from_secs(2))
         .build()
         .map_err(|_| failed("doctor transport unavailable"))?;
     let mut response = client
-        .get(url)
+        .request_to("GET", url)
         .send()
         .await
         .map_err(|_| failed("relay unreachable: check endpoint, DNS, TLS and deployment"))?;
-    if !response.status().is_success() {
+    if !(200..300).contains(&response.status()) {
         return Err(failed("relay health rejected: check deployment routes"));
     }
     let mut bytes = Vec::new();

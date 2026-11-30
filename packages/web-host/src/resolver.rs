@@ -321,9 +321,9 @@ fn write_manifest(directory: &Path) -> io::Result<()> {
 fn download_bundle(directory: &Path) -> io::Result<()> {
     // Explicit provider installation avoids depending on another entry point's TLS setup.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::blocking::Client::builder()
+    let client = switchy_http::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect_limit(5)
         .https_only(true)
         .build()
         .map_err(io::Error::other)?;
@@ -340,11 +340,11 @@ fn download_bundle(directory: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn download(client: &reqwest::blocking::Client, url: &str, limit: u64) -> io::Result<Vec<u8>> {
+fn download(client: &switchy_http::blocking::Client, url: &str, limit: u64) -> io::Result<Vec<u8>> {
     let response = client
         .get(url)
         .send()
-        .and_then(reqwest::blocking::Response::error_for_status)
+        .and_then(switchy_http::blocking::Response::error_for_status)
         .map_err(io::Error::other)?;
     if response.content_length().is_some_and(|size| size > limit) {
         return Err(io::Error::other("web download exceeds budget"));
@@ -632,7 +632,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         // Construct before starting a scoped server: a client setup panic must not
         // leave scope cleanup waiting for a connection that will never arrive.
-        let client = reqwest::blocking::Client::builder()
+        let client = switchy_http::blocking::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
