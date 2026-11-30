@@ -23,7 +23,7 @@ wayland-protocols-wlr = { workspace = true, features = ["client"] }
 x11rb                 = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default          = []

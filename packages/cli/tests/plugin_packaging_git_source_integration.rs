@@ -148,7 +148,7 @@ fn a_plugin_pinned_to_git_bmux_packages_itself() {
         .and_then(Path::parent)
         .expect("cargo target directory")
         .join("plugin-packaging/git-source-target");
-    let scratch = tempfile::Builder::new()
+    let scratch = switchy_fs::standard::temp_dir::Builder::new()
         .prefix("bmux-git-source-")
         .tempdir_in(
             target_dir

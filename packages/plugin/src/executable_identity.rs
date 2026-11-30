@@ -14,7 +14,7 @@ pub use retained::{retain as retain_executable, retain_snapshot as retain_execut
 #[cfg(target_os = "macos")]
 pub(super) fn try_clone_snapshot(input: &File) -> std::io::Result<File> {
     use std::os::unix::fs::PermissionsExt as _;
-    let directory = tempfile::Builder::new()
+    let directory = switchy_fs::standard::temp_dir::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let path = directory.path().join("snapshot");
@@ -214,7 +214,10 @@ mod windows_tests {
 
     #[test]
     fn windows_verified_open_denies_writes_and_replacement() {
-        let root = std::env::temp_dir().join(format!("bmux-windows-open-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-windows-open-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("worker.exe");
         std::fs::write(&path, b"abc").unwrap();
@@ -242,8 +245,10 @@ mod windows_tests {
         use windows_sys::Win32::System::IO::DeviceIoControl;
         const SET_REPARSE_POINT: u32 = 0x0009_00a4;
         const MOUNT_POINT_TAG: u32 = 0xa000_0003;
-        let root =
-            std::env::temp_dir().join(format!("bmux-windows-reparse-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-windows-reparse-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let link = root.join("junction");
         let target = root.join("target");

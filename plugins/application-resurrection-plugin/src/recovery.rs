@@ -2,7 +2,7 @@
 
 use crate::execution::Checkpoint;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(super) const MAX_DEPTH: usize = 16;
 

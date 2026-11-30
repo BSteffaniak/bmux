@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn resources_are_approved_frozen_and_resolved_relative_to_declaring_include() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         // Resources resolve to canonical paths (a temporary directory may sit behind a symlink,
         // as macOS's /var does), so expect them under the canonical root.
         let root = dir.path().canonicalize().unwrap();
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn resource_paths_and_environment_bindings_are_validated_without_values() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let source = root.path().join("main.dsl");
         for path in ["/tmp/absolute", "../escape", "missing.py"] {
             std::fs::write(&source, format!("@resource APP={path}\nnew-session\n")).unwrap();
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn resource_limits_and_script_aliases_are_rejected() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let source = root.path().join("main.dsl");
         std::fs::write(root.path().join("large.bin"), vec![0; 1024 * 1024 + 1]).unwrap();
         std::fs::write(&source, "@resource APP=large.bin\nnew-session\n").unwrap();
@@ -582,7 +582,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resource_symlinks_are_not_approved() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::write(root.path().join("app.py"), "bytes").unwrap();
         std::os::unix::fs::symlink("app.py", root.path().join("link.py")).unwrap();
         let source = root.path().join("main.dsl");
@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn approved_closure_rejects_changed_include_and_keeps_verified_bytes() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let main = root.path().join("main.dsl");
         let child = root.path().join("child.dsl");
         std::fs::write(&main, "@include child.dsl\n").unwrap();
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn source_snapshot_pins_includes_and_rejects_escape() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let source = root.path().join("deck");
         std::fs::create_dir(&source).unwrap();
         let main = source.join("main.playbook");
@@ -643,7 +643,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn source_snapshot_rejects_symlink_include() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let source = root.path().join("deck");
         std::fs::create_dir(&source).unwrap();
         let main = source.join("main.playbook");
@@ -811,7 +811,8 @@ mod tests {
 
     #[test]
     fn parse_file_merges_shell_from_include() {
-        let fixtures = tempfile::tempdir().expect("create private playbook fixtures");
+        let fixtures =
+            switchy_fs::standard::temp_dir::tempdir().expect("create private playbook fixtures");
         std::fs::write(
             fixtures.path().join("include_setup.dsl"),
             "@shell sh\nnew-session name='included'\nsleep ms=1\n",

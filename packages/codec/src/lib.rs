@@ -856,25 +856,25 @@ mod tests {
 
     #[test]
     fn roundtrip_uuid() {
-        let id = uuid::Uuid::new_v4();
+        let id = switchy_uuid::Uuid::new_v4();
         let bytes = to_vec(&id).unwrap();
-        let decoded: uuid::Uuid = from_bytes(&bytes).unwrap();
+        let decoded: switchy_uuid::Uuid = from_bytes(&bytes).unwrap();
         assert_eq!(decoded, id);
     }
 
     #[test]
     fn roundtrip_uuid_nil() {
-        let id = uuid::Uuid::nil();
+        let id = switchy_uuid::Uuid::nil();
         let bytes = to_vec(&id).unwrap();
-        let decoded: uuid::Uuid = from_bytes(&bytes).unwrap();
+        let decoded: switchy_uuid::Uuid = from_bytes(&bytes).unwrap();
         assert_eq!(decoded, id);
     }
 
     #[test]
     fn roundtrip_uuid_typed_stable() {
-        let id = uuid::Uuid::new_v4();
+        let id = switchy_uuid::Uuid::new_v4();
         let bytes = to_typed_vec(&id).unwrap();
-        let decoded: uuid::Uuid = from_typed_bytes(&bytes).unwrap();
+        let decoded: switchy_uuid::Uuid = from_typed_bytes(&bytes).unwrap();
         assert_eq!(decoded, id);
     }
 

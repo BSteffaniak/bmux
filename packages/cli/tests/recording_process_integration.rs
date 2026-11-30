@@ -53,7 +53,7 @@ impl RecordingEnv {
         let fixture_base = std::env::var_os("BMUX_RECORDING_TEST_TMP_ROOT")
             .map_or_else(std::env::temp_dir, PathBuf::from);
         assert!(fixture_base.is_absolute(), "fixture base must be absolute");
-        let root = fixture_base.join(format!("bmux-rp-{}", uuid::Uuid::new_v4().simple()));
+        let root = fixture_base.join(format!("bmux-rp-{}", switchy_uuid::Uuid::new_v4().simple()));
         let socket_base = std::env::var_os("BMUX_RECORDING_TEST_SOCKET_ROOT")
             .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
             .canonicalize()
@@ -61,7 +61,7 @@ impl RecordingEnv {
         assert!(socket_base.is_absolute(), "socket base must be absolute");
         // Exercise the default macOS TMPDIR byte budget in every process test,
         // instead of masking path regressions with an unusually short parent.
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let suffix = switchy_uuid::Uuid::new_v4().simple();
         let padding = 56usize
             .checked_sub(socket_base.as_os_str().len() + 1 + suffix.len())
             .expect("socket fixture parent must leave room for a 56-byte TMPDIR");
@@ -290,7 +290,7 @@ impl RecordingEnv {
                 .as_u64()
                 .is_some_and(|revision| revision > 0)
         );
-        uuid::Uuid::parse_str(value["recording_id"].as_str().expect("recording identity"))
+        switchy_uuid::Uuid::parse_str(value["recording_id"].as_str().expect("recording identity"))
             .expect("recording UUID");
         self.track_run(&value)
     }
@@ -300,7 +300,7 @@ impl RecordingEnv {
             .as_str()
             .expect("run-status.run_id")
             .to_owned();
-        uuid::Uuid::parse_str(&id).expect("run UUID");
+        switchy_uuid::Uuid::parse_str(&id).expect("run UUID");
         if !self.runs.borrow().contains(&id) {
             self.runs.borrow_mut().push(id.clone());
         }
@@ -408,7 +408,7 @@ impl RecordingEnv {
 
 #[test]
 fn fixture_tmp_cleanup_preserves_uncertain_and_live_runtimes() {
-    let parent = tempfile::tempdir().unwrap();
+    let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = parent.path().join("short");
     fs::create_dir(&root).unwrap();
     let runtime = root.join(format!("r-{}", "a".repeat(24))).join("runtime");
@@ -443,7 +443,7 @@ fn fixture_tmp_cleanup_preserves_uncertain_and_live_runtimes() {
 
 #[test]
 fn fixture_tmp_cleanup_removes_empty_root_and_rejects_unknown_entries() {
-    let parent = tempfile::tempdir().unwrap();
+    let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = parent.path().join("short");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("unknown"), b"preserve").unwrap();
@@ -1653,7 +1653,7 @@ fn gif_export_decodes_every_frame_and_animates() {
 fn foreground_run_reports_nonzero_child_exit_structurally() {
     let env = RecordingEnv::new();
     let script = env.script("nonzero-retry.sh", "printf nonzero; exit 7\n");
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let args = [
         "recording",
         "process",
@@ -1693,7 +1693,7 @@ fn foreground_run_reports_nonzero_child_exit_structurally() {
 fn durable_start_and_send_retries_do_not_duplicate_effects() {
     let env = RecordingEnv::new();
     let script = env.script("retry.sh", "stty -echo -opost\nprintf launch >> launch-count\nprintf 'Ready>'\nIFS= read -r first\nprintf 'FIRST:%s\\n' \"$first\"\nIFS= read -r second\nprintf 'SECOND:%s' \"$second\"\n");
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let args = [
         "recording",
         "process",
@@ -1737,7 +1737,7 @@ fn durable_start_and_send_retries_do_not_duplicate_effects() {
         !env.run(&conflict).status.success(),
         "conflicting start identity accepted"
     );
-    let send_key = uuid::Uuid::new_v4().to_string();
+    let send_key = switchy_uuid::Uuid::new_v4().to_string();
     let send = [
         "recording",
         "process",
@@ -1777,7 +1777,7 @@ fn durable_start_and_send_retries_do_not_duplicate_effects() {
         PRODUCT_WAIT,
         "--json",
     ]);
-    let second_key = uuid::Uuid::new_v4().to_string();
+    let second_key = switchy_uuid::Uuid::new_v4().to_string();
     env.json(&[
         "recording",
         "process",
@@ -2012,7 +2012,7 @@ fn server_sigkill_does_not_resurrect_recorded_execution_or_invent_completion() {
         "server-loss.sh",
         "stty -echo -opost\nprintf launch >> launch-count\nprintf '%s' \"$$\" > target.pid\nprintf 'Ready>'\nIFS= read -r line\nprintf 'UNEXPECTED_REPLAY:%s' \"$line\"\n",
     );
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let args = [
         "recording",
         "process",
@@ -2309,7 +2309,7 @@ fn nonzero_foreground_same_key_retry_retains_exit_and_one_launch() {
         "nonzero-retry.sh",
         "stty -opost\nprintf launch >> nonzero-launches\nprintf NONZERO\nexit 7\n",
     );
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let args = [
         "recording",
         "process",
@@ -2349,7 +2349,7 @@ fn foreground_run_retry_preserves_identity_and_one_launch() {
         "run-retry.sh",
         "stty -opost\nprintf launch >> run-launch-count\nprintf RUN_ONCE\n",
     );
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let args = [
         "recording",
         "process",

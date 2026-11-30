@@ -26,7 +26,7 @@ bmux_session_state          = { workspace = true }
 bmux_sessions_plugin_api    = { workspace = true }
 bmux_snapshot_runtime       = { workspace = true }
 serde_json                  = { workspace = true }
-uuid                        = { workspace = true, features = ["serde", "std"] }
+switchy_uuid                = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 bmux_plugin_test    = { workspace = true }

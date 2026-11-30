@@ -13,7 +13,7 @@ use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// A single follow relationship: `follower -> { leader, global }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

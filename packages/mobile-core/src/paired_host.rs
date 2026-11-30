@@ -11,7 +11,7 @@ use bmux_connections_plugin::paired_hosts::{self, PairRequest, PairedHosts, Role
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The name a mobile client announces in its `Hello`.
 pub const CLIENT_NAME: &str = "bmux-mobile";
@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn empty_store_lists_nothing_and_creates_no_state() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = PairedHostStore::new(root.path());
         assert_eq!(store.list().unwrap(), Vec::new());
         assert_eq!(
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn malformed_links_and_aliases_fail_before_dialing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = PairedHostStore::new(root.path());
         for link in ["", "iroh://node", "ssh://me@host", "bmux-pair:zzzz"] {
             assert!(

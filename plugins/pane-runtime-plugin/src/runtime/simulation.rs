@@ -13,12 +13,13 @@
 
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
 use bmux_session_models::{ClientId, SessionId};
+use switchy_uuid::Uuid;
 use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use switchy_async::sync::mpsc;
-use uuid::Uuid;
+
 
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
     TerminalExecutionRef as ExecutionRef, TerminalProgramOptions,

@@ -301,7 +301,7 @@ fn operator_starts_existing_source_without_taking_producer_ownership() {
     for profile in [false, true] {
         let mut server = super::recovery_tests::TestRelay::new(false);
         let controller = Controller::new().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let producer = Uuid::new_v4();
         let operator = Uuid::new_v4();
         let id = Uuid::new_v4().to_string();
@@ -402,7 +402,7 @@ fn operator_profile_start_rejects_missing_and_expired_sources_before_claiming_id
     for expired in [false, true] {
         let mut server = super::recovery_tests::TestRelay::new(false);
         let controller = Controller::new().unwrap();
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let id = Uuid::new_v4().to_string();
         if expired {
             controller.source(Uuid::new_v4(), &id, true).unwrap();

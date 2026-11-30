@@ -169,7 +169,7 @@ impl Default for performance_types::ProcessMetricsSnapshot {
 impl Default for performance_types::PaneMetricsSnapshot {
     fn default() -> Self {
         Self {
-            pane_id: uuid::Uuid::nil(),
+            pane_id: switchy_uuid::Uuid::nil(),
             session_id: None,
             pid: None,
             process_group_id: None,
@@ -250,7 +250,7 @@ pub const MIN_METRICS_INTERVAL_MS: u64 = 500;
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[test]
     fn metric_watch_normalizes_interval_and_metrics() {

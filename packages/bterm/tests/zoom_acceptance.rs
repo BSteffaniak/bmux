@@ -45,7 +45,7 @@ fn key(text: &str, phase: KeyPhase, modifiers: Modifiers) -> InputEvent {
 }
 
 fn resolve(document: &str) -> ResolvedConfiguration {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let options = ConfigOptions {
         policy: SourcePolicy::Explicit,
         ..ConfigOptions::default()
@@ -414,7 +414,7 @@ fn fractional_raster_cache_keeps_sizes_distinct_and_preserves_terminal_columns()
 
 #[test]
 fn remembered_target_is_isolated_by_runtime_and_survives_native_config_edits() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut configuration = resolve("");
     configuration.inputs.paths = BtermPaths::from_root(root.path().to_owned()).unwrap();
     let first = PreferenceStore::for_configuration(&configuration, "owned-runtime-a").unwrap();
@@ -445,7 +445,7 @@ fn remembered_target_is_isolated_by_runtime_and_survives_native_config_edits() {
 
 #[test]
 fn corrupt_preferences_are_explicit_and_not_silently_replaced() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut configuration = resolve("");
     configuration.inputs.paths = BtermPaths::from_root(root.path().to_owned()).unwrap();
     let store = PreferenceStore::for_configuration(&configuration, "owned-runtime").unwrap();

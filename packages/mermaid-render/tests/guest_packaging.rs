@@ -5,7 +5,7 @@ mod guest_build;
 
 #[test]
 fn reads_supplied_artifacts_without_modifying_them_and_reports_invalid_inputs() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = temporary.path().join("guest.wasm");
     assert_eq!(
         guest_build::read_wasm(&path).unwrap_err().kind(),
@@ -25,7 +25,7 @@ fn reads_supplied_artifacts_without_modifying_them_and_reports_invalid_inputs() 
 #[test]
 fn stages_an_independent_locked_workspace_outside_the_package() {
     let inputs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("guest");
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let guest = temporary.path().join("guest");
     let font = b"fixture font";
     guest_build::prepare(&inputs, &guest, font).unwrap();

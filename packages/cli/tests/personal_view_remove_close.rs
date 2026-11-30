@@ -28,7 +28,7 @@ use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_frontend_runtime::input::{
     InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, PhysicalKey,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const LIMIT: Duration = support::HANG_GUARD;
 /// Daemon startup and attach convergence deadline. Generous because a loaded

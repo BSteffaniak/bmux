@@ -4,7 +4,7 @@ use super::*;
 use iroh::SecretKey;
 use std::fmt;
 use std::str::FromStr;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub const CLUSTER_IDENTITY_VERSION: u8 = 1;
 pub const CLUSTER_ID_STORAGE_KEY: &str = "cluster.identity.cluster.v1";

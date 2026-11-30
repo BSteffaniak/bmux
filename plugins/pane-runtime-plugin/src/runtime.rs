@@ -111,7 +111,7 @@ use crate::padding::{
     PanePaddingConfig, PanePaddingMetadata, PanePaddingSpec, base_content_rect,
     padded_content_rect, validate_spec,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<Event, ErrorCode>;
 
@@ -7761,7 +7761,7 @@ impl SessionRuntimeManager {
             .and_then(|options| options.cwd)
             .or_else(|| pane_meta.resurrection.last_known_cwd.clone());
         let pane_exit_tx = self.pane_exit_tx.clone();
-        let shell_marker_token = crate::ids::new_uuid().simple().to_string();
+        let shell_marker_token = crate::ids::new_uuid().simple();
         let shell_integration_root = self
             .shell_integration_root
             .as_ref()
@@ -14656,7 +14656,7 @@ mod tests {
         assert!(right.observers().lock().unwrap().is_empty());
 
         // Each activation owns its reservation store and HUMAN input epochs.
-        let domain = tempfile::tempdir().expect("reservation domain");
+        let domain = switchy_fs::standard::temp_dir::tempdir().expect("reservation domain");
         reservations::activate_at_for_test(&left, domain.path());
         assert_eq!(reservations::idle_blocker(&left), None);
         assert!(
@@ -15042,7 +15042,7 @@ mod tests {
     async fn initial_shell_uses_conventional_owner_preserves_cwd_and_natural_tail() {
         use std::os::unix::fs::PermissionsExt;
         let host = crate::runtime::PaneRuntimeHost::detached();
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let shell = root.path().join("owned-shell");
         std::fs::write(&shell, "#!/bin/sh\npwd > witness\nprintf TAIL\n").unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -15382,7 +15382,7 @@ exit 7"#
         let mut manager =
             manager_with_runtime(session_id, runtime_with_panes(&[crate::ids::new_uuid()]));
         manager.runtimes.clear();
-        let witness = tempfile::tempdir().unwrap();
+        let witness = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut prepared = prepare_escaped_terminal_witness(&manager, session_id, witness.path());
         let _cleanup = ExecutionTestCleanup(Arc::clone(
             &prepared
@@ -15395,7 +15395,7 @@ exit 7"#
                 .unwrap()
                 .execution,
         ));
-        let capture_root = tempfile::tempdir().unwrap();
+        let capture_root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         *prepared
             .runtime
             .as_ref()
@@ -17982,7 +17982,7 @@ exit 7"#
     #[cfg(unix)]
     #[test]
     fn slow_inspection_probe_is_killed_and_reaped() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let pidfile = root.path().join("pid");
         let error = bounded_probe_output(
             std::process::Command::new("/bin/sh")
@@ -21232,7 +21232,7 @@ exit 7"#
         let pane = dummy_pane(crate::ids::new_uuid());
         let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
         *pane.execution.master.lock().unwrap() = Some(pty.master);
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) = capture_writer::CaptureWriter::start(capture).unwrap();
         *pane.execution.capture_writer.lock().unwrap() = Some(writer.clone());
@@ -21280,7 +21280,7 @@ exit 7"#
     #[switchy_async::test]
     async fn rejected_alternate_resize_does_not_publish_reserved_capture_event() {
         let pane = dummy_pane(crate::ids::new_uuid());
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) = capture_writer::CaptureWriter::start(capture).unwrap();
         *pane.execution.capture_writer.lock().unwrap() = Some(writer.clone());
@@ -22331,7 +22331,7 @@ exit 7"#
     #[cfg(unix)]
     #[test]
     fn fish_integration_restores_config_home_for_config_and_children() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let fish_dir = directory.path().join("fish");
         std::fs::create_dir(&fish_dir).unwrap();
         std::fs::write(
@@ -22368,7 +22368,7 @@ exit 7"#
     #[cfg(unix)]
     #[test]
     fn fish_shell_metadata_preserves_long_commands_and_directories() {
-        let directory = tempfile::Builder::new()
+        let directory = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(&"fish-metadata-".repeat(8))
             .tempdir()
             .unwrap();
@@ -23551,7 +23551,7 @@ exit 7"#
     #[switchy_async::test]
     async fn abandoning_preparation_never_launches_shell() {
         use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let marker = directory.path().join("launched");
         let shell = directory.path().join("test-shell");
         std::fs::write(&shell, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
@@ -23624,7 +23624,7 @@ exit 7"#
         let mut runtime = runtime_with_panes(&[pane_id]);
         runtime.zoomed_pane_id = Some(pane_id);
         let mut manager = manager_with_runtime(session_id, runtime);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         for cwd in [
             "relative".to_string(),
             directory
@@ -23670,7 +23670,7 @@ exit 7"#
         use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::InitialShellOptions;
         let host = crate::runtime::PaneRuntimeHost::detached();
         let host = &host;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let session_id = SessionId(crate::ids::new_uuid());
         let (pane_exit_tx, _pane_exit_rx) = mpsc::unbounded_channel();
         let mut manager = SessionRuntimeManager::new(
@@ -23694,7 +23694,7 @@ exit 7"#
         let runtime = manager.runtimes.get(&session_id).unwrap();
         let first = runtime.focused_pane_id;
         // Exercise the split path too, with a different directory from pane one.
-        let split_directory = tempfile::tempdir().unwrap();
+        let split_directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let split = manager
             .create_split_pane(
                 session_id,
@@ -23739,7 +23739,7 @@ exit 7"#
         let target = crate::ids::new_uuid();
         let manager = manager_with_runtime(session, runtime_with_panes(&[target]));
         let adapter = ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager)));
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let checks = AtomicUsize::new(0);
         let denied = adapter.split_fresh_shell(
             session,
@@ -23805,7 +23805,7 @@ exit 7"#
     async fn fresh_session_roster_failure_never_publishes_runtime() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let shell = directory.path().join("queued-output-shell");
         let ready = directory.path().join("ready");
         // Publication has not released the reader. Ensure output is queued
@@ -23879,7 +23879,7 @@ exit 7"#
         let manager = manager_with_runtime(existing, runtime_with_panes(&[target]));
         let adapter = ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager)));
         let session = SessionId(crate::ids::new_uuid());
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let checks = AtomicUsize::new(0);
         adapter
             .start_fresh_runtime_with_options(
@@ -24450,7 +24450,7 @@ exit 7"#
     fn process_signal_targets_group_with_named_signal() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = directory.path().join("capture");
         let script = directory.path().join("kill");
         std::fs::write(

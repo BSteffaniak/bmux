@@ -103,7 +103,7 @@ fn set_status_item_request_and_error_round_trip_through_service_codec() {
 fn notification_snapshot_round_trips() {
     let snapshot = notifications_list::NotificationSnapshot {
         notifications: vec![notifications_list::Notification {
-            id: uuid::Uuid::from_u128(7),
+            id: switchy_uuid::Uuid::from_u128(7),
             owner: "example.native".into(),
             title: "Deploy".into(),
             body: Some("finished".into()),

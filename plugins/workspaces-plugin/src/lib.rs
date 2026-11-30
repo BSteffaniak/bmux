@@ -38,7 +38,7 @@ use declaration::provides::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const DEFAULT_WORKSPACE_NAME: &str = "default";
 const DEFAULT_WORKSPACE_ATTRIBUTE: &str = "default";
@@ -1324,7 +1324,7 @@ mod tests {
             &Transport(std::sync::Arc::new(FailingStorage)),
             &state,
             super::WorkspaceRecord {
-                id: uuid::Uuid::new_v4(),
+                id: switchy_uuid::Uuid::new_v4(),
                 name: "new".into(),
             },
         )

@@ -23,7 +23,7 @@ use switchy_thread::sync::{Arc, Mutex, PoisonError};
 use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachPaneOutputBatch;
 use bmux_plugin_sdk::WireEventSink;
 use bmux_session_models::{ClientId, SessionId};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use bmux_pane_runtime_plugin_api::{
     FRAME_PUSH_KIND, OUTPUT_PUSH_KIND, PRODUCER_BARRIERS_CHANGED_KIND,

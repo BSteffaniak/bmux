@@ -4,7 +4,7 @@ use bmux_attach_layout_protocol::{
     AttachRect, AttachScene,
 };
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {

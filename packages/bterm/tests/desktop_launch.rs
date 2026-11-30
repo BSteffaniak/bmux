@@ -24,7 +24,7 @@ fn command(root: &std::path::Path) -> Command {
 #[test]
 fn missing_desktop_is_reported_before_runtime_connection() {
     use std::os::unix::fs::PermissionsExt as _;
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let tools = root.path().join("tools");
     std::fs::create_dir(&tools).unwrap();
     std::fs::write(tools.join("loginctl"), "#!/bin/sh\nexit 0\n").unwrap();
@@ -43,7 +43,7 @@ fn missing_desktop_is_reported_before_runtime_connection() {
 
 #[test]
 fn explicit_display_is_not_replaced_by_desktop_discovery() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let output = command(root.path())
         .env("DISPLAY", "invalid-display-name")
         .env("WINIT_UNIX_BACKEND", "x11")

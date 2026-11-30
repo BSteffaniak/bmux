@@ -21,7 +21,7 @@ use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, STATE_KIND};
 use bmux_tabs_plugin_api::tabs_catalog_v1 as catalog;
 use bmux_tabs_plugin_api::tabs_personal_commands as commands;
 use bmux_tabs_plugin_api::tabs_personal_views::{self as views, PersonalView, PersonalViewError};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Daemon readiness and convergence deadline. Generous because a loaded host
 /// can take far longer to boot a plugin-loaded debug server.

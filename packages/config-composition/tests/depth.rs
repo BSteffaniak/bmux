@@ -62,7 +62,7 @@ impl Codec for DeepCodec {
 }
 #[test]
 fn custom_codec_deep_result_is_rejected_and_dismantled_iteratively() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     std::fs::write(root.path().join("file"), "ignored").unwrap();
     let context = LoadContext::new(root.path().to_owned(), Default::default()).unwrap();
     let loader = Loader::builder()

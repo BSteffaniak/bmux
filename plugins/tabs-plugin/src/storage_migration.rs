@@ -54,8 +54,10 @@ mod tests {
 
     #[test]
     fn preserves_bytes_and_resumes_partial_migration() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tab-migration-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tab-migration-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let old = root.join("plugin-storage/bmux.windows");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("windows.order.bin"), b"exact original bytes").unwrap();
@@ -82,8 +84,10 @@ mod tests {
 
     #[test]
     fn current_storage_and_empty_installation_activate_repeatedly() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tab-migration-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tab-migration-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         migrate(&root).unwrap();
         let new = root.join("plugin-storage/bmux.tabs");
         std::fs::create_dir_all(&new).unwrap();
@@ -99,8 +103,10 @@ mod tests {
 
     #[test]
     fn conflicting_authorities_fail_without_overwrite() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tab-migration-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tab-migration-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(root.join("plugin-storage/bmux.windows")).unwrap();
         std::fs::create_dir_all(root.join("plugin-storage/bmux.tabs")).unwrap();
         assert!(migrate(&root).unwrap_err().contains("both"));

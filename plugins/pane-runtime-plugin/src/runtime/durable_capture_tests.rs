@@ -3,7 +3,7 @@ mod tests {
     use super::*;
     #[test]
     fn tiny_tail_is_durable_but_not_complete_until_real_eof() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"TAIL").unwrap();
         let (boundary, bytes) = DurableCapture::read(root.path(), 0, 4).unwrap();
@@ -17,7 +17,7 @@ mod tests {
     }
     #[test]
     fn backpressure_sized_capture_retains_exact_tail_and_rejects_truncation() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         for _ in 0..40 {
             capture.append(&[42; 8192]).unwrap();
@@ -36,7 +36,7 @@ mod tests {
         use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::{
             TerminalCaptureEvent, TerminalCaptureEventKind,
         };
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"before").unwrap();
         capture.resize(103, 31).unwrap();
@@ -78,7 +78,7 @@ mod tests {
     }
     #[test]
     fn reader_error_never_manufactures_complete_capture() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"prefix").unwrap();
         capture.end(Some("read failed".into())).unwrap();

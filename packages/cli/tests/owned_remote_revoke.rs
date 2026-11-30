@@ -7,7 +7,7 @@ use std::process::Command;
 
 #[test]
 fn revoke_without_device_on_a_fresh_install_reports_usage_not_lifecycle_failure() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let config = root.join("config.toml");
     std::fs::write(&config, "[plugins]\ndisabled = []\n").unwrap();

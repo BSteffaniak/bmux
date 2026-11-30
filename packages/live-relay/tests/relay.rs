@@ -2,7 +2,7 @@ use bmux_live_relay::{MAX_BYTES, Phase, Relay};
 use bmux_tui::{damage::Damage, geometry::Rect, presentation::PresentationState};
 use bmux_web_renderer::{BrowserFrame, decode_binary, encode_binary, encode_delta};
 use std::{fs, path::PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 struct Scratch(PathBuf);
 impl Scratch {

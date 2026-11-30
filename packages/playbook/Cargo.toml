@@ -59,10 +59,10 @@ serde   = { workspace = true, features = ["derive", "std"] }
 sha2    = { workspace = true }
 toml    = { workspace = true, features = ["parse"] }
 tracing = { workspace = true }
-uuid    = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default = []

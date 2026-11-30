@@ -52,7 +52,7 @@ fn age(at: Instant, now: Instant) -> u64 {
     u64::try_from(now.saturating_duration_since(at).as_millis()).unwrap_or(u64::MAX)
 }
 fn process_instance() -> &'static str {
-    PROCESS_INSTANCE.get_or_init(|| uuid::Uuid::new_v4().to_string())
+    PROCESS_INSTANCE.get_or_init(|| switchy_uuid::Uuid::new_v4().to_string())
 }
 // Generation strings are source-controlled opaque values: never echo them into logs/diagnostics.
 fn generation_fingerprint(generation: &str) -> String {
@@ -99,7 +99,7 @@ impl Observations {
     }
     fn instance(&self) -> &str {
         self.instance
-            .get_or_init(|| uuid::Uuid::new_v4().to_string())
+            .get_or_init(|| switchy_uuid::Uuid::new_v4().to_string())
     }
     pub(crate) fn transition(&mut self, local: &str, remote: &str) {
         let next = (local.to_owned(), remote.to_owned());

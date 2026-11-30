@@ -352,7 +352,7 @@ mod tests {
     use super::*;
     use bmux_plugin::{AttachVisualCellRef, ExtensionRect};
     use std::collections::BTreeMap;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     struct DecodedPresence<'a> {
         width: u16,

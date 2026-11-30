@@ -10,7 +10,7 @@
 //! use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
 //! use bmux_plugin::surface::{PluginSurface, PluginSurfaceId, PluginSurfaceRegion};
 //! use bmux_plugin::{ExtensionRect, RenderOp, RenderStyle};
-//! use uuid::Uuid;
+//! use switchy_uuid::Uuid;
 //!
 //! let owner = "example.presentation";
 //! let layout_id = PluginLayoutId::new(owner, "leading");
@@ -44,7 +44,7 @@ use crate::{ExtensionRect, RenderOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub mod embedded;
 
@@ -64,12 +64,12 @@ impl PluginSurfaceId {
     pub fn new(
         owner_plugin_id: impl Into<String>,
         local_id: impl Into<String>,
-        retained_id: Uuid,
+        retained_id: impl Into<Uuid>,
     ) -> Self {
         Self {
             owner_plugin_id: owner_plugin_id.into(),
             local_id: local_id.into(),
-            retained_id,
+            retained_id: retained_id.into(),
         }
     }
 }

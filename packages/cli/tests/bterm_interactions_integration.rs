@@ -24,8 +24,8 @@ async fn connect(endpoint: &bmux_ipc::IpcEndpoint) -> bmux_client::BmuxClient {
 
 async fn capture_through_background_route(
     owner: &mut bmux_client::StreamingBmuxClient,
-    session: uuid::Uuid,
-    pane: uuid::Uuid,
+    session: switchy_uuid::Uuid,
+    pane: switchy_uuid::Uuid,
 ) -> bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryCaptureV1 {
     let (sender, mut receiver) = switchy_async::sync::mpsc::channel(1);
     let mut route =

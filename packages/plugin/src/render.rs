@@ -46,7 +46,7 @@
 //!     AttachRenderExtension, ExtensionRect, RenderExtensionContext,
 //!     RenderExtensionLayer, RenderLayerScene, RenderStyle,
 //! };
-//! use uuid::Uuid;
+//! use switchy_uuid::Uuid;
 //!
 //! struct HeaderExtension;
 //!
@@ -89,7 +89,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub use bmux_presentation_scene::paint::{
     BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderExtensionLayer,

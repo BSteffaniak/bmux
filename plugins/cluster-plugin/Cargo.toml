@@ -36,7 +36,6 @@ switchy_async = { workspace = true, features = [
     "tokio",
 ] }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "rt",
     "rt-multi-thread",
@@ -45,7 +44,7 @@ tokio = { workspace = true, features = [
 ] }
 toml = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
-uuid = { workspace = true, features = ["std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -69,4 +68,4 @@ fail-on-warnings = [
 
 [dev-dependencies]
 serial_test = { workspace = true }
-uuid        = { workspace = true }
+switchy_uuid = { workspace = true }

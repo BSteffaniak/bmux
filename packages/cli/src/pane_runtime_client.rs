@@ -18,7 +18,7 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_session_models::SessionSelector;
 use std::future::Future;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type ClientResult<T> = bmux_client::Result<T>;
 
@@ -531,7 +531,7 @@ mod history_tests {
     async fn tail_joins_paginated_wrapped_rows_with_capture_width_padding() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 1,
                 truncated: false,
                 width: 4,
@@ -545,8 +545,8 @@ mod history_tests {
         };
         let first = super::captured_tail_window(
             &mut TailClient(0),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             1,
@@ -565,8 +565,8 @@ mod history_tests {
         );
         let initial = super::captured_history_window_outcome(
             &mut TailClient(0),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             3,
             1,
@@ -583,8 +583,8 @@ mod history_tests {
         );
         let refreshed = super::captured_history_window_outcome(
             &mut TailClient(0),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             3,
             1,
@@ -600,8 +600,8 @@ mod history_tests {
         let mut client = TailClient(0);
         let window = super::captured_tail_window(
             &mut client,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             0,
             1,
@@ -626,11 +626,11 @@ mod history_tests {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 4,
             height: 3,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             history_line_count: 1,
             history_truncated: false,
             pin: super::AttachState::PaneScrollbackPin {
-                pane_id: uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
                 pin_id: 1,
                 total_scrolled_rows: 1,
                 max_scrollback_offset: 1,
@@ -642,7 +642,7 @@ mod history_tests {
         // row begins at column four regardless of whether it contains any cells.
         let anchor = super::resolve_tail_entry(
             &mut client,
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             &capture,
             0,
             &mut 65536,
@@ -673,10 +673,10 @@ mod history_tests {
                 use super::AttachState::{HistoryEnd, HistoryFetchError, HistorySliceV1};
                 #[derive(serde::Deserialize)]
                 struct RowRequest {
-                    session_id: uuid::Uuid,
-                    pane_id: uuid::Uuid,
+                    session_id: switchy_uuid::Uuid,
+                    pane_id: switchy_uuid::Uuid,
                     pin_id: u64,
-                    capture_id: uuid::Uuid,
+                    capture_id: switchy_uuid::Uuid,
                     line_index: u32,
                     cell_offset: u32,
                     max_columns: u32,
@@ -723,7 +723,7 @@ mod history_tests {
     async fn empty_suffix_entry_and_refresh_preserve_boundary() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 0,
                 truncated: false,
                 width: 4,
@@ -737,8 +737,8 @@ mod history_tests {
         };
         let window = super::captured_history_window(
             &mut EmptySuffixClient(0),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             0,
             1,
@@ -751,8 +751,8 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&window.rows[0], 4), "    ");
         let refreshed = super::captured_history_window(
             &mut EmptySuffixClient(1),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             0,
             1,
@@ -766,8 +766,8 @@ mod history_tests {
         for width in [2, 8] {
             let resized = super::captured_history_window(
                 &mut EmptySuffixClient(1),
-                uuid::Uuid::new_v4(),
-                uuid::Uuid::new_v4(),
+                switchy_uuid::Uuid::new_v4(),
+                switchy_uuid::Uuid::new_v4(),
                 pin,
                 0,
                 1,
@@ -787,8 +787,8 @@ mod history_tests {
         }
         let backward = super::captured_history_window(
             &mut EmptySuffixClient(1),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             1,
             1,
@@ -806,11 +806,11 @@ mod history_tests {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
             height: 2,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             history_line_count: 1,
             history_truncated: false,
             pin: super::AttachState::PaneScrollbackPin {
-                pane_id: uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
                 pin_id: 1,
                 total_scrolled_rows: 1,
                 max_scrollback_offset: 1,
@@ -821,7 +821,7 @@ mod history_tests {
         let mut remaining = 65536;
         let mut styles = std::sync::Arc::new(Vec::new());
         let mut requests = 8;
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         let first = cache
             .resolve(
                 &mut HistoryClient,
@@ -870,7 +870,7 @@ mod history_tests {
         let mut client = CountingClient(0);
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 0,
                 truncated: false,
                 width: 2,
@@ -883,7 +883,11 @@ mod history_tests {
             created_epoch_secs: 0,
         };
         let mut cache = super::CapturedHistoryCache::default();
-        let identity = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), pin);
+        let identity = (
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            pin,
+        );
         let outcome = super::captured_history_window_cached(
             &mut client,
             identity,
@@ -955,7 +959,11 @@ mod history_tests {
 
     async fn assert_warm_worker_needs_no_service(
         cache: &super::CapturedHistoryCache,
-        identity: (uuid::Uuid, uuid::Uuid, bmux_attach_pipeline::ScrollbackPin),
+        identity: (
+            switchy_uuid::Uuid,
+            switchy_uuid::Uuid,
+            bmux_attach_pipeline::ScrollbackPin,
+        ),
     ) {
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
 
@@ -1006,7 +1014,11 @@ mod history_tests {
 
     async fn assert_resized_worker_needs_no_service(
         cache: &mut super::CapturedHistoryCache,
-        identity: (uuid::Uuid, uuid::Uuid, bmux_attach_pipeline::ScrollbackPin),
+        identity: (
+            switchy_uuid::Uuid,
+            switchy_uuid::Uuid,
+            bmux_attach_pipeline::ScrollbackPin,
+        ),
         window: &bmux_attach_pipeline::PaneScrollbackWindow,
     ) {
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
@@ -1065,10 +1077,14 @@ mod history_tests {
 
     fn assert_capture_replacement(
         cache: &mut super::CapturedHistoryCache,
-        identity: (uuid::Uuid, uuid::Uuid, bmux_attach_pipeline::ScrollbackPin),
+        identity: (
+            switchy_uuid::Uuid,
+            switchy_uuid::Uuid,
+            bmux_attach_pipeline::ScrollbackPin,
+        ),
     ) {
         assert!(cache.matches_capture(identity));
-        cache.prepare(uuid::Uuid::new_v4(), identity.1, identity.2);
+        cache.prepare(switchy_uuid::Uuid::new_v4(), identity.1, identity.2);
         assert!(!cache.matches_capture(identity));
         assert!(cache.decoded.lines.is_empty());
         let anchor = bmux_attach_pipeline::CapturedHistoryAnchor {
@@ -1082,7 +1098,7 @@ mod history_tests {
         cache.retain_images(
             2,
             &[bmux_attach_pipeline::CapturedHistoryAnchor {
-                capture_id: uuid::Uuid::new_v4(),
+                capture_id: switchy_uuid::Uuid::new_v4(),
                 ..anchor
             }],
             &[],
@@ -1094,7 +1110,11 @@ mod history_tests {
 
     fn assert_resident_under_pressure(
         cache: &mut super::CapturedHistoryCache,
-        identity: (uuid::Uuid, uuid::Uuid, bmux_attach_pipeline::ScrollbackPin),
+        identity: (
+            switchy_uuid::Uuid,
+            switchy_uuid::Uuid,
+            bmux_attach_pipeline::ScrollbackPin,
+        ),
         window: &bmux_attach_pipeline::PaneScrollbackWindow,
     ) {
         assert_numeric_index(cache, identity);
@@ -1119,7 +1139,11 @@ mod history_tests {
 
     fn assert_numeric_index(
         cache: &mut super::CapturedHistoryCache,
-        identity: (uuid::Uuid, uuid::Uuid, bmux_attach_pipeline::ScrollbackPin),
+        identity: (
+            switchy_uuid::Uuid,
+            switchy_uuid::Uuid,
+            bmux_attach_pipeline::ScrollbackPin,
+        ),
     ) {
         let remaining = cache.remaining;
         cache.remaining = 0;
@@ -1196,11 +1220,11 @@ mod history_tests {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
             height: 50,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             history_line_count: 0,
             history_truncated: false,
             pin: super::AttachState::PaneScrollbackPin {
-                pane_id: uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
                 pin_id: 1,
                 total_scrolled_rows: 0,
                 max_scrollback_offset: 0,
@@ -1210,7 +1234,7 @@ mod history_tests {
         let mut cache = super::CapturedLineCache::default();
         let mut remaining = 2 * 1024 * 1024;
         let mut styles = std::sync::Arc::new(Vec::new());
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         // Incrementally resolving tail lines used to retain each preceding
         // prefix again, exceeding 256 entries with only 23 source lines.
         let mut requests = 50;
@@ -1283,11 +1307,11 @@ mod history_tests {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
             height: 50,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             history_line_count: 1024,
             history_truncated: false,
             pin: super::AttachState::PaneScrollbackPin {
-                pane_id: uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
                 pin_id: 1,
                 total_scrolled_rows: 1024,
                 max_scrollback_offset: 1024,
@@ -1297,7 +1321,7 @@ mod history_tests {
         let mut cache = super::CapturedLineCache::default();
         let mut remaining = 16 * 1024 * 1024;
         let mut styles = std::sync::Arc::new(Vec::new());
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         for index in 0..1024 {
             let mut requests = 2;
             assert!(
@@ -1354,7 +1378,7 @@ mod history_tests {
 
     #[test]
     fn empty_image_coverage_is_local_but_never_crosses_capture_or_width() {
-        let id = uuid::Uuid::new_v4();
+        let id = switchy_uuid::Uuid::new_v4();
         let anchors = (0..50)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id: id,
@@ -1374,7 +1398,7 @@ mod history_tests {
         }
         assert!(cache.cached_images(40, &anchors[..20]).is_none());
         let mut other = anchors.clone();
-        other[0].capture_id = uuid::Uuid::new_v4();
+        other[0].capture_id = switchy_uuid::Uuid::new_v4();
         assert!(cache.cached_images(80, &other[..20]).is_none());
         assert!(cache.cached_images(80, &[]).is_none());
     }
@@ -1383,7 +1407,7 @@ mod history_tests {
     fn decoded_image_coverage_preserves_payload_and_bounds_eviction() {
         let mut cache = super::CapturedHistoryCache::default();
         let anchor = bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             line_index: 0,
             column: 0,
         };
@@ -1432,7 +1456,7 @@ mod history_tests {
             Cell, HistoryLineAssembly, HistorySlice, HistorySliceEnd, StyleId,
         };
         let mut cache = super::CapturedHistoryCache::default();
-        let capture = uuid::Uuid::new_v4();
+        let capture = switchy_uuid::Uuid::new_v4();
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
                 identity: capture,
@@ -1447,7 +1471,11 @@ mod history_tests {
             stream_end: 0,
             created_epoch_secs: 0,
         };
-        let identity = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), pin);
+        let identity = (
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            pin,
+        );
         cache.prepare(identity.0, identity.1, identity.2);
         for index in 0..10_000_u32 {
             let text = format!("row-{index:05} abcdefghijklmnopqrstuvwxyz");
@@ -1518,7 +1546,7 @@ mod history_tests {
 
     #[test]
     fn adjacent_empty_image_ranges_cover_navigation_without_rpc() {
-        let capture = uuid::Uuid::new_v4();
+        let capture = switchy_uuid::Uuid::new_v4();
         let anchors = (0..60)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id: capture,
@@ -1540,7 +1568,7 @@ mod history_tests {
         cache.image_coverage.remove(1);
         assert!(cache.cached_images(80, &anchors[10..30]).is_none());
         let other = [bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             ..anchors[0]
         }];
         assert!(cache.cached_images(80, &other).is_none());
@@ -1551,11 +1579,11 @@ mod history_tests {
         let capture = super::AttachState::HistoryCaptureV1 {
             width: 2,
             height: 2,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             history_line_count: 10,
             history_truncated: false,
             pin: super::AttachState::PaneScrollbackPin {
-                pane_id: uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
                 pin_id: 1,
                 total_scrolled_rows: 10,
                 max_scrollback_offset: 10,
@@ -1566,7 +1594,7 @@ mod history_tests {
         let mut bytes = 65536;
         let mut styles = std::sync::Arc::new(Vec::new());
         let mut requests = 10;
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         resident
             .resolve(
                 &mut HistoryClient,
@@ -1630,7 +1658,7 @@ mod history_tests {
         let mut cache = super::CapturedHistoryCache::default();
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 50,
                 truncated: false,
                 width: 80,
@@ -1642,7 +1670,11 @@ mod history_tests {
             stream_end: 0,
             created_epoch_secs: 0,
         };
-        let identity = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), pin);
+        let identity = (
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            pin,
+        );
         cache.prepare(identity.0, identity.1, pin);
         let before = cache.clone();
         for _ in 0..100 {
@@ -1687,7 +1719,7 @@ mod history_tests {
     async fn eviction_refetches_missing_lines_without_replacing_capture() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 1024,
                 truncated: false,
                 width: 2,
@@ -1699,7 +1731,11 @@ mod history_tests {
             stream_end: 9000,
             created_epoch_secs: 0,
         };
-        let identity = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), pin);
+        let identity = (
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            pin,
+        );
         let mut cache = super::CapturedHistoryCache::default();
         // Content anchors establish separated ranges without an unrelated
         // distant-offset scan.
@@ -1772,7 +1808,7 @@ mod history_tests {
     ))]
     #[test]
     fn resident_image_subrange_rebases_placement_locally() {
-        let capture = uuid::Uuid::new_v4();
+        let capture = switchy_uuid::Uuid::new_v4();
         let anchors = (0..4)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id: capture,
@@ -1810,7 +1846,7 @@ mod history_tests {
 
     #[test]
     fn resident_image_coverage_validates_source_width_and_gaps() {
-        let capture = uuid::Uuid::new_v4();
+        let capture = switchy_uuid::Uuid::new_v4();
         let anchors = (0..10_000)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id: capture,
@@ -1829,7 +1865,7 @@ mod history_tests {
         }
         assert!(cache.cached_images(40, &anchors[..24]).is_none());
         let mut replaced = anchors[..24].to_vec();
-        replaced[12].capture_id = uuid::Uuid::new_v4();
+        replaced[12].capture_id = switchy_uuid::Uuid::new_v4();
         assert!(cache.cached_images(80, &replaced).is_none());
         let mut missing = anchors[9_976..].to_vec();
         missing.last_mut().unwrap().line_index = 10_000;
@@ -1851,7 +1887,7 @@ mod history_tests {
 
     #[test]
     fn repeated_image_admission_preserves_budget_revision_and_other_ranges() {
-        let capture_id = uuid::Uuid::new_v4();
+        let capture_id = switchy_uuid::Uuid::new_v4();
         let anchors = (0..2)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id,
@@ -1881,7 +1917,7 @@ mod history_tests {
     #[test]
     fn refreshed_image_coverage_replaces_charge_without_mutating_snapshot() {
         let anchors = [bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             line_index: 0,
             column: 0,
         }];
@@ -1914,7 +1950,7 @@ mod history_tests {
 
     #[test]
     fn overlapping_empty_image_admission_reuses_existing_coverage() {
-        let capture_id = uuid::Uuid::new_v4();
+        let capture_id = switchy_uuid::Uuid::new_v4();
         let anchors = (0..1000)
             .map(|line_index| bmux_attach_pipeline::CapturedHistoryAnchor {
                 capture_id,
@@ -1942,12 +1978,12 @@ mod history_tests {
     #[test]
     fn mixed_capture_image_admission_is_transactionally_rejected() {
         let first = bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::from_u128(1),
+            capture_id: switchy_uuid::Uuid::from_u128(1),
             line_index: 0,
             column: 0,
         };
         let second = bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::from_u128(2),
+            capture_id: switchy_uuid::Uuid::from_u128(2),
             ..first
         };
         let mut cache = super::CapturedHistoryCache::default();
@@ -1967,7 +2003,7 @@ mod history_tests {
     fn retained_charge_includes_allocated_image_queue_slots() {
         let mut cache = super::CapturedHistoryCache::default();
         let anchor = bmux_attach_pipeline::CapturedHistoryAnchor {
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             line_index: 0,
             column: 0,
         };
@@ -2066,7 +2102,7 @@ mod history_tests {
     async fn captured_window_preserves_checked_contract_through_read_cache() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 1,
                 truncated: false,
                 width: 2,
@@ -2080,8 +2116,8 @@ mod history_tests {
         };
         let window = super::captured_history_window(
             &mut CheckedHistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             1,
@@ -2101,7 +2137,7 @@ mod history_tests {
     async fn captured_window_fetches_and_projects_history_without_live_tail() {
         let pin = bmux_attach_pipeline::ScrollbackPin {
             capture: Some(bmux_attach_pipeline::ScrollbackCapture {
-                identity: uuid::Uuid::new_v4(),
+                identity: switchy_uuid::Uuid::new_v4(),
                 lines: 1,
                 truncated: false,
                 width: 2,
@@ -2115,8 +2151,8 @@ mod history_tests {
         };
         let window = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             1,
@@ -2133,8 +2169,8 @@ mod history_tests {
         assert_eq!(anchor.column, 1);
         let narrow = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             2,
@@ -2149,8 +2185,8 @@ mod history_tests {
         assert_eq!(narrow.content_anchor(1, 0), Some(anchor));
         let anchored = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             1,
@@ -2162,8 +2198,8 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&anchored.rows[0], 1), "A");
         let scrolled = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             3,
             1,
@@ -2175,8 +2211,8 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&scrolled.rows[0], 1), "A");
         let returned = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             2,
             1,
@@ -2189,8 +2225,8 @@ mod history_tests {
         assert_eq!(returned.row_anchors.last(), narrow.row_anchors.last());
         let boundary = super::captured_history_window_outcome(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             1,
             1,
@@ -2205,8 +2241,8 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&boundary.rows[0], 1), "A");
         let refreshed = super::captured_history_window_outcome(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             1,
             1,
@@ -2221,8 +2257,8 @@ mod history_tests {
         assert_eq!(refreshed.row_anchors[0].line_index, 1);
         let overshoot = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             0,
             1,
@@ -2236,8 +2272,8 @@ mod history_tests {
         assert_eq!(bmux_terminal_grid::row_text(&overshoot.rows[0], 1), "B");
         let entered = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             1,
             1,
@@ -2249,8 +2285,8 @@ mod history_tests {
         assert_eq!(entered.row_anchors[0].line_index, 1);
         let refreshed = super::captured_history_window(
             &mut HistoryClient,
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             pin,
             1,
             1,

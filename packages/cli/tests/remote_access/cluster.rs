@@ -39,7 +39,7 @@ fn command(request: ControlCommandRequest) -> ControlCommand {
         schema_version: 1,
         principal_id: "principal:remote-access-gate9".to_string(),
         command_id: CommandId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         },
         issued_at_unix_ms: u64::try_from(
             std::time::SystemTime::now()
@@ -112,13 +112,13 @@ async fn pane(nodes: &mut Nodes, pane_id: &LogicalPaneId) -> LogicalPaneRecord {
 /// the worker runs it.
 pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word: &str) {
     let workspace_id = WorkspaceId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let tab_id = LogicalTabId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let pane_id = LogicalPaneId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let revision = mutate(
         ingress,
@@ -167,7 +167,7 @@ pub async fn place_pane(ingress: &mut Nodes, name: &str, worker_node: &str, word
     )
     .await;
     let record = pane(ingress, &pane_id).await;
-    let execution_id = uuid::Uuid::new_v4();
+    let execution_id = switchy_uuid::Uuid::new_v4();
     mutate(
         ingress,
         ControlCommandRequest::AssignExecution {

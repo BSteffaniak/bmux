@@ -25,7 +25,7 @@ use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, STATE_KIND};
 use bmux_tabs_plugin_api::tabs_personal_attachment as attachment;
 use bmux_tabs_plugin_api::tabs_personal_commands as commands;
 use bmux_tabs_plugin_api::tabs_personal_views as views;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const LIMIT: Duration = support::HANG_GUARD;
 /// Daemon startup and attach convergence deadline. Generous because a loaded

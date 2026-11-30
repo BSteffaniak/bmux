@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tempfile::TempDir;
+use switchy_fs::standard::temp_dir::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -358,7 +358,7 @@ async fn negotiated_binary_resources_and_repair() {
 }
 
 fn fixture() -> (TempDir, HostConfig) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     for (filename, bytes) in [
         (
             "index.html",

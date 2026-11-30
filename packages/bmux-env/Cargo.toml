@@ -25,7 +25,7 @@ clap       = { workspace = true, features = ["derive", "help", "std", "usage"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 fail-on-warnings = ["bmux_slots/fail-on-warnings"]

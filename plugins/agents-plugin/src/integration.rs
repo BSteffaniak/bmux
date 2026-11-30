@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn installing_keeps_other_settings_in_order_and_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let settings = dir.path().join("settings.json");
         std::fs::write(
             &settings,
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn hooks_are_added_to_new_settings_and_removed_entirely() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         install_claude(dir.path()).unwrap();
         uninstall_claude(dir.path()).unwrap();
         let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn unparsable_settings_are_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let settings = dir.path().join("settings.json");
         std::fs::write(&settings, "{ not json").unwrap();
         assert!(
@@ -432,7 +432,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_script_writes_a_marked_report() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let script = dir.path().join(SCRIPT_NAME);
         // Write to a file standing in for /dev/tty.
         std::fs::write(&script, CLAUDE_SCRIPT.replace("/dev/tty", "\"$OUT\"")).unwrap();

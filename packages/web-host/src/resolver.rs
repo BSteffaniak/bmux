@@ -159,7 +159,7 @@ fn resolve(cache: &Path) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let stage = tempfile::Builder::new()
+    let stage = switchy_fs::standard::temp_dir::Builder::new()
         .prefix(".setup-")
         .tempdir_in(&parent)?;
     let source = Path::new(env!("BMUX_WEB_SOURCE_ROOT"));
@@ -376,7 +376,7 @@ fn build_source(root: &Path, output: &Path, cache: &Path) -> io::Result<()> {
         sync_directory(&tools)?;
         sync_directory(cache)?;
     } else {
-        let stage = tempfile::Builder::new()
+        let stage = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(".tools-")
             .tempdir_in(cache)?;
         let exact_version = format!("={WASM_BINDGEN_VERSION}");
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn bundle_file_errors_identify_path_size_and_limit() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = dir.path().join("oversized.wasm");
         fs::write(&path, [0_u8; 9]).unwrap();
         let error = read_regular(&path, 8).unwrap_err().to_string();
@@ -532,9 +532,9 @@ mod tests {
 
     #[test]
     fn source_mismatch_never_provisions_tools_or_executes_setup() {
-        let source = tempfile::tempdir().unwrap();
-        let cache = tempfile::tempdir().unwrap();
-        let output = tempfile::tempdir().unwrap();
+        let source = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let cache = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let output = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(build_source(source.path(), output.path(), cache.path()).is_err());
         assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
         assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
@@ -576,7 +576,7 @@ mod tests {
     }
     #[test]
     fn manifest_rejects_schema_identity_traversal_and_duplicates() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fixture(directory.path());
         let bytes = fs::read(directory.path().join("manifest.json")).unwrap();
         for mutation in ["schema", "identity", "path", "duplicate", "size"] {
@@ -595,7 +595,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_assets_are_rejected() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fixture(directory.path());
         fs::rename(
             directory.path().join("style.css"),
@@ -607,22 +607,22 @@ mod tests {
     }
     #[test]
     fn source_missing_or_mismatched_is_rejected_before_execution() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(verify_source(directory.path()).is_err());
     }
     #[test]
     fn atomic_publication_rejects_incomplete_and_never_overwrites() {
-        let cache = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(cache.path()).unwrap();
+        let cache = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let stage = switchy_fs::standard::temp_dir::tempdir_in(cache.path()).unwrap();
         let destination = cache.path().join("bundle");
         durable_file(&stage.path().join("index.html"), b"partial").unwrap();
         assert!(publish_bundle(stage.path(), &destination, cache.path()).is_err());
         assert!(!destination.exists());
-        let valid = tempfile::tempdir_in(cache.path()).unwrap();
+        let valid = switchy_fs::standard::temp_dir::tempdir_in(cache.path()).unwrap();
         fixture(valid.path());
         publish_bundle(valid.path(), &destination, cache.path()).unwrap();
         verify_bundle(&destination).unwrap();
-        let another = tempfile::tempdir_in(cache.path()).unwrap();
+        let another = switchy_fs::standard::temp_dir::tempdir_in(cache.path()).unwrap();
         fixture(another.path());
         assert!(publish_bundle(another.path(), &destination, cache.path()).is_err());
         verify_bundle(&destination).unwrap();
@@ -697,7 +697,7 @@ mod tests {
     }
     #[test]
     fn source_fingerprint_changes_with_source_bytes() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         for name in [
             "Cargo.lock",
             "flake.nix",
@@ -760,7 +760,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
-            let outside = tempfile::tempdir().unwrap();
+            let outside = switchy_fs::standard::temp_dir::tempdir().unwrap();
             symlink(outside.path(), directory.path().join("packages/escaped")).unwrap();
             fs::write(
                 directory.path().join("packages/presenter/Cargo.toml"),
@@ -777,7 +777,7 @@ mod tests {
     }
     #[test]
     fn corrupt_private_tool_is_rejected_without_executing_it() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::create_dir(directory.path().join("bin")).unwrap();
         fs::write(
             directory.path().join("bin/wasm-bindgen"),
@@ -805,8 +805,8 @@ mod tests {
     /// A temporary cache root with its symlinks resolved: the cache rejects
     /// symlinked ancestors, and macOS keeps temporary files under `/var`, a
     /// symlink to `/private/var`.
-    fn cache_root() -> (tempfile::TempDir, PathBuf) {
-        let cache = tempfile::tempdir().unwrap();
+    fn cache_root() -> (switchy_fs::standard::temp_dir::TempDir, PathBuf) {
+        let cache = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = cache.path().canonicalize().unwrap();
         (cache, root)
     }

@@ -1,7 +1,7 @@
 //! Versioned native pointer output. This is metadata, never terminal escape input.
 use bmux_terminal_protocol::pointer_shape::PointerShape;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::connection::TerminalChunk;
 use crate::error::{MobileCoreError, Result};

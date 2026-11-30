@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use switchy_async::sync::{mpsc, oneshot};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const SESSION_COMMAND_BUFFER: usize = 64;
 const OUTPUT_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;

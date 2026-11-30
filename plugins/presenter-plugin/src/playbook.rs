@@ -170,11 +170,11 @@ mod tests {
     #[switchy_async::test]
     async fn capture_rejects_foreign_target_without_replacing_retained_view() {
         use switchy_async::io::AsyncWriteExt;
-        let expected = uuid::Uuid::new_v4();
-        let foreign = uuid::Uuid::new_v4();
+        let expected = switchy_uuid::Uuid::new_v4();
+        let foreign = switchy_uuid::Uuid::new_v4();
         let (mut writer, reader) = switchy_async::io::duplex(64);
         let mut header = Vec::from(&b"BMAO\x01"[..]);
-        header.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        header.extend_from_slice(switchy_uuid::Uuid::new_v4().as_bytes());
         header.extend_from_slice(foreign.as_bytes());
         writer.write_all(&header).await.unwrap();
         drop(writer);
@@ -214,8 +214,10 @@ mod tests {
     }
     #[test]
     fn approval_rejects_changed_source_without_executing_it() {
-        let root =
-            std::env::temp_dir().join(format!("presenter-approval-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "presenter-approval-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let deck_path = root.join("deck.md");
         let playbook = root.join("demo.dsl");

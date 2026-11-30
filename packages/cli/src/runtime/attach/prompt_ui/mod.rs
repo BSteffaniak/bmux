@@ -41,7 +41,7 @@ use scaffold::{BodyMeasure, Chrome, GeometryRequest, PromptTheme, ScaffoldGeomet
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use switchy_async::sync::oneshot;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const PROMPT_OVERLAY_SURFACE_ID: Uuid = Uuid::from_u128(2);
 

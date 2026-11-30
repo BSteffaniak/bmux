@@ -20,7 +20,7 @@ struct Managed {
     host: Host,
     source: PathBuf,
     run_id: String,
-    participants: BTreeMap<String, Option<uuid::Uuid>>,
+    participants: BTreeMap<String, Option<switchy_uuid::Uuid>>,
     _playbook_approval: Option<crate::playbook::Approval>,
 }
 type HostMap = Mutex<BTreeMap<String, Managed>>;
@@ -256,7 +256,7 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
                 let participant = host.authenticate(PROTOCOL_VERSION, Some(&secret), InteractionMode::ReceiveOnly)?;
                 let run_id = host.cursor(&participant)?.run_id;
                 host.disconnect(&participant);
-                let id = uuid::Uuid::new_v4().to_string();
+                let id = switchy_uuid::Uuid::new_v4().to_string();
                 let info = manage::HostInfo { id: id.clone(), run_id: run_id.clone(), source: source.to_string_lossy().into_owned() };
                 let mut all = hosts().lock().map_err(|_| anyhow::anyhow!("host registry poisoned"))?;
                 anyhow::ensure!(all.len() < 16, "managed host limit exceeded");
@@ -276,7 +276,7 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
                 let p = host.authenticate(PROTOCOL_VERSION, Some(&secret), InteractionMode::ReceiveOnly)?;
                 let run_id = host.cursor(&p)?.run_id;
                 host.disconnect(&p);
-                let id = uuid::Uuid::new_v4().to_string();
+                let id = switchy_uuid::Uuid::new_v4().to_string();
                 let mut all = hosts().lock().map_err(|_| anyhow::anyhow!("host registry poisoned"))?;
                 anyhow::ensure!(all.len() < 16, "managed host limit exceeded");
                 let info = manage::HostInfo { id: id.clone(), run_id: run_id.clone(), source: source.to_string_lossy().into_owned() };

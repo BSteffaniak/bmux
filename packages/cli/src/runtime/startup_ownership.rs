@@ -649,7 +649,7 @@ mod windows_claim_tests {
 
     #[test]
     fn bind_poll_rejects_corrupt_claim_without_releasing_exclusion() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),

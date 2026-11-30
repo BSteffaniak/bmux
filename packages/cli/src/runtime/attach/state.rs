@@ -28,7 +28,7 @@ use bmux_terminal::event::MouseEvent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::prompt_ui::AttachPromptState;
 

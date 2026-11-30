@@ -5,7 +5,7 @@ use std::time::Duration;
 
 #[test]
 fn private_cache_files_lock_and_publish_without_overwrite() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let cache = temporary.path().join("cache");
     private_directory(&cache).unwrap();
     let directory = open_directory(&cache).unwrap();
@@ -39,7 +39,7 @@ fn private_cache_files_lock_and_publish_without_overwrite() {
 
 #[test]
 fn assets_are_handle_relative_and_hold_ancestors_against_rename() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = temporary.path().join("assets");
     fs::create_dir(&path).unwrap();
     fs::write(path.join("index.html"), b"hello").unwrap();
@@ -60,7 +60,7 @@ fn assets_are_handle_relative_and_hold_ancestors_against_rename() {
 
 #[test]
 fn junction_ancestor_is_rejected_without_symlink_privileges() {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let target = temporary.path().join("target");
     let alias = temporary.path().join("alias");
     fs::create_dir(&target).unwrap();

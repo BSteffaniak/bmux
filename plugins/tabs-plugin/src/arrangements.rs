@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    pub orders: BTreeMap<uuid::Uuid, Vec<uuid::Uuid>>,
-    pub pending: BTreeMap<uuid::Uuid, uuid::Uuid>,
+    pub orders: BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>,
+    pub pending: BTreeMap<switchy_uuid::Uuid, switchy_uuid::Uuid>,
 }
 
 fn state_key() -> bmux_plugin_sdk::StorageKey {
@@ -66,13 +66,14 @@ fn key() -> bmux_plugin_sdk::StorageKey {
 
 pub fn read(
     caller: &impl HostRuntimeApi,
-) -> Result<Option<BTreeMap<uuid::Uuid, Vec<uuid::Uuid>>>, String> {
+) -> Result<Option<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>>, String> {
     read_state(caller).map(|state| state.map(|state| state.orders))
 }
 
-fn decode(bytes: &[u8]) -> Result<BTreeMap<uuid::Uuid, Vec<uuid::Uuid>>, String> {
-    let orders: BTreeMap<uuid::Uuid, Vec<uuid::Uuid>> = serde_json::from_slice(bytes)
-        .map_err(|error| format!("invalid tab arrangements: {error}"))?;
+fn decode(bytes: &[u8]) -> Result<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>, String> {
+    let orders: BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>> =
+        serde_json::from_slice(bytes)
+            .map_err(|error| format!("invalid tab arrangements: {error}"))?;
     for order in orders.values() {
         let mut ids = std::collections::HashSet::new();
         if order.iter().any(|id| !ids.insert(*id)) {
@@ -85,7 +86,7 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<uuid::Uuid, Vec<uuid::Uuid>>, String>
 pub fn write(
     states: &PluginStateRegistry,
     caller: &impl HostRuntimeApi,
-    orders: &BTreeMap<uuid::Uuid, Vec<uuid::Uuid>>,
+    orders: &BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid::Uuid>>,
 ) -> Result<(), String> {
     let mut state = read_state(caller)?.unwrap_or_default();
     state.orders = orders.clone();
@@ -125,7 +126,8 @@ pub fn activate(
                         .strip_prefix("tabs.order.")
                         .and_then(|name| name.strip_suffix(".bin"))
                     {
-                        let id = uuid::Uuid::parse_str(id).map_err(|error| error.to_string())?;
+                        let id =
+                            switchy_uuid::Uuid::parse_str(id).map_err(|error| error.to_string())?;
                         orders.insert(
                             id,
                             parse_stored_tab_order_value(
@@ -136,7 +138,7 @@ pub fn activate(
                 }
             }
             if let Some(legacy) = legacy {
-                orders.entry(uuid::Uuid::nil()).or_insert(legacy);
+                orders.entry(switchy_uuid::Uuid::nil()).or_insert(legacy);
             }
             // One commit switches authority. Old files remain untouched for
             // interruption recovery and are never consulted after this commit.
@@ -243,7 +245,10 @@ mod tests {
     fn snapshot_versions_preserve_pending_intent_and_reject_unknown_versions() {
         let state = State {
             orders: BTreeMap::new(),
-            pending: BTreeMap::from([(uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2))]),
+            pending: BTreeMap::from([(
+                switchy_uuid::Uuid::from_u128(1),
+                switchy_uuid::Uuid::from_u128(2),
+            )]),
         };
         let snapshot = StatefulPluginSnapshot::new(ID, 2, serde_json::to_vec(&state).unwrap());
         assert_eq!(snapshot_state(&snapshot).unwrap().pending, state.pending);
@@ -255,15 +260,18 @@ mod tests {
     #[test]
     fn rejects_corrupt_and_duplicate_references() {
         assert!(decode(b"not-json").is_err());
-        let id = uuid::Uuid::nil();
+        let id = switchy_uuid::Uuid::nil();
         let bytes = format!("{{\"{id}\":[\"{id}\",\"{id}\"]}}");
         assert!(decode(bytes.as_bytes()).is_err());
     }
     #[test]
     fn round_trip_preserves_absent_resource_references() {
         let orders = BTreeMap::from([(
-            uuid::Uuid::nil(),
-            vec![uuid::Uuid::from_u128(99), uuid::Uuid::from_u128(1)],
+            switchy_uuid::Uuid::nil(),
+            vec![
+                switchy_uuid::Uuid::from_u128(99),
+                switchy_uuid::Uuid::from_u128(1),
+            ],
         )]);
         assert_eq!(
             decode(&serde_json::to_vec(&orders).unwrap()).unwrap(),

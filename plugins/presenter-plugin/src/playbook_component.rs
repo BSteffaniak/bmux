@@ -464,7 +464,7 @@ mod tests {
         )
         .unwrap();
         let snapshot = LifecycleSnapshot {
-            owner_epoch: uuid::Uuid::new_v4(),
+            owner_epoch: switchy_uuid::Uuid::new_v4(),
             revision: 0,
             attempt: None,
             acknowledgment: None,
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn preview_reserves_terminal_height_without_starting_an_attempt() {
         let snapshot = LifecycleSnapshot {
-            owner_epoch: uuid::Uuid::new_v4(),
+            owner_epoch: switchy_uuid::Uuid::new_v4(),
             revision: 0,
             attempt: None,
             acknowledgment: None,
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn tiny_modal_clips_buttons_and_uses_only_scene_targets() {
         let snapshot = LifecycleSnapshot {
-            owner_epoch: uuid::Uuid::new_v4(),
+            owner_epoch: switchy_uuid::Uuid::new_v4(),
             revision: 0,
             attempt: None,
             acknowledgment: None,
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn play_toggle_follows_authoritative_pause_state() {
         let fixture_snapshot = LifecycleSnapshot {
-            owner_epoch: uuid::Uuid::new_v4(),
+            owner_epoch: switchy_uuid::Uuid::new_v4(),
             revision: 0,
             attempt: None,
             acknowledgment: None,

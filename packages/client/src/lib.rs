@@ -61,9 +61,9 @@ use bmux_plugin_sdk::{
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
+use switchy_uuid::Uuid;
 use thiserror::Error;
 use tracing::{debug, trace, warn};
-use uuid::Uuid;
 
 /// Result type for client operations.
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -1640,7 +1640,7 @@ impl StreamingBmuxClient {
     /// Returns an error if the response is rejected.
     pub async fn respond_device_seal_broker(
         &mut self,
-        request_id: uuid::Uuid,
+        request_id: switchy_uuid::Uuid,
         ok: bool,
         payload: Vec<u8>,
         error: Option<String>,
@@ -2106,8 +2106,8 @@ mod tests {
     use bmux_ipc::transport::ErasedIpcStream;
     use std::fs;
     use std::time::Duration;
-    use tempfile::TempDir;
-    use uuid::Uuid;
+    use switchy_fs::standard::temp_dir::TempDir;
+    use switchy_uuid::Uuid;
 
     mod error_class {
         use super::super::{
@@ -2368,7 +2368,7 @@ mod tests {
     }
 
     fn temp_dir() -> TempDir {
-        tempfile::Builder::new()
+        switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-client-test-")
             .tempdir()
             .expect("temp dir should be created")

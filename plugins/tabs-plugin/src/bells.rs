@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use bmux_plugin::{AttachAlert, AttachBellPolicy, AttachPresentationResources};
 use bmux_tabs_plugin_api::{tabs_bells, tabs_local_view};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// What bells have been seen, and which are new.
 #[derive(Debug, Default)]

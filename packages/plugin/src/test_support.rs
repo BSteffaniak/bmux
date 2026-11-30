@@ -55,7 +55,15 @@ use std::sync::Arc;
 /// 7. `payload` — serialized request bytes.
 #[allow(clippy::type_complexity)]
 pub type TestServiceRouter = Arc<
-    dyn Fn(&str, Option<uuid::Uuid>, &str, ServiceKind, &str, &str, Vec<u8>) -> Result<Vec<u8>>
+    dyn Fn(
+            &str,
+            Option<switchy_uuid::Uuid>,
+            &str,
+            ServiceKind,
+            &str,
+            &str,
+            Vec<u8>,
+        ) -> Result<Vec<u8>>
         + Send
         + Sync,
 >;

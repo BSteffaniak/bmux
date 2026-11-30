@@ -10,7 +10,7 @@
 //! ```ignore
 //! use bmux_tabs_plugin_api::tabs_state::TabsStateService;
 //!
-//! fn somewhere(state: &dyn TabsStateService, id: uuid::Uuid) {
+//! fn somewhere(state: &dyn TabsStateService, id: switchy_uuid::Uuid) {
 //!     let focused = state.focused_pane(id);
 //!     // ...
 //! }

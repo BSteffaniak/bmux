@@ -14,7 +14,7 @@ use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
 use bmux_terminal::event::Event;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::types::SandboxEnvMode;
 

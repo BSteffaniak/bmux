@@ -1597,7 +1597,7 @@ pub(super) fn plugin_command_context(
     plugin_search_roots: Vec<String>,
     registered_plugins: Vec<bmux_plugin_sdk::RegisteredPluginInfo>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
 ) -> NativeCommandContext {
     let host = plugin_host_for_declaration(declaration, paths, config, available_services.clone());
@@ -2568,7 +2568,7 @@ pub(super) fn run_plugin_keybinding_command(
     command_name: &str,
     args: &[String],
     kernel_client_factory: Option<&KernelClientFactory>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
 ) -> Result<PluginCommandExecution> {
     run_plugin_keybinding_command_with_active_bindings(
         plugin_id,
@@ -2585,7 +2585,7 @@ pub(super) fn run_plugin_keybinding_command_with_active_bindings(
     command_name: &str,
     args: &[String],
     kernel_client_factory: Option<&KernelClientFactory>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
 ) -> Result<PluginCommandExecution> {
     run_plugin_command_internal(
@@ -2605,7 +2605,7 @@ pub(super) fn run_plugin_keybinding_command_with_dispatch(
     plugin_id: &str,
     command_name: &str,
     args: &[String],
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
     dispatch: super::plugin_kernel::CommandDispatch,
     frontends: Option<&OwnedFrontends>,
@@ -2651,7 +2651,7 @@ pub(super) fn run_plugin_command_with_selected_dispatch(
 pub(super) fn run_plugin_command_with_service_authority(
     state: &RuntimeCommandState,
     request: &bmux_plugin_sdk::PluginCliCommandRequest,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     authority: super::plugin_kernel::AuthenticatedServiceInvocation,
     startup_instances: &[ProductionPlugin],
 ) -> Result<PluginCommandExecution> {
@@ -2714,7 +2714,7 @@ pub(super) fn run_plugin_keybinding_command_with_state(
     command_name: &str,
     args: &[String],
     kernel_client_factory: Option<&KernelClientFactory>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
 ) -> Result<PluginCommandExecution> {
     run_plugin_command_internal_with_state(
         Some(state),
@@ -2799,7 +2799,7 @@ pub(super) fn run_plugin_command_internal(
     command_name: &str,
     args: &[String],
     kernel_client_factory: Option<&KernelClientFactory>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
     invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
 ) -> Result<PluginCommandExecution> {
@@ -2868,7 +2868,7 @@ fn run_plugin_command_internal_with_state(
     command_name: &str,
     args: &[String],
     kernel_client_factory: Option<&KernelClientFactory>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
     invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
     command_dispatch: Option<super::plugin_kernel::CommandDispatch>,
@@ -3654,7 +3654,7 @@ mod tests {
     use bmux_plugin::{PluginManifest, PluginRegistry};
     use std::ffi::OsString;
     use std::fs;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[cfg(not(feature = "bundled-plugin-cluster"))]
     #[test]

@@ -14,8 +14,8 @@ use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command as ProcessCommand, Stdio};
+use switchy_uuid::Uuid;
 use tracing::{Level, warn};
-use uuid::Uuid;
 
 const BOOTSTRAP_RECORDING_START_ENV: &str = "BMUX_BOOTSTRAP_RECORDING_START";
 
@@ -1632,7 +1632,7 @@ mod tests {
             tracing::info!(target: "bmux", "command-log-final-record");
             return;
         }
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1655,7 +1655,7 @@ mod tests {
         use crate::runtime::startup_ownership::StartupOwnership;
         use std::time::{Duration, Instant};
 
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),
@@ -1753,7 +1753,7 @@ mod tests {
     async fn startup_log_creates_missing_runtime_directory_and_truncates_on_restart() {
         use std::io::Write;
 
-        let root = tempfile::tempdir().expect("temporary directory");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary directory");
         let runtime_dir = root.path().join("runtimes").join("test");
         assert!(!runtime_dir.exists());
         let mut log = open_server_startup_log(&runtime_dir).expect("open startup log");
@@ -1802,7 +1802,7 @@ mod tests {
     #[test]
     fn startup_log_allows_shared_ancestors_but_rejects_symlink_artifacts() {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
         let runtime = root.path().join("runtime");
         drop(open_server_startup_log(&runtime).unwrap());
@@ -1817,7 +1817,7 @@ mod tests {
 
     #[test]
     fn startup_log_reports_invalid_runtime_directory() {
-        let root = tempfile::tempdir().expect("temporary directory");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary directory");
         let runtime_dir = root.path().join("not-a-directory");
         std::fs::write(&runtime_dir, b"existing file").expect("create blocking file");
         let error = open_server_startup_log(&runtime_dir).expect_err("must reject file");

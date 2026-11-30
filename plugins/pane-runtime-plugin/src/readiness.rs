@@ -209,7 +209,7 @@ pub(crate) fn snapshot(host: &crate::runtime::PaneRuntimeHost) -> Result<Runtime
 
 pub(crate) fn fence(
     host: &crate::runtime::PaneRuntimeHost,
-    instance: uuid::Uuid,
+    instance: switchy_uuid::Uuid,
 ) -> Result<RuntimeReadiness, String> {
     // Never take the execution-manager lock while holding the admission lock:
     // ordinary spawn holds the manager lock before checking admission.
@@ -227,7 +227,7 @@ pub(crate) fn fence(
 
 fn apply_fence(
     state: &mut RuntimeReadiness,
-    instance: uuid::Uuid,
+    instance: switchy_uuid::Uuid,
     blocker: Option<String>,
 ) -> Result<(), String> {
     if state.instance != instance {
@@ -292,7 +292,7 @@ mod tests {
     }
     #[test]
     fn cold_identity_hashes_pinned_artifact_and_survives_path_replacement() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("activation-executable");
         std::fs::write(&path, b"abc").unwrap();
         let identity = ExecutableIdentity {

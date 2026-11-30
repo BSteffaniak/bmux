@@ -18,13 +18,13 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true, features = ["std"] }
-uuid                      = { workspace = true, features = ["serde", "std"] }
+switchy_uuid              = { workspace = true, features = ["serde"] }
 
 [package.metadata.cargo-machete]
 # These deps are consumed by code generated from the BPDL schema via the
 # `bmux_plugin_schema_macros::schema!` proc macro; cargo-machete cannot see
 # into proc-macro-generated source.
-ignored = ["bmux_codec", "bmux_ipc", "bmux_plugin_sdk", "serde", "uuid"]
+ignored = ["bmux_codec", "bmux_ipc", "bmux_plugin_sdk", "serde", "switchy_uuid"]
 
 [features]
 default = []

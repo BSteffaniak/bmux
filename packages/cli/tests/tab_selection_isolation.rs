@@ -172,7 +172,7 @@ async fn connect(paths: &ConfigPaths) -> Result<bmux_client::BmuxClient> {
 }
 
 /// The session this view currently presents, from its committed compositor.
-fn attached_session(handle: &NativeAttachHandle) -> Option<uuid::Uuid> {
+fn attached_session(handle: &NativeAttachHandle) -> Option<switchy_uuid::Uuid> {
     handle
         .pane_zoom_target(None)
         .map(|target| target.identity.attached_id)
@@ -180,7 +180,7 @@ fn attached_session(handle: &NativeAttachHandle) -> Option<uuid::Uuid> {
 
 async fn wait_attached(
     handle: &NativeAttachHandle,
-    session: uuid::Uuid,
+    session: switchy_uuid::Uuid,
     label: &str,
 ) -> Result<()> {
     let until = Instant::now() + STARTUP;
@@ -213,7 +213,7 @@ fn alt_digit(digit: char) -> NativeAttachEvent {
 async fn create_tab(
     control: &mut bmux_client::BmuxClient,
     name: &str,
-) -> Result<(uuid::Uuid, uuid::Uuid)> {
+) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid)> {
     let ack = bmux_contexts_plugin_api::contexts_commands::client::create_context(
         control,
         Some(name.to_string()),

@@ -11,7 +11,7 @@ use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Attribute name used to stamp a bound session id onto a context.
 pub const CONTEXT_SESSION_ID_ATTRIBUTE: &str = "bmux.session_id";

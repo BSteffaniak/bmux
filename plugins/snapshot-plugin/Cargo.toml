@@ -23,7 +23,7 @@ serde_json                = { workspace = true }
 tracing                   = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

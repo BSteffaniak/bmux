@@ -29,7 +29,7 @@ use bmux_recording_protocol::{
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
     RecordingPayload as ProtocolRecordingPayload,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 type RecordingEventEnvelope = ProtocolRecordingEventEnvelope<bmux_ipc::Event, bmux_ipc::ErrorCode>;

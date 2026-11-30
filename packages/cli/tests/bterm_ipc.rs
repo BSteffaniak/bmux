@@ -12,7 +12,7 @@ use bmux_ipc::transport::{LocalIpcListener, LocalIpcStream};
 
 #[switchy_async::test]
 async fn competing_startups_have_one_owner_and_losers_do_not_remove_live_endpoint() {
-    let directory = tempfile::Builder::new()
+    let directory = switchy_fs::standard::temp_dir::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
@@ -49,7 +49,7 @@ async fn competing_startups_have_one_owner_and_losers_do_not_remove_live_endpoin
 #[switchy_async::test]
 async fn competing_startups_do_not_claim_or_remove_an_unresponsive_existing_socket() {
     use std::os::unix::fs::MetadataExt as _;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = directory.path().join("runtime.sock");
     let endpoint = IpcEndpoint::unix_socket(&path);
     // Closing a listener leaves a stale socket pathname. A failed connection

@@ -14,7 +14,7 @@ use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::PaneEvent;
 use bmux_decoration_plugin_api::decoration_state::{BorderStyle, SetStyleError, ValidationResult};
 use bmux_plugin::{AttachInputEvent, AttachInputResult};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::scripting::ScriptHostAccess;
 use crate::{

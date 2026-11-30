@@ -9,7 +9,8 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("presenter-reload-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("presenter-reload-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("deck.md"), "deck").unwrap();
         std::fs::write(root.join("demo.dsl"), "@include steps.dsl\n").unwrap();
@@ -78,8 +79,8 @@ impl Fixture {
         .unwrap();
         entry.snapshot.surface = Some(Arc::new(crate::playbook_capture::CaptureSnapshot {
             attempt_generation: 41,
-            epoch: uuid::Uuid::new_v4(),
-            session: uuid::Uuid::new_v4(),
+            epoch: switchy_uuid::Uuid::new_v4(),
+            session: switchy_uuid::Uuid::new_v4(),
             frame: Arc::new(frame),
             surface: Arc::new(surface),
         }));

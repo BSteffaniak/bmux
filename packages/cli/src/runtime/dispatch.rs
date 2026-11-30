@@ -332,7 +332,7 @@ pub(super) async fn dispatch_built_in_command(
                 let session_id = target
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("observer requires a session UUID"))?
-                    .parse::<uuid::Uuid>()?;
+                    .parse::<switchy_uuid::Uuid>()?;
                 let client = super::connect_with_context(
                     super::ConnectionPolicyScope::Normal,
                     "bmux-retained-observer",

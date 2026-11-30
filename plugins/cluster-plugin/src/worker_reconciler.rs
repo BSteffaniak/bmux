@@ -509,7 +509,7 @@ const fn availability_tag(availability: PaneAvailability) -> u8 {
     }
 }
 
-fn derived_command_id(original: uuid::Uuid, purpose: &[u8]) -> CommandId {
+fn derived_command_id(original: switchy_uuid::Uuid, purpose: &[u8]) -> CommandId {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.workflow-command.v1\0");
@@ -519,7 +519,7 @@ fn derived_command_id(original: uuid::Uuid, purpose: &[u8]) -> CommandId {
     let mut id = [0; 16];
     id.copy_from_slice(&bytes[..16]);
     CommandId {
-        value: uuid::Uuid::from_bytes(id),
+        value: switchy_uuid::Uuid::from_bytes(id),
     }
 }
 
@@ -544,13 +544,13 @@ mod tests {
         let mut authority = WorkerAuthority {
             cluster_id: "cluster:test".to_string(),
             workspace_id: WorkspaceId {
-                value: uuid::Uuid::from_u128(1),
+                value: switchy_uuid::Uuid::from_u128(1),
             },
             pane_id: LogicalPaneId {
-                value: uuid::Uuid::from_u128(2),
+                value: switchy_uuid::Uuid::from_u128(2),
             },
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(3),
+                value: switchy_uuid::Uuid::from_u128(3),
             },
             generation: 4,
             control_term: 5,
@@ -559,7 +559,7 @@ mod tests {
             principal_id: "principal:test".to_string(),
             issuer_node_id: identity.node_id().to_string(),
             audience_node_id: "node:worker".to_string(),
-            lease_id: uuid::Uuid::from_u128(7),
+            lease_id: switchy_uuid::Uuid::from_u128(7),
             lease_issued_at_unix_ms: 8,
             lease_duration_ms: LEASE_DURATION_MS,
             lease_signature: Vec::new(),
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn derived_ids_are_stable_and_purpose_separated() {
-        let original = uuid::Uuid::from_u128(7);
+        let original = switchy_uuid::Uuid::from_u128(7);
         assert_eq!(
             derived_command_id(original, b"complete"),
             derived_command_id(original, b"complete")

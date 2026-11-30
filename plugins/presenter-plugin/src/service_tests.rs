@@ -6,7 +6,7 @@ mod tests {
     #[switchy_async::test]
     async fn trusted_host_installs_initial_owner_once_and_keeps_stale_fence() {
         let root =
-            std::env::temp_dir().join(format!("presenter-trusted-host-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("presenter-trusted-host-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let source = root.join("deck.md");
         std::fs::write(&source, include_str!("../examples/live-demo.md")).unwrap();
@@ -26,7 +26,7 @@ mod tests {
             runtime: switchy_async::runtime::Handle::current(),
         };
         // Host credentials require at least 32 bytes; this is test-only input.
-        let credential = uuid::Uuid::new_v4().to_string();
+        let credential = switchy_uuid::Uuid::new_v4().to_string();
         let mut host = build_trusted(&source, true, credential.clone(), None, environment).unwrap();
         let participant = host
             .authenticate(

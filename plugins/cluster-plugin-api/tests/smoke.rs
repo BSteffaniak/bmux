@@ -33,7 +33,7 @@ fn owned_vote_contract_round_trips() {
         "cluster-consensus-rpc/v1"
     );
     let response = VoteResponse {
-        request_id: uuid::Uuid::new_v4(),
+        request_id: switchy_uuid::Uuid::new_v4(),
         source: vec![1; 32],
         term: 9,
         granted: false,
@@ -61,7 +61,7 @@ fn owned_append_v2_contract_is_explicit_and_round_trips() {
     );
     assert_eq!(cluster_consensus_rpc_v2::OP_APPEND, "append");
     let response = AppendResponse {
-        request_id: uuid::Uuid::from_u128(19),
+        request_id: switchy_uuid::Uuid::from_u128(19),
         source: vec![1; 32],
         term: 10,
         outcome: AppendOutcome::StaleTerm,
@@ -167,22 +167,22 @@ fn peer_rpc_request_is_generated_and_identity_bound() {
 #[test]
 fn control_state_contract_uses_typed_ids_and_tagged_commands() {
     let workspace_id = WorkspaceId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let tab_id = LogicalTabId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let pane_id = LogicalPaneId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let command_id = CommandId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let assignment = ExecutionAssignment {
         node_id: "node:worker".to_string(),
         generation: 1,
         execution_id: ExecutionId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         },
     };
     let workspace = WorkspaceRecord {
@@ -269,7 +269,7 @@ fn control_state_contract_uses_typed_ids_and_tagged_commands() {
     assert_eq!(decoded, response);
 
     let promotion = PromotionId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     assert_eq!(
         serde_json::from_str::<PromotionId>(&serde_json::to_string(&promotion).unwrap()).unwrap(),
@@ -280,15 +280,15 @@ fn control_state_contract_uses_typed_ids_and_tagged_commands() {
 #[test]
 fn generated_worker_contract_carries_execution_identity_and_fencing() {
     let execution_id = ExecutionId {
-        value: uuid::Uuid::new_v4(),
+        value: switchy_uuid::Uuid::new_v4(),
     };
     let authority = WorkerAuthority {
         cluster_id: "cluster:test".to_string(),
         workspace_id: WorkspaceId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         },
         pane_id: LogicalPaneId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         },
         execution_id: execution_id.clone(),
         generation: 7,
@@ -298,15 +298,15 @@ fn generated_worker_contract_carries_execution_identity_and_fencing() {
         principal_id: "principal:test".to_string(),
         issuer_node_id: "node:issuer".to_string(),
         audience_node_id: "node:worker".to_string(),
-        lease_id: uuid::Uuid::new_v4(),
+        lease_id: switchy_uuid::Uuid::new_v4(),
         lease_issued_at_unix_ms: 21,
         lease_duration_ms: 2_000,
         lease_signature: vec![1, 2, 3],
     };
     let execution = WorkerExecution {
         authority: authority.clone(),
-        local_session_id: uuid::Uuid::new_v4(),
-        local_pane_id: uuid::Uuid::new_v4(),
+        local_session_id: switchy_uuid::Uuid::new_v4(),
+        local_pane_id: switchy_uuid::Uuid::new_v4(),
         state: WorkerExecutionState::Ready,
         exit_code: None,
     };
@@ -354,8 +354,8 @@ fn generated_worker_contract_carries_execution_identity_and_fencing() {
         serde_json::to_value(ObservedExecution {
             execution_id: execution_id.clone(),
             generation: authority.generation,
-            session_id: uuid::Uuid::nil(),
-            pane_id: uuid::Uuid::nil(),
+            session_id: switchy_uuid::Uuid::nil(),
+            pane_id: switchy_uuid::Uuid::nil(),
         })
         .unwrap(),
         serde_json::to_value(WorkerServiceError::StaleGeneration {
@@ -605,7 +605,7 @@ fn transfer_contract_preserves_full_node_keys() {
         sender: sender.clone(),
         recipient,
         leader_term: 7,
-        sender_incarnation: uuid::Uuid::from_u128(1),
+        sender_incarnation: switchy_uuid::Uuid::from_u128(1),
         sequence: 2,
         purpose: TransferPurpose::Entry {
             value: EntryPurpose {
@@ -657,7 +657,7 @@ fn owned_snapshot_install_contract_is_separate_and_round_trips() {
         },
     ] {
         let response = InstallResponse {
-            request_id: uuid::Uuid::from_u128(1),
+            request_id: switchy_uuid::Uuid::from_u128(1),
             source: vec![2; 32],
             term: 7,
             outcome,

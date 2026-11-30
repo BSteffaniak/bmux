@@ -66,7 +66,7 @@ fn installer(state: &Path) -> Result<PathBuf, PluginCommandError> {
     private_directory(&root)?;
     for (name, bytes) in ASSETS {
         let path = root.join(name);
-        let staging = root.join(format!(".extract-{}", uuid::Uuid::new_v4()));
+        let staging = root.join(format!(".extract-{}", switchy_uuid::Uuid::new_v4()));
         let extraction = (|| -> std::io::Result<()> {
             let mut file = crate::platform::create_new(&staging)?;
             file.write_all(bytes)?;
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn embedded_cache_reuses_exact_assets_and_rejects_tampering() {
-        let state = tempfile::tempdir().expect("private test state");
+        let state = switchy_fs::standard::temp_dir::tempdir().expect("private test state");
         let path = installer(state.path()).expect("extract compiled assets");
         assert_eq!(std::fs::read(&path).expect("read installer"), ASSETS[0].1);
         assert_eq!(installer(state.path()).expect("reuse verified cache"), path);
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn embedded_cache_rejects_symlink_asset_and_public_directory() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let state = tempfile::tempdir().expect("private test state");
+        let state = switchy_fs::standard::temp_dir::tempdir().expect("private test state");
         let path = installer(state.path()).expect("extract compiled assets");
         let outside = state.path().join("outside.py");
         std::fs::write(&outside, ASSETS[0].1).expect("fixture asset");

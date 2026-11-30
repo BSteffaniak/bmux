@@ -3,7 +3,7 @@
 use crate::trust::Role;
 use anyhow::{Result, ensure};
 use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The grant side of the approval transition.
 pub trait RoleGrants {
@@ -78,7 +78,7 @@ pub mod memory {
     use anyhow::{Result, bail};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     /// In-memory grants for tests; `fail` makes `set` fail.
     #[derive(Default)]

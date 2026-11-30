@@ -8,9 +8,9 @@ use bmux_workspaces_plugin_api::{
 #[test]
 fn generated_workspace_contract_round_trips() {
     let workspace = WorkspaceSummary {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         name: "default".to_string(),
-        tab_ids: vec![uuid::Uuid::from_u128(1)],
+        tab_ids: vec![switchy_uuid::Uuid::from_u128(1)],
         active: true,
     };
     let encoded = serde_json::to_string(&workspace).expect("workspace should encode");
@@ -28,7 +28,10 @@ fn generated_workspace_contract_round_trips() {
         id: workspace.id,
         selected_context_id: workspace.tab_ids.first().copied(),
     };
-    assert_eq!(ack.selected_context_id, Some(uuid::Uuid::from_u128(1)));
+    assert_eq!(
+        ack.selected_context_id,
+        Some(switchy_uuid::Uuid::from_u128(1))
+    );
 }
 
 #[test]
@@ -40,7 +43,7 @@ fn generated_workspace_interfaces_are_namespaced() {
         "bmux.workspaces/workspaces-events"
     );
     let event = WorkspaceEvent::Removed {
-        workspace_id: uuid::Uuid::nil(),
+        workspace_id: switchy_uuid::Uuid::nil(),
     };
     assert!(serde_json::to_string(&event).unwrap().contains("removed"));
 }

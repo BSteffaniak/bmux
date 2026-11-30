@@ -12,7 +12,7 @@ use bmux_scene_protocol::scene_delta::DecorationSceneDelta;
 use bmux_scene_protocol::scene_protocol::{
     AnimationHint, DecorationScene, InputHook, SurfaceDecoration, VisualAdapterRequest,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The kind of the attach client's [`SceneReplica`] state on its presentation bus.
 pub const REPLICA_STATE_KIND: PluginEventKind =

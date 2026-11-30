@@ -27,18 +27,16 @@ fn encode_invocation_id(bytes: [u8; INVOCATION_ID_LEN]) -> String {
 pub struct PluginInvocationId(String);
 
 impl PluginInvocationId {
-    /// Create a new 21-character invocation identifier using Switchy's secure randomness.
-    ///
-    /// Switchy's simulator feature substitutes deterministic randomness for replay.
-    /// Production builds must not enable that feature.
+    /// Create a new 21-character invocation identifier from operating-system entropy.
     ///
     /// # Panics
     ///
-    /// Panics if the random source fails; no weaker fallback is used.
+    /// Panics if the operating system's entropy source fails (or in a simulation
+    /// build, which refuses it); no weaker fallback is used.
     #[must_use]
     pub fn new() -> Self {
         let mut bytes = [0; INVOCATION_ID_LEN];
-        switchy::random::secure_fill_bytes(&mut bytes)
+        switchy_random::os_fill_bytes(&mut bytes)
             .expect("failed to generate plugin invocation ID randomness");
         Self(encode_invocation_id(bytes))
     }

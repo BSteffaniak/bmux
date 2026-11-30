@@ -3,15 +3,15 @@ use crate::host::Host;
 use std::sync::mpsc;
 
 fn fixture() -> (
-    tempfile::TempDir,
+    switchy_fs::standard::temp_dir::TempDir,
     Host,
     String,
     String,
     std::sync::Arc<Entry>,
 ) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, true, false).unwrap();
     let entry = host.entry(&key, &endpoint).unwrap();
     (directory, host, key, endpoint, entry)

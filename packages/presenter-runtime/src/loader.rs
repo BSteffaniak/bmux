@@ -52,7 +52,7 @@ impl SourceLoader {
                         let path = bounded_path(root, &base.join(&*destination))?;
                         let bytes = read_bounded(&path, loader.limits.asset_bytes)?;
                         let png = normalize_image(&bytes, loader.limits.asset_bytes)?;
-                        let id = uuid::Uuid::new_v4().to_string();
+                        let id = switchy_uuid::Uuid::new_v4().to_string();
                         *destination = id.clone();
                         push_asset(
                             loader,
@@ -74,7 +74,7 @@ impl SourceLoader {
                                 let path = bounded_path(root, &base.join(destination))?;
                                 let bytes = read_bounded(&path, loader.limits.asset_bytes)?;
                                 let png = normalize_image(&bytes, loader.limits.asset_bytes)?;
-                                let id = uuid::Uuid::new_v4().to_string();
+                                let id = switchy_uuid::Uuid::new_v4().to_string();
                                 push_asset(
                                     loader,
                                     assets,
@@ -100,7 +100,7 @@ impl SourceLoader {
                                 message: error.to_string(),
                             })?;
                         let MermaidRenderedOutput::Svg(bytes) = rendered.output;
-                        let id = uuid::Uuid::new_v4().to_string();
+                        let id = switchy_uuid::Uuid::new_v4().to_string();
                         push_asset(
                             loader,
                             assets,

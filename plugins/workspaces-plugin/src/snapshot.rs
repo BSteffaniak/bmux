@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn rejects_unsupported_versions_and_duplicate_identity() {
         assert!(decode(&StatefulPluginSnapshot::new(ID, 2, b"[]".to_vec())).is_err());
-        let id = uuid::Uuid::nil();
+        let id = switchy_uuid::Uuid::nil();
         let bytes =
             format!("[{{\"id\":\"{id}\",\"name\":\"one\"}},{{\"id\":\"{id}\",\"name\":\"two\"}}]")
                 .into_bytes();

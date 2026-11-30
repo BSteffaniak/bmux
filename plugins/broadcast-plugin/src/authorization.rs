@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub const PROOF_FILE: &str = "broadcast-local-proof";
 struct Grants {
@@ -159,7 +159,7 @@ mod tests {
     use super::*;
     #[test]
     fn instances_do_not_share_grants_or_replace_runtime_proofs() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let first = Authorization::default();
         let second = Authorization::default();
         first.initialize(directory.path()).unwrap();
@@ -176,7 +176,7 @@ mod tests {
     }
     #[test]
     fn unproven_remote_uuid_cannot_authorize_and_grants_bind_exact_caller() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let grants = Authorization::default();
         grants.initialize(directory.path()).unwrap();
         let caller = Uuid::new_v4();

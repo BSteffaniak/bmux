@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt as _, process::Command};
 
 #[test]
 fn product_build_forwards_cargo_feature_selection() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let tools = root.path().join("tools");
     fs::create_dir(&tools).unwrap();
     let cargo = tools.join("cargo");

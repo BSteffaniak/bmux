@@ -6,7 +6,7 @@ use bmux_attach_pipeline::RetainedCompositor;
 use bmux_tui::geometry::Rect;
 use bmux_tui::presentation::PreparedPresentation;
 use switchy_async::sync::watch;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[path = "observer_transport.rs"]
 pub mod transport;

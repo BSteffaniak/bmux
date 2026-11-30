@@ -327,7 +327,7 @@ mod server_loss_tests {
 
     #[test]
     fn windows_capture_append_resize_and_eof_persist_with_live_projection_readers() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         // A projection may retain an old metadata snapshot and event-stream
         // handle while the sole writer publishes the next durable boundary.
@@ -351,7 +351,7 @@ mod server_loss_tests {
 
     #[test]
     fn recovery_accepts_committed_v1_and_ignores_complete_uncommitted_frames() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"committed").unwrap();
         let saved = std::fs::read(root.path().join("capture.json")).unwrap();
@@ -369,7 +369,7 @@ mod server_loss_tests {
 
     #[test]
     fn recovery_rejects_corrupt_committed_frames_and_unknown_versions() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"committed").unwrap();
         capture.file.seek(SeekFrom::Start(0)).unwrap();
@@ -383,7 +383,7 @@ mod server_loss_tests {
 
     #[test]
     fn failed_boundary_commit_never_advances_memory_or_allows_clean_end() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"safe").unwrap();
         let boundary = root.path().join("capture.json");
@@ -402,7 +402,7 @@ mod server_loss_tests {
 
     #[test]
     fn abandoned_writer_preserves_committed_output_without_claiming_eof() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut capture = DurableCapture::create(root.path()).unwrap();
         capture.append(b"before server loss").unwrap();
         drop(capture); // No end acknowledgment, as with an interrupted owner.

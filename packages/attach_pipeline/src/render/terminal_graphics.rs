@@ -2,7 +2,7 @@ use crate::types::TerminalGraphicsCache;
 use bmux_attach_layout_protocol::{AttachScene, AttachSurfaceKind};
 use bmux_plugin::{TerminalGraphicOverlay, TerminalRenderCapabilities};
 use std::collections::BTreeSet;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::{
     AttachSceneRenderStats, TerminalGraphicsResourceStats, cleanup_stale_terminal_graphics,

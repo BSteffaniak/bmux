@@ -71,7 +71,7 @@ impl std::error::Error for StateCodecError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DedupKey {
     principal_id: String,
-    command_id: uuid::Uuid,
+    command_id: switchy_uuid::Uuid,
 }
 
 impl Ord for DedupKey {
@@ -105,9 +105,9 @@ struct FeatureDedupRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrincipalBootstrapRecord {
-    pub principal_id: uuid::Uuid,
+    pub principal_id: switchy_uuid::Uuid,
     pub public_key: String,
-    pub command_id: uuid::Uuid,
+    pub command_id: switchy_uuid::Uuid,
     pub statement_fingerprint: [u8; 32],
     pub committed_revision: u64,
 }
@@ -121,15 +121,15 @@ pub struct ControlState {
     pub write_schema_floor: u16,
     pub activated_features: BTreeSet<String>,
     pub members: BTreeMap<String, ClusterMember>,
-    pub workspaces: BTreeMap<uuid::Uuid, WorkspaceRecord>,
-    pub tabs: BTreeMap<uuid::Uuid, LogicalTabRecord>,
-    pub panes: BTreeMap<uuid::Uuid, LogicalPaneRecord>,
+    pub workspaces: BTreeMap<switchy_uuid::Uuid, WorkspaceRecord>,
+    pub tabs: BTreeMap<switchy_uuid::Uuid, LogicalTabRecord>,
+    pub panes: BTreeMap<switchy_uuid::Uuid, LogicalPaneRecord>,
     /// Permanent bootstrap consumption and retry outcome; never pruned with ordinary dedup.
     pub principal_bootstrap: Option<PrincipalBootstrapRecord>,
     // Successful refresh outcomes are bounded and persisted with the member update.
     // Bounded committed publication batches retain report revisions and retry outcomes.
     publication_history: Vec<(crate::capability_publication::PublicationCommand, u64)>,
-    refresh_outcomes: BTreeMap<uuid::Uuid, ([u8; 32], u64)>,
+    refresh_outcomes: BTreeMap<switchy_uuid::Uuid, ([u8; 32], u64)>,
     dedup: BTreeMap<DedupKey, DedupRecord>,
     feature_dedup: BTreeMap<DedupKey, FeatureDedupRecord>,
 }
@@ -426,7 +426,7 @@ impl ControlState {
     /// Rejects stale authority, invalid proof, changed identity/role or incompatible floors.
     pub fn apply_protocol_refresh(
         &mut self,
-        command_id: uuid::Uuid,
+        command_id: switchy_uuid::Uuid,
         replacement: &ClusterMember,
         expected_serial: &str,
         expected_revision: u64,
@@ -505,7 +505,7 @@ impl ControlState {
     /// # Errors
     /// Rejects unbounded member records and predecessor identifiers.
     pub fn protocol_refresh_payload(
-        command_id: uuid::Uuid,
+        command_id: switchy_uuid::Uuid,
         replacement: &ClusterMember,
         expected_serial: &str,
         expected_revision: u64,
@@ -1441,8 +1441,8 @@ mod tests {
         PaneRestartPolicy, PlacementIntent, WorkerLaunchSpec,
     };
 
-    fn id(value: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(value)
+    fn id(value: u128) -> switchy_uuid::Uuid {
+        switchy_uuid::Uuid::from_u128(value)
     }
 
     fn command(id_value: u64, request: ControlCommandRequest) -> ControlCommand {
@@ -1765,7 +1765,7 @@ mod tests {
         )
         .unwrap();
         refreshed.endpoint.clone_from(&member.endpoint);
-        let command_id = uuid::Uuid::new_v4();
+        let command_id = switchy_uuid::Uuid::new_v4();
         let payload = ControlState::protocol_refresh_payload(
             command_id,
             &refreshed,
@@ -2058,7 +2058,7 @@ mod tests {
         let command = FeatureActivationCommand {
             principal_id: id.to_string(),
             command_id: CommandId {
-                value: uuid::Uuid::new_v4(),
+                value: switchy_uuid::Uuid::new_v4(),
             },
             issued_at_unix_ms: 42,
             expected_control_revision: 0,

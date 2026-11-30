@@ -64,9 +64,9 @@ mod tests {
     use switchy_async::io::AsyncWriteExt;
 
     async fn closed_stream(tail: &[u8]) -> CaptureError {
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        bytes.extend_from_slice(switchy_uuid::Uuid::new_v4().as_bytes());
         bytes.extend_from_slice(session.as_bytes());
         bytes.extend_from_slice(tail);
         let (sender, _) = watch::channel(None);
@@ -88,15 +88,22 @@ mod tests {
         ));
         let (sender, _) = watch::channel(None);
         assert!(matches!(
-            read_capture(&b"BMA"[..], "owner".into(), 1, uuid::Uuid::new_v4(), sender).await,
+            read_capture(
+                &b"BMA"[..],
+                "owner".into(),
+                1,
+                switchy_uuid::Uuid::new_v4(),
+                sender
+            )
+            .await,
             Err(CaptureError::Truncated("header"))
         ));
     }
 
     #[switchy_async::test]
     async fn truncated_update_retains_last_complete_frame() {
-        let session = uuid::Uuid::new_v4();
-        let epoch = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
+        let epoch = switchy_uuid::Uuid::new_v4();
         let prepared = bmux_tui::presentation::PresentationState::new(
             bmux_tui::geometry::Rect::new(0, 0, 2, 1),
         )
@@ -128,11 +135,11 @@ mod tests {
 
     #[switchy_async::test(start_paused = true)]
     async fn partial_length_has_a_deadline() {
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         let (mut writer, reader) = switchy_async::io::duplex(128);
         writer.write_all(MAGIC).await.unwrap();
         writer
-            .write_all(uuid::Uuid::new_v4().as_bytes())
+            .write_all(switchy_uuid::Uuid::new_v4().as_bytes())
             .await
             .unwrap();
         writer.write_all(session.as_bytes()).await.unwrap();
@@ -148,11 +155,11 @@ mod tests {
 
     #[switchy_async::test(start_paused = true)]
     async fn paused_connection_has_no_idle_deadline() {
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         let (mut writer, reader) = switchy_async::io::duplex(128);
         writer.write_all(MAGIC).await.unwrap();
         writer
-            .write_all(uuid::Uuid::new_v4().as_bytes())
+            .write_all(switchy_uuid::Uuid::new_v4().as_bytes())
             .await
             .unwrap();
         writer.write_all(session.as_bytes()).await.unwrap();
@@ -173,7 +180,7 @@ const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct ManagedCaptureCursor {
-    epoch: Option<uuid::Uuid>,
+    epoch: Option<switchy_uuid::Uuid>,
     generation: Option<u64>,
     revision: u64,
 }
@@ -234,8 +241,8 @@ mod managed_tests {
     use super::*;
 
     fn packet(
-        epoch: uuid::Uuid,
-        session: uuid::Uuid,
+        epoch: switchy_uuid::Uuid,
+        session: switchy_uuid::Uuid,
         revision: u64,
     ) -> bmux_playbook::managed_display::DisplayPacket {
         let prepared = bmux_tui::presentation::PresentationState::new(
@@ -259,9 +266,9 @@ mod managed_tests {
 
     #[test]
     fn same_attach_retarget_keeps_epoch_and_rejects_stale_or_foreign_repairs() {
-        let epoch = uuid::Uuid::new_v4();
-        let first = uuid::Uuid::new_v4();
-        let second = uuid::Uuid::new_v4();
+        let epoch = switchy_uuid::Uuid::new_v4();
+        let first = switchy_uuid::Uuid::new_v4();
+        let second = switchy_uuid::Uuid::new_v4();
         let mut cursor = ManagedCaptureCursor::default();
         let retained = cursor
             .admit(packet(epoch, first, 1), "owner")
@@ -275,7 +282,7 @@ mod managed_tests {
         );
         assert!(
             cursor
-                .admit(packet(uuid::Uuid::new_v4(), second, 2), "owner")
+                .admit(packet(switchy_uuid::Uuid::new_v4(), second, 2), "owner")
                 .is_err()
         );
         assert_eq!(retained.session, first);
@@ -298,8 +305,8 @@ mod managed_tests {
 #[derive(Clone, Debug)]
 pub struct CaptureSnapshot {
     pub attempt_generation: u64,
-    pub epoch: uuid::Uuid,
-    pub session: uuid::Uuid,
+    pub epoch: switchy_uuid::Uuid,
+    pub session: switchy_uuid::Uuid,
     pub frame: Arc<bmux_web_renderer::BrowserFrame>,
     pub surface: Arc<RetainedSurface>,
 }
@@ -312,7 +319,7 @@ pub async fn read_capture<R: AsyncRead + Unpin>(
     mut reader: R,
     owner: String,
     attempt_generation: u64,
-    expected_session: uuid::Uuid,
+    expected_session: switchy_uuid::Uuid,
     sender: watch::Sender<Option<Arc<CaptureSnapshot>>>,
 ) -> Result<(), CaptureError> {
     let mut header = [0u8; 37];
@@ -320,8 +327,10 @@ pub async fn read_capture<R: AsyncRead + Unpin>(
     if &header[..5] != MAGIC {
         return Err("unsupported retained observer protocol".into());
     }
-    let epoch = uuid::Uuid::from_slice(&header[5..21]).map_err(|error| error.to_string())?;
-    let session = uuid::Uuid::from_slice(&header[21..37]).map_err(|error| error.to_string())?;
+    let epoch =
+        switchy_uuid::Uuid::from_slice(&header[5..21]).map_err(|error| error.to_string())?;
+    let session =
+        switchy_uuid::Uuid::from_slice(&header[21..37]).map_err(|error| error.to_string())?;
     if epoch.is_nil() || session != expected_session || session.is_nil() {
         return Err("observer identity does not match owned attempt".into());
     }

@@ -14,7 +14,7 @@ use bmux_plugin_sdk::WireEventSink;
 /// Who watches, and the revision each was last sent.
 #[derive(Default)]
 pub struct ControlWatch {
-    subscribers: Mutex<BTreeMap<uuid::Uuid, u64>>,
+    subscribers: Mutex<BTreeMap<switchy_uuid::Uuid, u64>>,
     /// The latest applied control revision the watcher saw.
     revision: AtomicU64,
     /// The task following consensus, once started.
@@ -46,7 +46,7 @@ impl ControlWatch {
     /// runtime to follow consensus on.
     pub fn watch(
         self: &Arc<Self>,
-        client: uuid::Uuid,
+        client: switchy_uuid::Uuid,
         enabled: bool,
         node: &crate::consensus_runtime::ConsensusNode,
         sink: Option<Arc<dyn WireEventSink>>,
@@ -66,7 +66,7 @@ impl ControlWatch {
         Ok(revision)
     }
 
-    fn subscribers(&self) -> std::sync::MutexGuard<'_, BTreeMap<uuid::Uuid, u64>> {
+    fn subscribers(&self) -> std::sync::MutexGuard<'_, BTreeMap<switchy_uuid::Uuid, u64>> {
         self.subscribers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -118,7 +118,7 @@ impl ControlWatch {
 
     /// Wake every watcher; one that cannot be woken (disconnected) stops watching.
     fn wake_all(&self, sink: &dyn WireEventSink) {
-        let clients: Vec<uuid::Uuid> = self.subscribers().keys().copied().collect();
+        let clients: Vec<switchy_uuid::Uuid> = self.subscribers().keys().copied().collect();
         for client in clients {
             if sink.wake(client).is_err() {
                 self.subscribers().remove(&client);
@@ -127,7 +127,7 @@ impl ControlWatch {
     }
 
     /// The host can send to `client`: the revision, if newer than the one it was last sent.
-    fn pull(&self, client: uuid::Uuid) -> Option<Vec<u8>> {
+    fn pull(&self, client: switchy_uuid::Uuid) -> Option<Vec<u8>> {
         let revision = self.revision.load(Ordering::SeqCst);
         let mut subscribers = self.subscribers();
         let sent = subscribers.get_mut(&client)?;
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn watchers_are_sent_each_newer_revision_once() {
         let watch = ControlWatch::default();
-        let (client, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (client, other) = (switchy_uuid::Uuid::new_v4(), switchy_uuid::Uuid::new_v4());
         watch.subscribers().insert(client, 3);
         watch.revision.store(3, Ordering::SeqCst);
         assert_eq!(watch.pull(client), None, "nothing newer yet");

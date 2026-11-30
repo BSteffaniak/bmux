@@ -40,10 +40,10 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 toml = { workspace = true }
-uuid = { workspace = true }
+switchy_uuid = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

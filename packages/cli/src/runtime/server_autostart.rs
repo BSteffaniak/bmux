@@ -1814,7 +1814,7 @@ mod tests {
     fn temp_path(name: &str) -> PathBuf {
         // Reserve a unique directory atomically: parallel tests must not share
         // timestamp-derived paths that another fixture can remove during repair.
-        tempfile::Builder::new()
+        switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-autostart-test-")
             .tempdir()
             .expect("isolated autostart test directory")

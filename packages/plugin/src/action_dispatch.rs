@@ -249,7 +249,8 @@ mod tests {
     #[switchy_async::test]
     async fn scoped_actions_reject_overflow_and_closed_owners() {
         use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let owner = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();

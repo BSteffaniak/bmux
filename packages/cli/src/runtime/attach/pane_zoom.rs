@@ -8,7 +8,7 @@ use bmux_terminal_grid::{
     ContentAnchor, ContentBudget, ContentCursor, ContentPosition, ContentProjection, ContentRows,
     ContentSelectionRow, GridMode, HistorySliceError, StylePalette, TerminalGrid,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const MAX_SOURCE_CELLS: usize = 262_144;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Top-level playbook definition parsed from either TOML or line DSL.
 #[derive(Debug, Clone)]

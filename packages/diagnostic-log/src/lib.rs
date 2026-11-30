@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn writes_segment_manifest() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, handle) =
             DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
                 .expect("start writer");
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn control_handle_updates_manifest_subject() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (_writer, handle) = DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
             .expect("start writer");
         let control = handle.control();
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn non_blocking_guard_flushes_before_manifest_finalization() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (writer, handle) = DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
             .expect("start writer");
         let (mut non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn unified_mode_writes_single_file() {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let mut config = test_config(temp.path().to_path_buf());
         config.mode = DiagnosticLogMode::Unified;
         let (mut writer, _handle) = DiagnosticLogWriter::start(config).expect("start writer");

@@ -115,13 +115,13 @@ pub(crate) fn publish(source: &Path, target: &Path) -> io::Result<()> {
 
 pub(crate) struct ObserverListener {
     listener: tokio::net::UnixListener,
-    _directory: tempfile::TempDir,
+    _directory: switchy_fs::standard::temp_dir::TempDir,
     endpoint: PathBuf,
 }
 impl ObserverListener {
     pub(crate) fn bind() -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::Builder::new()
+        let directory = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-bo-")
             .tempdir_in("/tmp")?;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn unsafe_file_and_directory_permissions_and_symlinks_are_rejected() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let file = root.path().join("key");
         drop(create_new(&file).unwrap());
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();

@@ -2231,13 +2231,13 @@ mod tests {
             index: 10,
         };
         bmux_cluster_plugin_api::cluster_consensus_snapshot_types::InstallRequest {
-            request_id: uuid::Uuid::from_u128(3),
+            request_id: switchy_uuid::Uuid::from_u128(3),
             reference: TransferHeader {
                 cluster_id: "cluster".into(),
                 sender: source.node_id().as_bytes().to_vec(),
                 recipient: target.node_id().as_bytes().to_vec(),
                 leader_term: 3,
-                sender_incarnation: uuid::Uuid::from_u128(1),
+                sender_incarnation: switchy_uuid::Uuid::from_u128(1),
                 sequence: 7,
                 purpose: TransferPurpose::Snapshot {
                     value: SnapshotDescriptor {
@@ -2341,9 +2341,9 @@ mod tests {
         for change in 0..6 {
             let mut changed = request.clone();
             match change {
-                0 => changed.request_id = uuid::Uuid::from_u128(4),
+                0 => changed.request_id = switchy_uuid::Uuid::from_u128(4),
                 1 => changed.reference.sequence += 1,
-                2 => changed.reference.sender_incarnation = uuid::Uuid::from_u128(4),
+                2 => changed.reference.sender_incarnation = switchy_uuid::Uuid::from_u128(4),
                 3 => changed.reference.checksum[0] ^= 1,
                 4 => changed.proof.signature[0] ^= 1,
                 _ => {
@@ -2466,7 +2466,7 @@ mod tests {
                 sender: node.node_id().as_bytes().to_vec(),
                 recipient: node.node_id().as_bytes().to_vec(),
                 leader_term: 1,
-                sender_incarnation: uuid::Uuid::from_u128(1),
+                sender_incarnation: switchy_uuid::Uuid::from_u128(1),
                 sequence: 1,
                 purpose: TransferPurpose::Entry {
                     value: EntryPurpose {
@@ -2508,7 +2508,7 @@ mod tests {
             cluster_id: request.header.cluster_id.clone(),
             sender: request.header.sender.clone(),
             recipient: request.header.recipient.clone(),
-            request_id: uuid::Uuid::from_u128(2),
+            request_id: switchy_uuid::Uuid::from_u128(2),
             term: 1,
             previous: None,
             entries: Vec::new(),

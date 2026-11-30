@@ -14,7 +14,7 @@ use bmux_tui::{
     presentation::PresentationState,
     style::Style,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const AREA: Rect = Rect::new(0, 0, 16, 6);
 

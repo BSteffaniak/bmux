@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use bmux_web_renderer::{BrowserFrame, SurfaceProvenance};
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use switchy_async::sync::watch;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[path = "observer_transport/native/mod.rs"]
 mod native;

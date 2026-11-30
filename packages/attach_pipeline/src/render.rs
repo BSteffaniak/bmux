@@ -27,7 +27,7 @@ use bmux_terminal_grid::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[path = "render/extension_plans.rs"]
 mod extension_plans;
@@ -4504,7 +4504,7 @@ mod tests {
     use std::collections::BTreeMap;
     #[cfg(feature = "image-kitty")]
     use std::collections::BTreeSet;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[cfg(feature = "image-kitty")]
     use super::{

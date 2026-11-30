@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn managed_restore_keeps_shared_durable_layout_authority() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let restored = Arc::new(Mutex::new(Vec::new()));
         let workspace = PluginEventKind::from_static("bmux.workspaces/catalog");
         let tabs = PluginEventKind::from_static("bmux.tabs/arrangements");
@@ -885,7 +885,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_and_restore_round_trip() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(7);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -924,7 +924,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn final_snapshot_survives_dirty_teardown_and_restart() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(33);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -971,7 +971,7 @@ mod tests {
                 Ok(())
             }
         }
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let mut registry = StatefulPluginRegistry::new();
@@ -1006,7 +1006,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn failed_final_snapshot_still_seals_writes() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, _) = new_registry_with_counter(33);
         let orchestrator = BmuxSnapshotOrchestrator::new(
@@ -1050,7 +1050,7 @@ mod tests {
             }
         }
         for fail in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let frozen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let mut registry = StatefulPluginRegistry::new();
@@ -1098,7 +1098,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_clears_dirty_flag() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, _) = new_registry_with_counter(0);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -1134,7 +1134,7 @@ mod tests {
             }
         }
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let original = b"complete previous snapshot";
         std::fs::write(&path, original).unwrap();
@@ -1195,7 +1195,7 @@ mod tests {
             }
         }
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(5);
         let dirty = Arc::new(SnapshotDirtyFlag::new());

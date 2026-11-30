@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 use switchy_thread::sync::{Arc, Mutex, TryLockError};
 use switchy_time::Instant;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 const MAX_ACTIVE_STREAMS: usize = 32;

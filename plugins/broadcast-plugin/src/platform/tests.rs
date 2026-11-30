@@ -3,7 +3,7 @@ use std::io::Write;
 
 #[test]
 fn private_files_roundtrip_and_publication_replaces_complete_contents() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let private = root.path().join("private");
     private_dir(&private, true).unwrap();
     let target = private.join("value");
@@ -25,7 +25,7 @@ fn private_files_roundtrip_and_publication_replaces_complete_contents() {
 
 #[test]
 fn publication_of_new_asset_never_overwrites_an_existing_identity() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let private = root.path().join("private");
     private_dir(&private, true).unwrap();
     let target = private.join("asset");
@@ -46,7 +46,7 @@ fn publication_of_new_asset_never_overwrites_an_existing_identity() {
 
 #[test]
 fn profile_lock_excludes_second_writer_and_releases_on_drop() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("lock");
     let first = lock(&path).unwrap();
     assert!(lock(&path).is_err());

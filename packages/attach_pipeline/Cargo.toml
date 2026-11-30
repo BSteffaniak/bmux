@@ -30,7 +30,7 @@ bmux_tui                    = { workspace = true, features = ["terminal-io"] }
 
 anyhow             = { workspace = true, features = ["std"] }
 tracing            = { workspace = true, features = ["std"] }
-uuid               = { workspace = true, features = ["std"] }
+switchy_uuid       = { workspace = true }
 
 [dev-dependencies]
 bmux_bench                      = { workspace = true }

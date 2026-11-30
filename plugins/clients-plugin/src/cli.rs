@@ -3,7 +3,7 @@ use bmux_clients_plugin_api::clients_follow_v1::FollowForError;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
 use bmux_sessions_plugin_api::sessions_state::SessionSummary as TypedSessionSummary;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 fn short_uuid(id: Uuid) -> String {
     id.to_string().chars().take(8).collect()

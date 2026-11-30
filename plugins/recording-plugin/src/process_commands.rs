@@ -6,7 +6,7 @@ use bmux_recording_plugin_api::{
 };
 use std::collections::BTreeMap;
 use std::io::Read;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(crate) fn run(context: &NativeCommandContext) -> i32 {
     let operation = context.command.trim_start_matches("recording-process-");

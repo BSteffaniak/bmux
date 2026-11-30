@@ -5,8 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn root() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap()
+fn root() -> switchy_fs::standard::temp_dir::TempDir {
+    switchy_fs::standard::temp_dir::tempdir_in(std::env::current_dir().unwrap()).unwrap()
 }
 fn write_executable(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();

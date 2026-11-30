@@ -599,7 +599,7 @@ struct Harness {
     cluster: String,
     nodes: Vec<Option<Node>>,
     incarnation: u64,
-    _root: tempfile::TempDir,
+    _root: switchy_fs::standard::temp_dir::TempDir,
 }
 
 fn command(id: u128) -> ControlCommand {
@@ -607,12 +607,12 @@ fn command(id: u128) -> ControlCommand {
         schema_version: 1,
         principal_id: "principal:test".into(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(id),
+            value: switchy_uuid::Uuid::from_u128(id),
         },
         issued_at_unix_ms: 1,
         request: ControlCommandRequest::CreateWorkspace {
             workspace_id: WorkspaceId {
-                value: uuid::Uuid::from_u128(id),
+                value: switchy_uuid::Uuid::from_u128(id),
             },
             name: Some(format!("workspace-{id}")),
         },
@@ -626,7 +626,10 @@ impl Harness {
     fn new(count: usize) -> Self {
         use crate::consensus_model::AppendRequest;
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir_in(
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap();
         let network = Arc::new(Network::default());
         let callers = (0..count)
             .map(|index| TestCaller::new(format!("node-{index}"), &network))

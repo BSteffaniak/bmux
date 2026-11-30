@@ -271,8 +271,8 @@ mod tests {
             wheel_delta: -3,
             modifiers: bmux_plugin::AttachInputModifiers::default(),
             focused_pane: Some(bmux_plugin::AttachInputPaneContext {
-                pane_id: uuid::Uuid::nil(),
-                surface_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::nil(),
+                surface_id: switchy_uuid::Uuid::from_u128(1),
                 rect: bmux_plugin::ExtensionRect::new(1, 2, 30, 40),
                 content_rect: bmux_plugin::ExtensionRect::new(2, 3, 28, 38),
                 focused: true,

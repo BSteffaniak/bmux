@@ -11,7 +11,7 @@ use bmux_cli::attach::{
 };
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 use bmux_tui::{grid_fragment::GridContentLayout, presentation::PreparedPresentation};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: u8 = 3;

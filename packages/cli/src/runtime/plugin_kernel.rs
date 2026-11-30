@@ -60,7 +60,8 @@ struct RetainedInvocation {
     owners: usize,
     cancellation: bmux_plugin_sdk::CancellationToken,
 }
-type RetainedInvocationRegistry = std::collections::BTreeMap<uuid::Uuid, RetainedInvocation>;
+type RetainedInvocationRegistry =
+    std::collections::BTreeMap<switchy_uuid::Uuid, RetainedInvocation>;
 fn retained_kernel_contexts() -> &'static Mutex<RetainedInvocationRegistry> {
     static CONTEXTS: OnceLock<Mutex<RetainedInvocationRegistry>> = OnceLock::new();
     CONTEXTS.get_or_init(Mutex::default)
@@ -90,10 +91,10 @@ impl Drop for OwnedKernelContext {
     }
 }
 
-struct RetainedKernelContext(uuid::Uuid);
+struct RetainedKernelContext(switchy_uuid::Uuid);
 impl RetainedKernelContext {
     fn register(context: ServiceInvokeContext) -> Result<Self> {
-        let token = uuid::Uuid::new_v4();
+        let token = switchy_uuid::Uuid::new_v4();
         let mut contexts = retained_kernel_contexts()
             .lock()
             .map_err(|_| anyhow::anyhow!("retained kernel context unavailable"))?;
@@ -144,7 +145,7 @@ unsafe extern "C" fn retained_kernel_ownership(token: *const u8, retain: bool) -
         return false;
     }
     let bytes = unsafe { std::slice::from_raw_parts(token, 16) };
-    let Ok(token) = uuid::Uuid::from_slice(bytes) else {
+    let Ok(token) = switchy_uuid::Uuid::from_slice(bytes) else {
         return false;
     };
     let Ok(mut contexts) = retained_kernel_contexts().lock() else {
@@ -1554,7 +1555,7 @@ fn write_host_kernel_bridge_response(
 }
 
 fn enter_retained_kernel_context(
-    token: Option<uuid::Uuid>,
+    token: Option<switchy_uuid::Uuid>,
 ) -> std::result::Result<Option<ServiceKernelContextGuard>, ()> {
     // Resolve before replay as well: stale registrations must not obtain cached
     // output. Never consult thread-local/fallback state for a bound request.
@@ -1889,7 +1890,7 @@ fn run_plugin_bridge_command(request: &PluginCliCommandRequest) -> Result<i32> {
 
 fn run_plugin_bridge_command_execution(
     request: &PluginCliCommandRequest,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
 ) -> Result<super::plugin_runtime::PluginCommandExecution> {
     run_plugin_keybinding_command(
         request.plugin_id.as_str(),
@@ -1903,7 +1904,7 @@ fn run_plugin_bridge_command_execution(
 fn run_plugin_bridge_command_execution_with_state(
     state: &super::plugin_runtime::RuntimeCommandState,
     request: &PluginCliCommandRequest,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
 ) -> Result<super::plugin_runtime::PluginCommandExecution> {
     run_plugin_keybinding_command_with_state(
         state,
@@ -2874,8 +2875,8 @@ mod tests {
         Ok(())
     }
 
-    fn private_scope_directory() -> tempfile::TempDir {
-        let directory = tempfile::tempdir().unwrap();
+    fn private_scope_directory() -> switchy_fs::standard::temp_dir::TempDir {
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         bmux_ipc::transport::prepare_private_directory(directory.path(), true).unwrap();
         directory
     }
@@ -3152,7 +3153,7 @@ mod tests {
 
     /// A server whose `test.leaf` query answers `[5]`, and whose `test.chain` query makes it
     /// synchronously from a host callback (as a pane start invokes the resurrection plugin).
-    fn chained_server(directory: &tempfile::TempDir) -> BmuxServer {
+    fn chained_server(directory: &switchy_fs::standard::temp_dir::TempDir) -> BmuxServer {
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
         ));
@@ -3711,7 +3712,7 @@ mod tests {
                     bmux_ipc::default_supported_capabilities(),
                 ),
                 client_name: "scope-test".into(),
-                principal_id: uuid::Uuid::new_v4(),
+                principal_id: switchy_uuid::Uuid::new_v4(),
             },
             bmux_ipc::Request::InvokeService {
                 capability: "test.scope".into(),
@@ -3752,12 +3753,12 @@ mod tests {
 
         struct AllowAll;
         impl bmux_plugin_sdk::RemoteAccessAuthorizer for AllowAll {
-            fn allows(&self, _: uuid::Uuid, _: bmux_plugin_sdk::RouteAccess) -> bool {
+            fn allows(&self, _: switchy_uuid::Uuid, _: bmux_plugin_sdk::RouteAccess) -> bool {
                 true
             }
         }
 
-        let directory = tempfile::Builder::new()
+        let directory = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-overlap-")
             .tempdir_in("/tmp")
             .unwrap();
@@ -3766,7 +3767,12 @@ mod tests {
         let server = BmuxServer::new(endpoint.clone());
         let (bindings, revocations): (Vec<Arc<StreamAdmissionBinding>>, Vec<StreamRevocation>) = (0
             ..2)
-            .map(|_| StreamAdmissionBinding::new(uuid::Uuid::new_v4(), uuid::Uuid::new_v4()))
+            .map(|_| {
+                StreamAdmissionBinding::new(
+                    switchy_uuid::Uuid::new_v4(),
+                    switchy_uuid::Uuid::new_v4(),
+                )
+            })
             .unzip();
         server
             .plugin_state_registry()
@@ -3918,7 +3924,10 @@ mod tests {
                                 own_context.client_id()
                             );
                         }
-                        assert!(enter_retained_kernel_context(Some(uuid::Uuid::new_v4())).is_err());
+                        assert!(
+                            enter_retained_kernel_context(Some(switchy_uuid::Uuid::new_v4()))
+                                .is_err()
+                        );
                         drop(inner);
                     }
                     assert_eq!(

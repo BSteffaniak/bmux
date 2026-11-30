@@ -10,8 +10,15 @@ version     = { workspace = true }
 [dependencies]
 bmux_cluster_plugin = { workspace = true }
 simvar              = { workspace = true, features = ["explore"] }
+# The cluster plugin's networking (iroh) still reaches `getrandom` 0.4, which simulation
+# builds send to the run's seed through switchy_random's custom backend.
+switchy_random = { workspace = true, features = ["getrandom"] }
 
 [features]
 default = []
 
 fail-on-warnings = []
+
+[package.metadata.cargo-machete]
+# Linked for its `getrandom` custom-backend symbol only (no source reference).
+ignored = ["switchy_random"]

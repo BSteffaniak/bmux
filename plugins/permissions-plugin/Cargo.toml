@@ -23,7 +23,7 @@ bmux_sessions_plugin_api     = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 tracing                      = { workspace = true }
-uuid                         = { workspace = true, features = ["std"] }
+switchy_uuid                 = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }

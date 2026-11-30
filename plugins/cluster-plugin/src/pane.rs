@@ -16,14 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
-    pub id: uuid::Uuid,
+    pub id: switchy_uuid::Uuid,
     pub name: Option<String>,
     pub client_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneSummary {
-    pub id: uuid::Uuid,
+    pub id: switchy_uuid::Uuid,
     pub index: u32,
     pub name: Option<String>,
     pub focused: bool,
@@ -31,13 +31,13 @@ pub struct PaneSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionSelector {
-    ById(uuid::Uuid),
+    ById(switchy_uuid::Uuid),
     ByName(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneSelector {
-    ById(uuid::Uuid),
+    ById(switchy_uuid::Uuid),
     ByIndex(u32),
     Active,
 }
@@ -55,7 +55,7 @@ pub struct SessionCreateRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCreateResponse {
-    pub id: uuid::Uuid,
+    pub id: switchy_uuid::Uuid,
     pub name: Option<String>,
 }
 
@@ -71,8 +71,8 @@ pub struct SessionSelectRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSelectResponse {
-    pub session_id: uuid::Uuid,
-    pub attach_token: uuid::Uuid,
+    pub session_id: switchy_uuid::Uuid,
+    pub attach_token: switchy_uuid::Uuid,
     pub expires_at_epoch_ms: u64,
 }
 
@@ -105,8 +105,8 @@ pub struct PaneLaunchRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneLaunchResponse {
-    pub id: uuid::Uuid,
-    pub session_id: uuid::Uuid,
+    pub id: switchy_uuid::Uuid,
+    pub session_id: switchy_uuid::Uuid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,8 +117,8 @@ pub struct PaneCloseRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneCloseResponse {
-    pub id: uuid::Uuid,
-    pub session_id: uuid::Uuid,
+    pub id: switchy_uuid::Uuid,
+    pub session_id: switchy_uuid::Uuid,
     pub session_closed: bool,
 }
 
@@ -316,7 +316,7 @@ fn session_select(
 pub fn resolve_session_uuid(
     caller: &(impl ServiceCaller + Sync),
     selector: Option<&SessionSelector>,
-) -> Result<uuid::Uuid, String> {
+) -> Result<switchy_uuid::Uuid, String> {
     match selector {
         Some(SessionSelector::ById(id)) => Ok(*id),
         Some(SessionSelector::ByName(_)) => {
@@ -374,7 +374,7 @@ fn pane_list(
     Ok(PaneListResponse { panes })
 }
 
-fn pane_target_uuid(selector: Option<&PaneSelector>) -> Option<uuid::Uuid> {
+fn pane_target_uuid(selector: Option<&PaneSelector>) -> Option<switchy_uuid::Uuid> {
     selector.and_then(|selector| match selector {
         PaneSelector::ById(id) => Some(*id),
         PaneSelector::ByIndex(_) | PaneSelector::Active => None,

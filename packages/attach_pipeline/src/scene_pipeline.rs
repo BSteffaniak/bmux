@@ -25,7 +25,7 @@ use bmux_client::{AttachLayoutState, AttachPaneSnapshotState, AttachSnapshotStat
 use bmux_terminal_grid::{GridLimits, GridMode, GridSnapshot, TerminalGridStream};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachPaneGridSnapshotState {

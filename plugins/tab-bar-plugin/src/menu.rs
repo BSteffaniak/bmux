@@ -21,7 +21,7 @@ use std::cell::Cell;
 use bmux_tui::prelude::Style;
 use bmux_tui_components::menu::{MenuComponent, MenuItem, MenuOutcome, MenuPolicy, MenuState};
 use bmux_tui_components::modal_frame::{ModalFrame, ModalFrameComponent, ModalSizing, ModalTheme};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// One entry of a tab's context menu. The personal entries are offered only
 /// while the strip shows this attachment's personal view: "Rename for me…"

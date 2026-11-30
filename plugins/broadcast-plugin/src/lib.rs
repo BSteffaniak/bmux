@@ -113,7 +113,10 @@ impl BroadcastPlugin {
         registry.controller = Some(Arc::clone(&next));
         Ok(next)
     }
-    fn authenticated(&self, context: &NativeServiceContext) -> Result<uuid::Uuid, ServiceResponse> {
+    fn authenticated(
+        &self,
+        context: &NativeServiceContext,
+    ) -> Result<switchy_uuid::Uuid, ServiceResponse> {
         self.authorization
             .check(
                 context
@@ -283,7 +286,7 @@ impl BroadcastPlugin {
             "broadcast-control-v1", "status" => |_r: (), ctx| { self.authenticated(ctx)?; self.controller()?.status().map_err(error) },
             "broadcast-control-v1", "terminal" => |r: control::client::TerminalRequest, ctx| {
                 let owner = self.authenticated(ctx)?;
-                let target = uuid::Uuid::parse_str(&r.session_id).map_err(|_| error("invalid_target"))?;
+                let target = switchy_uuid::Uuid::parse_str(&r.session_id).map_err(|_| error("invalid_target"))?;
                 let cols = u16::try_from(r.cols).map_err(|_| error("viewport_bound"))?;
                 let rows = u16::try_from(r.rows).map_err(|_| error("viewport_bound"))?;
                 let selection = terminal::RuntimeSelection { executable: r.executable.into(), sha256: r.sha256, version: r.runtime_version, paths: bmux_config::ConfigPaths::new(ctx.connection.config_dir.clone().into(), ctx.connection.runtime_dir.clone().into(), ctx.connection.data_dir.clone().into(), ctx.connection.state_dir.clone().into()) };

@@ -19,7 +19,7 @@ use bmux_plugin::{
     RenderSurfaceRole,
 };
 use bmux_presentation_scene::scene::{CellBlock, PaneDepth, SceneCell, SceneSymbol};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::visible_segments::render_ops_to_cells;
 

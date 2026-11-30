@@ -208,14 +208,14 @@ fn publish(payload: &Path, destination: &Path) -> Result<()> {
             .unwrap_or_else(|| Path::new(".")),
     )
 }
-fn staging(destination: &Path) -> Result<tempfile::TempDir> {
+fn staging(destination: &Path) -> Result<switchy_fs::standard::temp_dir::TempDir> {
     safe_path(destination)?;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    Ok(tempfile::Builder::new()
+    Ok(switchy_fs::standard::temp_dir::Builder::new()
         .prefix(".bmux-stage-")
         .tempdir_in(parent)?)
 }
@@ -430,7 +430,7 @@ pub fn activate(source: &Path, prefix: &Path, version: &str) -> Result<()> {
     install(source, &payload, None)?;
     fs::rename(payload, &destination)?;
     sync_dir(&versions)?;
-    let link_dir = tempfile::Builder::new()
+    let link_dir = switchy_fs::standard::temp_dir::Builder::new()
         .prefix(".bmux-link-")
         .tempdir_in(&bin)?;
     let link = link_dir.path().join("bmux");

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use bmux_plugin::{AttachAlert, AttachPresentationResources};
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, TabStatusSnapshot};
 use bmux_tabs_plugin_api::{tabs_list, tabs_local_view, tabs_status};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// How an alert reaches the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

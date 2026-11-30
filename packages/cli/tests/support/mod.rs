@@ -29,7 +29,7 @@ fn test_tmp_root() -> PathBuf {
 /// 64 random bits: unique per run while keeping server socket paths under the
 /// 104-byte macOS `SUN_LEN` limit for long labels and relocated roots.
 fn short_unique_suffix() -> String {
-    let simple = uuid::Uuid::new_v4().simple().to_string();
+    let simple = switchy_uuid::Uuid::new_v4().simple();
     simple[..16].to_owned()
 }
 

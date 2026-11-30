@@ -6,7 +6,7 @@ use std::{net::IpAddr, path::PathBuf};
 /// CLI values only: shared configuration resolution owns environment/defaults.
 #[derive(Debug, Clone)]
 pub(crate) struct BroadcastOptions {
-    pub source: uuid::Uuid,
+    pub source: switchy_uuid::Uuid,
     /// None selects the configured default when publish is true.
     pub profile: Option<String>,
     pub publish: bool,
@@ -40,7 +40,7 @@ impl WebOptions {
                 .filter(|value| !value.starts_with('-'))
                 .map(|value| {
                     value
-                        .parse::<uuid::Uuid>()
+                        .parse::<switchy_uuid::Uuid>()
                         .context("--broadcast must be a source UUID")
                 })
                 .transpose()?;
@@ -53,13 +53,13 @@ impl WebOptions {
                 );
             }
             Some(BroadcastOptions {
-                source: manual.unwrap_or_else(uuid::Uuid::new_v4),
+                source: manual.unwrap_or_else(switchy_uuid::Uuid::new_v4),
                 profile,
                 publish: manual.is_none(),
             })
         } else {
             profile.map(|name| BroadcastOptions {
-                source: uuid::Uuid::new_v4(),
+                source: switchy_uuid::Uuid::new_v4(),
                 profile: Some(name),
                 publish: true,
             })

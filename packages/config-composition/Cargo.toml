@@ -19,7 +19,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 serde    = { workspace = true, features = ["derive"] }
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default          = []

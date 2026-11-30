@@ -40,8 +40,8 @@ use bmux_terminal::event::{
 };
 use regex::Regex;
 use std::sync::Arc;
+use switchy_uuid::Uuid;
 use tracing::{debug, info, warn};
-use uuid::Uuid;
 
 use super::RunOptions;
 use super::parse_dsl::parse_action_line;

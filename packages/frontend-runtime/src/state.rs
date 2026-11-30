@@ -13,7 +13,7 @@ use bmux_client::{
     AttachContinuityValidator, AttachProviderChange, AttachProviderDelta, AttachProviderSnapshot,
     AttachResumeState, AttachStreamCursor,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Validated execution view. Presentation/interaction authority is separate.
 pub struct AttachState {

@@ -2,7 +2,7 @@
 //! This is not cryptographic attestation and does not protect external recorders.
 
 use crate::attach_runtime_commands::InputCaptureAckV1;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Public control prefix, never a password prompt or secret payload.
 pub const CAPTURE_ACK_PREFIX: &str = "bmux-input-capture-v1:";

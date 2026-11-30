@@ -19,7 +19,7 @@ use bmux_scene_protocol::delta::apply_scene_delta;
 use bmux_scene_protocol::scene_delta::DecorationSceneDelta;
 use bmux_scene_protocol::scene_protocol::{DecorationScene, Rect};
 use bmux_theme_plugin::{theme_control_v1 as theme, theme_state};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const REQUEST_TIMEOUT: Duration = support::HANG_GUARD;
 const EVENT_WINDOW: Duration = Duration::from_millis(250);

@@ -30,7 +30,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         &self,
         authority: &WorkerAuthority,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError>;
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
 
     /// Adopts an existing local pane without restarting its process.
     ///
@@ -41,7 +41,7 @@ pub trait WorkerPaneRuntime: Send + Sync {
         &self,
         authority: &WorkerAuthority,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerAdoptionSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError>;
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
 
     /// Writes input to the exact bound local pane.
     ///
@@ -50,8 +50,8 @@ pub trait WorkerPaneRuntime: Send + Sync {
     /// Returns a generated worker error when the local runtime rejects input.
     fn input(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         data: &[u8],
     ) -> Result<(), WorkerServiceError>;
 
@@ -63,8 +63,8 @@ pub trait WorkerPaneRuntime: Send + Sync {
     /// Returns a generated worker error when the local runtime refuses the observer.
     fn observe(
         &self,
-        client_id: uuid::Uuid,
-        targets: &[(uuid::Uuid, uuid::Uuid)],
+        client_id: switchy_uuid::Uuid,
+        targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
         max_history_lines: u32,
     ) -> Result<(), WorkerServiceError>;
 
@@ -75,8 +75,8 @@ pub trait WorkerPaneRuntime: Send + Sync {
     /// Returns a generated worker error when resize fails.
     fn resize(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         cols: u16,
         rows: u16,
     ) -> Result<(), WorkerServiceError>;
@@ -88,8 +88,8 @@ pub trait WorkerPaneRuntime: Send + Sync {
     /// Returns a generated worker error when signal delivery fails.
     fn signal(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         signal: bmux_cluster_plugin_api::cluster_types::WorkerSignal,
     ) -> Result<(), WorkerServiceError>;
 
@@ -100,20 +100,24 @@ pub trait WorkerPaneRuntime: Send + Sync {
     /// Returns a generated worker error when restart fails.
     fn restart(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         spec: &bmux_cluster_plugin_api::cluster_types::WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError>;
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError>;
 
     /// Closes the exact local pane binding.
     ///
     /// # Errors
     ///
     /// Returns a generated worker error when close fails.
-    fn close(&self, session_id: uuid::Uuid, pane_id: uuid::Uuid) -> Result<(), WorkerServiceError>;
+    fn close(
+        &self,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
+    ) -> Result<(), WorkerServiceError>;
 
     /// Reports whether a local runtime binding still exists.
-    fn contains(&self, session_id: uuid::Uuid, pane_id: uuid::Uuid) -> bool;
+    fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool;
 }
 
 pub struct WorkerRegistry<R, V> {
@@ -124,11 +128,11 @@ pub struct WorkerRegistry<R, V> {
 }
 
 struct WorkerRegistryInner {
-    executions: BTreeMap<uuid::Uuid, WorkerRegistryEntry>,
+    executions: BTreeMap<switchy_uuid::Uuid, WorkerRegistryEntry>,
     fence: WorkerFenceState,
     command_outcomes: WorkerCommandDedup<RegistryOutcome>,
     /// Mutations whose effect is being applied, outside the lock.
-    applying: BTreeSet<uuid::Uuid>,
+    applying: BTreeSet<switchy_uuid::Uuid>,
 }
 
 struct WorkerRegistryEntry {
@@ -448,7 +452,7 @@ where
     /// failures; nothing is observed then.
     pub fn observe(
         &self,
-        client_id: uuid::Uuid,
+        client_id: switchy_uuid::Uuid,
         authorities: &[WorkerAuthority],
         max_history_lines: u32,
         now_unix_ms: u64,
@@ -475,7 +479,7 @@ where
         }
         // The local runtime is called without the registry held.
         drop(inner);
-        let targets: Vec<(uuid::Uuid, uuid::Uuid)> = observed
+        let targets: Vec<(switchy_uuid::Uuid, switchy_uuid::Uuid)> = observed
             .iter()
             .map(|execution| (execution.session_id, execution.pane_id))
             .collect();
@@ -623,7 +627,7 @@ fn expected_authority(
 }
 
 fn ensure_new_execution(
-    executions: &BTreeMap<uuid::Uuid, WorkerRegistryEntry>,
+    executions: &BTreeMap<switchy_uuid::Uuid, WorkerRegistryEntry>,
     authority: &WorkerAuthority,
 ) -> Result<(), WorkerServiceError> {
     if executions.contains_key(&authority.execution_id.value) {
@@ -635,8 +639,8 @@ fn ensure_new_execution(
 
 const fn worker_execution(
     authority: WorkerAuthority,
-    local_session_id: uuid::Uuid,
-    local_pane_id: uuid::Uuid,
+    local_session_id: switchy_uuid::Uuid,
+    local_pane_id: switchy_uuid::Uuid,
 ) -> WorkerExecution {
     WorkerExecution {
         authority,
@@ -648,7 +652,7 @@ const fn worker_execution(
 }
 
 fn execution_entry<'a>(
-    executions: &'a BTreeMap<uuid::Uuid, WorkerRegistryEntry>,
+    executions: &'a BTreeMap<switchy_uuid::Uuid, WorkerRegistryEntry>,
     execution_id: &ExecutionId,
     generation: u64,
 ) -> Result<&'a WorkerRegistryEntry, WorkerServiceError> {
@@ -729,7 +733,9 @@ fn outcome_mutation(
     }
 }
 
-fn registry_stats(executions: &BTreeMap<uuid::Uuid, WorkerRegistryEntry>) -> WorkerRegistryStats {
+fn registry_stats(
+    executions: &BTreeMap<switchy_uuid::Uuid, WorkerRegistryEntry>,
+) -> WorkerRegistryStats {
     WorkerRegistryStats {
         execution_count: executions.len().try_into().unwrap_or(u32::MAX),
     }
@@ -1165,7 +1171,7 @@ pub trait WorkerLeaseVerifier: Send + Sync {
 struct AcceptedLease {
     term: u64,
     sequence: u64,
-    lease_id: uuid::Uuid,
+    lease_id: switchy_uuid::Uuid,
     accepted_monotonic_ms: u64,
     duration_ms: u64,
 }
@@ -1173,8 +1179,8 @@ struct AcceptedLease {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerExecutionAuthority {
     pub cluster_id: String,
-    pub workspace_id: uuid::Uuid,
-    pub pane_id: uuid::Uuid,
+    pub workspace_id: switchy_uuid::Uuid,
+    pub pane_id: switchy_uuid::Uuid,
     pub execution_id: ExecutionId,
     pub generation: u64,
     pub local_node_id: String,
@@ -1182,7 +1188,7 @@ pub struct WorkerExecutionAuthority {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkerFenceState {
-    accepted: BTreeMap<uuid::Uuid, AcceptedLease>,
+    accepted: BTreeMap<switchy_uuid::Uuid, AcceptedLease>,
 }
 
 impl WorkerFenceState {
@@ -1327,7 +1333,7 @@ pub trait ExecutionObserver: Send + Sync {
     /// Returns lease, execution, or local runtime failures.
     fn observe(
         &self,
-        client_id: uuid::Uuid,
+        client_id: switchy_uuid::Uuid,
         authorities: &[WorkerAuthority],
         max_history_lines: u32,
     ) -> Result<Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>, WorkerServiceError>;
@@ -1341,7 +1347,7 @@ where
 {
     fn observe(
         &self,
-        client_id: uuid::Uuid,
+        client_id: switchy_uuid::Uuid,
         authorities: &[WorkerAuthority],
         max_history_lines: u32,
     ) -> Result<Vec<bmux_cluster_plugin_api::cluster_types::ObservedExecution>, WorkerServiceError>
@@ -1394,7 +1400,7 @@ pub(crate) fn canonical_unsigned_authority(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerCommandDedup<T> {
-    outcomes: BTreeMap<uuid::Uuid, (Vec<u8>, T)>,
+    outcomes: BTreeMap<switchy_uuid::Uuid, (Vec<u8>, T)>,
 }
 
 impl<T> Default for WorkerCommandDedup<T> {
@@ -1444,17 +1450,17 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakePaneRuntime {
         calls: std::sync::Arc<StdMutex<Vec<String>>>,
-        existing: std::sync::Arc<StdMutex<BTreeSet<(uuid::Uuid, uuid::Uuid)>>>,
+        existing: std::sync::Arc<StdMutex<BTreeSet<(switchy_uuid::Uuid, switchy_uuid::Uuid)>>>,
         next: std::sync::Arc<StdMutex<u128>>,
     }
 
     impl FakePaneRuntime {
-        fn binding(&self) -> (uuid::Uuid, uuid::Uuid) {
+        fn binding(&self) -> (switchy_uuid::Uuid, switchy_uuid::Uuid) {
             let mut next = self.next.lock().unwrap();
             *next += 1;
             let binding = (
-                uuid::Uuid::from_u128(100 + *next),
-                uuid::Uuid::from_u128(200 + *next),
+                switchy_uuid::Uuid::from_u128(100 + *next),
+                switchy_uuid::Uuid::from_u128(200 + *next),
             );
             drop(next);
             self.existing.lock().unwrap().insert(binding);
@@ -1467,7 +1473,7 @@ mod tests {
             &self,
             _authority: &WorkerAuthority,
             _spec: &WorkerLaunchSpec,
-        ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+        ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
             self.calls.lock().unwrap().push("launch".to_string());
             Ok(self.binding())
         }
@@ -1476,7 +1482,7 @@ mod tests {
             &self,
             _authority: &WorkerAuthority,
             spec: &WorkerAdoptionSpec,
-        ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+        ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
             self.calls.lock().unwrap().push("adopt".to_string());
             let binding = (spec.local_session_id, spec.local_pane_id);
             if self.existing.lock().unwrap().contains(&binding) {
@@ -1490,8 +1496,8 @@ mod tests {
 
         fn input(
             &self,
-            _session_id: uuid::Uuid,
-            _pane_id: uuid::Uuid,
+            _session_id: switchy_uuid::Uuid,
+            _pane_id: switchy_uuid::Uuid,
             _data: &[u8],
         ) -> Result<(), WorkerServiceError> {
             self.calls.lock().unwrap().push("input".to_string());
@@ -1500,8 +1506,8 @@ mod tests {
 
         fn observe(
             &self,
-            _client_id: uuid::Uuid,
-            _targets: &[(uuid::Uuid, uuid::Uuid)],
+            _client_id: switchy_uuid::Uuid,
+            _targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
             _max_history_lines: u32,
         ) -> Result<(), WorkerServiceError> {
             Ok(())
@@ -1509,8 +1515,8 @@ mod tests {
 
         fn resize(
             &self,
-            _session_id: uuid::Uuid,
-            _pane_id: uuid::Uuid,
+            _session_id: switchy_uuid::Uuid,
+            _pane_id: switchy_uuid::Uuid,
             _cols: u16,
             _rows: u16,
         ) -> Result<(), WorkerServiceError> {
@@ -1520,8 +1526,8 @@ mod tests {
 
         fn signal(
             &self,
-            _session_id: uuid::Uuid,
-            _pane_id: uuid::Uuid,
+            _session_id: switchy_uuid::Uuid,
+            _pane_id: switchy_uuid::Uuid,
             _signal: WorkerSignal,
         ) -> Result<(), WorkerServiceError> {
             self.calls.lock().unwrap().push("signal".to_string());
@@ -1530,25 +1536,25 @@ mod tests {
 
         fn restart(
             &self,
-            _session_id: uuid::Uuid,
-            _pane_id: uuid::Uuid,
+            _session_id: switchy_uuid::Uuid,
+            _pane_id: switchy_uuid::Uuid,
             _spec: &WorkerLaunchSpec,
-        ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+        ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
             self.calls.lock().unwrap().push("restart".to_string());
             Ok(self.binding())
         }
 
         fn close(
             &self,
-            session_id: uuid::Uuid,
-            pane_id: uuid::Uuid,
+            session_id: switchy_uuid::Uuid,
+            pane_id: switchy_uuid::Uuid,
         ) -> Result<(), WorkerServiceError> {
             self.calls.lock().unwrap().push("close".to_string());
             self.existing.lock().unwrap().remove(&(session_id, pane_id));
             Ok(())
         }
 
-        fn contains(&self, session_id: uuid::Uuid, pane_id: uuid::Uuid) -> bool {
+        fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool {
             self.existing
                 .lock()
                 .unwrap()
@@ -1571,10 +1577,10 @@ mod tests {
     fn expected() -> WorkerExecutionAuthority {
         WorkerExecutionAuthority {
             cluster_id: "cluster:test".to_string(),
-            workspace_id: uuid::Uuid::from_u128(1),
-            pane_id: uuid::Uuid::from_u128(2),
+            workspace_id: switchy_uuid::Uuid::from_u128(1),
+            pane_id: switchy_uuid::Uuid::from_u128(2),
             execution_id: ExecutionId {
-                value: uuid::Uuid::from_u128(3),
+                value: switchy_uuid::Uuid::from_u128(3),
             },
             generation: 4,
             local_node_id: "node:local".to_string(),
@@ -1599,7 +1605,7 @@ mod tests {
             principal_id: "principal:test".to_string(),
             issuer_node_id: "node:issuer".to_string(),
             audience_node_id: expected.local_node_id,
-            lease_id: uuid::Uuid::from_u128(u128::from(term) << 64 | u128::from(sequence)),
+            lease_id: switchy_uuid::Uuid::from_u128(u128::from(term) << 64 | u128::from(sequence)),
             lease_issued_at_unix_ms: 1,
             lease_duration_ms: 5_000,
             lease_signature: vec![1],
@@ -1613,7 +1619,7 @@ mod tests {
             let mut candidate = authority(1, 1);
             match mutation {
                 0 => candidate.generation = 3,
-                1 => candidate.pane_id.value = uuid::Uuid::from_u128(99),
+                1 => candidate.pane_id.value = switchy_uuid::Uuid::from_u128(99),
                 2 => candidate.audience_node_id = "node:other".to_string(),
                 3 => candidate.operation_class = WorkerOperationClass::Lifecycle,
                 _ => unreachable!(),
@@ -1668,7 +1674,7 @@ mod tests {
             Err(WorkerServiceError::StaleTerm { .. })
         ));
         let mut conflicting = authority(2, 3);
-        conflicting.lease_id = uuid::Uuid::from_u128(999);
+        conflicting.lease_id = switchy_uuid::Uuid::from_u128(999);
         assert_eq!(
             state.validate_mutation(
                 &expected,
@@ -1725,7 +1731,7 @@ mod tests {
         let mut authority = authority(1, 1);
         authority.operation_class = WorkerOperationClass::Lifecycle;
         let command_id = CommandId {
-            value: uuid::Uuid::from_u128(50),
+            value: switchy_uuid::Uuid::from_u128(50),
         };
         let spec = WorkerLaunchSpec {
             program: Some("sh".to_string()),
@@ -1745,7 +1751,7 @@ mod tests {
         let recovered = registry
             .launch(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(51),
+                    value: switchy_uuid::Uuid::from_u128(51),
                 },
                 authority,
                 &spec,
@@ -1776,7 +1782,7 @@ mod tests {
         let execution = registry
             .launch(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(51),
+                    value: switchy_uuid::Uuid::from_u128(51),
                 },
                 lifecycle,
                 &WorkerLaunchSpec {
@@ -1793,15 +1799,15 @@ mod tests {
         let mut first = execution.authority;
         first.operation_class = WorkerOperationClass::Interactive;
         first.lease_sequence = 2;
-        first.lease_id = uuid::Uuid::from_u128(52);
+        first.lease_id = switchy_uuid::Uuid::from_u128(52);
         first.lease_issued_at_unix_ms = 20;
         let command = CommandId {
-            value: uuid::Uuid::from_u128(53),
+            value: switchy_uuid::Uuid::from_u128(53),
         };
         let applied = registry.input(&command, &first, b"typed\r", 11).unwrap();
         let mut retry = first;
         retry.lease_sequence = 3;
-        retry.lease_id = uuid::Uuid::from_u128(54);
+        retry.lease_id = switchy_uuid::Uuid::from_u128(54);
         retry.lease_issued_at_unix_ms = 21;
         assert_eq!(
             registry.input(&command, &retry, b"typed\r", 12).unwrap(),
@@ -1832,7 +1838,7 @@ mod tests {
         let execution = registry
             .launch(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(51),
+                    value: switchy_uuid::Uuid::from_u128(51),
                 },
                 lifecycle,
                 &WorkerLaunchSpec {
@@ -1849,11 +1855,11 @@ mod tests {
         let mut interactive = execution.authority;
         interactive.operation_class = WorkerOperationClass::Interactive;
         interactive.lease_sequence = 2;
-        interactive.lease_id = uuid::Uuid::from_u128(52);
+        interactive.lease_id = switchy_uuid::Uuid::from_u128(52);
         registry
             .input(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(53),
+                    value: switchy_uuid::Uuid::from_u128(53),
                 },
                 &interactive,
                 b"hello",
@@ -1865,7 +1871,7 @@ mod tests {
         assert!(matches!(
             registry.input(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(54),
+                    value: switchy_uuid::Uuid::from_u128(54),
                 },
                 &stale,
                 b"bad",
@@ -1893,7 +1899,7 @@ mod tests {
         let execution = registry
             .launch(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(55),
+                    value: switchy_uuid::Uuid::from_u128(55),
                 },
                 lifecycle,
                 &WorkerLaunchSpec {
@@ -1911,7 +1917,7 @@ mod tests {
         // long ago, observes nothing.
         let mut observe = authority(1, 2);
         observe.operation_class = WorkerOperationClass::Observe;
-        let client = uuid::Uuid::from_u128(77);
+        let client = switchy_uuid::Uuid::from_u128(77);
         let observed = registry
             .observe(client, std::slice::from_ref(&observe), 0, 100)
             .unwrap();
@@ -2041,7 +2047,7 @@ mod tests {
         let execution = registry
             .launch(
                 &CommandId {
-                    value: uuid::Uuid::from_u128(90),
+                    value: switchy_uuid::Uuid::from_u128(90),
                 },
                 lifecycle,
                 &WorkerLaunchSpec {
@@ -2076,7 +2082,7 @@ mod tests {
     #[test]
     fn worker_command_dedup_replays_identical_outcomes_and_rejects_conflicts() {
         let id = CommandId {
-            value: uuid::Uuid::from_u128(1),
+            value: switchy_uuid::Uuid::from_u128(1),
         };
         let mut dedup = WorkerCommandDedup::default();
         assert_eq!(dedup.resolve(&id, vec![1], || 7).unwrap(), 7);

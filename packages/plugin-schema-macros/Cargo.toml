@@ -30,7 +30,7 @@ bmux_ipc        = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 serde           = { workspace = true, features = ["derive", "std"] }
 trybuild        = { workspace = true }
-uuid            = { workspace = true, features = ["v4", "serde"] }
+switchy_uuid    = { workspace = true, features = ["native", "serde"] }
 
 # serde, uuid, bmux_ipc, and bmux_plugin_sdk are consumed only by the
 # trybuild-generated ephemeral fixture crate that compiles
@@ -41,7 +41,7 @@ uuid            = { workspace = true, features = ["v4", "serde"] }
 # `::bmux_plugin_sdk::InterfaceId` in emitted constants and `::bmux_ipc`
 # in generated transport clients.
 [package.metadata.cargo-machete]
-ignored = ["serde", "uuid", "bmux_plugin_sdk", "bmux_ipc"]
+ignored = ["serde", "switchy_uuid", "bmux_plugin_sdk", "bmux_ipc"]
 
 [features]
 default          = []

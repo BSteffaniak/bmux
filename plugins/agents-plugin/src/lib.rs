@@ -569,8 +569,8 @@ fn foreground_jobs(caller: &(impl ServiceCaller + Sync)) -> Option<Vec<tracker::
 
 fn screen_text(
     caller: &(impl ServiceCaller + Sync),
-    session_id: uuid::Uuid,
-    pane_id: uuid::Uuid,
+    session_id: switchy_uuid::Uuid,
+    pane_id: switchy_uuid::Uuid,
 ) -> Option<(u64, String)> {
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
     bmux_plugin::block_on_typed_dispatch(api_pane_state::client::pane_screen_text(
@@ -764,7 +764,7 @@ mod tests {
 
     #[test]
     fn user_rules_replace_bundled_ones_and_add_agents() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("agents")).unwrap();
         std::fs::write(
             dir.path().join("agents/mine.toml"),

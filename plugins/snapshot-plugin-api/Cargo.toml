@@ -25,7 +25,7 @@ bmux_snapshot_runtime     = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
 thiserror                 = { workspace = true }
-uuid                      = { workspace = true, features = ["serde", "std"] }
+switchy_uuid              = { workspace = true, features = ["serde"] }
 
 [package.metadata.cargo-machete]
 # `bmux_plugin_schema_macros::schema!` generates references to SDK transport
@@ -33,7 +33,7 @@ uuid                      = { workspace = true, features = ["serde", "std"] }
 ignored = ["bmux_codec", "bmux_ipc", "bmux_plugin_sdk"]
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default = []

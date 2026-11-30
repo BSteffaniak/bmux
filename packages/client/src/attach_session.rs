@@ -49,7 +49,7 @@ impl AttachStreamId {
 pub struct AttachStreamCursor {
     pub stream_id: AttachStreamId,
     /// Neutral attach surface receiving this stream's terminal state.
-    pub surface_id: uuid::Uuid,
+    pub surface_id: switchy_uuid::Uuid,
     pub generation: u64,
     /// The damage epoch the stream's replica is current to (its replica cursor's epoch).
     pub offset: u64,
@@ -251,7 +251,7 @@ pub enum AttachSessionError {
     #[error("stream '{stream_id}' references missing surface '{surface_id}'")]
     MissingSurface {
         stream_id: String,
-        surface_id: uuid::Uuid,
+        surface_id: switchy_uuid::Uuid,
     },
     #[error("stream '{stream_id}' changed surface identity")]
     SurfaceMismatch { stream_id: String },
@@ -702,7 +702,7 @@ mod tests {
     use bmux_attach_layout_protocol::{
         AttachFocusTarget, AttachLayer, AttachRect, AttachScene, AttachSurface, AttachSurfaceKind,
     };
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn stream_id() -> AttachStreamId {
         AttachStreamId::new("surface-1").unwrap()

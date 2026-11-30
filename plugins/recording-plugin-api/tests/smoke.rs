@@ -13,10 +13,10 @@ fn interface_ids_match_bpdl_source() {
 #[test]
 fn recording_job_event_serializes() {
     let job = recording_types::RecordingJob {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         kind: recording_types::RecordingJobKind::Cut,
         status: recording_types::RecordingJobStatus::Exporting,
-        recording_id: Some(uuid::Uuid::nil()),
+        recording_id: Some(switchy_uuid::Uuid::nil()),
         recording_path: Some("/tmp/raw".to_string()),
         export_output_path: Some("/tmp/out.gif".to_string()),
         error: None,
@@ -31,7 +31,7 @@ fn recording_job_event_serializes() {
 #[test]
 fn recording_summary_converts_to_protocol() {
     let summary = recording_types::RecordingSummary {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         name: Some("demo".to_string()),
         format_version: 6,
         session_id: None,

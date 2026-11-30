@@ -4,7 +4,7 @@ use bmux_plugin::surface::{
 };
 use bmux_plugin::{ExtensionRect, RenderOp, RenderStyle};
 use bmux_presentation_scene::scene::{Anchor, Insets, Length, OverlayArea, OverlayPlacement, Size};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const OWNER: &str = "bmux.attach_local";
 const SURFACE_ID: &str = "notification";

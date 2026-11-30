@@ -37,7 +37,7 @@ wasmtime          = { workspace = true }
 [dev-dependencies]
 # The benchmark hashes output; match Cranelift's digest generation.
 sha2_010 = { workspace = true }
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 # Exercise destination AOT generation with the same backends as the build script.
 cranelift-codegen = { workspace = true }
 wat               = { workspace = true }

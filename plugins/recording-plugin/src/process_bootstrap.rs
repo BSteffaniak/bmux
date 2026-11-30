@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 // Process waits may run for 30 seconds; leave bounded transport headroom without
 // changing the caller's default configuration or durable principal identity.
@@ -50,7 +50,7 @@ pub(crate) async fn connect_owned(root: &Path, name: &str) -> Result<BmuxClient>
 fn dedicated_root_name() -> String {
     // 90 random bits fit alongside the standard 56-byte macOS TMPDIR and
     // /runtime/server.sock. Exclusive creation remains the collision authority.
-    format!("r-{}", &Uuid::new_v4().simple().to_string()[..24])
+    format!("r-{}", &Uuid::new_v4().simple()[..24])
 }
 
 fn is_dedicated_root(root: &Path) -> bool {

@@ -4,11 +4,11 @@
 mod tests;
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use switchy_uuid::Uuid;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::watch,
 };
-use uuid::Uuid;
 
 /// Explicit selected runtime, verified by artifact digest and version before launch.
 /// This adapter preserves all selected ConfigPaths; it never discovers a default runtime.

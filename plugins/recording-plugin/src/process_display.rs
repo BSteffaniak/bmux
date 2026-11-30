@@ -7,7 +7,7 @@ use bmux_recording_protocol::{
 };
 use std::io::Read;
 use std::path::Path;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(crate) fn replay(directory: &Path, recording_id: Uuid, cols: u16, rows: u16) -> Result<String> {
     if directory.join("capture-format.json").try_exists()? {

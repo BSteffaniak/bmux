@@ -31,8 +31,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use switchy_uuid::Uuid;
 use tracing::{debug, warn};
-use uuid::Uuid;
 
 use bmux_playbook::engine::terminal_event_from_stroke;
 pub use bmux_playbook::engine::{

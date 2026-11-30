@@ -3113,7 +3113,7 @@ fn only_view_and_follow_plugins_may_select_for_other_clients() {
         .expect("activation");
     activation.mark_active().expect("active");
     let invocation = activation.begin_invocation().expect("invocation");
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
     let dir = root.path().display().to_string();
     let invoke = |plugin: &str, id: &str| {
         let granted = granted_capabilities(&plugins.join(plugin));

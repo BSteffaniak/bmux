@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 type RecordingEventEnvelope = ProtocolRecordingEventEnvelope<bmux_ipc::Event, bmux_ipc::ErrorCode>;
@@ -1599,7 +1599,7 @@ mod tests {
     use std::path::Path;
     use std::path::PathBuf;
     use std::time::Duration;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn temp_dir() -> PathBuf {
         // Nextest runs these fixtures in separate processes: wall-clock samples

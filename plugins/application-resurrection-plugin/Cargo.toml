@@ -19,10 +19,9 @@ serde                                    = { workspace = true, features = ["deri
 serde_json                               = { workspace = true }
 switchy_fs                               = { workspace = true, features = ["std", "sync"] }
 tracing                                  = { workspace = true }
-uuid                                     = { workspace = true, features = ["serde", "v4"] }
+switchy_uuid                             = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

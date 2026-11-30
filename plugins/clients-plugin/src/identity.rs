@@ -3,7 +3,7 @@
 use bmux_client_state::ClientPrincipalHandle;
 use bmux_clients_plugin_api::clients_identity::{IdentityError, LocalPrincipal, StreamProvenance};
 use bmux_session_models::ClientId;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Foundational facade over the serialized host-bound kernel bridge. Missing or
 /// old bridges fail closed; caller metadata is never used to choose an origin.

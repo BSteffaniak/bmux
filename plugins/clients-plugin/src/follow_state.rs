@@ -18,7 +18,7 @@
 use bmux_client_state::{ClientSummary, FollowEntry, FollowTargetGoneUpdate, FollowTargetUpdate};
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Authoritative tracking of connected clients, their selected
 /// context/session, and follow relationships between clients.

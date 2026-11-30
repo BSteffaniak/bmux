@@ -48,7 +48,7 @@ pub trait WireEventSink: Send + Sync {
     ///
     /// Returns `None` when liveness inspection is unsupported or unavailable.
     /// This is a point-in-time observation, not a delivery guarantee.
-    fn is_connected(&self, _recipient: uuid::Uuid) -> Option<bool> {
+    fn is_connected(&self, _recipient: switchy_uuid::Uuid) -> Option<bool> {
         None
     }
 
@@ -59,7 +59,7 @@ pub trait WireEventSink: Send + Sync {
     /// are exceeded. Implementations must never fall back to broadcasting.
     fn publish_retained_to(
         &self,
-        _recipient: uuid::Uuid,
+        _recipient: switchy_uuid::Uuid,
         _kind: String,
         _payload: Vec<u8>,
     ) -> Result<(), WireEventSinkError> {
@@ -75,7 +75,7 @@ pub trait WireEventSink: Send + Sync {
     /// the recipient is disconnected.
     fn clear_retained_to(
         &self,
-        _recipient: uuid::Uuid,
+        _recipient: switchy_uuid::Uuid,
         _kind: &str,
     ) -> Result<(), WireEventSinkError> {
         Err(WireEventSinkError::PublishFailed(
@@ -105,7 +105,7 @@ pub trait WireEventSink: Send + Sync {
     ///
     /// # Errors
     /// Returns an error when pull delivery is unsupported or the recipient is disconnected.
-    fn wake(&self, _recipient: uuid::Uuid) -> Result<(), WireEventSinkError> {
+    fn wake(&self, _recipient: switchy_uuid::Uuid) -> Result<(), WireEventSinkError> {
         Err(WireEventSinkError::PublishFailed(
             "recipient-scoped pull delivery is unsupported".into(),
         ))
@@ -114,7 +114,7 @@ pub trait WireEventSink: Send + Sync {
 
 /// A per-recipient source of wire payloads that the host pulls from when it can send to that
 /// recipient: given the recipient, it returns the payload to send now, if any.
-pub type WirePullSource = Arc<dyn Fn(uuid::Uuid) -> Option<Vec<u8>> + Send + Sync>;
+pub type WirePullSource = Arc<dyn Fn(switchy_uuid::Uuid) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Errors returned by [`WireEventSink::publish`].
 #[derive(Debug, thiserror::Error)]
@@ -196,7 +196,7 @@ mod tests {
         let sink = CapturingSink {
             events: Mutex::new(Vec::new()),
         };
-        let recipient = uuid::Uuid::nil();
+        let recipient = switchy_uuid::Uuid::nil();
         assert_eq!(sink.is_connected(recipient), None);
         assert_eq!(NoopWireEventSink.is_connected(recipient), None);
         assert!(

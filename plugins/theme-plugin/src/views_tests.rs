@@ -327,12 +327,12 @@ fn scope_tracks_latest_baseline_beneath_selection_and_preview() {
 
 #[derive(Default)]
 struct Capture {
-    values: Mutex<BTreeMap<uuid::Uuid, Vec<u8>>>,
+    values: Mutex<BTreeMap<switchy_uuid::Uuid, Vec<u8>>>,
     publishes: std::sync::atomic::AtomicUsize,
-    liveness: Mutex<BTreeMap<uuid::Uuid, bool>>,
+    liveness: Mutex<BTreeMap<switchy_uuid::Uuid, bool>>,
 }
 impl bmux_plugin_sdk::WireEventSink for Capture {
-    fn is_connected(&self, recipient: uuid::Uuid) -> Option<bool> {
+    fn is_connected(&self, recipient: switchy_uuid::Uuid) -> Option<bool> {
         self.liveness
             .lock()
             .expect("liveness")
@@ -344,7 +344,7 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
     }
     fn publish_retained_to(
         &self,
-        recipient: uuid::Uuid,
+        recipient: switchy_uuid::Uuid,
         kind: String,
         payload: Vec<u8>,
     ) -> Result<(), bmux_plugin_sdk::WireEventSinkError> {
@@ -359,7 +359,7 @@ impl bmux_plugin_sdk::WireEventSink for Capture {
     }
     fn clear_retained_to(
         &self,
-        recipient: uuid::Uuid,
+        recipient: switchy_uuid::Uuid,
         _kind: &str,
     ) -> Result<(), bmux_plugin_sdk::WireEventSinkError> {
         self.values.lock().expect("values").remove(&recipient);

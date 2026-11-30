@@ -57,7 +57,7 @@ use bmux_tabs_plugin_api::{
 use bmux_workspaces_plugin_api::{workspaces_commands, workspaces_state};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const OWNER: &str = "bmux.tab_bar";
 const LAYOUT_ID: &str = "strip";
@@ -4282,7 +4282,7 @@ bar_bg = "#112233"
             name: "界界界".to_string(),
             active: true,
             workspace: "default".to_string(),
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
         };
         let settings = Settings {
             label_template: "{index}:{name}".to_string(),
@@ -4656,14 +4656,14 @@ bar_bg = "#112233"
                     name: "one".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
                 tabs_list::TabListEntry {
                     id: second,
                     name: "two".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
             ],
             revision: 1,
@@ -4826,7 +4826,7 @@ bar_bg = "#112233"
                     name: format!("tab-{index}"),
                     active: index == 4,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 })
                 .collect(),
             revision: 1,
@@ -4911,7 +4911,7 @@ bar_bg = "#112233"
                 name: format!("w{index}"),
                 active: index == 2,
                 workspace: "default".to_string(),
-                workspace_id: uuid::Uuid::nil(),
+                workspace_id: switchy_uuid::Uuid::nil(),
             })
             .collect();
         let surface = build_surface(&state, 1);
@@ -4971,7 +4971,7 @@ bar_bg = "#112233"
                 name: "main".to_string(),
                 active: true,
                 workspace: "default".to_string(),
-                workspace_id: uuid::Uuid::nil(),
+                workspace_id: switchy_uuid::Uuid::nil(),
             }],
             revision: 1,
         });

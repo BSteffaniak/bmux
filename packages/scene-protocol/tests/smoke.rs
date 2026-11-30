@@ -10,7 +10,7 @@ use bmux_scene_protocol::scene_protocol::{
     TerminalCapabilityQuery,
 };
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[test]
 fn interface_id_matches_bpdl_source() {

@@ -1365,7 +1365,7 @@ mod tests {
     use std::fs;
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[test]
     fn node_id_is_canonical_copyable_and_cryptographically_valid() {

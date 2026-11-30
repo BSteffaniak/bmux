@@ -151,7 +151,7 @@ impl Session {
     pub(crate) const fn commit_record(
         &self,
         _root: &Path,
-        _token: uuid::Uuid,
+        _token: switchy_uuid::Uuid,
         _owner: &Owner,
     ) -> anyhow::Result<Option<PathBuf>> {
         Ok(None)
@@ -269,7 +269,7 @@ mod tests {
         let session = Session {
             job: Mutex::new(Some(job().unwrap())),
         };
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(
             session
                 .commit_record(root.path(), crate::ids::new_uuid())

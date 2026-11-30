@@ -715,7 +715,7 @@ impl Owner for LinkedOwner {
                     .ok_or(HostError::Stale)?;
                 let epoch = scene.identity["owner_epoch"]
                     .as_str()
-                    .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                    .and_then(|value| switchy_uuid::Uuid::parse_str(value).ok())
                     .ok_or(HostError::Stale)?;
                 let generation = scene.identity["generation"].as_u64();
                 demos.input_committed(input.surface_id.as_str(), epoch, generation, &input.input)
@@ -840,7 +840,7 @@ impl Owner for LinkedOwner {
         {
             let epoch = scene.identity["owner_epoch"]
                 .as_str()
-                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                .and_then(|value| switchy_uuid::Uuid::parse_str(value).ok())
                 .ok_or(HostError::Stale)?;
             demos.input_committed(id, epoch, scene.identity["generation"].as_u64(), input)
         } else if matches!(input, "open" | "o" | "click" | "close" | "escape") {

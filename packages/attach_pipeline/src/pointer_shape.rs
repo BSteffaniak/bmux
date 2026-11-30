@@ -5,7 +5,7 @@
 
 use bmux_plugin::surface::PluginSurfaceCursor;
 use bmux_terminal_protocol::pointer_shape::PointerShape;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::compositor::{RetainedCompositor, RetainedPointerRouter, RetainedPointerTarget};
 

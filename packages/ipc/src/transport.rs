@@ -885,7 +885,7 @@ pub fn prepare_private_directory(
 mod tests {
     use super::{IpcTransportError, LocalIpcListener, LocalIpcStream};
     use crate::{Envelope, EnvelopeKind, IpcEndpoint, Request, decode, encode};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[cfg(unix)]
     struct PrivateTestDir(std::path::PathBuf);

@@ -318,14 +318,14 @@ impl Host {
 /// An isolated client profile that never starts a server: its runtime directory is a path
 /// that does not exist until something (wrongly) creates it.
 pub struct Client {
-    root: tempfile::TempDir,
+    root: switchy_fs::standard::temp_dir::TempDir,
     dirs: Dirs,
 }
 
 impl Client {
     #[must_use]
     pub fn new(label: &str, settings: &RemoteSettings) -> Self {
-        let root = tempfile::Builder::new()
+        let root = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(&format!("bra-{label}-"))
             .disable_cleanup(std::env::var_os("BMUX_TEST_KEEP_ARTIFACTS").is_some())
             .tempdir_in(short_tmp_root())
@@ -381,8 +381,10 @@ impl Client {
     /// Runs a client CLI command to completion, bounded by [`STEP`].
     #[must_use]
     pub fn run(&self, args: &[&str]) -> Output {
-        let stdout = tempfile::NamedTempFile::new_in(self.root()).expect("stdout capture");
-        let stderr = tempfile::NamedTempFile::new_in(self.root()).expect("stderr capture");
+        let stdout = switchy_fs::standard::temp_dir::NamedTempFile::new_in(self.root())
+            .expect("stdout capture");
+        let stderr = switchy_fs::standard::temp_dir::NamedTempFile::new_in(self.root())
+            .expect("stderr capture");
         let mut child = self
             .command(args)
             .stdin(Stdio::null())
@@ -733,7 +735,7 @@ pub fn printf_line(marker: &str) -> Vec<u8> {
 /// A marker unique to this run, so nothing stale can satisfy a check.
 #[must_use]
 pub fn marker(label: &str) -> String {
-    let id = uuid::Uuid::new_v4().simple().to_string();
+    let id = switchy_uuid::Uuid::new_v4().simple();
     format!("{label}-{}", &id[..8]).to_ascii_uppercase()
 }
 

@@ -19,7 +19,7 @@ use bmux_pane_runtime_state::{RuntimeStartPending, SessionRuntimeError};
 use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse};
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 // Observer identity is absorbing while its authenticated connection is live,
 // including after detach. Only verified disconnected UUIDs (never reused by the

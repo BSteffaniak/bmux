@@ -46,7 +46,7 @@ impl PrefixQuery {
 // At most the first sixteen byte *classes* are exposed, never printable output.
 // This distinguishes cursor-prefix transport from absent/different output while
 // keeping credentials, commands and terminal contents out of diagnostics.
-fn diagnostic(owner: uuid::Uuid, stage: &'static str, total: u64, bytes: &[u8]) {
+fn diagnostic(owner: switchy_uuid::Uuid, stage: &'static str, total: u64, bytes: &[u8]) {
     let classes: String = bytes
         .iter()
         .take(16)
@@ -65,7 +65,7 @@ fn diagnostic(owner: uuid::Uuid, stage: &'static str, total: u64, bytes: &[u8]) 
 }
 
 pub(super) struct BootstrapReader {
-    owner: uuid::Uuid,
+    owner: switchy_uuid::Uuid,
     raw: Box<dyn Read + Send>,
     writer: Writer,
     query: PrefixQuery,
@@ -74,7 +74,7 @@ pub(super) struct BootstrapReader {
 }
 
 impl BootstrapReader {
-    pub(super) fn new(raw: Box<dyn Read + Send>, writer: Writer, owner: uuid::Uuid) -> Self {
+    pub(super) fn new(raw: Box<dyn Read + Send>, writer: Writer, owner: switchy_uuid::Uuid) -> Self {
         Self {
             owner,
             raw,

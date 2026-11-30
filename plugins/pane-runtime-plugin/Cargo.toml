@@ -56,11 +56,10 @@ switchy_time = { workspace = true, features = ["std"] }
 toml      = { workspace = true }
 toml_edit = { workspace = true }
 tracing   = { workspace = true, features = ["std"] }
-uuid      = { workspace = true, features = ["serde", "std"] }
+switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 switchy_async_cargo       = { workspace = true }
-tempfile                 = { workspace = true }
 
 [features]
 device-seal = []

@@ -5,7 +5,7 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_state::{PanePaddingSpec, PanePaddingState, PanePaddingStateError},
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::padding_api::spec_from_api;
 use crate::runtime::PanePaddingRuntimeHandle;

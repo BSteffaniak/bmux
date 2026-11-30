@@ -3,7 +3,7 @@ use bmux_attach_layout_protocol::{AttachLayer, AttachRect, AttachScene};
 use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegionId, PluginSurfaceTarget};
 use bmux_plugin::{ExtensionRect, RenderOp, render_text_width_u16};
 use std::collections::{BTreeMap, BTreeSet};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetainedOpacity {

@@ -100,7 +100,7 @@ impl OwnedRuntime {
             // socket runtime is separately allocated only on admitted Run.
             root: attempts_root.join(format!(
                 "service-{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..16]
+                &switchy_uuid::Uuid::new_v4().simple()[..16]
             )),
             search_roots,
             general,
@@ -131,11 +131,13 @@ impl OwnedRuntime {
         config.plugins.search_paths.clone_from(&self.search_roots);
         config
     }
-    fn allocate_paths(&self) -> Result<(ConfigPaths, tempfile::TempDir), String> {
+    fn allocate_paths(
+        &self,
+    ) -> Result<(ConfigPaths, switchy_fs::standard::temp_dir::TempDir), String> {
         // Socket paths are ephemeral transport addresses, not durable state.
         // Use the selected temporary root just as managed attempts do; never
         // shorten the user's state path, use a symlink, or fall back to a host.
-        let temporary = tempfile::Builder::new()
+        let temporary = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bps-")
             .tempdir()
             .map_err(|error| error.to_string())?;
@@ -418,7 +420,8 @@ mod tests {
     use super::*;
     #[test]
     fn construction_is_lazy_and_config_is_explicit() {
-        let root = std::env::temp_dir().join(format!("presenter-inert-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("presenter-inert-{}", switchy_uuid::Uuid::new_v4()));
         let runtime = OwnedRuntime::new(
             PathBuf::from("/explicit/bmux"),
             root.clone(),
@@ -460,8 +463,10 @@ mod tests {
     }
     #[switchy_async::test]
     async fn inert_shutdown_never_creates_service_root() {
-        let root =
-            std::env::temp_dir().join(format!("presenter-never-started-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "presenter-never-started-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let runtime = OwnedRuntime::new(
             PathBuf::from("/not-resolved-by-path/bmux"),
             root.clone(),
@@ -480,7 +485,7 @@ mod tests {
     #[switchy_async::test]
     async fn long_macos_state_path_uses_private_short_socket_and_acknowledged_cleanup() {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-        let state_root = tempfile::tempdir().unwrap();
+        let state_root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let attempts = state_root
             .path()
             .join("Users/braden/Library/Application Support/bmux/State/presenter-playbooks");
@@ -535,7 +540,7 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn unacknowledged_exit_preserves_short_runtime_and_diagnostics() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let runtime =
             OwnedRuntime::new(PathBuf::from("/explicit/bmux"), root.path().into(), vec![]);
         let (paths, temporary) = runtime.allocate_paths().unwrap();

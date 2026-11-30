@@ -27,7 +27,7 @@ interface i-commands {
 fn main() {
     use bmux_plugin_sdk::{PluginContract, TypedServiceEndpoint};
     let local = i::R {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         name: None,
     };
     let _: <i::client::MirrorEndpoint as TypedServiceEndpoint>::Request =

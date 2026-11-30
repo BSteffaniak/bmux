@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use bmux_recording_plugin_api::{recording_state::RecordingStateService, recording_types as types};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::RecordingOwner;
 

@@ -8,7 +8,7 @@ mod tests {
             ServiceKind, ServiceRequest,
         };
         let plugin = BroadcastPlugin::default();
-        let caller = uuid::Uuid::new_v4();
+        let caller = switchy_uuid::Uuid::new_v4();
         let context = NativeServiceContext {
             plugin_id: "bmux.broadcast".into(),
             request: ServiceRequest {
@@ -24,7 +24,7 @@ mod tests {
                     endpoint: "https://example.com".into(),
                     channel: "main".into(),
                     credential_file: "/nonexistent/private-file-must-not-be-read".into(),
-                    source_id: uuid::Uuid::new_v4().to_string(),
+                    source_id: switchy_uuid::Uuid::new_v4().to_string(),
                 })
                 .unwrap(),
             },
@@ -66,7 +66,7 @@ mod tests {
             operator.request.operation = operation.into();
             operator.request.payload = if operation == "source-publication" {
                 bmux_codec::to_typed_vec(&control::client::SourcePublicationRequest {
-                    source_id: uuid::Uuid::new_v4().to_string(),
+                    source_id: switchy_uuid::Uuid::new_v4().to_string(),
                 })
                 .unwrap()
             } else {
@@ -106,7 +106,7 @@ mod tests {
                 endpoint: "https://example.com".into(),
                 channel: "main".into(),
                 credential_file: "/nonexistent/private-file-must-not-be-read".into(),
-                source_id: uuid::Uuid::new_v4().to_string(),
+                source_id: switchy_uuid::Uuid::new_v4().to_string(),
             })
             .unwrap();
         assert_eq!(
@@ -118,7 +118,7 @@ mod tests {
         profile.request.operation = "start-profile".into();
         profile.request.payload = bmux_codec::to_typed_vec(&turnkey::client::StartProfileRequest {
             profile: None,
-            source_id: uuid::Uuid::new_v4().to_string(),
+            source_id: switchy_uuid::Uuid::new_v4().to_string(),
         })
         .unwrap();
         for operation in ["start-profile", "start-profile-publication"] {
@@ -132,7 +132,7 @@ mod tests {
         register.request.service.interface_id = "broadcast-output-v1".into();
         register.request.operation = "register".into();
         register.request.payload = bmux_codec::to_typed_vec(&output::client::RegisterRequest {
-            source_id: uuid::Uuid::new_v4().to_string(),
+            source_id: switchy_uuid::Uuid::new_v4().to_string(),
         })
         .unwrap();
         assert_eq!(

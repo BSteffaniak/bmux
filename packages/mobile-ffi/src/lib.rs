@@ -13,8 +13,8 @@ use bmux_mobile_core::{
 };
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use switchy_uuid::Uuid;
 use thiserror::Error;
-use uuid::Uuid;
 
 uniffi::setup_scaffolding!();
 
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn native_presentation_rejects_unknown_version_before_terminal_lookup() {
-        let root = tempfile::tempdir().expect("temporary storage root");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let api = MobileApi::new(root.path());
         let error = api
             .poll_terminal_presentation("invalid-uuid", 8, 2)
@@ -1027,7 +1027,7 @@ mod tests {
     use bmux_mobile_core::remote_bridge::{BackendSessionHandle, TerminalBackend};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[derive(Default)]
     struct MockTerminalBackend {
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn ffi_pairing_rejects_malformed_links_and_unknown_ids() {
-        let root = tempfile::tempdir().expect("temporary storage root");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let api = MobileApiFfi::new(root.path().to_string_lossy().into_owned());
         assert!(api.list_hosts().expect("list saved hosts").is_empty());
         assert!(matches!(
@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn ffi_connect_reports_the_saved_host() {
-        let root = tempfile::tempdir().expect("temporary storage root");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let api = MobileApi::with_manager(ConnectionManager::with_terminal_backend(
             root.path(),
             Arc::new(MockTerminalBackend::default()),
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn ffi_terminal_stream_round_trip() {
-        let root = tempfile::tempdir().expect("temporary storage root");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let api = MobileApi::with_manager(ConnectionManager::with_terminal_backend(
             root.path(),
             Arc::new(MockTerminalBackend::default()),

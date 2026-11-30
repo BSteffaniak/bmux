@@ -43,7 +43,7 @@ const MAX_RECEIPTS: usize = 64;
 /// The identity of one successful install, for exact replay of a lost reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Receipt {
-    request_id: uuid::Uuid,
+    request_id: switchy_uuid::Uuid,
     source: NodeId,
     key: TransferKey,
     binding: [u8; 32],
@@ -354,7 +354,7 @@ pub(super) fn snapshot_header(
         sender: link.local.as_bytes().to_vec(),
         recipient: link.to.as_bytes().to_vec(),
         leader_term: term.0,
-        sender_incarnation: uuid::Uuid::from_u64_pair(link.incarnation, 0),
+        sender_incarnation: switchy_uuid::Uuid::from_u64_pair(link.incarnation, 0),
         sequence: link.transfer,
         purpose: TransferPurpose::Snapshot {
             value: SnapshotDescriptor {

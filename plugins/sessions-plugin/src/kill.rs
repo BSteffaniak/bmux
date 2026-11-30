@@ -8,7 +8,7 @@ use bmux_snapshot_plugin_api::offline_snapshot::OfflineSessionKillTarget;
 
 use super::standalone::TerminalClient;
 use bmux_snapshot_plugin_api::offline_snapshot::offline_kill_sessions;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 fn ipc_to_session_selector(selector: SessionSelector) -> sessions_state::SessionSelector {
     match selector {
@@ -37,7 +37,7 @@ async fn typed_kill_session(
     client: &mut BmuxClient,
     selector: SessionSelector,
     force_local: bool,
-) -> std::result::Result<uuid::Uuid, ClientError> {
+) -> std::result::Result<switchy_uuid::Uuid, ClientError> {
     let outcome = sessions_commands::client::kill_session(
         client,
         ipc_to_session_selector(selector),

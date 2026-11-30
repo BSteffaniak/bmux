@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub const FILE_NAME: &str = "managed-display-v1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn repair_is_generation_fenced_and_bounded() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(DisplayPacket::read(root.path(), 7).unwrap().is_none());
         let mut packet = DisplayPacket {
             generation: 7,
@@ -157,7 +157,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlinks_are_not_display_sources() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let other = root.path().join("other");
         std::fs::write(&other, b"not a frame").unwrap();
         std::os::unix::fs::symlink(other, root.path().join(FILE_NAME)).unwrap();

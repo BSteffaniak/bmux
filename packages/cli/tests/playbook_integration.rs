@@ -42,7 +42,7 @@ impl TempDirGuard {
     fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "bmux-playbook-integration-{label}-{}",
-            uuid::Uuid::new_v4()
+            switchy_uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
@@ -2147,7 +2147,7 @@ async fn playbook_shell_exit_mid_playbook() {
     )
     .await;
     let status = read_response_for_request_id(&mut reader, "exit-status").await;
-    let session_id: uuid::Uuid = status["session_id"]
+    let session_id: switchy_uuid::Uuid = status["session_id"]
         .as_str()
         .expect("session identity")
         .parse()

@@ -112,7 +112,7 @@ impl PrivateDirectory {
 
     /// Atomically create `name` unless it exists; returns the winning bytes.
     pub(crate) fn publish_record(&self, name: &CStr, bytes: &[u8]) -> Result<Vec<u8>> {
-        let temporary = CString::new(format!(".publish-{}", uuid::Uuid::new_v4()))?;
+        let temporary = CString::new(format!(".publish-{}", switchy_uuid::Uuid::new_v4()))?;
         let mut file = self.open_file(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         let result = self.publish_from(name, &temporary, &mut file, bytes);
         // SAFETY: directory fd and the NUL-terminated name remain valid for this call.
@@ -158,7 +158,7 @@ impl PrivateDirectory {
     }
 
     pub(crate) fn replace_record(&self, name: &CStr, bytes: &[u8]) -> Result<()> {
-        let temporary = CString::new(format!(".pairing-{}", uuid::Uuid::new_v4()))?;
+        let temporary = CString::new(format!(".pairing-{}", switchy_uuid::Uuid::new_v4()))?;
         let mut file = self.open_file(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         let result = (|| -> Result<()> {
             file.write_all(bytes)?;
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn transactions_serialize_across_processes_and_threads() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = store(root.path());
         let mut children: Vec<_> = (0..4)
             .map(|_| {
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn errors_and_oversize_leave_state_unchanged() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = store(root.path());
         increment(&store);
         assert!(
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn publish_keeps_the_first_winner_and_try_lock_excludes() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let directory = PrivateDirectory::open(&root.path().join("private")).unwrap();
         assert_eq!(directory.publish_record(c"key", b"one").unwrap(), b"one");
         assert_eq!(directory.publish_record(c"key", b"two").unwrap(), b"one");
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn directory_relative_creation_preserves_private_mode() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let directory = PrivateDirectory::open(&root.path().join("private")).unwrap();
         let file = directory
             .open_file(c"created", libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn symlink_records_and_directories_are_rejected() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let target = root.path().join("target");
         std::fs::create_dir(&target).unwrap();
         let path = root.path().join("private");

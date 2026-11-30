@@ -308,7 +308,7 @@ mod tests {
             membership_log_index: 2,
             expected_report_revision: 0,
             command_id: bmux_cluster_plugin_api::cluster_types::CommandId {
-                value: uuid::Uuid::new_v4(),
+                value: switchy_uuid::Uuid::new_v4(),
             },
             schema_min: 1,
             schema_max: 4,
@@ -420,7 +420,7 @@ mod tests {
         let activation = crate::control_codec::FeatureActivationCommand {
             principal_id: member.node_id.clone(),
             command_id: bmux_cluster_plugin_api::cluster_types::CommandId {
-                value: uuid::Uuid::new_v4(),
+                value: switchy_uuid::Uuid::new_v4(),
             },
             issued_at_unix_ms: 44,
             expected_control_revision: 1,

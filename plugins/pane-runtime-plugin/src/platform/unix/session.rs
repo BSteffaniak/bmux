@@ -96,7 +96,7 @@ impl Session {
     pub(crate) fn commit_record(
         &self,
         root: &Path,
-        token: uuid::Uuid,
+        token: switchy_uuid::Uuid,
         owner: &Owner,
     ) -> anyhow::Result<Option<PathBuf>> {
         std::fs::create_dir_all(root)?;
@@ -281,7 +281,7 @@ mod tests {
         let mut child = leader.spawn().unwrap();
         let pid = child.id();
         let start = crate::platform::process_start_identity(pid).unwrap();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("record.json");
         let record = |owner| Record {
             version: RECORD_VERSION,

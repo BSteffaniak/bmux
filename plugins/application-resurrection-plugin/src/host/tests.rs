@@ -12,8 +12,8 @@ fn connect(endpoint: &str, accept_restore: bool) -> BufReader<UnixStream> {
 
 #[test]
 fn socket_persists_restores_and_manual_launch_does_not_resume() {
-    let directory = tempfile::tempdir().unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let host = Host::new(directory.path().to_owned()).unwrap();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
@@ -49,9 +49,9 @@ fn socket_persists_restores_and_manual_launch_does_not_resume() {
 
 #[test]
 fn shell_registration_waits_for_command_boundary_even_after_bind() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, true, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
     let entry = host.entry(&key, &endpoint).unwrap();
@@ -68,14 +68,17 @@ fn shell_registration_waits_for_command_boundary_even_after_bind() {
 
 #[test]
 fn shell_replay_retains_only_initial_prompt_and_command() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     let entry = host.entry(&key, &endpoint).unwrap();
     {
         let mut state = entry.state.lock().unwrap();
-        let registration = state.execution.register(uuid::Uuid::new_v4()).unwrap();
+        let registration = state
+            .execution
+            .register(switchy_uuid::Uuid::new_v4())
+            .unwrap();
         let checkpoint = state
             .execution
             .update(registration, 1, Some("{\"application\":\"test\"}".into()))
@@ -113,13 +116,16 @@ fn shell_replay_retains_only_initial_prompt_and_command() {
 
 #[test]
 fn replacing_endpoint_drains_old_writer_and_stale_close_cannot_remove_successor() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Arc::new(Host::new(directory.path().to_owned()).unwrap());
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let old_endpoint = host.prepare(&key, false, false, false).unwrap();
     let old = host.entry(&key, &old_endpoint).unwrap();
     let mut writer = old.state.lock().unwrap();
-    let owner = writer.execution.register(uuid::Uuid::new_v4()).unwrap();
+    let owner = writer
+        .execution
+        .register(switchy_uuid::Uuid::new_v4())
+        .unwrap();
     let candidate = writer
         .execution
         .update(owner, 1, Some("{\"session\":\"latest\"}".into()))
@@ -161,8 +167,8 @@ fn replacing_endpoint_drains_old_writer_and_stale_close_cannot_remove_successor(
 
 #[test]
 fn versioned_socket_reopens_latest_session_after_host_shutdown() {
-    let directory = tempfile::tempdir().unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let host = Host::new(directory.path().to_owned()).unwrap();
     let launch = host
         .prepare_checked(&key, false, false, false, IdentityCheck::Expected(None))
@@ -233,9 +239,9 @@ fn versioned_socket_reopens_latest_session_after_host_shutdown() {
 
 #[test]
 fn closed_endpoint_cannot_replace_final_invocation() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let launch = host
         .prepare_checked(&key, false, true, false, IdentityCheck::Expected(None))
         .unwrap();
@@ -266,9 +272,9 @@ fn closed_endpoint_cannot_replace_final_invocation() {
 
 #[test]
 fn versioned_prepare_rejects_checkpoint_from_another_invocation() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let launch = host
         .prepare_checked(&key, false, false, false, IdentityCheck::Expected(None))
         .unwrap();
@@ -299,9 +305,9 @@ fn versioned_prepare_rejects_checkpoint_from_another_invocation() {
 
 #[test]
 fn versioned_boundaries_return_identity_and_missing_references_fail() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     assert!(
         host.prepare_checked(
             &key,
@@ -346,9 +352,9 @@ fn versioned_boundaries_return_identity_and_missing_references_fail() {
 
 #[test]
 fn old_snapshot_cannot_adopt_or_overwrite_unassociated_checkpoint() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let launch = host
         .prepare_checked(&key, false, false, false, IdentityCheck::Expected(None))
         .unwrap();
@@ -373,9 +379,9 @@ fn old_snapshot_cannot_adopt_or_overwrite_unassociated_checkpoint() {
 
 #[test]
 fn old_snapshot_without_checkpoint_starts_without_a_restore_offer() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let launch = host
         .prepare_checked(&key, true, false, false, IdentityCheck::Expected(None))
         .unwrap();
@@ -388,7 +394,7 @@ fn old_snapshot_without_checkpoint_starts_without_a_restore_offer() {
 
 #[test]
 fn checkpoint_read_distinguishes_missing_from_unreadable_and_oversized() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     assert!(
         load_checkpoint(&directory.path().join("missing"))
             .unwrap()
@@ -402,9 +408,9 @@ fn checkpoint_read_distinguishes_missing_from_unreadable_and_oversized() {
 
 #[test]
 fn corrupt_checkpoint_does_not_become_empty_installation() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     std::fs::write(directory.path().join(format!("{key}.json")), "corrupt").unwrap();
     assert!(host.prepare(&key, true, false, false).is_err());
 }
@@ -418,9 +424,9 @@ fn kernel_peer_credentials_identify_the_connecting_process() {
 
 #[test]
 fn actual_peer_identity_rejects_forged_pid() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
     let stream = UnixStream::connect(endpoint.strip_prefix("v1:").unwrap()).unwrap();
@@ -446,9 +452,9 @@ fn ownership_rejection_is_structured_and_does_not_claim_the_launch() {
             let _ = self.0.wait();
         }
     }
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     let root = OwnedRoot(
         std::process::Command::new("/bin/sleep")
@@ -467,9 +473,9 @@ fn ownership_rejection_is_structured_and_does_not_claim_the_launch() {
 
 #[test]
 fn inspection_failure_returns_a_public_rejection_without_claiming_ownership() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(directory.path().to_owned()).unwrap();
-    let key = uuid::Uuid::new_v4().to_string();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
     let endpoint = host.prepare(&key, false, false, false).unwrap();
     host.bind(&key, &endpoint, std::process::id()).unwrap();
     let entry = host.entry(&key, &endpoint).unwrap();

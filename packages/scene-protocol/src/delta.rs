@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     use crate::scene_protocol::{Rect, SurfaceDecoration};
     use std::collections::BTreeMap;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn surface(id: Uuid, x: u16) -> SurfaceDecoration {
         let rect = Rect {

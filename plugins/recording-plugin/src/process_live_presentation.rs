@@ -7,7 +7,7 @@ use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
 use bmux_pane_runtime_plugin_api::pane_runtime_live_presentation_v1::{
     self as live, LiveCapabilities, LiveCursor, LiveError, LiveFrame,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::process_runtime::ProcessService;
 

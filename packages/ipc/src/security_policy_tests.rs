@@ -5,8 +5,8 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 struct Directory(std::path::PathBuf);
 impl Directory {
     fn new() -> Self {
-        let path =
-            std::path::PathBuf::from("/tmp").join(format!("ipc-policy-{}", uuid::Uuid::new_v4()));
+        let path = std::path::PathBuf::from("/tmp")
+            .join(format!("ipc-policy-{}", switchy_uuid::Uuid::new_v4()));
         UnixSecurityPolicy::strict()
             .prepare_parent(&path.join("socket"))
             .unwrap();

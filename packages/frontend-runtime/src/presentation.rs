@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use bmux_tui::{geometry::Rect, presentation::PreparedPresentation};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Provenance of one complete prepared output, scoped to an attach lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

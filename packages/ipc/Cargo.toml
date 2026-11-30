@@ -18,7 +18,7 @@ lz4_flex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-uuid = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 zstd = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]

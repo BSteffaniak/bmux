@@ -6,7 +6,7 @@
 //! drain/focus barrier. No timer automatically re-enables recording.
 use std::collections::{BTreeMap, BTreeSet};
 use switchy_thread::sync::Mutex;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// One activation's capture barriers and producer membership, owned by its
 /// host handles (never process-wide).

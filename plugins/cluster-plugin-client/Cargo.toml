@@ -22,7 +22,7 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_terminal_grid           = { workspace = true }
 sha2                         = { workspace = true }
 tracing                      = { workspace = true }
-uuid                         = { workspace = true, features = ["std", "v4"] }
+switchy_uuid                 = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
 bmux_frontend_runtime = { workspace = true }

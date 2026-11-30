@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use bmux_config::ConfigPaths;
 use bmux_snapshot_plugin_api::{snapshot_state, snapshot_types};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::{
     ConnectionContext, ConnectionPolicyScope, SERVER_STATUS_TIMEOUT, ServerRuntimeMetadata,

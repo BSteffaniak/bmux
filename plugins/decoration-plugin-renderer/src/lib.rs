@@ -44,7 +44,7 @@ use bmux_scene_protocol::scene_protocol::{
 };
 use bmux_scene_protocol_render::capabilities::{SceneRenderCapabilities, capability_query_matches};
 use bmux_scene_protocol_render::paint::interpolate_style;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 mod raster_border;
 mod replica;

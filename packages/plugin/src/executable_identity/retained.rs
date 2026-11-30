@@ -123,7 +123,7 @@ fn owner_directory(root: &Path, owner: &str) -> Result<PathBuf, String> {
 /// Publish a verified staged image at `destination` (in `directory`), never
 /// overwriting an image someone else published first.
 fn publish(
-    staging: tempfile::NamedTempFile,
+    staging: switchy_fs::standard::temp_dir::NamedTempFile,
     directory: &Path,
     destination: &Path,
     expected: &str,
@@ -163,13 +163,18 @@ fn publish(
 /// Stage a private copy of the opened source, never a hard link to mutable
 /// build output. On APFS a clone shares the source's blocks instead of
 /// rewriting and syncing a whole (possibly very large) executable.
-fn stage(input: &mut File, directory: &Path) -> Result<tempfile::NamedTempFile, String> {
+fn stage(
+    input: &mut File,
+    directory: &Path,
+) -> Result<switchy_fs::standard::temp_dir::NamedTempFile, String> {
     #[cfg(target_os = "macos")]
-    if let Ok(staging) = tempfile::Builder::new().make_in(directory, |path| clone(input, path)) {
+    if let Ok(staging) =
+        switchy_fs::standard::temp_dir::Builder::new().make_in(directory, |path| clone(input, path))
+    {
         return Ok(staging);
     }
-    let mut staging =
-        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    let mut staging = switchy_fs::standard::temp_dir::NamedTempFile::new_in(directory)
+        .map_err(|error| error.to_string())?;
     std::io::copy(input, staging.as_file_mut()).map_err(|error| error.to_string())?;
     Ok(staging)
 }

@@ -23,8 +23,8 @@ use bmux_tabs_plugin_api::tabs_list::TabListEntry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use switchy_uuid::Uuid;
 use tracing::warn;
-use uuid::Uuid;
 
 const DEFAULT_ENTRY_FORMAT: &str = "{workspace}/{tab}";
 

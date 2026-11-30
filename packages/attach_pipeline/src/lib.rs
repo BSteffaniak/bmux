@@ -33,7 +33,7 @@ pub use bmux_attach_pipeline_models::{
 use bmux_terminal_grid::{MouseProtocolEncoding, MouseProtocolMode, ProtocolState};
 
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub use compositor::{
     RetainedCompositor, RetainedDamage, RetainedFocusState, RetainedInputDispatch,

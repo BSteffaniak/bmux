@@ -19,7 +19,7 @@ use bmux_ipc::{
     default_supported_capabilities, encode,
 };
 use proptest::prelude::*;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 struct Tracking;
 

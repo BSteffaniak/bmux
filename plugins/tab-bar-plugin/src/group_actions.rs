@@ -116,10 +116,10 @@ pub fn execute(
 }
 
 fn reorder_plan(
-    order: Vec<uuid::Uuid>,
-    selected: &[uuid::Uuid],
+    order: Vec<switchy_uuid::Uuid>,
+    selected: &[switchy_uuid::Uuid],
     left: bool,
-) -> Vec<(uuid::Uuid, uuid::Uuid)> {
+) -> Vec<(switchy_uuid::Uuid, switchy_uuid::Uuid)> {
     let mut order = order;
     let mut moves = Vec::new();
     let indices: Vec<usize> = if left {
@@ -166,7 +166,7 @@ fn personal(
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(format!("{e:?}")))?
         .tab_ids;
-        let order: Vec<uuid::Uuid> = view
+        let order: Vec<switchy_uuid::Uuid> = view
             .workspaces
             .iter()
             .find(|arrangement| arrangement.workspace_id == req.workspace)
@@ -224,10 +224,10 @@ fn personal(
 /// right) past its unselected neighbour, keeping the selection's relative
 /// order: each is `(tab, the tab it then sits before, or none for the end)`.
 fn view_reorder_plan(
-    order: Vec<uuid::Uuid>,
-    selected: &[uuid::Uuid],
+    order: Vec<switchy_uuid::Uuid>,
+    selected: &[switchy_uuid::Uuid],
     left: bool,
-) -> Vec<(uuid::Uuid, Option<uuid::Uuid>)> {
+) -> Vec<(switchy_uuid::Uuid, Option<switchy_uuid::Uuid>)> {
     let mut order = order;
     let mut moves = Vec::new();
     let indices: Vec<usize> = if left {
@@ -248,7 +248,7 @@ fn view_reorder_plan(
 #[cfg(test)]
 mod tests {
     use super::view_reorder_plan;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn apply(mut order: Vec<Uuid>, moves: &[(Uuid, Option<Uuid>)]) -> Vec<Uuid> {
         for (tab, before) in moves {

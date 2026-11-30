@@ -87,7 +87,7 @@ impl crate::model::ImageDelta {
     /// the given codec.  When `None`, uses the default auto-detected codec.
     pub fn to_ipc(
         &self,
-        pane_id: uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         payload_codec: Option<&dyn bmux_ipc::compression::CompressionCodec>,
     ) -> AttachPaneImageDelta {
         AttachPaneImageDelta {

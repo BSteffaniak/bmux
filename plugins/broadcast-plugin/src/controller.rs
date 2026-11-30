@@ -6,8 +6,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use switchy_uuid::Uuid;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 const SOURCE_LEASE: Duration = Duration::from_secs(6);
 const MAX_SOURCES: usize = 32;

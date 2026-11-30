@@ -16,11 +16,11 @@ use switchy_http::{
     server::{self as http, Reply},
     ws::Message,
 };
+use switchy_uuid::Uuid;
 use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch},
     time::{Instant, interval, timeout},
 };
-use uuid::Uuid;
 
 use observability::{Disconnect, Observability, Role};
 mod logging;

@@ -5,10 +5,10 @@ fn process_contract_status_keeps_exit_distinct_from_capture() {
     assert_eq!(process::INTERFACE_ID, "recording-process-v4");
     let value = process::RunStatus {
         schema_version: 4,
-        run_id: uuid::Uuid::new_v4(),
+        run_id: switchy_uuid::Uuid::new_v4(),
         revision: 1,
-        launch_mutation_id: uuid::Uuid::new_v4(),
-        recording_id: uuid::Uuid::new_v4(),
+        launch_mutation_id: switchy_uuid::Uuid::new_v4(),
+        recording_id: switchy_uuid::Uuid::new_v4(),
         execution: None,
         runtime_root: "/isolated/runtime".into(),
         phase: RunPhase::Exited,

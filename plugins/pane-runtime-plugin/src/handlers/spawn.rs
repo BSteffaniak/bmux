@@ -1,7 +1,7 @@
 //! Authoritative access checks for execution-directory queries.
 use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError;
 use bmux_plugin_sdk::NativeServiceContext;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(super) fn home_directory() -> Result<String, SpawnError> {
     validate_home_directory(std::env::home_dir())

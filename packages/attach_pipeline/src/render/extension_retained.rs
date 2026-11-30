@@ -263,10 +263,10 @@ pub(super) fn retained_graphic_key_from_item_key(key: &RenderSceneItemKey) -> u6
 
 pub(super) fn retained_layer_cache_key(
     extension_name: &str,
-    surface_id: uuid::Uuid,
+    surface_id: switchy_uuid::Uuid,
     layer: bmux_plugin::RenderExtensionLayer,
     capabilities: TerminalRenderCapabilities,
-) -> (String, uuid::Uuid) {
+) -> (String, switchy_uuid::Uuid) {
     (
         format!(
             "{}::{:?}::retained::caps={}",
@@ -280,17 +280,17 @@ pub(super) fn retained_layer_cache_key(
 
 pub(super) fn load_retained_layer_snapshot<'a>(
     pane_buffer: Option<&'a PaneRenderBuffer>,
-    key: &(String, uuid::Uuid),
+    key: &(String, switchy_uuid::Uuid),
 ) -> Option<&'a ExtensionRetainedLayerCacheEntry> {
     pane_buffer?.extension_retained_layer_cache.get(key)
 }
 
 /// Retain `snapshot`, built from the extension's `scene`, as what the layer last emitted.
 pub(super) fn commit_retained_layer_snapshot(
-    pane_buffers: &mut BTreeMap<uuid::Uuid, PaneRenderBuffer>,
-    pane_id: uuid::Uuid,
-    key: (String, uuid::Uuid),
-    surface_id: uuid::Uuid,
+    pane_buffers: &mut BTreeMap<switchy_uuid::Uuid, PaneRenderBuffer>,
+    pane_id: switchy_uuid::Uuid,
+    key: (String, switchy_uuid::Uuid),
+    surface_id: switchy_uuid::Uuid,
     layer: bmux_plugin::RenderExtensionLayer,
     snapshot: &Arc<ExtensionRetainedLayerSnapshot>,
     scene: Option<&Arc<PluginRenderLayerScene>>,
@@ -310,9 +310,9 @@ pub(super) fn commit_retained_layer_snapshot(
 }
 
 pub(super) fn evict_retained_layer_snapshots_for_surface(
-    pane_buffers: &mut BTreeMap<uuid::Uuid, PaneRenderBuffer>,
-    pane_id: uuid::Uuid,
-    surface_id: uuid::Uuid,
+    pane_buffers: &mut BTreeMap<switchy_uuid::Uuid, PaneRenderBuffer>,
+    pane_id: switchy_uuid::Uuid,
+    surface_id: switchy_uuid::Uuid,
 ) {
     let Some(buffer) = pane_buffers.get_mut(&pane_id) else {
         return;
@@ -600,8 +600,8 @@ mod tests {
 
     #[test]
     fn retained_layer_cache_inserts_loads_updates_and_evicts_snapshots() {
-        let pane_id = uuid::Uuid::from_u128(1);
-        let surface_id = uuid::Uuid::from_u128(2);
+        let pane_id = switchy_uuid::Uuid::from_u128(1);
+        let surface_id = switchy_uuid::Uuid::from_u128(2);
         let key = retained_layer_cache_key(
             "test.extension",
             surface_id,

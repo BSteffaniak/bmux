@@ -1,6 +1,6 @@
 //! One bounded history read at a time, independent of the input loop.
 use bmux_attach_pipeline::{CapturedHistoryAnchor, PaneScrollbackWindow, ScrollbackPin};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Boundary {

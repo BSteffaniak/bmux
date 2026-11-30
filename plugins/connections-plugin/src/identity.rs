@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn keys_are_stable_separate_and_owner_only() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = HostKey::load_or_create(root.path()).unwrap();
         assert_eq!(
             HostKey::load_or_create(root.path()).unwrap().public(),
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn tampered_purpose_is_rejected() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         HostKey::load_or_create(root.path()).unwrap();
         let path = root.path().join("connections/host.key");
         let text = std::fs::read_to_string(&path)
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn only_one_host_lock_at_a_time() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let lock = HostLock::acquire(root.path()).unwrap();
         assert!(HostLock::acquire(root.path()).is_err());
         drop(lock);

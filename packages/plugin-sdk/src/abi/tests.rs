@@ -98,8 +98,8 @@ impl PluginInstance for Echo {
 fn scope() -> PluginCreateContext {
     PluginCreateContext {
         cli_command: None,
-        runtime_scope: RuntimeScopeId::from_uuid(uuid::Uuid::from_u128(1)),
-        instance: LoadedInstanceId::from_uuid(uuid::Uuid::from_u128(2)),
+        runtime_scope: RuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(1)),
+        instance: LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(2)),
         role: ComponentRole::Backend,
     }
 }
@@ -335,7 +335,7 @@ async fn negotiated_native_async_activation_runs_on_the_host_runtime_and_retires
     let context = PluginLifecycleContext {
         callback_execution: None,
         scope: scope(),
-        activation: ActivationId::from_uuid(uuid::Uuid::new_v4()),
+        activation: ActivationId::from_uuid(switchy_uuid::Uuid::new_v4()),
         native,
         capabilities: crate::definition::ActivationCapabilities::default(),
     };

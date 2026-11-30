@@ -16,7 +16,7 @@ pub(super) struct MetadataProjection {
 
 fn visible_strips(
     graph: &RetainedCompositor,
-    source: uuid::Uuid,
+    source: switchy_uuid::Uuid,
     rect: Rect,
     work: &mut usize,
 ) -> anyhow::Result<Vec<Rect>> {
@@ -57,7 +57,7 @@ pub(super) fn project(
 pub(super) fn project_with_sources(
     graph: &RetainedCompositor,
     area: Rect,
-    projected: &BTreeMap<uuid::Uuid, bmux_plugin::surface::PluginSurfaceMetadata>,
+    projected: &BTreeMap<switchy_uuid::Uuid, bmux_plugin::surface::PluginSurfaceMetadata>,
 ) -> anyhow::Result<MetadataProjection> {
     let mut result = MetadataProjection {
         selection: SelectionScene::new(),
@@ -352,7 +352,7 @@ mod tests {
     use bmux_plugin::surface::{PluginSurfaceId, PluginSurfaceMetadata};
     use bmux_tui::selection::{SelectionScope, plain_text_fragments};
     use bmux_tui::semantic::SemanticRegion;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[test]
     fn transformed_metadata_requires_matching_projection_source() {
@@ -520,7 +520,7 @@ mod tests {
         });
         semantics.push(region);
         let mut source = RetainedSurface::new(
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             DamageRect::new(0, 0, 17, 1),
             0,
             0,
@@ -533,7 +533,7 @@ mod tests {
             text: BTreeMap::new(),
         });
         let cover = RetainedSurface::new(
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             DamageRect::new(5, 0, 6, 1),
             10,
             0,
@@ -572,7 +572,7 @@ mod tests {
             ));
         }
         let mut surface = RetainedSurface::new(
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             DamageRect::new(0, 0, 80, 60),
             0,
             0,

@@ -2,7 +2,7 @@
 //! identifiers, and round-trip through serde.
 
 use bmux_agents_plugin_api::{agent_states, agents_state};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[test]
 fn identifiers_match_bpdl_source() {

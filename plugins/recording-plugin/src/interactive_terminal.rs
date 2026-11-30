@@ -16,7 +16,7 @@ use bmux_terminal::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 use bmux_terminal_grid::{GridLimits, GridSnapshot, TerminalGridStream};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const MAX_INPUT: usize = 16_384;
 const MAX_SNAPSHOT_BYTES: u32 = 4 * 1024 * 1024;

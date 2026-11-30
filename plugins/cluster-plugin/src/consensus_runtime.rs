@@ -390,7 +390,7 @@ impl Storage for RuntimeStorage {
 /// Election deadlines drawn from a generator seeded per node instance, so
 /// nodes never share deadlines.
 fn seeded_jitter() -> Jitter {
-    let (high, low) = uuid::Uuid::new_v4().as_u64_pair();
+    let (high, low) = switchy_uuid::Uuid::new_v4().as_u64_pair();
     let mut state = (high ^ low) | 1;
     Box::new(move |min, max| {
         // xorshift64*
@@ -689,7 +689,7 @@ impl ConsensusNode {
         C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Send + Sync + 'static,
     {
         let node_id = *identity.node_id();
-        let incarnation = uuid::Uuid::new_v4().as_u64_pair().0;
+        let incarnation = switchy_uuid::Uuid::new_v4().as_u64_pair().0;
         let outbound = caller.clone();
         let node = Self::start_with(
             state_dir,

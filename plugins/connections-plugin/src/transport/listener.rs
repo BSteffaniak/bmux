@@ -15,8 +15,8 @@ use bmux_plugin::stream_admission::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use switchy_uuid::Uuid;
 use tokio::task::JoinSet;
-use uuid::Uuid;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Live session connections, every device together.

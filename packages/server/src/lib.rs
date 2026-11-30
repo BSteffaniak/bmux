@@ -34,8 +34,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use switchy_uuid::Uuid;
 use tracing::{Instrument as _, debug, info, warn};
-use uuid::Uuid;
 
 use bmux_performance_state::{
     PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsHandle,
@@ -3133,7 +3133,7 @@ mod admission_tests {
     #[switchy_async::test]
     async fn ingress_serves_admitted_streams_until_revoked() {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let endpoint = IpcEndpoint::UnixSocket(root.path().join("server.sock"));
         let server = BmuxServer::new(endpoint.clone());
@@ -5524,7 +5524,7 @@ mod tests {
     async fn supplied_listener_initialization_failure_does_not_rebind() {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let endpoint = IpcEndpoint::UnixSocket(root.path().join("server.sock"));
         let server = BmuxServer::new(endpoint.clone());

@@ -837,7 +837,7 @@ mod tests {
     #[test]
     #[serial_test::serial] // Capture checks the complete environment; serialize with environment-mutating tests.
     fn explicit_slot_capture_preserves_manifest_paths_and_artifact() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let binary = root.join("selected-bmux");
         std::fs::write(&binary, b"explicit slot artifact").unwrap();
@@ -926,8 +926,14 @@ mod tests {
         );
     }
 
-    fn fixture(snapshot: bool) -> (tempfile::TempDir, PathBuf, CapturedEnvironment) {
-        let temp = tempfile::tempdir().unwrap();
+    fn fixture(
+        snapshot: bool,
+    ) -> (
+        switchy_fs::standard::temp_dir::TempDir,
+        PathBuf,
+        CapturedEnvironment,
+    ) {
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         for relative in [
             "config/bmux",
@@ -1049,7 +1055,7 @@ mod tests {
     fn bterm_snapshot_uses_frozen_documents_and_rejects_tampering() {
         let (_temp, path, mut env) = fixture(true);
         let root = path.parent().unwrap();
-        let host = tempfile::tempdir().unwrap();
+        let host = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let config_dir = host.path().join("configuration");
         let state_dir = host.path().join("state");
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -1105,7 +1111,7 @@ mod tests {
 
     #[test]
     fn bterm_snapshot_honors_no_base_and_required_overlay() {
-        let host = tempfile::tempdir().unwrap();
+        let host = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut env = CapturedEnvironment(BTreeMap::from([
             ("BTERM_CONFIG_DIR".into(), host.path().as_os_str().into()),
             ("BTERM_STATE_DIR".into(), host.path().as_os_str().into()),
@@ -1262,7 +1268,7 @@ mod tests {
     fn symlinked_owned_state_and_configuration_are_rejected() {
         let (temp, path, env) = fixture(false);
         let root = path.parent().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let outside = switchy_fs::standard::temp_dir::tempdir().unwrap();
         std::fs::remove_dir(root.join("state")).unwrap();
         std::os::unix::fs::symlink(outside.path(), root.join("state")).unwrap();
         assert!(recognize(&env, None).is_err());

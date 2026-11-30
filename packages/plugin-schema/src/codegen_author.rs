@@ -1079,7 +1079,7 @@ const fn primitive_type(primitive: Primitive) -> &'static str {
         Primitive::F64 => "f64",
         Primitive::String => "String",
         Primitive::Bytes => "Vec<u8>",
-        Primitive::Uuid => "::uuid::Uuid",
+        Primitive::Uuid => "::switchy_uuid::Uuid",
         Primitive::Char => "char",
     }
 }

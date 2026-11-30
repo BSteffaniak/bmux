@@ -464,7 +464,8 @@ mod kernel_port_tests {
     }
 
     fn scope() -> (ActivationScope, InvocationScope) {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();

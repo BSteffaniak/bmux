@@ -25,7 +25,7 @@ fn infallible_legacy_merge_matches_document_default_including_empty_tables() {
 }
 #[test]
 fn single_file_capture_is_bounded_explicit_and_owned() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("file");
     assert_eq!(
         capture_file(&path, 1024).unwrap_err().kind,
@@ -116,7 +116,7 @@ fn standalone_capture_preserves_symlink_parent_semantics_and_rejects_fifo() {
         ffi::CString,
         os::unix::{ffi::OsStrExt, fs::symlink},
     };
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("real/child")).unwrap();
     symlink("real/child", root.path().join("link")).unwrap();
     std::fs::write(root.path().join("real/config"), "selected=1").unwrap();

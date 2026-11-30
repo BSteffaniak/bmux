@@ -195,7 +195,7 @@ mod tests {
     use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
     use bmux_plugin::surface::{PluginSurface, PluginSurfaceId, PluginSurfaceRegion};
     use bmux_plugin::{ExtensionRect, RenderStyle};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     const OWNER: &str = "example.remote";
 

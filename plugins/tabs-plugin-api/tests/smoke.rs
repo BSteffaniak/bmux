@@ -9,8 +9,8 @@ use bmux_tabs_plugin_api::{
 #[test]
 fn pane_state_record_round_trips() {
     let state = PaneState {
-        id: uuid::Uuid::nil(),
-        session_id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
+        session_id: switchy_uuid::Uuid::nil(),
         focused: true,
         zoomed: false,
         name: Some("main".to_string()),
@@ -35,7 +35,7 @@ fn pane_event_variant_is_tagged() {
     // in JSON. Variant names use snake_case via
     // `#[serde(rename_all = "snake_case")]`.
     let ev = PaneEvent::Focused {
-        pane_id: uuid::Uuid::nil(),
+        pane_id: switchy_uuid::Uuid::nil(),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
     assert!(json.contains("\"focused\""));
@@ -83,12 +83,12 @@ fn personal_attachment_contracts_take_no_client_and_round_trip() {
     // Requests name a view or member and a binding revision, never a client
     // or an owner: the host resolves the invoking attachment.
     let bind = serde_json::to_value(BindViewRequest {
-        view_id: uuid::Uuid::from_u128(1),
+        view_id: switchy_uuid::Uuid::from_u128(1),
         expected_binding_revision: 2,
     })
     .unwrap();
     let select = serde_json::to_value(SelectMemberRequest {
-        member_id: uuid::Uuid::from_u128(3),
+        member_id: switchy_uuid::Uuid::from_u128(3),
         expected_binding_revision: 2,
     })
     .unwrap();
@@ -104,22 +104,22 @@ fn personal_attachment_contracts_take_no_client_and_round_trip() {
     let projection = PersonalViewProjection {
         last_removed: None,
         following: Some(PersonalViewFollow {
-            leader_client_id: uuid::Uuid::from_u128(8),
-            context_id: uuid::Uuid::from_u128(9),
+            leader_client_id: switchy_uuid::Uuid::from_u128(8),
+            context_id: switchy_uuid::Uuid::from_u128(9),
             name: "theirs".into(),
             in_view: false,
         }),
-        view_id: uuid::Uuid::from_u128(1),
+        view_id: switchy_uuid::Uuid::from_u128(1),
         name: "default".into(),
         is_default: true,
         view_revision: 4,
         binding_revision: 2,
-        active_workspace_id: uuid::Uuid::nil(),
+        active_workspace_id: switchy_uuid::Uuid::nil(),
         workspaces: vec![PersonalViewWorkspace {
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
             members: vec![PersonalViewMember {
-                member_id: uuid::Uuid::from_u128(5),
-                context_id: uuid::Uuid::from_u128(6),
+                member_id: switchy_uuid::Uuid::from_u128(5),
+                context_id: switchy_uuid::Uuid::from_u128(6),
                 name: "mine".into(),
                 label: Some("mine".into()),
                 active: true,
@@ -148,30 +148,30 @@ fn personal_view_contracts_take_no_owner_and_round_trip() {
     };
     // Requests identify the mutation and the view, never an owner.
     let add = AddTabRequest {
-        mutation_id: uuid::Uuid::from_u128(1),
-        view_id: uuid::Uuid::from_u128(2),
+        mutation_id: switchy_uuid::Uuid::from_u128(1),
+        view_id: switchy_uuid::Uuid::from_u128(2),
         expected_revision: 3,
-        context_id: uuid::Uuid::from_u128(4),
+        context_id: switchy_uuid::Uuid::from_u128(4),
         before: None,
     };
     let json = serde_json::to_value(&add).unwrap();
     assert!(json.get("owner").is_none());
     let _ = EnsureDefaultRequest {
-        mutation_id: uuid::Uuid::nil(),
+        mutation_id: switchy_uuid::Uuid::nil(),
     };
     let view = PersonalView {
-        view_id: uuid::Uuid::from_u128(2),
-        owner: uuid::Uuid::from_u128(9),
+        view_id: switchy_uuid::Uuid::from_u128(2),
+        owner: switchy_uuid::Uuid::from_u128(9),
         name: "work".into(),
         schema_version: 1,
         revision: 3,
         is_default: true,
         workspaces: vec![PersonalWorkspace {
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
             initialized: true,
             members: vec![PersonalMember {
-                member_id: uuid::Uuid::from_u128(5),
-                context_id: uuid::Uuid::from_u128(4),
+                member_id: switchy_uuid::Uuid::from_u128(5),
+                context_id: switchy_uuid::Uuid::from_u128(4),
                 label: Some("mine".into()),
             }],
         }],
@@ -201,10 +201,10 @@ fn event_payload_alias_matches_declared_type() {
     // `PaneEvent` variant the BPDL declared. Constructing one via the
     // alias round-trips through JSON identically to the direct type.
     let via_alias: tabs_events::EventPayload = tabs_events::EventPayload::Focused {
-        pane_id: uuid::Uuid::nil(),
+        pane_id: switchy_uuid::Uuid::nil(),
     };
     let via_type: PaneEvent = PaneEvent::Focused {
-        pane_id: uuid::Uuid::nil(),
+        pane_id: switchy_uuid::Uuid::nil(),
     };
     assert_eq!(
         serde_json::to_string(&via_alias).unwrap(),
@@ -217,14 +217,14 @@ fn personal_actions_address_tabs_without_client_owner_or_revision() {
     use bmux_tabs_plugin_api::tabs_personal_actions::client::{
         AddTabRequest, MoveTabRequest, OpenTabRequest, RemoveTabRequest,
     };
-    let tab = uuid::Uuid::from_u128(1);
+    let tab = switchy_uuid::Uuid::from_u128(1);
     let requests = [
         serde_json::to_value(AddTabRequest { context_id: tab }).unwrap(),
         serde_json::to_value(OpenTabRequest { context_id: tab }).unwrap(),
         serde_json::to_value(RemoveTabRequest { context_id: tab }).unwrap(),
         serde_json::to_value(MoveTabRequest {
             context_id: tab,
-            before: Some(uuid::Uuid::from_u128(2)),
+            before: Some(switchy_uuid::Uuid::from_u128(2)),
         })
         .unwrap(),
     ];

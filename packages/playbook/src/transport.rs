@@ -10,7 +10,7 @@ use bmux_session_models::SessionSelector;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub type ClientFuture<'a, T> = Pin<Box<dyn Future<Output = bmux_client::Result<T>> + Send + 'a>>;
 #[derive(Debug, Clone)]

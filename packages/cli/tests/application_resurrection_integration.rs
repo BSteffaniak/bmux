@@ -83,7 +83,7 @@ async fn wait_for_restores(path: &std::path::Path, count: usize, server: &suppor
 
 async fn layout_root(
     connection: &mut bmux_client::BmuxClient,
-    session: uuid::Uuid,
+    session: switchy_uuid::Uuid,
 ) -> serde_json::Value {
     use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
     let grant = attach::attach_session(
@@ -562,7 +562,7 @@ while True: time.sleep(1)
 
 async fn manual_launch_after_restore(
     endpoint: &bmux_ipc::IpcEndpoint,
-    session: uuid::Uuid,
+    session: switchy_uuid::Uuid,
     python: &str,
     script: &std::path::Path,
     result: &std::path::Path,

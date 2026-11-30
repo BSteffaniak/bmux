@@ -9,7 +9,7 @@ use bmux_cluster_plugin_api::cluster_types::{
     CommandId, ControlCommand, ControlCommandRequest, WorkspaceId,
 };
 use std::sync::RwLock;
-use tempfile::TempDir;
+use switchy_fs::standard::temp_dir::TempDir;
 
 /// Routes engine messages between registered nodes; isolated nodes neither
 /// send nor receive.
@@ -145,12 +145,12 @@ pub fn command(id: u128, workspace: u128) -> ControlCommand {
         schema_version: 1,
         principal_id: "principal:test".to_string(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(id),
+            value: switchy_uuid::Uuid::from_u128(id),
         },
         issued_at_unix_ms: u64::try_from(id).unwrap(),
         request: ControlCommandRequest::CreateWorkspace {
             workspace_id: WorkspaceId {
-                value: uuid::Uuid::from_u128(workspace),
+                value: switchy_uuid::Uuid::from_u128(workspace),
             },
             name: Some(format!("workspace-{workspace}")),
         },
@@ -248,7 +248,7 @@ async fn bounded_submission_requires_activation() {
     node.activate_feature(FeatureActivationCommand {
         principal_id: "principal:test".into(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(900),
+            value: switchy_uuid::Uuid::from_u128(900),
         },
         issued_at_unix_ms: 0,
         expected_control_revision: 2,
@@ -264,7 +264,7 @@ async fn bounded_submission_requires_activation() {
     let mut oversized = command(3, 3);
     oversized.request = ControlCommandRequest::CompleteWorkflow {
         original_command_id: CommandId {
-            value: uuid::Uuid::from_u128(99),
+            value: switchy_uuid::Uuid::from_u128(99),
         },
         response: vec![0; 1_048_576],
     };
@@ -309,10 +309,10 @@ async fn joiner_without_membership_rejects_authority() {
                     membership_term: 0,
                     membership_leader_id: NodeId::from(91).to_string(),
                     membership_log_index: 0,
-                    principal_id: uuid::Uuid::new_v4(),
+                    principal_id: switchy_uuid::Uuid::new_v4(),
                     principal_public_key: String::new(),
                     command_id: CommandId {
-                        value: uuid::Uuid::new_v4(),
+                        value: switchy_uuid::Uuid::new_v4(),
                     },
                 },
                 principal_signature: Vec::new(),
@@ -547,7 +547,10 @@ impl EndpointCluster {
             ClusterConsensusRole, ClusterNegotiatedProtocol, ClusterNodeCapabilities,
         };
         // Staging walks its path without following links (macOS temp is one).
-        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir_in(
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap();
         let network = Arc::new(Network::default());
         let callers = (0..count)
             .map(|index| TestCaller::new(format!("node-{index}"), &network))

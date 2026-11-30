@@ -61,7 +61,7 @@ use bmux_scene_protocol::scene_protocol::{
     InputHookFilter, InteractiveRegion, NamedColor, PaintCommand, Rect, Style, SurfaceDecoration,
     VisualAdapterRequest,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[cfg(test)]
 use crate::engine::{AnimationDriverPolicy, run_animation_tick_if_current, with_engine_state};

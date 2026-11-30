@@ -115,7 +115,7 @@ impl Browser {
                 broadcast: Some(crate::broadcast::Source::start(source, paths.clone())),
                 scene: bmux_tui::presentation::PresentationState::new(Rect::new(0, 0, 80, 24)),
                 area: Rect::new(0, 0, 80, 24),
-                generation: uuid::Uuid::new_v4().to_string(),
+                generation: switchy_uuid::Uuid::new_v4().to_string(),
                 revision: 0,
                 delivery: DeliveryState::default(),
             }));
@@ -194,7 +194,7 @@ impl Browser {
             scene: bmux_tui::presentation::PresentationState::new(Rect::new(0, 0, 80, 24)),
             area: Rect::new(0, 0, 80, 24),
             control: Some(control),
-            generation: uuid::Uuid::new_v4().to_string(),
+            generation: switchy_uuid::Uuid::new_v4().to_string(),
             revision: 0,
             delivery: DeliveryState::default(),
         }))
@@ -911,8 +911,10 @@ mod tests {
 
     #[switchy_async::test]
     async fn document_listener_does_not_bypass_broadcast_raster_preparation() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-broadcast-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-broadcast-test-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let paths = bmux_config::ConfigPaths::new(
             root.join("config"),
             root.join("runtime"),
@@ -931,7 +933,7 @@ mod tests {
             projection: None,
             broadcast: Some(crate::broadcast::Source::start(
                 crate::cli::BroadcastOptions {
-                    source: uuid::Uuid::new_v4(),
+                    source: switchy_uuid::Uuid::new_v4(),
                     profile: None,
                     publish: false,
                 },
@@ -1063,8 +1065,10 @@ mod tests {
 
     #[switchy_async::test]
     async fn rejected_resize_retains_scene_and_next_update_recovers() {
-        let directory =
-            std::env::temp_dir().join(format!("bmux-presenter-web-{}", uuid::Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!(
+            "bmux-presenter-web-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&directory).unwrap();
         std::fs::write(directory.join("index.html"), "audience").unwrap();
         let mut config = bmux_web_host::HostConfig::new(directory.clone());

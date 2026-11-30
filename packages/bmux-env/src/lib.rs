@@ -1077,7 +1077,7 @@ mod tests {
 
     #[test]
     fn cmd_install_dry_run_does_not_touch_disk() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let binary = tmp.path().join("fake-bmux");
         std::fs::write(&binary, b"#!/bin/sh\n").unwrap();
         let bin_dir = tmp.path().join("bin");
@@ -1103,7 +1103,7 @@ mod tests {
 
     #[test]
     fn manifest_has_slot_detects_existing_block() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(
             &path,
@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn manifest_has_slot_returns_false_for_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("does-not-exist.toml");
         assert!(!manifest_has_slot(&path, "dev").unwrap());
     }
@@ -1175,7 +1175,7 @@ mod tests {
     #[test]
     fn cmd_install_refuses_duplicate_without_overwrite_non_interactive() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let manifest = tmp.path().join("slots.toml");
         let bin_dir = tmp.path().join("bin");
         let binary = tmp.path().join("fake-bmux");
@@ -1206,7 +1206,7 @@ mod tests {
     #[test]
     fn cmd_install_overwrite_yes_replaces_existing_slot() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let manifest = tmp.path().join("slots.toml");
         let bin_dir = tmp.path().join("bin");
         let binary = tmp.path().join("new-bmux");
@@ -1240,7 +1240,7 @@ mod tests {
     #[test]
     fn cmd_install_dry_run_with_existing_slot_does_not_touch_disk() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let manifest = tmp.path().join("slots.toml");
         let bin_dir = tmp.path().join("bin");
         let binary = tmp.path().join("new-bmux");

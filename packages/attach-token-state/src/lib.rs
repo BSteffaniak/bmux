@@ -15,7 +15,7 @@
 
 use bmux_session_models::SessionId;
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Attach grant returned by attach-token issuance.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

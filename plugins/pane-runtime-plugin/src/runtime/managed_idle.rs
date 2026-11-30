@@ -11,11 +11,11 @@ struct State {
     idle_since: Option<Instant>,
     admissions: usize,
     fenced: bool,
-    preparations: std::collections::BTreeMap<uuid::Uuid, Preparation>,
+    preparations: std::collections::BTreeMap<switchy_uuid::Uuid, Preparation>,
 }
 
 struct Preparation {
-    owner: uuid::Uuid,
+    owner: switchy_uuid::Uuid,
     expires: Instant,
 }
 
@@ -50,9 +50,9 @@ fn prune_preparations(state: &mut State, now: Instant) {
 
 pub(crate) fn preparation(
     host: &crate::runtime::PaneRuntimeHost,
-    instance: uuid::Uuid,
-    owner: Option<uuid::Uuid>,
-    lease_id: Option<uuid::Uuid>,
+    instance: switchy_uuid::Uuid,
+    owner: Option<switchy_uuid::Uuid>,
+    lease_id: Option<switchy_uuid::Uuid>,
     release: bool,
 ) -> Result<
     Option<bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::ManagedPreparationLease>,
@@ -86,9 +86,9 @@ pub(crate) fn preparation(
 
 fn preparation_on(
     state: &mut State,
-    instance: uuid::Uuid,
-    owner: uuid::Uuid,
-    lease_id: Option<uuid::Uuid>,
+    instance: switchy_uuid::Uuid,
+    owner: switchy_uuid::Uuid,
+    lease_id: Option<switchy_uuid::Uuid>,
     release: bool,
     now: Instant,
 ) -> Result<
@@ -170,7 +170,7 @@ fn admit_on(authority: &Arc<Mutex<State>>) -> anyhow::Result<Admission> {
 
 pub(crate) fn configure(
     host: &crate::runtime::PaneRuntimeHost,
-    instance: uuid::Uuid,
+    instance: switchy_uuid::Uuid,
     grace_seconds: u64,
 ) -> Result<ManagedIdleStatus, String> {
     let readiness = crate::readiness::snapshot(host)?;
@@ -213,7 +213,7 @@ pub(crate) fn configure(
 
 pub(crate) fn inspect(
     host: &crate::runtime::PaneRuntimeHost,
-    instance: Option<uuid::Uuid>,
+    instance: Option<switchy_uuid::Uuid>,
     fence: bool,
 ) -> Result<ManagedIdleStatus, String> {
     let readiness = crate::readiness::snapshot(host)?;
@@ -338,21 +338,21 @@ pub(super) fn admissions_settled_for_test(host: &crate::runtime::PaneRuntimeHost
 #[cfg(test)]
 pub(super) fn preparation_for_test(
     host: &crate::runtime::PaneRuntimeHost,
-    owner: uuid::Uuid,
-    lease_id: Option<uuid::Uuid>,
+    owner: switchy_uuid::Uuid,
+    lease_id: Option<switchy_uuid::Uuid>,
     release: bool,
-) -> uuid::Uuid {
+) -> switchy_uuid::Uuid {
     let mut state = host.idle().0.lock().unwrap();
     preparation_on(
         &mut state,
-        uuid::Uuid::nil(),
+        switchy_uuid::Uuid::nil(),
         owner,
         lease_id,
         release,
         Instant::now(),
     )
     .unwrap()
-    .map_or(uuid::Uuid::nil(), |lease| lease.lease_id)
+    .map_or(switchy_uuid::Uuid::nil(), |lease| lease.lease_id)
 }
 
 #[cfg(test)]

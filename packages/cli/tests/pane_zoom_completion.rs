@@ -228,8 +228,8 @@ async fn connect(paths: &ConfigPaths) -> Result<bmux_client::BmuxClient> {
 
 async fn canonical(
     client: &mut bmux_client::BmuxClient,
-    session: uuid::Uuid,
-    pane: uuid::Uuid,
+    session: switchy_uuid::Uuid,
+    pane: switchy_uuid::Uuid,
 ) -> Result<serde_json::Value> {
     use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
     let grant = attach::attach_session(

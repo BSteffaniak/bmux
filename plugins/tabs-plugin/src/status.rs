@@ -26,7 +26,7 @@ use bmux_tabs_plugin_api::tabs_bells::TabBells;
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabStatus};
 
 use crate::attention::{AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// How long a git status stays fresh.
 const GIT_TTL: Duration = Duration::from_secs(4);

@@ -47,7 +47,7 @@ pub(crate) fn publish(evidence: &Value) -> anyhow::Result<()> {
     let temp = path.with_extension(format!(
         "{}.{}.tmp",
         std::process::id(),
-        uuid::Uuid::new_v4()
+        switchy_uuid::Uuid::new_v4()
     ));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

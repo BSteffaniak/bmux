@@ -251,7 +251,7 @@ impl StreamReplica {
     fn snapshot(
         &mut self,
         stream_id: AttachStreamId,
-        surface_id: uuid::Uuid,
+        surface_id: switchy_uuid::Uuid,
     ) -> AttachStreamSnapshot {
         let mut frame = Vec::new();
         let next = self
@@ -378,7 +378,7 @@ struct WorkerLink {
     id: u64,
     commands: mpsc::UnboundedSender<LinkCommand>,
     /// The worker's panes this connection observes, and the streams they are.
-    observed: BTreeMap<uuid::Uuid, AttachStreamId>,
+    observed: BTreeMap<switchy_uuid::Uuid, AttachStreamId>,
     task: switchy_async::task::JoinHandle<()>,
 }
 
@@ -622,7 +622,7 @@ fn route_plan(
 fn observed_panes(
     targets: &[ObserveTarget],
     observed: Vec<ObservedExecution>,
-) -> Result<BTreeMap<uuid::Uuid, AttachStreamId>, AttachSessionError> {
+) -> Result<BTreeMap<switchy_uuid::Uuid, AttachStreamId>, AttachSessionError> {
     if observed.len() != targets.len() {
         return Err(provider_reason(format!(
             "worker observes {} executions of the {} asked for",
@@ -666,12 +666,12 @@ struct ClusterAttachSession {
     client: bmux_client::StreamingBmuxClient,
     links: WorkerLinks,
     cluster: String,
-    workspace_id: uuid::Uuid,
+    workspace_id: switchy_uuid::Uuid,
     tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId,
     principal_id: String,
     /// Scopes this attach's command ids: a later attach restarts its command sequence, and
     /// workers remember the outcome of each command id they applied.
-    attach_nonce: uuid::Uuid,
+    attach_nonce: switchy_uuid::Uuid,
     snapshot: Option<AttachProviderSnapshot>,
     view_revision: AttachViewRevision,
     control_revision: u64,
@@ -681,7 +681,7 @@ struct ClusterAttachSession {
     scene: bmux_attach_layout_protocol::AttachScene,
     pending_events: std::collections::VecDeque<bmux_client::AttachProviderEvent>,
     unzoomed_scene: Option<bmux_attach_layout_protocol::AttachScene>,
-    zoomed_pane: Option<uuid::Uuid>,
+    zoomed_pane: Option<switchy_uuid::Uuid>,
     viewport: (u16, u16),
     /// The layout may have changed: read it before waiting again.
     check_layout: bool,
@@ -762,7 +762,7 @@ impl ClusterAttachSession {
             workspace_id,
             tab_id: layout.tab_id.clone(),
             principal_id,
-            attach_nonce: uuid::Uuid::new_v4(),
+            attach_nonce: switchy_uuid::Uuid::new_v4(),
             snapshot: None,
             view_revision: AttachViewRevision::default(),
             control_revision: 0,
@@ -1296,7 +1296,7 @@ impl ClusterAttachSession {
 
     async fn toggle_zoom(
         &mut self,
-        pane_id: uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         action_command_id: &str,
     ) -> Result<(), AttachSessionError> {
         let was_zoomed = self.zoomed_pane;
@@ -1599,7 +1599,7 @@ impl AttachSession for ClusterAttachSession {
                 .first()
                 .ok_or_else(|| provider_reason("logical zoom requires a pane ID".to_string()))
                 .and_then(|value| {
-                    value.parse::<uuid::Uuid>().map_err(|error| {
+                    value.parse::<switchy_uuid::Uuid>().map_err(|error| {
                         provider_reason(format!("logical zoom pane ID is invalid: {error}"))
                     })
                 });
@@ -1628,7 +1628,7 @@ impl AttachSession for ClusterAttachSession {
         Box::pin(async move {
             let command_uuid = action
                 .command_id
-                .parse::<uuid::Uuid>()
+                .parse::<switchy_uuid::Uuid>()
                 .unwrap_or_else(|_| command_id_from_text(&scoped_id));
             let response = cluster_attach_command::client::action(
                 &mut self.client,
@@ -1704,7 +1704,7 @@ fn select_cluster_tab<'a>(
                         ))
                     });
             }
-            if let Ok(id) = target.parse::<uuid::Uuid>() {
+            if let Ok(id) = target.parse::<switchy_uuid::Uuid>() {
                 return tabs
                     .iter()
                     .copied()
@@ -1734,7 +1734,7 @@ fn select_cluster_tab<'a>(
 
 fn zoom_cluster_scene(
     scene: &bmux_attach_layout_protocol::AttachScene,
-    pane_id: uuid::Uuid,
+    pane_id: switchy_uuid::Uuid,
     viewport: (u16, u16),
 ) -> Result<bmux_attach_layout_protocol::AttachScene, AttachSessionError> {
     let target = scene
@@ -1764,7 +1764,7 @@ fn zoom_cluster_scene(
 
 async fn resize_cluster_scene_workers(
     client: &mut bmux_client::StreamingBmuxClient,
-    workspace_id: uuid::Uuid,
+    workspace_id: switchy_uuid::Uuid,
     streams: &[AttachStreamCursor],
     scene: &bmux_attach_layout_protocol::AttachScene,
     principal_id: &str,
@@ -1863,7 +1863,7 @@ fn provider_stream_viewports(
 
 fn cluster_scene_from_layout(
     layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
-    preferred_focus: Option<uuid::Uuid>,
+    preferred_focus: Option<switchy_uuid::Uuid>,
 ) -> Result<bmux_attach_layout_protocol::AttachScene, AttachSessionError> {
     let focus_pane = preferred_focus
         .filter(|focused| {
@@ -2108,7 +2108,7 @@ fn apply_local_focus_action(
     let direction = arguments.first().ok_or_else(|| {
         provider_reason("logical focus requires a direction or pane ID".to_string())
     })?;
-    if let Ok(target) = direction.parse::<uuid::Uuid>() {
+    if let Ok(target) = direction.parse::<switchy_uuid::Uuid>() {
         if !scene
             .surfaces
             .iter()
@@ -2153,7 +2153,10 @@ fn apply_local_focus_action(
     }))
 }
 
-fn set_scene_focus(scene: &mut bmux_attach_layout_protocol::AttachScene, pane_id: uuid::Uuid) {
+fn set_scene_focus(
+    scene: &mut bmux_attach_layout_protocol::AttachScene,
+    pane_id: switchy_uuid::Uuid,
+) {
     scene.focus = bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id };
     for surface in &mut scene.surfaces {
         surface.cursor_owner = surface.id == pane_id;
@@ -2174,9 +2177,9 @@ fn focusable_surfaces(
 
 fn sequential_focus_target(
     scene: &bmux_attach_layout_protocol::AttachScene,
-    focused: uuid::Uuid,
+    focused: switchy_uuid::Uuid,
     next: bool,
-) -> Option<uuid::Uuid> {
+) -> Option<switchy_uuid::Uuid> {
     let surfaces = focusable_surfaces(scene);
     let index = surfaces.iter().position(|surface| surface.id == focused)?;
     let target = if next {
@@ -2191,9 +2194,9 @@ fn sequential_focus_target(
 
 fn directional_focus_target(
     scene: &bmux_attach_layout_protocol::AttachScene,
-    focused: uuid::Uuid,
+    focused: switchy_uuid::Uuid,
     direction: &str,
-) -> Option<uuid::Uuid> {
+) -> Option<switchy_uuid::Uuid> {
     let surfaces = focusable_surfaces(scene);
     let current = surfaces.iter().find(|surface| surface.id == focused)?.rect;
     surfaces
@@ -2413,7 +2416,10 @@ const fn input_error_is_transient(
     )
 }
 
-fn action_stream_command_id(action_command_id: &str, stream_id: &AttachStreamId) -> uuid::Uuid {
+fn action_stream_command_id(
+    action_command_id: &str,
+    stream_id: &AttachStreamId,
+) -> switchy_uuid::Uuid {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.attach-action-stream.v1\0");
@@ -2423,10 +2429,10 @@ fn action_stream_command_id(action_command_id: &str, stream_id: &AttachStreamId)
     let bytes: [u8; 16] = digest.finalize()[..16]
         .try_into()
         .expect("SHA-256 prefix length");
-    uuid::Uuid::from_bytes(bytes)
+    switchy_uuid::Uuid::from_bytes(bytes)
 }
 
-fn command_id_from_text(value: &str) -> uuid::Uuid {
+fn command_id_from_text(value: &str) -> switchy_uuid::Uuid {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.attach-action.v1\0");
@@ -2434,11 +2440,11 @@ fn command_id_from_text(value: &str) -> uuid::Uuid {
     let bytes: [u8; 16] = digest.finalize()[..16]
         .try_into()
         .expect("SHA-256 prefix length");
-    uuid::Uuid::from_bytes(bytes)
+    switchy_uuid::Uuid::from_bytes(bytes)
 }
 
 fn command_id(
-    attach_nonce: &uuid::Uuid,
+    attach_nonce: &switchy_uuid::Uuid,
     sequence: u64,
     stream_id: &AttachStreamId,
 ) -> bmux_cluster_plugin_api::cluster_types::CommandId {
@@ -2452,7 +2458,7 @@ fn command_id(
         .try_into()
         .expect("SHA-256 prefix length");
     bmux_cluster_plugin_api::cluster_types::CommandId {
-        value: uuid::Uuid::from_bytes(bytes),
+        value: switchy_uuid::Uuid::from_bytes(bytes),
     }
 }
 
@@ -2463,7 +2469,7 @@ fn stream_execution_id(
         .as_str()
         .strip_prefix("execution:")
         .ok_or_else(|| provider_reason("invalid cluster stream identity".to_string()))?
-        .parse::<uuid::Uuid>()
+        .parse::<switchy_uuid::Uuid>()
         .map_err(|error| provider_reason(format!("invalid execution stream UUID: {error}")))?;
     Ok(bmux_cluster_plugin_api::cluster_types::ExecutionId { value })
 }
@@ -2601,7 +2607,7 @@ mod tests {
         for permanent in [
             WorkerServiceError::NotFound {
                 execution_id: ExecutionId {
-                    value: uuid::Uuid::nil(),
+                    value: switchy_uuid::Uuid::nil(),
                 },
             },
             WorkerServiceError::CommandConflict,
@@ -2627,8 +2633,8 @@ mod tests {
     #[test]
     fn command_ids_are_scoped_to_one_attach() {
         let stream = AttachStreamId::new("execution:a".to_string()).unwrap();
-        let first = uuid::Uuid::from_u128(1);
-        let second = uuid::Uuid::from_u128(2);
+        let first = switchy_uuid::Uuid::from_u128(1);
+        let second = switchy_uuid::Uuid::from_u128(2);
         assert_eq!(
             command_id(&first, 2, &stream),
             command_id(&first, 2, &stream)
@@ -2662,7 +2668,7 @@ mod tests {
             AttachSurfaceKind,
         };
         let surface = |id: u128, x: u16, width: u16| AttachSurface {
-            id: uuid::Uuid::from_u128(id),
+            id: switchy_uuid::Uuid::from_u128(id),
             kind: AttachSurfaceKind::Pane,
             layer: AttachLayer::Pane,
             z: 0,
@@ -2683,25 +2689,25 @@ mod tests {
             visible: true,
             accepts_input: true,
             cursor_owner: id == 1,
-            pane_id: Some(uuid::Uuid::from_u128(id)),
+            pane_id: Some(switchy_uuid::Uuid::from_u128(id)),
         };
         let scene = AttachScene {
-            session_id: uuid::Uuid::nil(),
+            session_id: switchy_uuid::Uuid::nil(),
             focus: AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::from_u128(1),
             },
             surfaces: vec![surface(1, 0, 30), surface(2, 30, 50)],
         };
         let streams = [
             AttachStreamCursor {
                 stream_id: AttachStreamId::new("one").unwrap(),
-                surface_id: uuid::Uuid::from_u128(1),
+                surface_id: switchy_uuid::Uuid::from_u128(1),
                 generation: 1,
                 offset: 0,
             },
             AttachStreamCursor {
                 stream_id: AttachStreamId::new("two").unwrap(),
-                surface_id: uuid::Uuid::from_u128(2),
+                surface_id: switchy_uuid::Uuid::from_u128(2),
                 generation: 1,
                 offset: 0,
             },
@@ -2718,7 +2724,7 @@ mod tests {
             AttachSurfaceKind,
         };
         let pane = |id: u128, x: u16, y: u16| AttachSurface {
-            id: uuid::Uuid::from_u128(id),
+            id: switchy_uuid::Uuid::from_u128(id),
             kind: AttachSurfaceKind::Pane,
             layer: AttachLayer::Pane,
             z: 0,
@@ -2729,12 +2735,12 @@ mod tests {
             visible: true,
             accepts_input: true,
             cursor_owner: id == 1,
-            pane_id: Some(uuid::Uuid::from_u128(id)),
+            pane_id: Some(switchy_uuid::Uuid::from_u128(id)),
         };
         let scene = AttachScene {
-            session_id: uuid::Uuid::nil(),
+            session_id: switchy_uuid::Uuid::nil(),
             focus: AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::from_u128(1),
             },
             surfaces: vec![pane(1, 0, 0), pane(2, 10, 0), pane(3, 0, 5)],
         };
@@ -2745,7 +2751,7 @@ mod tests {
         assert_eq!(
             right.focus,
             AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(2)
+                pane_id: switchy_uuid::Uuid::from_u128(2)
             }
         );
         assert_eq!(right.surfaces[0].rect, scene.surfaces[0].rect);
@@ -2758,13 +2764,14 @@ mod tests {
         assert_eq!(
             previous.focus,
             AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(3)
+                pane_id: switchy_uuid::Uuid::from_u128(3)
             }
         );
 
-        let direct = apply_local_focus_action(&scene, &[uuid::Uuid::from_u128(3).to_string()])
-            .unwrap()
-            .unwrap();
+        let direct =
+            apply_local_focus_action(&scene, &[switchy_uuid::Uuid::from_u128(3).to_string()])
+                .unwrap()
+                .unwrap();
         assert_eq!(direct.focus, previous.focus);
         assert!(
             apply_local_focus_action(&scene, &["up".to_string()])
@@ -2776,11 +2783,11 @@ mod tests {
     #[test]
     fn logical_tab_navigation_is_deterministic_and_rejects_ambiguity() {
         let workspace_id = bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-            value: uuid::Uuid::from_u128(1),
+            value: switchy_uuid::Uuid::from_u128(1),
         };
         let tab = |id: u128, name: &str| bmux_cluster_plugin_api::cluster_types::LogicalTabRecord {
             tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                value: uuid::Uuid::from_u128(id),
+                value: switchy_uuid::Uuid::from_u128(id),
             },
             workspace_id: workspace_id.clone(),
             name: Some(name.to_string()),
@@ -2823,7 +2830,7 @@ mod tests {
             AttachSurfaceKind,
         };
         let pane = |id: u128, x: u16| AttachSurface {
-            id: uuid::Uuid::from_u128(id),
+            id: switchy_uuid::Uuid::from_u128(id),
             kind: AttachSurfaceKind::Pane,
             layer: AttachLayer::Pane,
             z: 0,
@@ -2844,16 +2851,17 @@ mod tests {
             visible: true,
             accepts_input: true,
             cursor_owner: id == 1,
-            pane_id: Some(uuid::Uuid::from_u128(id)),
+            pane_id: Some(switchy_uuid::Uuid::from_u128(id)),
         };
         let scene = AttachScene {
-            session_id: uuid::Uuid::nil(),
+            session_id: switchy_uuid::Uuid::nil(),
             focus: AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::from_u128(1),
             },
             surfaces: vec![pane(1, 0), pane(2, 40)],
         };
-        let zoomed = zoom_cluster_scene(&scene, uuid::Uuid::from_u128(2), (80, 24)).unwrap();
+        let zoomed =
+            zoom_cluster_scene(&scene, switchy_uuid::Uuid::from_u128(2), (80, 24)).unwrap();
         assert!(scene.surfaces.iter().all(|surface| surface.visible));
         assert!(!zoomed.surfaces[0].visible);
         assert!(zoomed.surfaces[1].visible);
@@ -2869,14 +2877,14 @@ mod tests {
         assert_eq!(
             zoomed.focus,
             AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(2)
+                pane_id: switchy_uuid::Uuid::from_u128(2)
             }
         );
     }
 
     fn layout_with(
         panes: Vec<(
-            uuid::Uuid,
+            switchy_uuid::Uuid,
             bmux_cluster_plugin_api::cluster_types::PaneAvailability,
             Option<bmux_cluster_plugin_api::cluster_types::ExecutionAssignment>,
             Option<String>,
@@ -2884,10 +2892,10 @@ mod tests {
         control_revision: u64,
     ) -> bmux_cluster_plugin_api::cluster_types::AttachLayout {
         let workspace_id = bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-            value: uuid::Uuid::from_u128(1),
+            value: switchy_uuid::Uuid::from_u128(1),
         };
         let tab_id = bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-            value: uuid::Uuid::from_u128(2),
+            value: switchy_uuid::Uuid::from_u128(2),
         };
         let mut x = 0;
         let mut rects = Vec::new();
@@ -2935,13 +2943,17 @@ mod tests {
             node_id: "node-a".to_string(),
             generation,
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(execution),
+                value: switchy_uuid::Uuid::from_u128(execution),
             },
         }
     }
 
     fn execution_stream(execution: u128) -> AttachStreamId {
-        AttachStreamId::new(format!("execution:{}", uuid::Uuid::from_u128(execution))).unwrap()
+        AttachStreamId::new(format!(
+            "execution:{}",
+            switchy_uuid::Uuid::from_u128(execution)
+        ))
+        .unwrap()
     }
 
     /// A worker's pane: its grid, and where the session's replica of it stands as the worker
@@ -2988,15 +3000,15 @@ mod tests {
 
     fn rendered(
         state: &mut bmux_frontend_runtime::AttachState,
-        surface: uuid::Uuid,
+        surface: switchy_uuid::Uuid,
     ) -> bmux_terminal_grid::GridSnapshot {
         screen(state.buffers_mut()[&surface].terminal_grid.grid())
     }
 
     #[test]
     fn assembles_selected_logical_layout_with_ready_and_unavailable_panes() {
-        let ready_id = uuid::Uuid::from_u128(3);
-        let unavailable_id = uuid::Uuid::from_u128(4);
+        let ready_id = switchy_uuid::Uuid::from_u128(3);
+        let unavailable_id = switchy_uuid::Uuid::from_u128(4);
         let layout = layout_with(
             vec![
                 (
@@ -3067,7 +3079,7 @@ mod tests {
 
     /// One ready pane's stream as a session relays it to a renderer.
     struct Relayed {
-        pane: uuid::Uuid,
+        pane: switchy_uuid::Uuid,
         stream: AttachStreamId,
         worker: WorkerPane,
         replicas: BTreeMap<AttachStreamId, StreamReplica>,
@@ -3079,7 +3091,7 @@ mod tests {
     impl Relayed {
         /// A session hydrated from `worker`'s first frame, its snapshot rendered.
         fn hydrate(worker: WorkerPane, generation: u64) -> Self {
-            let pane = uuid::Uuid::from_u128(3);
+            let pane = switchy_uuid::Uuid::from_u128(3);
             let stream = execution_stream(5);
             let mut relayed = Self {
                 pane,
@@ -3091,7 +3103,7 @@ mod tests {
                     view_revision: AttachViewRevision(1),
                     event_sequence: AttachDeltaSequence(0),
                     scene: bmux_attach_layout_protocol::AttachScene {
-                        session_id: uuid::Uuid::nil(),
+                        session_id: switchy_uuid::Uuid::nil(),
                         focus: bmux_attach_layout_protocol::AttachFocusTarget::None,
                         surfaces: Vec::new(),
                     },
@@ -3296,13 +3308,13 @@ mod tests {
         WorkerAuthority {
             cluster_id: "cluster".to_string(),
             workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                value: uuid::Uuid::from_u128(1),
+                value: switchy_uuid::Uuid::from_u128(1),
             },
             pane_id: bmux_cluster_plugin_api::cluster_types::LogicalPaneId {
-                value: uuid::Uuid::from_u128(execution + 100),
+                value: switchy_uuid::Uuid::from_u128(execution + 100),
             },
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(execution),
+                value: switchy_uuid::Uuid::from_u128(execution),
             },
             generation,
             control_term: 1,
@@ -3311,7 +3323,7 @@ mod tests {
             principal_id: "principal:test".to_string(),
             issuer_node_id: "ingress".to_string(),
             audience_node_id: "worker".to_string(),
-            lease_id: uuid::Uuid::from_u128(execution + 200),
+            lease_id: switchy_uuid::Uuid::from_u128(execution + 200),
             lease_issued_at_unix_ms: 0,
             lease_duration_ms: 5_000,
             lease_signature: Vec::new(),
@@ -3321,7 +3333,7 @@ mod tests {
     fn route(execution: u128, generation: u64, endpoint: &str) -> WorkerRoute {
         WorkerRoute {
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(execution),
+                value: switchy_uuid::Uuid::from_u128(execution),
             },
             generation,
             node_id: "worker".to_string(),
@@ -3335,7 +3347,7 @@ mod tests {
             execution_stream(execution),
             ExecutionRef {
                 execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                    value: uuid::Uuid::from_u128(execution),
+                    value: switchy_uuid::Uuid::from_u128(execution),
                 },
                 generation,
             },
@@ -3393,18 +3405,18 @@ mod tests {
         let targets = &plan["a"];
         let observed = |execution: u128, generation: u64, pane: u128| ObservedExecution {
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(execution),
+                value: switchy_uuid::Uuid::from_u128(execution),
             },
             generation,
-            session_id: uuid::Uuid::from_u128(50),
-            pane_id: uuid::Uuid::from_u128(pane),
+            session_id: switchy_uuid::Uuid::from_u128(50),
+            pane_id: switchy_uuid::Uuid::from_u128(pane),
         };
         let panes = observed_panes(targets, vec![observed(2, 9, 20), observed(1, 4, 10)]).unwrap();
         assert_eq!(
             panes,
             BTreeMap::from([
-                (uuid::Uuid::from_u128(10), execution_stream(1)),
-                (uuid::Uuid::from_u128(20), execution_stream(2)),
+                (switchy_uuid::Uuid::from_u128(10), execution_stream(1)),
+                (switchy_uuid::Uuid::from_u128(20), execution_stream(2)),
             ])
         );
         assert!(observed_panes(targets, vec![observed(1, 4, 10)]).is_err());
@@ -3418,7 +3430,7 @@ mod tests {
         let stream = AttachStreamSnapshot {
             cursor: AttachStreamCursor {
                 stream_id: AttachStreamId::new("execution:test").unwrap(),
-                surface_id: uuid::Uuid::from_u128(1),
+                surface_id: switchy_uuid::Uuid::from_u128(1),
                 generation: 2,
                 offset: 8,
             },
@@ -3426,10 +3438,10 @@ mod tests {
             frame: b"state".to_vec(),
         };
         let scene = bmux_attach_layout_protocol::AttachScene {
-            session_id: uuid::Uuid::from_u128(9),
+            session_id: switchy_uuid::Uuid::from_u128(9),
             focus: bmux_attach_layout_protocol::AttachFocusTarget::None,
             surfaces: vec![bmux_attach_layout_protocol::AttachSurface {
-                id: uuid::Uuid::from_u128(1),
+                id: switchy_uuid::Uuid::from_u128(1),
                 kind: bmux_attach_layout_protocol::AttachSurfaceKind::Pane,
                 layer: bmux_attach_layout_protocol::AttachLayer::Pane,
                 z: 0,
@@ -3450,7 +3462,7 @@ mod tests {
                 visible: true,
                 accepts_input: false,
                 cursor_owner: false,
-                pane_id: Some(uuid::Uuid::from_u128(1)),
+                pane_id: Some(switchy_uuid::Uuid::from_u128(1)),
             }],
         };
         let built = AttachProviderSnapshot {
@@ -3486,14 +3498,14 @@ mod tests {
     fn reconciliation_delta_atomically_replaces_scene_and_stream_generations() {
         let old_stream = AttachStreamCursor {
             stream_id: AttachStreamId::new("execution:old").unwrap(),
-            surface_id: uuid::Uuid::from_u128(1),
+            surface_id: switchy_uuid::Uuid::from_u128(1),
             generation: 4,
             offset: 20,
         };
         let new_stream = AttachStreamSnapshot {
             cursor: AttachStreamCursor {
                 stream_id: AttachStreamId::new("execution:new").unwrap(),
-                surface_id: uuid::Uuid::from_u128(1),
+                surface_id: switchy_uuid::Uuid::from_u128(1),
                 generation: 5,
                 offset: 3,
             },
@@ -3501,12 +3513,12 @@ mod tests {
             frame: b"new".to_vec(),
         };
         let scene = bmux_attach_layout_protocol::AttachScene {
-            session_id: uuid::Uuid::from_u128(2),
+            session_id: switchy_uuid::Uuid::from_u128(2),
             focus: bmux_attach_layout_protocol::AttachFocusTarget::Pane {
-                pane_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::from_u128(1),
             },
             surfaces: vec![bmux_attach_layout_protocol::AttachSurface {
-                id: uuid::Uuid::from_u128(1),
+                id: switchy_uuid::Uuid::from_u128(1),
                 kind: bmux_attach_layout_protocol::AttachSurfaceKind::Pane,
                 layer: bmux_attach_layout_protocol::AttachLayer::Pane,
                 z: 0,
@@ -3527,7 +3539,7 @@ mod tests {
                 visible: true,
                 accepts_input: true,
                 cursor_owner: true,
-                pane_id: Some(uuid::Uuid::from_u128(1)),
+                pane_id: Some(switchy_uuid::Uuid::from_u128(1)),
             }],
         };
         let snapshot = AttachProviderSnapshot {
@@ -3590,18 +3602,18 @@ mod tests {
             node_id: "node-a".to_string(),
             generation: 1,
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-                value: uuid::Uuid::from_u128(20),
+                value: switchy_uuid::Uuid::from_u128(20),
             },
         };
         let pane = |id: u128| bmux_cluster_plugin_api::cluster_types::LogicalPaneRecord {
             pane_id: bmux_cluster_plugin_api::cluster_types::LogicalPaneId {
-                value: uuid::Uuid::from_u128(id),
+                value: switchy_uuid::Uuid::from_u128(id),
             },
             workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                value: uuid::Uuid::from_u128(1),
+                value: switchy_uuid::Uuid::from_u128(1),
             },
             tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                value: uuid::Uuid::from_u128(2),
+                value: switchy_uuid::Uuid::from_u128(2),
             },
             name: None,
             restart_policy: bmux_cluster_plugin_api::cluster_types::PaneRestartPolicy::Manual,
@@ -3617,10 +3629,10 @@ mod tests {
         };
         let layout = bmux_cluster_plugin_api::cluster_types::AttachLayout {
             workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                value: uuid::Uuid::from_u128(1),
+                value: switchy_uuid::Uuid::from_u128(1),
             },
             tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                value: uuid::Uuid::from_u128(2),
+                value: switchy_uuid::Uuid::from_u128(2),
             },
             control_revision: 1,
             panes: vec![pane(3), pane(4)],
@@ -3745,7 +3757,7 @@ mod tests {
 
     #[test]
     fn cluster_stream_identity_round_trips_execution_uuid() {
-        let id = uuid::Uuid::from_u128(42);
+        let id = switchy_uuid::Uuid::from_u128(42);
         let stream = AttachStreamId::new(format!("execution:{id}")).unwrap();
         assert_eq!(stream_execution_id(&stream).unwrap().value, id);
         assert!(stream_execution_id(&AttachStreamId::new("other:42").unwrap()).is_err());

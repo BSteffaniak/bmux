@@ -42,8 +42,8 @@ pub(crate) const fn rect_to_api(rect: AttachRect) -> PanePaddingRect {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuntimePanePaddingState {
-    pub session_id: uuid::Uuid,
-    pub pane_id: uuid::Uuid,
+    pub session_id: switchy_uuid::Uuid,
+    pub pane_id: switchy_uuid::Uuid,
     pub declarative: PanePaddingSpec,
     pub matched_rule_index: Option<usize>,
     pub runtime_override: Option<PanePaddingSpec>,

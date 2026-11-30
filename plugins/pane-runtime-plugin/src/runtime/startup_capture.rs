@@ -368,7 +368,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn ordered_reader_publishes_exact_tail_and_durable_end_separately() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) =
             super::super::capture_writer::CaptureWriter::start(capture).unwrap();
@@ -396,7 +396,7 @@ mod tests {
                 Err(std::io::Error::from_raw_os_error(libc::EIO))
             }
         }
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) =
             super::super::capture_writer::CaptureWriter::start(capture).unwrap();

@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, push_process_config_overrides};
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 mod action_dispatch;
 pub mod attach;

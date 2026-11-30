@@ -13,7 +13,7 @@ use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_client::{AttachLayoutState, AttachSnapshotState};
 use regex::Regex;
 use serde::Serialize;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::types::PaneCapture;
 use crate::transport::attach_pane_grid_snapshot_state;

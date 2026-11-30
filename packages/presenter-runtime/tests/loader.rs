@@ -38,7 +38,10 @@ fn bounded_markdown_loader_rejects_oversize_and_root_escape() {
 #[test]
 fn loader_prepares_inline_images_and_rejects_unknown_themes_and_oversized_assets() {
     use bmux_presenter::{Block, BlockKind, DeckBuilder, SlideBuilder, TextFormat};
-    let root = std::env::temp_dir().join(format!("bmux-inline-images-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!(
+        "bmux-inline-images-{}",
+        switchy_uuid::Uuid::new_v4()
+    ));
     fs::create_dir(&root).unwrap();
     let image_path = root.join("picture.png");
     fs::write(

@@ -61,7 +61,7 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 pub struct Call {
     invocation: Option<PluginCallContext>,
     caller_plugin_id: Option<String>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     events: Option<Arc<dyn EventEmitter>>,
     /// Host services a provider-bound base call carries for calls that
     /// arrive without an invocation (the bundled direct fast path).
@@ -280,7 +280,7 @@ impl Call {
 
     /// Client on whose behalf the call runs, when known.
     #[must_use]
-    pub const fn caller_client_id(&self) -> Option<uuid::Uuid> {
+    pub const fn caller_client_id(&self) -> Option<switchy_uuid::Uuid> {
         self.caller_client_id
     }
 

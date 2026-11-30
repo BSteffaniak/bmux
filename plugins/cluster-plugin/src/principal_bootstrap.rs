@@ -257,10 +257,10 @@ mod tests {
             membership_term: 3,
             membership_leader_id: NodeId::from(1).to_string(),
             membership_log_index: 7,
-            principal_id: uuid::Uuid::from_u128(8),
+            principal_id: switchy_uuid::Uuid::from_u128(8),
             principal_public_key: iroh::SecretKey::from_bytes(&[9; 32]).public().to_string(),
             command_id: CommandId {
-                value: uuid::Uuid::from_u128(10),
+                value: switchy_uuid::Uuid::from_u128(10),
             },
         }
     }
@@ -284,7 +284,7 @@ mod tests {
             Ok(accepted)
         );
         let mut conflict = statement;
-        conflict.principal_id = uuid::Uuid::from_u128(999);
+        conflict.principal_id = switchy_uuid::Uuid::from_u128(999);
         assert!(restored.apply_principal_bootstrap(&conflict, 1).is_err());
         let legacy = crate::control_state::ControlState::new("cluster:test");
         assert!(
@@ -307,12 +307,12 @@ mod tests {
                 1 => changed.membership_term += 1,
                 2 => changed.membership_leader_id = NodeId::from(2).to_string(),
                 3 => changed.membership_log_index += 1,
-                4 => changed.principal_id = uuid::Uuid::from_u128(11),
+                4 => changed.principal_id = switchy_uuid::Uuid::from_u128(11),
                 5 => {
                     changed.principal_public_key =
                         iroh::SecretKey::from_bytes(&[12; 32]).public().to_string();
                 }
-                _ => changed.command_id.value = uuid::Uuid::from_u128(13),
+                _ => changed.command_id.value = switchy_uuid::Uuid::from_u128(13),
             }
             assert_ne!(bytes, signing_payload(&changed).unwrap());
         }

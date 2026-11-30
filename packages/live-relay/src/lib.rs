@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub mod ingest_reason;
 pub use ingest_reason::IngestReason;

@@ -70,8 +70,8 @@ impl CwdSettings {
 pub fn resolve_split_options(
     caller: &(impl ServiceCaller + Sync),
     policy: &DirectoryPolicy,
-    session_id: uuid::Uuid,
-    target: Option<uuid::Uuid>,
+    session_id: switchy_uuid::Uuid,
+    target: Option<switchy_uuid::Uuid>,
 ) -> Result<InitialShellOptions, String> {
     let cwd = match policy {
         DirectoryPolicy::RuntimeDefault => None,
@@ -123,7 +123,7 @@ pub fn resolve_split_options(
 pub fn resolve_without_source(
     caller: &(impl ServiceCaller + Sync),
     policy: &DirectoryPolicy,
-    session: impl FnOnce() -> Result<uuid::Uuid, String>,
+    session: impl FnOnce() -> Result<switchy_uuid::Uuid, String>,
 ) -> Result<InitialShellOptions, String> {
     let cwd = match policy {
         DirectoryPolicy::Path { path } => Some(path.clone()),
@@ -145,8 +145,8 @@ pub fn explain(
     caller: &(impl ServiceCaller + Sync),
     operation: &str,
     policy: &DirectoryPolicy,
-    source: Option<(uuid::Uuid, uuid::Uuid)>,
-    session: impl FnOnce() -> Result<uuid::Uuid, String>,
+    source: Option<(switchy_uuid::Uuid, switchy_uuid::Uuid)>,
+    session: impl FnOnce() -> Result<switchy_uuid::Uuid, String>,
 ) -> serde_json::Value {
     let result = if let Some((session_id, pane_id)) = source {
         resolve_split_options(caller, policy, session_id, Some(pane_id))
@@ -165,7 +165,7 @@ pub fn explain(
 
 fn resolve_home(
     caller: &(impl ServiceCaller + Sync),
-    session_id: uuid::Uuid,
+    session_id: switchy_uuid::Uuid,
 ) -> Result<String, String> {
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
     bmux_plugin::block_on_typed_dispatch(pane_runtime_spawn_v1::client::home_directory(
@@ -282,7 +282,7 @@ mod tests {
             fallback: DirectoryFallback::RuntimeDefault,
         };
         assert_eq!(
-            resolve_split_options(&NoCalls, &policy, uuid::Uuid::nil(), None)
+            resolve_split_options(&NoCalls, &policy, switchy_uuid::Uuid::nil(), None)
                 .unwrap()
                 .cwd,
             None
@@ -294,7 +294,7 @@ mod tests {
         let path = "/execution-host-only/project".to_string();
         let policy = DirectoryPolicy::Path { path: path.clone() };
         assert_eq!(
-            resolve_split_options(&NoCalls, &policy, uuid::Uuid::nil(), None)
+            resolve_split_options(&NoCalls, &policy, switchy_uuid::Uuid::nil(), None)
                 .unwrap()
                 .cwd,
             Some(path)
@@ -324,7 +324,7 @@ mod tests {
                 assert_eq!(operation, "home-directory");
                 let request: pane_runtime_spawn_v1::client::HomeDirectoryRequest =
                     bmux_plugin_sdk::decode_service_message(&payload)?;
-                assert_eq!(request.session_id, uuid::Uuid::nil());
+                assert_eq!(request.session_id, switchy_uuid::Uuid::nil());
                 bmux_plugin_sdk::encode_service_message(&Ok::<String, SpawnError>(
                     "/execution-authority/home".into(),
                 ))?
@@ -344,7 +344,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                resolve_split_options(&HomeAuthority, &policy, uuid::Uuid::nil(), None)
+                resolve_split_options(&HomeAuthority, &policy, switchy_uuid::Uuid::nil(), None)
                     .unwrap()
                     .cwd
                     .as_deref(),

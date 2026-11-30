@@ -1209,7 +1209,7 @@ mod candidate_tests {
 
     #[test]
     fn explicit_manifest_identity_mismatch_does_not_mutate_inventory() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("selected.toml");
         fs::write(&path, manifest()).unwrap();
         let mut inventory = PluginCandidateInventory::new();
@@ -1252,7 +1252,7 @@ mod candidate_tests {
 
     #[test]
     fn explicit_missing_selection_does_not_fall_back_to_bundled() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         inventory.add_bundled_manifest(manifest()).unwrap();
         let mut selected = request();
@@ -1264,7 +1264,7 @@ mod candidate_tests {
 
     #[test]
     fn bundled_default_and_explicit_dynamic_override_are_separate() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         let path = dynamic(&mut inventory, root.path(), "plugin.toml");
         inventory.add_bundled_manifest(manifest()).unwrap();
@@ -1285,7 +1285,7 @@ mod candidate_tests {
 
     #[test]
     fn ambiguous_dynamic_candidates_do_not_use_iteration_order() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         let path = dynamic(&mut inventory, root.path(), "first.toml");
         dynamic(&mut inventory, root.path(), "second.toml");
@@ -1299,7 +1299,7 @@ mod candidate_tests {
 
     #[test]
     fn repeated_root_is_idempotent_but_duplicate_bundled_is_an_error() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         let path = dynamic(&mut inventory, root.path(), "plugin.toml");
         inventory
@@ -1316,7 +1316,7 @@ mod candidate_tests {
 
     #[test]
     fn selected_missing_artifact_errors_instead_of_falling_back_to_bundled() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         let path = dynamic(&mut inventory, root.path(), "plugin.toml");
         inventory.add_bundled_manifest(manifest()).unwrap();
@@ -1336,7 +1336,7 @@ mod candidate_tests {
 
     #[test]
     fn incompatible_default_bundled_is_not_replaced_by_dynamic() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         dynamic(&mut inventory, root.path(), "plugin.toml");
         inventory
@@ -1377,7 +1377,7 @@ mod candidate_tests {
 
     #[test]
     fn selected_artifact_digest_and_embedded_identity_are_validated() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut inventory = PluginCandidateInventory::new();
         let path = root.path().join("plugin.toml");
         let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";

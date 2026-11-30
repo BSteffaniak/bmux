@@ -363,7 +363,7 @@ async fn owned_store_applies_reads_recovers_and_deduplicates() {
     use bmux_cluster_plugin_api::cluster_types::{
         CommandId, ControlCommand, ControlCommandRequest, WorkspaceId,
     };
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("owned.redb");
     let local = node(1);
     let membership = Membership::new(vec![vec![local]], vec![(local, String::new())]).unwrap();
@@ -371,12 +371,12 @@ async fn owned_store_applies_reads_recovers_and_deduplicates() {
         .unwrap()
         .close()
         .unwrap();
-    let workspace = uuid::Uuid::from_u128(7);
+    let workspace = switchy_uuid::Uuid::from_u128(7);
     let command = crate::control_codec::encode_control_command(&ControlCommand {
         schema_version: 1,
         principal_id: "principal:test".into(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(9),
+            value: switchy_uuid::Uuid::from_u128(9),
         },
         issued_at_unix_ms: 1,
         request: ControlCommandRequest::CreateWorkspace {
@@ -422,12 +422,12 @@ fn create_workspace(command: u128, workspace: u128) -> Vec<u8> {
         schema_version: 1,
         principal_id: "principal:test".into(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(command),
+            value: switchy_uuid::Uuid::from_u128(command),
         },
         issued_at_unix_ms: 1,
         request: ControlCommandRequest::CreateWorkspace {
             workspace_id: WorkspaceId {
-                value: uuid::Uuid::from_u128(workspace),
+                value: switchy_uuid::Uuid::from_u128(workspace),
             },
             name: None,
         },
@@ -436,7 +436,7 @@ fn create_workspace(command: u128, workspace: u128) -> Vec<u8> {
 
 #[switchy_async::test]
 async fn owned_driver_compacts_while_serving_and_recovers_from_the_snapshot() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("owned.redb");
     let local = node(1);
     let membership = Membership::new(vec![vec![local]], vec![(local, String::new())]).unwrap();

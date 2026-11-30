@@ -2,7 +2,7 @@
 use crate::follow_state::FollowState;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_session_models::{ClientId, SessionId};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 impl FollowState {
     pub(crate) fn selection(&self, client: ClientId) -> Result<Selection, SelectionError> {

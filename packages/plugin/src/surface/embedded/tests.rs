@@ -11,7 +11,7 @@ use bmux_tui::{
 };
 
 fn id() -> PluginSurfaceId {
-    PluginSurfaceId::new("example.frontend", "view", uuid::Uuid::from_u128(1))
+    PluginSurfaceId::new("example.frontend", "view", switchy_uuid::Uuid::from_u128(1))
 }
 
 /// A 4x2 output: one cell, a focusable field, a label, a selectable fragment, a cursor

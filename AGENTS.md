@@ -194,8 +194,9 @@ allow a caller whose reads never reach a run in `xtask/src/sim_clock_reads.rs`, 
 poll tasks on several workers.
 
 Simulation builds (cargo run in `simulation/`, as `cargo sim` does) read
-`simulation/.cargo/config.toml`, which sends `getrandom` 0.3/0.4 (uuid, rand's OS generator,
-hasher seeds) to the run's seed; outside a run it panics. Inside a run, `switchy_env` serves
+`simulation/.cargo/config.toml`, which sends `getrandom` 0.3/0.4 (reached only through the
+cluster plugin's networking) to the run's seed, and makes `switchy_random` refuse operating-system
+entropy (native UUIDs and temporary names included); outside a run it panics. Inside a run, `switchy_env` serves
 only the host's `SIMULATOR_*` variables and the simulator's defaults (or what the simulation
 `isolate`s). A thread that reaches a switchy simulator without a run context (a
 `std::thread::spawn` in simulated code, a dependency's thread pool) panics there: start

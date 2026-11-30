@@ -37,11 +37,11 @@ fn native_store(
     role: &str,
     policy: &str,
 ) -> (
-    tempfile::TempDir,
+    switchy_fs::standard::temp_dir::TempDir,
     bmux_config::artifact_approval::ArtifactApprovalStore,
 ) {
     use std::os::unix::fs::PermissionsExt;
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let paths = bmux_config::ConfigPaths::new(

@@ -12,7 +12,7 @@
 use bmux_recording_protocol::{RecordingEventKind, RecordingPayload as ProtocolRecordingPayload};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 

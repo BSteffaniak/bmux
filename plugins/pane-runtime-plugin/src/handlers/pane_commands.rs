@@ -24,7 +24,7 @@ use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
 
 use tracing::warn;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 // ── Wire-format argument structs ─────────────────────────────────
 

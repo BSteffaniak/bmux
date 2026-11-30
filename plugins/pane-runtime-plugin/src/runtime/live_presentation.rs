@@ -254,16 +254,16 @@ mod tests {
 
     fn reference() -> TerminalExecutionRef {
         TerminalExecutionRef {
-            session_id: uuid::Uuid::nil(),
-            pane_id: uuid::Uuid::nil(),
-            execution_token: uuid::Uuid::nil(),
+            session_id: switchy_uuid::Uuid::nil(),
+            pane_id: switchy_uuid::Uuid::nil(),
+            execution_token: switchy_uuid::Uuid::nil(),
         }
     }
 
     fn token() -> LiveCursor {
         LiveCursor {
             execution: reference(),
-            source_epoch: uuid::Uuid::nil(),
+            source_epoch: switchy_uuid::Uuid::nil(),
             source_reset_revision: 0,
             grid_revision: 1,
             geometry_revision: 1,
@@ -303,9 +303,9 @@ mod tests {
     fn source_change_requires_snapshot_and_execution_change_is_rejected() {
         let before = token();
         let mut next = token();
-        next.source_epoch = uuid::Uuid::from_u128(1);
+        next.source_epoch = switchy_uuid::Uuid::from_u128(1);
         assert!(!same_grid(&before, &next));
-        next.execution.execution_token = uuid::Uuid::from_u128(2);
+        next.execution.execution_token = switchy_uuid::Uuid::from_u128(2);
         assert!(validate(&reference(), Some(&next), 0, 4096).is_err());
         assert!(validate(&reference(), None, 1001, 4096).is_err());
         assert!(validate(&reference(), None, 0, 0).is_err());

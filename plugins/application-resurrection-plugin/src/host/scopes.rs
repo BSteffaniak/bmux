@@ -5,7 +5,7 @@ use crate::execution::Execution;
 use crate::process::{self, Identity};
 use crate::recovery::{self, Command};
 use serde::Deserialize;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(super) const PROTOCOL: &str = "bmux-shell-invocation/1";
 
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn root_executable_alias_is_acknowledged_without_activating_command() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = Host::new(directory.path().to_owned()).unwrap();
         let key = Uuid::new_v4().to_string();
         let endpoint = host.prepare(&key, false, true, false).unwrap();
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn readiness_never_bypasses_executable_terminal_or_shutdown_checks() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = Host::new(directory.path().to_owned()).unwrap();
         let key = Uuid::new_v4().to_string();
         let endpoint = host.prepare(&key, false, true, false).unwrap();
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn successive_nested_commands_are_distinct_and_old_claims_are_fenced() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = Host::new(directory.path().to_owned()).unwrap();
         let key = Uuid::new_v4().to_string();
         let endpoint = host.prepare(&key, false, true, false).unwrap();
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn nested_replay_is_once_only_and_retains_descriptor_until_application_update() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = Host::new(directory.path().to_owned()).unwrap();
         let key = Uuid::new_v4().to_string();
         let endpoint = host.prepare(&key, false, true, false).unwrap();

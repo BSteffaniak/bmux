@@ -1067,7 +1067,7 @@ pub fn execute_selected_context_kernel(
 /// or the underlying provider plugin.
 pub fn call_service_raw(
     caller_plugin_id: &str,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     required_capabilities: &[String],
     provided_capabilities: &[String],
     services: &[RegisteredService],
@@ -3323,8 +3323,10 @@ minimum = "1.0"
 
     #[test]
     fn command_context_calls_core_storage_service() {
-        let storage_root =
-            std::env::temp_dir().join(format!("bmux-plugin-storage-test-{}", uuid::Uuid::new_v4()));
+        let storage_root = std::env::temp_dir().join(format!(
+            "bmux-plugin-storage-test-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let context = super::NativeCommandContext {
             plugin_id: "caller.plugin".to_string(),
             command: "hello".to_string(),

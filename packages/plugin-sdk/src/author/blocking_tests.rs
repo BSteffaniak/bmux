@@ -109,7 +109,9 @@ impl Body {
 fn instance() -> DeclaredInstance<Body> {
     DeclaredInstance::new(Body, MANIFEST, &SERVICES)
         .unwrap()
-        .for_instance(LoadedInstanceId::from_uuid(uuid::Uuid::from_u128(7)))
+        .for_instance(LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(
+            7,
+        )))
 }
 
 fn service_context(payload: &[u8]) -> NativeServiceContext {

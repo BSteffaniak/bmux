@@ -42,7 +42,7 @@ pub fn run_cluster_enrollment_token_create(context: &NativeCommandContext) -> Re
         handle.block_on(
             bmux_cluster_plugin_api::cluster_command::client::enrollment_token_create(
                 &mut client,
-                uuid::Uuid::new_v4().to_string(),
+                switchy_uuid::Uuid::new_v4().to_string(),
                 endpoint.to_string(),
                 ttl_ms,
                 Some(capabilities),

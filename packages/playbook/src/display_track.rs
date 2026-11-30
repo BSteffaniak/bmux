@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent, write_frame,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Writer that produces the display track binary file alongside a recording.
 pub struct PlaybookDisplayTrackWriter {

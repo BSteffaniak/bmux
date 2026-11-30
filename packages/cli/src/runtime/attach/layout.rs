@@ -1,7 +1,7 @@
 use super::state::PaneRect;
 use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[allow(dead_code)] // Will be used when multi-pane layout is wired into the attach runtime
 pub fn collect_pane_ids(layout: &PaneLayoutNode, out: &mut Vec<Uuid>) {

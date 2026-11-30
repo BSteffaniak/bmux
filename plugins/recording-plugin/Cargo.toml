@@ -41,10 +41,10 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 ttf-parser = { workspace = true }
-uuid = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -81,7 +81,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

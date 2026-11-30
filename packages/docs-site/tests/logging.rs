@@ -29,7 +29,7 @@ fn logging_child() {
 }
 
 fn run_child(scenario: &str, filter: Option<&str>) -> String {
-    let directory = tempfile::tempdir().expect("isolated working directory");
+    let directory = switchy_fs::standard::temp_dir::tempdir().expect("isolated working directory");
     let stderr_path = directory.path().join("stderr");
     let stderr = std::fs::File::create(&stderr_path).expect("redirect stderr to a file");
     let mut command = Command::new(std::env::current_exe().expect("test executable"));

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Explicit launch command for a pane: program + args + cwd + env.
 /// Used by `launch-pane` commands and preserved through snapshot for

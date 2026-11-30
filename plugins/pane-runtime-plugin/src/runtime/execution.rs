@@ -476,7 +476,7 @@ impl ExecutionCapture {
 
 pub(crate) fn managed_program_ids(
     host: &crate::runtime::PaneRuntimeHost,
-) -> anyhow::Result<std::collections::BTreeSet<uuid::Uuid>> {
+) -> anyhow::Result<std::collections::BTreeSet<switchy_uuid::Uuid>> {
     let handle = host
         .spawn_runtime_handle()
         .ok_or_else(|| anyhow::anyhow!("execution runtime unavailable"))?;
@@ -499,7 +499,7 @@ pub(super) fn failed(error: impl std::fmt::Display) -> ExecutionError {
     }
 }
 
-fn validate_token(actual: uuid::Uuid, reference: &ExecutionRef) -> Result<(), ExecutionError> {
+fn validate_token(actual: switchy_uuid::Uuid, reference: &ExecutionRef) -> Result<(), ExecutionError> {
     if actual != reference.execution_token {
         return Err(ExecutionError::StaleExecution);
     }
@@ -769,7 +769,7 @@ pub(crate) fn create(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     // Authorization precedes observing the durable store/runtime installation.
@@ -806,7 +806,7 @@ pub(super) fn create_reserved(
     name: Option<String>,
     options: ProgramOptions,
     reserved: Option<&ExecutionRef>,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     create_reserved_environment(host, name, options, reserved, None, authorize)
 }
@@ -839,7 +839,7 @@ pub(super) fn create_reserved_environment(
     environment: Option<
         Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
     >,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     let id = reserved.map_or_else(
@@ -1680,7 +1680,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn execution_keeps_live_drain_and_committed_capture_distinct() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) =
             super::super::capture_writer::CaptureWriter::start(capture).unwrap();
@@ -1709,7 +1709,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn execution_capture_failure_never_acknowledges_clean_completion() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let capture = super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
         let (writer, mut owner) =
             super::super::capture_writer::CaptureWriter::start(capture).unwrap();

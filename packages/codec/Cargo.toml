@@ -19,7 +19,7 @@ zstd     = { workspace = true, optional = true }
 proptest   = { workspace = true }
 serde      = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
-uuid       = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [features]
 # Default features

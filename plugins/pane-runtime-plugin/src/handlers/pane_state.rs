@@ -9,7 +9,7 @@ use bmux_pane_runtime_state::{FloatingPaneLayer, FloatingPaneScope};
 use bmux_plugin_sdk::NativeServiceContext;
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListPanesArgs {

@@ -44,7 +44,7 @@ impl StreamIngress for FakeIngress {
 }
 
 struct Fixture {
-    root: tempfile::TempDir,
+    root: switchy_fs::standard::temp_dir::TempDir,
     host: Host,
     grants: MemoryGrants,
     accepted: tokio::sync::mpsc::UnboundedReceiver<Accepted>,
@@ -59,7 +59,7 @@ fn settings() -> RemoteSettings {
 }
 
 fn hosting() -> Fixture {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(root.path(), settings()).unwrap();
     let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
     host.set_ingress(Some(StreamIngressHandle::new(Arc::new(FakeIngress(
@@ -370,7 +370,7 @@ async fn hosting_policy_and_single_host_lock() {
     blocking(|| second.start(&fixture.grants)).unwrap();
     blocking(|| second.stop()).unwrap();
     // An explicit configuration prohibition wins over everything.
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let prohibited = Host::new(
         root.path(),
         RemoteSettings {
@@ -407,7 +407,7 @@ async fn a_changed_host_key_is_reported_as_such() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn links_carry_external_addresses_and_the_configured_relay() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let external: std::net::SocketAddr = "192.0.2.7:4433".parse().unwrap();
     let host = Host::new(
         root.path(),

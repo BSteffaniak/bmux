@@ -3,7 +3,7 @@
 use bmux_attach_layout_protocol::PaneSplitDirection;
 use bmux_session_models::ClientId;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Integer rectangle describing a pane or floating surface bounds in
 /// cell coordinates within an attach viewport.
@@ -385,7 +385,7 @@ pub fn contains_pane(node: &PaneLayoutNode, pane_id: Uuid) -> bool {
 mod tests {
     use super::{LayoutRect, PaneLayoutNode, PaneResizeDirection, contains_pane};
     use bmux_attach_layout_protocol::PaneSplitDirection;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn leaf(id: Uuid) -> PaneLayoutNode {
         PaneLayoutNode::Leaf { pane_id: id }

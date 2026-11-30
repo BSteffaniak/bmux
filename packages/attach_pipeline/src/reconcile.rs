@@ -6,7 +6,7 @@ use bmux_attach_layout_protocol::{
 use bmux_attach_pipeline_models::{AttachChunkApplyOutcome, AttachOutputChunkMeta};
 use bmux_client::AttachLayoutState;
 use std::collections::{BTreeMap, BTreeSet};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub fn apply_attach_output_chunk_with(
     pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,

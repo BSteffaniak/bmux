@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn routing_preserves_installation_without_hiding_old_executions() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let durable = RuntimeRoots::from_root(temp.path().join("selected")).unwrap();
         let mut routed = durable.clone();
         routed.config_dir = temp.path().join("target-config");

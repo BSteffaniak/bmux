@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::symlink};
 
 #[test]
 fn parent_components_are_resolved_after_symlinks_not_lexically_folded() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     fs::create_dir_all(root.path().join("target/child")).unwrap();
     fs::write(root.path().join("config"), "answer=1").unwrap();
     fs::write(root.path().join("target/config"), "answer=2").unwrap();

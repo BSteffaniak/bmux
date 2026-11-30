@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn owned_retry_wrong_token_and_manual_switch_fencing() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let key = dir.path().join("key");
     std::fs::write(&key, "x".repeat(32)).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -2,7 +2,7 @@
 //! returned by `update` before installing it or acknowledging its revision.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const MAX_DESCRIPTOR: usize = 12_288;
 

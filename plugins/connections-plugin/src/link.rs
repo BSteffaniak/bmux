@@ -22,7 +22,8 @@ impl std::fmt::Debug for Secret {
 impl Secret {
     pub fn generate() -> Result<Self> {
         let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no secure randomness"))?;
+        switchy_random::os_fill_bytes(&mut bytes)
+            .map_err(|_| anyhow::anyhow!("no secure randomness"))?;
         Ok(Self(bytes))
     }
 }

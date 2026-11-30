@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use bmux_recording_plugin_api::recording_process_v4::{RunPhase, RunStatus};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(crate) struct ProcessStore {
     root: PathBuf,

@@ -3185,7 +3185,7 @@ mod tests {
         )
         .unwrap()
         .for_instance(bmux_plugin_sdk::definition::LoadedInstanceId::from_uuid(
-            uuid::Uuid::from_u128(0x7e),
+            switchy_uuid::Uuid::from_u128(0x7e),
         ));
         assert_eq!(
             <crate::control_contract::Contract as PluginContract>::service_contract_for(
@@ -3463,7 +3463,7 @@ mod tests {
             move |request| {
                 let mut context = service_context(None);
                 context.plugin_id = "bmux.decoration".into();
-                context.caller_client_id = Some(uuid::Uuid::from_u128(0x72));
+                context.caller_client_id = Some(switchy_uuid::Uuid::from_u128(0x72));
                 context.request.caller_plugin_id = "bmux.theme".into();
                 context.request.service.capability = HostScope::new(request.capability)?;
                 context.request.service.interface_id = request.interface.into();
@@ -3487,7 +3487,7 @@ mod tests {
             bmux_decoration_plugin_api::decoration_commands::client::checkpoint_view_script_state(&mut client),
         ).unwrap().is_ok());
         let mut foreign = service_context(None);
-        foreign.caller_client_id = Some(uuid::Uuid::from_u128(0x72));
+        foreign.caller_client_id = Some(switchy_uuid::Uuid::from_u128(0x72));
         foreign.request.caller_plugin_id = "other.plugin".into();
         foreign.request.service.interface_id = "decoration-commands".into();
         foreign.request.operation = "checkpoint-view-script-state".into();

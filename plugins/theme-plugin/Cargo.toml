@@ -33,7 +33,7 @@ bmux_decoration_plugin = { workspace = true, features = [
     "scripting-luau",
 ] }
 serial_test = { workspace = true }
-uuid = { workspace = true }
+switchy_uuid = { workspace = true }
 
 [package.metadata.cargo-machete]
 # BPDL-generated clients and byte-list fields reference these crates directly.

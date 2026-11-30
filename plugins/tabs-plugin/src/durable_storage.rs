@@ -169,8 +169,10 @@ mod tests {
 
     #[test]
     fn independent_handles_exclude_until_transaction_release() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tabs-authority-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tabs-authority-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let first = acquire(&root, Duration::ZERO).unwrap();
         assert!(acquire(&root, Duration::ZERO).is_err());
         drop(first);
@@ -181,7 +183,10 @@ mod tests {
 
     #[test]
     fn independently_opened_transactions_preserve_every_read_modify_write() {
-        let root = std::env::temp_dir().join(format!("bmux-tabs-writers-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tabs-writers-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let state = root.join("counter");
         std::fs::write(&state, "0").unwrap();
@@ -207,8 +212,10 @@ mod tests {
 
     #[test]
     fn personal_view_lock_has_its_own_lock_and_writer_contract() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tabs-personal-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tabs-personal-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let personal = ArrangementMutation::personal_views();
         let held = acquire_named(&root, personal.name, &personal.contract, Duration::ZERO).unwrap();
         // The shared arrangement authority stays available while a personal
@@ -228,8 +235,10 @@ mod tests {
 
     #[test]
     fn incompatible_contract_is_not_replaced() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-tabs-contract-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-tabs-contract-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let contract = root.join("bmux.tabs.arrangements.writer");
         std::fs::write(&contract, b"future-writer").unwrap();

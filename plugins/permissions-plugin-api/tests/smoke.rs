@@ -4,10 +4,10 @@ use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
 #[test]
 fn remote_role_contract_names_a_stable_principal_and_role() {
     let request = SetRemoteRoleRequest {
-        principal_id: uuid::Uuid::from_u128(1),
+        principal_id: switchy_uuid::Uuid::from_u128(1),
         role: RemoteRole::ViewOnly,
     };
-    assert_eq!(request.principal_id, uuid::Uuid::from_u128(1));
+    assert_eq!(request.principal_id, switchy_uuid::Uuid::from_u128(1));
     assert_ne!(request.role, RemoteRole::Full);
 }
 

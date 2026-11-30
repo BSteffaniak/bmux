@@ -361,7 +361,7 @@ impl PrivateDirectory {
     }
     /// Atomically create `name` unless it exists; returns the winning bytes.
     pub(crate) fn publish_record(&self, name: &CStr, bytes: &[u8]) -> Result<Vec<u8>> {
-        let temporary = CString::new(format!(".publish-{}", uuid::Uuid::new_v4()))?;
+        let temporary = CString::new(format!(".publish-{}", switchy_uuid::Uuid::new_v4()))?;
         let mut file = self.open_record(&temporary, FILE_CREATE, true)?;
         let mut installed = false;
         let result: Result<Vec<u8>> = (|| {
@@ -388,7 +388,7 @@ impl PrivateDirectory {
         result
     }
     pub(crate) fn replace_record(&self, name: &CStr, bytes: &[u8]) -> Result<()> {
-        let temporary = CString::new(format!(".pairing-{}", uuid::Uuid::new_v4()))?;
+        let temporary = CString::new(format!(".pairing-{}", switchy_uuid::Uuid::new_v4()))?;
         let mut file = self.open_record(&temporary, FILE_CREATE, true)?;
         let mut installed = false;
         let result: Result<()> = (|| {

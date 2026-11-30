@@ -16,7 +16,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
-uuid = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
 

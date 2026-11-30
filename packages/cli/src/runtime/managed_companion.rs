@@ -103,7 +103,11 @@ impl ManagedIdlePolicy {
         Ok(())
     }
 
-    fn verify_status(&self, instance: uuid::Uuid, status: &ManagedIdleStatus) -> Result<bool> {
+    fn verify_status(
+        &self,
+        instance: switchy_uuid::Uuid,
+        status: &ManagedIdleStatus,
+    ) -> Result<bool> {
         ensure!(
             status.instance == instance,
             "managed idle runtime instance changed"
@@ -311,7 +315,7 @@ mod tests {
     fn activated_readiness_must_echo_selected_launch_and_current_process() {
         let selected = policy(None);
         let mut readiness = RuntimeReadiness {
-            instance: uuid::Uuid::new_v4(),
+            instance: switchy_uuid::Uuid::new_v4(),
             process_id: std::process::id(),
             executable_sha256: None,
             managed_target_identity: Some(r#"{ "selected": "exact-target" }"#.into()),
@@ -341,7 +345,7 @@ mod tests {
         assert!(selected.verify_readiness(&readiness).is_err());
     }
 
-    fn status(instance: uuid::Uuid) -> ManagedIdleStatus {
+    fn status(instance: switchy_uuid::Uuid) -> ManagedIdleStatus {
         ManagedIdleStatus {
             instance,
             managed: true,
@@ -356,7 +360,7 @@ mod tests {
     #[test]
     fn only_exact_instance_policy_and_unblocked_elapsed_fence_permit_shutdown() {
         let policy = policy(None);
-        let instance = uuid::Uuid::new_v4();
+        let instance = switchy_uuid::Uuid::new_v4();
         let mut observed = status(instance);
         assert!(policy.verify_status(instance, &observed).unwrap());
         observed.fenced = false;
@@ -376,7 +380,7 @@ mod tests {
         observed.managed = true;
         assert!(
             policy
-                .verify_status(uuid::Uuid::new_v4(), &observed)
+                .verify_status(switchy_uuid::Uuid::new_v4(), &observed)
                 .is_err()
         );
         let disabled = ManagedIdlePolicy::from_environment(

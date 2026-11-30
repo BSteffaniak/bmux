@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn hosts_are_pinned_renamed_and_forgotten() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let hosts = KnownHosts::open(root.path(), "default").unwrap();
         hosts.insert("desk", host("k1")).unwrap();
         assert!(hosts.insert("desk", host("k2")).is_err());

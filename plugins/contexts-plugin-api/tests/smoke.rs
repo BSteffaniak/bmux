@@ -73,7 +73,7 @@ fn context_summary_round_trips() {
     let mut attrs = std::collections::BTreeMap::new();
     attrs.insert("project".to_string(), "bmux".to_string());
     let c = ContextSummary {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         name: Some("work".to_string()),
         attributes: attrs,
     };
@@ -85,7 +85,7 @@ fn context_summary_round_trips() {
 #[test]
 fn context_selector_allows_id_or_name() {
     let by_id = ContextSelector {
-        id: Some(uuid::Uuid::nil()),
+        id: Some(switchy_uuid::Uuid::nil()),
         name: None,
     };
     let by_name = ContextSelector {
@@ -101,7 +101,7 @@ fn context_selector_allows_id_or_name() {
 #[test]
 fn context_ack_and_error_variants_serialize() {
     let ack = ContextAck {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         session_id: None,
     };
     assert!(serde_json::to_string(&ack).expect("ack").contains("id"));
@@ -127,7 +127,7 @@ fn context_ack_and_error_variants_serialize() {
 #[test]
 fn context_event_variants_are_tagged() {
     let ev = ContextEvent::Created {
-        context_id: uuid::Uuid::nil(),
+        context_id: switchy_uuid::Uuid::nil(),
         name: Some("work".to_string()),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
@@ -148,10 +148,10 @@ fn event_kind_is_namespaced_by_plugin_id() {
 #[test]
 fn event_payload_alias_matches_declared_type() {
     let via_alias: contexts_events::EventPayload = contexts_events::EventPayload::Closed {
-        context_id: uuid::Uuid::nil(),
+        context_id: switchy_uuid::Uuid::nil(),
     };
     let via_type: ContextEvent = ContextEvent::Closed {
-        context_id: uuid::Uuid::nil(),
+        context_id: switchy_uuid::Uuid::nil(),
     };
     assert_eq!(
         serde_json::to_string(&via_alias).unwrap(),
@@ -164,9 +164,9 @@ fn session_active_context_changed_round_trips() {
     // Regression: the multi-client retarget broadcast carries
     // session id, context id, and the initiating client (None =
     // server-initiated) so attach runtimes can apply follow policy.
-    let initiator = uuid::Uuid::from_u128(0x1234);
-    let session = uuid::Uuid::from_u128(0x0A01);
-    let context = uuid::Uuid::from_u128(0x0B02);
+    let initiator = switchy_uuid::Uuid::from_u128(0x1234);
+    let session = switchy_uuid::Uuid::from_u128(0x0A01);
+    let context = switchy_uuid::Uuid::from_u128(0x0B02);
     let ev = ContextEvent::SessionActiveContextChanged {
         session_id: session,
         context_id: context,
@@ -184,8 +184,8 @@ fn session_active_context_changed_round_trips() {
 #[test]
 fn session_active_context_changed_accepts_none_initiator() {
     let ev = ContextEvent::SessionActiveContextChanged {
-        session_id: uuid::Uuid::nil(),
-        context_id: uuid::Uuid::nil(),
+        session_id: switchy_uuid::Uuid::nil(),
+        context_id: switchy_uuid::Uuid::nil(),
         initiator_client_id: None,
     };
     let json = serde_json::to_string(&ev).expect("serialize");
@@ -196,7 +196,7 @@ fn session_active_context_changed_accepts_none_initiator() {
 #[test]
 fn typed_client_list_contexts_uses_generated_route() {
     let context = ContextSummary {
-        id: uuid::Uuid::from_u128(0x1234),
+        id: switchy_uuid::Uuid::from_u128(0x1234),
         name: Some("work".to_string()),
         attributes: std::collections::BTreeMap::new(),
     };
@@ -224,7 +224,7 @@ fn typed_client_list_contexts_uses_generated_route() {
 #[test]
 fn typed_client_create_context_encodes_args_and_decodes_ack() {
     let ack = ContextAck {
-        id: uuid::Uuid::from_u128(0x5678),
+        id: switchy_uuid::Uuid::from_u128(0x5678),
         session_id: None,
     };
     let response: Result<ContextAck, CreateContextError> = Ok(ack.clone());

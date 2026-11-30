@@ -30,7 +30,7 @@ pub fn serving_invocation<R>(caller: Arc<TypedServiceCaller>, work: impl FnOnce(
 /// its own: pane-runtime state keyed by pane (such as an application's
 /// resurrection checkpoint) belongs to one execution and must not be found by
 /// the next generation. Derived, so relaunching an execution finds its pane.
-fn execution_pane_id(execution_id: uuid::Uuid) -> uuid::Uuid {
+fn execution_pane_id(execution_id: switchy_uuid::Uuid) -> switchy_uuid::Uuid {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.execution-pane.v1\0");
@@ -38,7 +38,7 @@ fn execution_pane_id(execution_id: uuid::Uuid) -> uuid::Uuid {
     let bytes: [u8; 16] = digest.finalize()[..16]
         .try_into()
         .expect("SHA-256 prefix length");
-    uuid::Uuid::from_bytes(bytes)
+    switchy_uuid::Uuid::from_bytes(bytes)
 }
 
 pub struct TypedPaneRuntime {
@@ -88,7 +88,7 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         &self,
         authority: &WorkerAuthority,
         spec: &WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         if spec.cols == 0 || spec.rows == 0 {
             return Err(WorkerServiceError::InvalidRequest {
                 reason: "worker launch dimensions must be positive".to_string(),
@@ -135,7 +135,7 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         &self,
         _authority: &WorkerAuthority,
         spec: &WorkerAdoptionSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         let caller = self.caller();
         let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
         let result = bmux_plugin::block_on_typed_dispatch(
@@ -152,8 +152,8 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
 
     fn input(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         data: &[u8],
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
@@ -171,8 +171,8 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
 
     fn observe(
         &self,
-        client_id: uuid::Uuid,
-        targets: &[(uuid::Uuid, uuid::Uuid)],
+        client_id: switchy_uuid::Uuid,
+        targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
         max_history_lines: u32,
     ) -> Result<(), WorkerServiceError> {
         // The cluster plugin itself, in process, names the observing client;
@@ -199,8 +199,8 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
 
     fn resize(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         cols: u16,
         rows: u16,
     ) -> Result<(), WorkerServiceError> {
@@ -220,8 +220,8 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
 
     fn signal(
         &self,
-        session_id: uuid::Uuid,
-        pane_id: uuid::Uuid,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
         signal: WorkerSignal,
     ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
@@ -239,16 +239,20 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
 
     fn restart(
         &self,
-        _session_id: uuid::Uuid,
-        _pane_id: uuid::Uuid,
+        _session_id: switchy_uuid::Uuid,
+        _pane_id: switchy_uuid::Uuid,
         _spec: &WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         Err(WorkerServiceError::Unavailable {
             reason: "in-place restart is prohibited; commit a replacement execution".to_string(),
         })
     }
 
-    fn close(&self, session_id: uuid::Uuid, pane_id: uuid::Uuid) -> Result<(), WorkerServiceError> {
+    fn close(
+        &self,
+        session_id: switchy_uuid::Uuid,
+        pane_id: switchy_uuid::Uuid,
+    ) -> Result<(), WorkerServiceError> {
         let caller = self.caller();
         let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
         bmux_plugin::block_on_typed_dispatch(pane_runtime_commands::client::destroy_execution_pane(
@@ -261,7 +265,7 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
         .map_err(|error| Self::service_error("close", error))
     }
 
-    fn contains(&self, session_id: uuid::Uuid, pane_id: uuid::Uuid) -> bool {
+    fn contains(&self, session_id: switchy_uuid::Uuid, pane_id: switchy_uuid::Uuid) -> bool {
         let caller = self.caller();
         let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller.as_ref());
         bmux_plugin::block_on_typed_dispatch(

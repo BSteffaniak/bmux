@@ -48,7 +48,7 @@ fn hosting_interfaces_are_distinct_and_devices_round_trip() {
     }
     let device = Device {
         device_key: "key".into(),
-        principal: uuid::Uuid::from_u128(7),
+        principal: switchy_uuid::Uuid::from_u128(7),
         name: "laptop".into(),
         state: DeviceState::Active,
         role: DeviceRole::ViewOnly,

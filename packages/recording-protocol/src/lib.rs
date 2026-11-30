@@ -6,7 +6,7 @@
 
 use bmux_attach_image_protocol::AttachPaneImage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn missing_and_wrong_artifacts_name_the_path_and_the_os_reason() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let directory = root.path().join("plügïn-日本");
         std::fs::create_dir(&directory).unwrap();
         let absent = directory.join(format!("absent{}", std::env::consts::DLL_SUFFIX));

@@ -559,7 +559,8 @@ mod tests {
     };
 
     fn scope() -> (ActivationScope, InvocationScope) {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();
@@ -623,7 +624,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn durable_storage_uses_exact_selected_owner_path_and_no_host_cache() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let a = builtins(root.path(), "example.a");
         let b = builtins(root.path(), "example.b");
         let (activation, invocation) = scope();
@@ -657,7 +658,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn closed_scope_unknown_interface_and_storage_io_fail_explicitly() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
         let path = root.path().join("plugin-storage/example.a/value.bin");
@@ -686,7 +687,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn only_advertised_plugin_provider_is_eligible_for_remote_routing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
         host.services[0].provider = ProviderId::Plugin("example.provider".into());
@@ -715,7 +716,7 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
         let cap = HostScope::new(bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY).unwrap();
@@ -753,7 +754,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn checked_builtin_uses_host_evidence_not_payload_claim() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let host = builtins(root.path(), "example.a");
         let (activation, invocation) = scope();
         let raw =

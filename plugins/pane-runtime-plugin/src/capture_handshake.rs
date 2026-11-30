@@ -1,7 +1,7 @@
 //! Bounded pane-owned capture handshake carried over the owning PTY, not core IPC.
 //! Public nonce and acknowledgment never contain private input.
 use bmux_pane_runtime_plugin_api::attach_runtime_commands::InputCaptureAckV1;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const PREFIX: &[u8] = b"\x1b]633;bmux-input-capture-v1;";
 const MAX_REQUEST_BYTES: usize = 128;

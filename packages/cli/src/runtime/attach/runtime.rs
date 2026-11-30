@@ -86,8 +86,8 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use switchy_uuid::Uuid;
 use tracing::{debug, trace, warn};
-use uuid::Uuid;
 
 pub type AttachTerminalEventFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Event>>> + Send + 'a>>;
@@ -18500,7 +18500,7 @@ fn attach_scene_pane_content_rect(
     pane_id: Uuid,
 ) -> Option<AttachRect> {
     let layout_state = view_state.cached_layout_state.as_ref()?;
-    let mut best: Option<(SurfaceLayer, i32, usize, uuid::Uuid, AttachRect)> = None;
+    let mut best: Option<(SurfaceLayer, i32, usize, switchy_uuid::Uuid, AttachRect)> = None;
     for (index, surface) in layout_state.scene.surfaces.iter().enumerate() {
         if surface.pane_id != Some(pane_id) {
             continue;
@@ -19767,7 +19767,7 @@ mod tests {
 
     #[test]
     fn native_config_reads_and_profile_paths_stay_in_selected_root() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),
@@ -19926,7 +19926,7 @@ mod tests {
     ) {
         use bmux_tabs_plugin_api::tabs_list;
         let events = std::sync::Arc::new(bmux_plugin::EventBus::new());
-        let target = uuid::Uuid::from_u128(42);
+        let target = switchy_uuid::Uuid::from_u128(42);
         events.register_state_channel(
             tabs_list::STATE_KIND,
             tabs_list::TabListSnapshot {
@@ -19935,7 +19935,7 @@ mod tests {
                     name: "tab".into(),
                     active: true,
                     workspace: "default".into(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 }],
                 revision: 1,
             },
@@ -20175,7 +20175,10 @@ mod tests {
         )
         .unwrap();
         let request: SwitchTabRequest = bmux_plugin_sdk::decode_service_message(payload).unwrap();
-        assert_eq!(request.target, uuid::Uuid::from_u128(42).to_string());
+        assert_eq!(
+            request.target,
+            switchy_uuid::Uuid::from_u128(42).to_string()
+        );
     }
 
     #[cfg(feature = "bundled-plugin-tab-bar")]
@@ -20227,7 +20230,7 @@ mod tests {
             ErasedIpcStream::new(Box::new(client_stream)),
             std::time::Duration::from_secs(2),
             "surface-test",
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
         )
         .await
         .unwrap();
@@ -20242,7 +20245,7 @@ mod tests {
         let (installation, resources) = installed_menu_action(&mut state);
         let mut survivor = super::AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         let (_survivor_installation, survivor_resources) = installed_menu_action(&mut survivor);
@@ -21428,7 +21431,7 @@ mod tests {
 
     #[test]
     fn display_capture_is_unavailable_for_connector_backed_attachments() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let target = RecordingCaptureTarget {
             recording_id: Uuid::new_v4(),
             path: dir.path().display().to_string(),
@@ -21448,7 +21451,7 @@ mod tests {
     #[test]
     fn failed_terminal_frames_do_not_commit_display_capture() {
         for fail_flush in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let client_id = Uuid::new_v4();
             let recording_id = Uuid::new_v4();
             let mut capture = DisplayCaptureFanout::default();
@@ -22089,7 +22092,7 @@ mod tests {
     fn surface_action_failure_preserves_consumption_and_reports_status() {
         let mut state = super::AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         for consumed in [false, true] {
@@ -22148,7 +22151,7 @@ mod tests {
     };
     use serial_test::serial;
     use std::collections::{BTreeMap, BTreeSet};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[test]
     fn plugin_layout_reservations_produce_four_edge_viewport_insets() {
@@ -25658,7 +25661,7 @@ mod tests {
     fn attach_view_change_components_mark_expected_dirty_flags() {
         let mut view_state = AttachViewState::new(AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         view_state.dirty.layout_needs_refresh = false;
@@ -28071,7 +28074,7 @@ mod tests {
         }
         assert_eq!(
             expired_scrollback_pins(&view_state, now, 0),
-            [] as [(uuid::Uuid, bmux_attach_pipeline::ScrollbackPin); 0]
+            [] as [(switchy_uuid::Uuid, bmux_attach_pipeline::ScrollbackPin); 0]
         );
         assert_eq!(
             expired_scrollback_pins(&view_state, now, 5)
@@ -28892,7 +28895,7 @@ mod tests {
     fn help_overlay_repeat_navigation_is_handled() {
         let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         view_state.help_overlay_open = true;
@@ -28922,7 +28925,7 @@ mod tests {
     fn help_overlay_release_is_ignored() {
         let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         view_state.help_overlay_open = true;
@@ -28949,7 +28952,7 @@ mod tests {
     fn help_overlay_close_marks_overlay_redraw_without_full_pane_redraw() {
         let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
             context_id: None,
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             can_write: true,
         });
         view_state.help_overlay_open = true;
@@ -29088,9 +29091,9 @@ mod tests {
 
     #[test]
     fn resize_attach_grids_applies_layout_size_before_snapshot_bytes() {
-        let pane_id = uuid::Uuid::new_v4();
+        let pane_id = switchy_uuid::Uuid::new_v4();
         let scene = AttachScene {
-            session_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
             focus: AttachFocusTarget::Pane { pane_id },
             surfaces: vec![AttachSurface {
                 id: pane_id,

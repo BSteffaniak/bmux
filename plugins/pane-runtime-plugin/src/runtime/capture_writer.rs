@@ -505,8 +505,8 @@ impl Drop for WriterOwner {
 mod writer_tests {
     use super::*;
 
-    fn fresh() -> (tempfile::TempDir, CaptureWriter, WriterOwner) {
-        let root = tempfile::tempdir().unwrap();
+    fn fresh() -> (switchy_fs::standard::temp_dir::TempDir, CaptureWriter, WriterOwner) {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (writer, owner) =
             CaptureWriter::start(DurableCapture::create(root.path()).unwrap()).unwrap();
         (root, writer, owner)
@@ -514,7 +514,7 @@ mod writer_tests {
 
     #[switchy_async::test]
     async fn live_admission_precedes_storage_and_timestamps_are_not_writer_time() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (release, blocked) = switchy_thread::sync::mpsc::channel();
         let (writer, mut owner) =
             CaptureWriter::start_with(DurableCapture::create(root.path()).unwrap(), move || {

@@ -11,7 +11,7 @@
 //! listed as it is.
 use bmux_tabs_plugin_api::personal_view::PersonalViewProjection;
 use bmux_tabs_plugin_api::tabs_list::{TabListEntry, TabListSnapshot};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The tabs to list: `catalog` arranged by `personal` when it is present,
 /// with `selected` (this attachment's own selection) marked active when

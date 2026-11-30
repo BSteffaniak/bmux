@@ -78,7 +78,7 @@ fn refresh(workspace: &Path, source: &Path, bundle: &Path, target: &str) -> Resu
         .parent()
         .ok_or_else(|| error("bundle needs a parent"))?;
     fs::create_dir_all(parent)?;
-    let staging = tempfile::tempdir_in(parent)?;
+    let staging = switchy_fs::standard::temp_dir::tempdir_in(parent)?;
     if let Ok(metadata) = fs::symlink_metadata(bundle)
         && (!metadata.is_dir() || metadata.file_type().is_symlink())
     {
@@ -359,7 +359,10 @@ mod tests {
     #[test]
     fn repeated_refresh_replaces_bundle_and_preserves_state_and_failed_build() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir_in(
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap();
         let source = temp.path().join("source");
         fs::create_dir(&source).unwrap();
         for name in ["bterm", "bmux", "xtask"] {
@@ -415,7 +418,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn refuses_symlink_destination() {
-        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir_in(
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap();
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         let bundle = temp.path().join("bundle");

@@ -26,7 +26,7 @@ impl TempDirGuard {
     fn new(label: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "bmux-sandbox-integration-{label}-{}",
-            uuid::Uuid::new_v4()
+            switchy_uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }

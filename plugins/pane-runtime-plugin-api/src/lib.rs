@@ -83,14 +83,14 @@ mod tests {
         use super::pane_runtime_execution_v4::{TerminalExecutionRef, client::SendRequest};
         #[derive(serde::Serialize)]
         struct WireExecutionRef {
-            session_id: uuid::Uuid,
-            pane_id: uuid::Uuid,
-            execution_token: uuid::Uuid,
+            session_id: switchy_uuid::Uuid,
+            pane_id: switchy_uuid::Uuid,
+            execution_token: switchy_uuid::Uuid,
         }
-        let secret = uuid::Uuid::new_v4();
+        let secret = switchy_uuid::Uuid::new_v4();
         let execution = TerminalExecutionRef {
-            session_id: uuid::Uuid::new_v4(),
-            pane_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
+            pane_id: switchy_uuid::Uuid::new_v4(),
             execution_token: secret,
         };
         let request = SendRequest {
@@ -147,8 +147,8 @@ mod tests {
             GridCapabilities,
             client::{FramesRequest, ScreenRequest, SnapshotsRequest},
         };
-        let session_id = uuid::Uuid::new_v4();
-        let pane_id = uuid::Uuid::new_v4();
+        let session_id = switchy_uuid::Uuid::new_v4();
+        let pane_id = switchy_uuid::Uuid::new_v4();
         let snapshots = SnapshotsRequest {
             format_version: 1,
             session_id,
@@ -173,7 +173,7 @@ mod tests {
             execution: TerminalExecutionRef {
                 session_id,
                 pane_id,
-                execution_token: uuid::Uuid::new_v4(),
+                execution_token: switchy_uuid::Uuid::new_v4(),
             },
         };
         let encoded = bmux_codec::to_vec(&screen).unwrap();
@@ -191,9 +191,9 @@ mod tests {
     fn program_execution_contract_keeps_literal_binary_input_and_identity() {
         use super::pane_runtime_execution_v4::{TerminalExecutionRef, client::SendRequest};
         let execution = TerminalExecutionRef {
-            session_id: uuid::Uuid::new_v4(),
-            pane_id: uuid::Uuid::new_v4(),
-            execution_token: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
+            pane_id: switchy_uuid::Uuid::new_v4(),
+            execution_token: switchy_uuid::Uuid::new_v4(),
         };
         let request = SendRequest {
             execution: execution.clone(),
@@ -228,11 +228,11 @@ mod tests {
         use super::pane_runtime_spawn_v1::client::CaptureSourceRequest;
         #[derive(serde::Serialize)]
         struct MissingPane {
-            session_id: uuid::Uuid,
+            session_id: switchy_uuid::Uuid,
         }
         let request = CaptureSourceRequest {
-            session_id: uuid::Uuid::new_v4(),
-            pane_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
+            pane_id: switchy_uuid::Uuid::new_v4(),
         };
         let bytes = bmux_codec::to_vec(&request).unwrap();
         let decoded: CaptureSourceRequest = bmux_codec::from_bytes(&bytes).unwrap();
@@ -253,9 +253,9 @@ mod tests {
         };
         let observation = DirectoryObservation {
             source: SourceExecution {
-                session_id: uuid::Uuid::new_v4(),
-                pane_id: uuid::Uuid::new_v4(),
-                execution_token: uuid::Uuid::new_v4(),
+                session_id: switchy_uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
+                execution_token: switchy_uuid::Uuid::new_v4(),
             },
             path: "/work/project".to_string(),
             method: ObservationMethod::Shell,
@@ -271,14 +271,14 @@ mod tests {
         use super::attach_runtime_state::{HistoryCaptureV1, PaneScrollbackPin};
         #[derive(serde::Serialize)]
         struct LegacyPin {
-            pane_id: uuid::Uuid,
+            pane_id: switchy_uuid::Uuid,
             pin_id: u64,
             total_scrolled_rows: u64,
             max_scrollback_offset: u32,
             stream_end: u64,
         }
         let pin = PaneScrollbackPin {
-            pane_id: uuid::Uuid::new_v4(),
+            pane_id: switchy_uuid::Uuid::new_v4(),
             pin_id: 7,
             total_scrolled_rows: 12,
             max_scrollback_offset: 3,
@@ -300,7 +300,7 @@ mod tests {
             height: 24,
             history_truncated: true,
             history_line_count: 3,
-            capture_id: uuid::Uuid::new_v4(),
+            capture_id: switchy_uuid::Uuid::new_v4(),
             pin,
         };
         let bytes = bmux_codec::to_vec(&capture).unwrap();
@@ -315,9 +315,9 @@ mod tests {
 
         let request = ResizeAlternateRequest {
             execution: TerminalExecutionRef {
-                session_id: uuid::Uuid::new_v4(),
-                pane_id: uuid::Uuid::new_v4(),
-                execution_token: uuid::Uuid::new_v4(),
+                session_id: switchy_uuid::Uuid::new_v4(),
+                pane_id: switchy_uuid::Uuid::new_v4(),
+                execution_token: switchy_uuid::Uuid::new_v4(),
             },
             expected_grid_revision: 42,
             cols: 91,
@@ -346,8 +346,8 @@ mod tests {
             vertical_alignment: "bottom".to_string(),
         };
         let state = pane_runtime_state::PanePaddingState {
-            session_id: uuid::Uuid::new_v4(),
-            pane_id: uuid::Uuid::new_v4(),
+            session_id: switchy_uuid::Uuid::new_v4(),
+            pane_id: switchy_uuid::Uuid::new_v4(),
             declarative: spec.clone(),
             matched_rule_index: Some(2),
             runtime_override: Some(spec.clone()),

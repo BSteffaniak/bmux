@@ -292,7 +292,7 @@ fn write_index_entries(entries: Vec<SandboxIndexEntry>) -> Result<()> {
 pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
 
-    let temp_path = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let temp_path = path.with_extension(format!("{}.tmp", switchy_uuid::Uuid::new_v4()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -322,7 +322,7 @@ pub fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
 mod tests {
     #[test]
     fn concurrent_atomic_writes_do_not_share_temporary_files() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("sandbox.json");
         let barrier = std::sync::Barrier::new(8);
         std::thread::scope(|scope| {

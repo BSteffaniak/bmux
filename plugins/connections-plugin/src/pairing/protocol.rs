@@ -14,8 +14,8 @@ use crate::trust::Role;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use switchy_uuid::Uuid;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use uuid::Uuid;
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 4_096;

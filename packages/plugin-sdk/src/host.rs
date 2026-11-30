@@ -491,7 +491,8 @@ mod host_service_port_tests {
         bmux_plugin_runtime::ActivationScope,
         bmux_plugin_runtime::InvocationScope,
     ) {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();
@@ -613,7 +614,8 @@ mod host_service_port_tests {
 
     #[test]
     fn closed_invocation_never_reaches_host_dispatch() {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();

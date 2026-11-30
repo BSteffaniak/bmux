@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn embedded_mermaid_loads_without_worker_discovery() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = dir.path().join("deck.md");
         std::fs::write(
             &path,
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn mermaid_failures_preserve_actionable_diagnostics_and_source() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = dir.path().join("deck.md");
         let source = "# Diagram\n\n```mermaid\n%%{init: {}}%%\nflowchart LR\nA --> B\n```\n";
         std::fs::write(&path, source).unwrap();

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use bmux_ipc::transport::ErasedIpcStream;
 use switchy_async::sync::Notify;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Default)]
 struct RevocationState {

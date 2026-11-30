@@ -6,7 +6,7 @@ use bmux_cli::attach::{
 use bmux_client::BmuxClient;
 use bmux_sandbox_harness::SandboxHarness;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Typed dispatch for `sessions-commands:new-session`. `BmuxClient`
 /// no longer exposes a `new_session` convenience method; callers route

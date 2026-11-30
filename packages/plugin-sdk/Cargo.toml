@@ -18,13 +18,13 @@ bmux_perf_telemetry = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 serde               = { workspace = true, features = ["derive", "std"] }
 serde_json          = { workspace = true }
-switchy             = { workspace = true, features = ["random-rand"] }
+switchy_random      = { workspace = true }
 thiserror           = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
 toml    = { workspace = true, features = ["parse"] }
 tracing = { workspace = true }
-uuid    = { workspace = true, features = ["serde", "std"] }
+switchy_uuid = { workspace = true, features = ["serde"] }
 
 [build-dependencies]
 bmux_plugin_schema = { workspace = true }
@@ -39,7 +39,7 @@ ignored = ["bmux_plugin_schema"]
 default = []
 fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
-    "switchy/fail-on-warnings",
+    "switchy_random/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
 ]

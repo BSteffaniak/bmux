@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const TERMINAL_DIAGNOSTIC_MAX_EVENTS: usize = 512;
 const MAX_PRE_OUTPUT_RECOVERY_ATTEMPTS: u8 = 1;
@@ -1417,8 +1417,10 @@ mod tests {
         }
     }
 
-    fn manager(backend: Arc<dyn TerminalBackend>) -> (tempfile::TempDir, ConnectionManager) {
-        let root = tempfile::tempdir().expect("temporary storage root");
+    fn manager(
+        backend: Arc<dyn TerminalBackend>,
+    ) -> (switchy_fs::standard::temp_dir::TempDir, ConnectionManager) {
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let manager = ConnectionManager::with_terminal_backend(root.path(), backend);
         (root, manager)
     }
@@ -1455,7 +1457,7 @@ mod tests {
 
     #[test]
     fn the_real_backend_rejects_hosts_that_were_never_paired() {
-        let root = tempfile::tempdir().expect("temporary storage root");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary storage root");
         let mut manager = ConnectionManager::new(root.path());
         assert_eq!(manager.list_hosts().expect("list saved hosts"), Vec::new());
         assert_eq!(
@@ -1672,7 +1674,7 @@ mod tests {
     fn losing_terminal(
         opens: impl IntoIterator<Item = Result<()>>,
     ) -> (
-        tempfile::TempDir,
+        switchy_fs::standard::temp_dir::TempDir,
         ConnectionManager,
         Arc<LosingTerminalBackend>,
         TerminalSessionState,

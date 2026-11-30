@@ -180,7 +180,7 @@ impl BundledExecutableArtifact {
             snapshot
         } else {
             // Copying reads every byte anyway: hash them in the same pass.
-            let mut snapshot = tempfile::tempfile()?;
+            let mut snapshot = switchy_fs::standard::temp_dir::tempfile()?;
             let mut hash = Sha256::new();
             let mut buffer = vec![0; 65536];
             loop {
@@ -302,7 +302,7 @@ struct DynamicArtifact {
     // Never unloaded: once plug-rt is installed the host holds plugin wakers,
     // futures and drop functions, so the library must outlive every reference.
     _library: std::mem::ManuallyDrop<Library>,
-    artifact_copy: Option<tempfile::TempDir>,
+    artifact_copy: Option<switchy_fs::standard::temp_dir::TempDir>,
     descriptor: &'static NativePluginDescriptor,
     // Guests must negotiate `CAP_HOST_WAKE_V1`: operations are driven by real
     // wakers only, never by host repolling.
@@ -518,7 +518,7 @@ impl DefinitionArtifact {
             if !input.metadata()?.is_file() {
                 return Err(failure("selected artifact is not a regular file"));
             }
-            let directory = tempfile::tempdir()?;
+            let directory = switchy_fs::standard::temp_dir::tempdir()?;
             let path = directory.path().join(
                 source
                     .file_name()
@@ -2291,8 +2291,13 @@ impl LoadedExecution {
         // Polling the successful activation marks the scope active, but its
         // lifecycle operation still needs exclusive acknowledgement. Do not
         // let ordinary producers contend with that final startup transition.
-        if self.state.lock().map_err(|_| failure("execution state poisoned"))?
-            .calls.values().any(|call| call.lifecycle == Some(true))
+        if self
+            .state
+            .lock()
+            .map_err(|_| failure("execution state poisoned"))?
+            .calls
+            .values()
+            .any(|call| call.lifecycle == Some(true))
         {
             return Err(failure("activation has not been acknowledged"));
         }
@@ -3983,13 +3988,17 @@ mod tests {
 
     // Requires a real native component with an embedded manifest, not the
     // legacy counter fixture (which deliberately has no embedded declaration).
-    fn verified_native_fixture() -> (tempfile::TempDir, crate::SelectedPluginCandidate, String) {
+    fn verified_native_fixture() -> (
+        switchy_fs::standard::temp_dir::TempDir,
+        crate::SelectedPluginCandidate,
+        String,
+    ) {
         use sha2::{Digest, Sha256};
         let source = std::env::var_os("BMUX_VERIFIED_NATIVE_ARTIFACT").expect(
             "set BMUX_VERIFIED_NATIVE_ARTIFACT to a native component with embedded manifest",
         );
         // A non-ASCII directory: every loader backend must open the exact path.
-        let root = tempfile::Builder::new()
+        let root = switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-plügïn-日本-")
             .tempdir()
             .unwrap();
@@ -4566,7 +4575,7 @@ mod tests {
         // Fresh implementation instance with a real active scope tree.
         let execution = artifact
             .create(
-                PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(23)),
+                PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(23)),
                 ComponentRole::Backend,
                 &[],
             )
@@ -4658,7 +4667,7 @@ mod tests {
         let execution = fixture();
         for runtime in [
             execution.scope.runtime_id(),
-            PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(24)),
+            PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(24)),
         ] {
             let foreign = InstanceScope::new(runtime);
             let activation = foreign
@@ -4893,7 +4902,7 @@ mod tests {
     #[test]
     fn bundled_owner_reuses_retained_content_not_replacement_path() {
         use std::io::{Read as _, Seek as _};
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("executable");
         std::fs::write(&path, b"first executable").unwrap();
         let owner = BundledExecutableCache::default();
@@ -5067,7 +5076,7 @@ mod tests {
             },
             |_| Ok(Arc::new(Implementation) as Arc<dyn PluginInstance>),
         ));
-        let runtime = PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(1));
+        let runtime = PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(1));
         let a = artifact
             .create(runtime, ComponentRole::Backend, &[])
             .unwrap();
@@ -5122,7 +5131,7 @@ mod tests {
         ));
         let execution = artifact
             .create(
-                PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(2)),
+                PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(2)),
                 ComponentRole::Backend,
                 &[],
             )
@@ -5160,8 +5169,9 @@ mod tests {
 
     #[switchy_async::test]
     async fn stream_callbacks_are_byte_bounded_and_closed_with_the_invocation() {
-        let instance =
-            InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(3)));
+        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+            switchy_uuid::Uuid::from_u128(3),
+        ));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();
@@ -5238,7 +5248,7 @@ mod tests {
         ));
         let execution = artifact
             .create(
-                PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(4)),
+                PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(4)),
                 ComponentRole::Backend,
                 &[],
             )
@@ -5306,7 +5316,7 @@ mod tests {
     pub(super) fn fixture_unactivated() -> Arc<LoadedExecution> {
         let execution = fixture_artifact()
             .create(
-                PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(12)),
+                PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(12)),
                 ComponentRole::Backend,
                 &[],
             )

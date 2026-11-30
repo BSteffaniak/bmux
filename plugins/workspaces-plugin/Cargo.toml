@@ -22,7 +22,7 @@ bmux_workspaces_plugin_api = { workspace = true }
 serde                      = { workspace = true, features = ["derive", "std"] }
 serde_json                 = { workspace = true }
 tokio                      = { workspace = true, features = ["sync"] }
-uuid                       = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid               = { workspace = true, features = ["native", "serde"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

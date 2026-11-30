@@ -211,7 +211,7 @@ mod tests {
         AttachStreamSnapshot, AttachViewRevision, BmuxClient,
     };
     use std::sync::Mutex;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[derive(Debug)]
     struct SyntheticResolvedTarget;
@@ -816,7 +816,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread")]
     async fn open_preserves_existing_connected_client_and_target() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let paths = bmux_config::ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),
@@ -900,7 +900,7 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread")]
     async fn connector_clients_open_the_normal_attach_backend_and_reconnect_through_the_connector()
     {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let paths = bmux_config::ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),

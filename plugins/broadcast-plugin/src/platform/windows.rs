@@ -164,7 +164,10 @@ pub(crate) struct ObserverListener {
 }
 impl ObserverListener {
     pub(crate) fn bind() -> io::Result<Self> {
-        let endpoint = PathBuf::from(format!(r"\\.\pipe\bmux-broadcast-{}", uuid::Uuid::new_v4()));
+        let endpoint = PathBuf::from(format!(
+            r"\\.\pipe\bmux-broadcast-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let security = Security::current_user()?;
         let mut attributes = security.attributes();
         // SAFETY: the descriptor remains live through pipe creation and is copied by Windows.
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn public_acl_is_rejected_without_repairing_the_credential() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("public");
         drop(create_new(&path).unwrap());
         set_dacl(&path, "D:P(A;;GA;;;WD)");
@@ -292,7 +295,7 @@ mod tests {
     }
     #[test]
     fn controlled_parent_and_private_leaf_have_distinct_acl_policies() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let parent = root.path().join("controlled");
         private_dir_checked(&parent, true).expect("private parent creation");
         // SYSTEM ACE is safe on a parent but deliberately not private on a leaf.

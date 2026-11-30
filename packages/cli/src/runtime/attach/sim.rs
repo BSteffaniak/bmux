@@ -25,7 +25,7 @@ use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
 };
 use std::time::Instant;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[cfg_attr(
     not(feature = "bundled-plugin-playbook"),
@@ -838,7 +838,7 @@ mod tests {
     use crate::runtime::attach::state::{AttachPointerOwner, AttachUiEffect};
     use bmux_attach_layout_protocol::AttachFocusTarget;
     use std::time::{Duration, Instant};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     const fn left_mouse(phase: TerminalMousePhase, col: u16, row: u16) -> TerminalMouseEvent {
         TerminalMouseEvent {

@@ -1028,7 +1028,8 @@ mod tests {
     fn wayland_discovery_requires_one_real_socket() {
         use std::os::unix::net::UnixListener;
 
-        let directory = tempfile::tempdir().expect("temporary runtime directory");
+        let directory =
+            switchy_fs::standard::temp_dir::tempdir().expect("temporary runtime directory");
         let path = directory.path();
         assert_eq!(super::unique_wayland_display(path), None);
         std::fs::write(path.join("wayland-0"), "not a socket").unwrap();
@@ -1048,7 +1049,7 @@ mod tests {
     fn wayland_discovery_does_not_follow_symlinks() {
         use std::os::unix::{fs::symlink, net::UnixListener};
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let _socket = UnixListener::bind(directory.path().join("other-socket")).unwrap();
         symlink("other-socket", directory.path().join("wayland-1")).unwrap();
         assert_eq!(super::unique_wayland_display(directory.path()), None);
@@ -1078,7 +1079,7 @@ mod tests {
             }
             return;
         }
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let _socket = UnixListener::bind(directory.path().join("wayland-1")).unwrap();
         let command = directory.path().join("wl-copy");
         std::fs::write(
@@ -1216,9 +1217,9 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn read_command_fixture() -> tempfile::TempDir {
+    fn read_command_fixture() -> switchy_fs::standard::temp_dir::TempDir {
         use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         for program in ["wl-paste", "xclip", "xsel"] {
             let script = if program == "wl-paste" {
                 "#!/bin/sh\n[ -z \"$BMUX_CLIPBOARD_READ_TEST_FAIL\" ] || exit 1\n[ -z \"$BMUX_CLIPBOARD_READ_TEST_EMPTY\" ] || exit 0\nprintf '%s' \"$WAYLAND_DISPLAY\"\n"
@@ -1415,7 +1416,7 @@ mod tests {
         );
         assert_eq!(image_path_from_text("relative.png"), None);
         assert_eq!(image_path_from_text(""), None);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let file = directory.path().join("image.png");
         std::fs::write(&file, b"fixture").unwrap();
         assert_eq!(image_path_from_text(file.to_str().unwrap()), Some(file));
@@ -1449,7 +1450,7 @@ mod tests {
 
     #[test]
     fn file_reference_preserves_png_and_normalizes_rgb_without_alpha() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = dir.path().join("clipboard.data");
         assert!(
             matches!(super::read_image_file_payload(&path), Err(ClipboardError::BackendFailed { backend, .. }) if backend == "file")

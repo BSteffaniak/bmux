@@ -10,7 +10,7 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
-    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let mut stage = switchy_fs::standard::temp_dir::NamedTempFile::new_in(parent)?;
     stage.write_all(bytes)?;
     stage.as_file().sync_all()?;
     #[cfg(windows)]
@@ -34,7 +34,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
-    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    let mut stage = switchy_fs::standard::temp_dir::NamedTempFile::new_in(parent)?;
     stage.write_all(bytes)?;
     stage.as_file().sync_all()?;
     #[cfg(windows)]
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn publication_is_complete_and_never_replaces_state() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("state");
         publish_new(&path, b"original").unwrap();
         assert!(publish_new(&path, b"replacement").is_err());
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn replacement_publishes_complete_values_and_cleans_failed_stages() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("state");
         replace(&path, b"original").unwrap();
         replace(&path, b"replacement").unwrap();
@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn directory_moves_preserve_state_and_reject_conflicts() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let old = root.path().join("old");
         let new = root.path().join("new");
         std::fs::create_dir(&old).unwrap();

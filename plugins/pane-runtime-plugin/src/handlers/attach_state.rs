@@ -21,7 +21,7 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{
 use bmux_plugin_sdk::NativeServiceContext;
 use bmux_session_models::{ClientId, SessionId};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistorySliceArgs {

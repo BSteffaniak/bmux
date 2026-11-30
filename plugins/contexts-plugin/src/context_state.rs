@@ -19,8 +19,8 @@ use bmux_context_state::{
 };
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use switchy_uuid::Uuid;
 use tracing::debug;
-use uuid::Uuid;
 
 /// Authoritative tracking of runtime contexts, their session bindings,
 /// and per-client selections.

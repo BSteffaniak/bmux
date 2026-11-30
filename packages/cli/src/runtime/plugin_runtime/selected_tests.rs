@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn selected_host_storage_uses_instance_binding_not_plugin_transport() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let cap = HostScope::new("bmux.storage").unwrap();
         let mut declaration = declaration();
         declaration.required_capabilities.insert(cap.clone());

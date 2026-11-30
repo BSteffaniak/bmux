@@ -13,7 +13,7 @@ use bmux_sessions_plugin_api::sessions_state;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[cfg(test)]
 thread_local! {
@@ -1456,7 +1456,7 @@ mod tests {
 
     #[test]
     fn external_global_config_edit_is_rejected() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = temp.path().join("bmux.toml");
         let original = b"# original\n";
         fs::write(&path, original).unwrap();
@@ -1489,7 +1489,7 @@ mod tests {
 
     #[test]
     fn invalid_global_config_is_not_overwritten() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = temp.path().join("bmux.toml");
         let invalid = b"[plugins.settings\n";
         fs::write(&path, invalid).unwrap();
@@ -1503,7 +1503,7 @@ mod tests {
 
     #[test]
     fn temporary_write_failure_preserves_original_config() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = temp.path().join("bmux.toml");
         let original = b"# original\n";
         fs::write(&path, original).unwrap();
@@ -1518,7 +1518,7 @@ mod tests {
 
     #[test]
     fn atomic_replace_creates_and_replaces_config() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = temp.path().join("bmux.toml");
 
         atomic_replace(&path, b"first\n").unwrap();
@@ -1529,7 +1529,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn global_padding_install_restores_file_when_live_install_fails() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = temp.path().join("bmux.toml");
         let original = b"# original\n";
         fs::write(&path, original).unwrap();

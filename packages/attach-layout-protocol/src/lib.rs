@@ -37,8 +37,8 @@ pub enum AttachLayer {
 #[serde(rename_all = "snake_case")]
 pub enum AttachFocusTarget {
     None,
-    Pane { pane_id: ::uuid::Uuid },
-    Surface { surface_id: ::uuid::Uuid },
+    Pane { pane_id: ::switchy_uuid::Uuid },
+    Surface { surface_id: ::switchy_uuid::Uuid },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -54,7 +54,7 @@ pub enum AttachSurfaceKind {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Wire DTO mirrors independent surface flags.
 pub struct AttachSurface {
-    pub id: ::uuid::Uuid,
+    pub id: ::switchy_uuid::Uuid,
     pub kind: AttachSurfaceKind,
     pub layer: AttachLayer,
     pub z: i32,
@@ -75,7 +75,7 @@ pub struct AttachSurface {
     pub visible: bool,
     pub accepts_input: bool,
     pub cursor_owner: bool,
-    pub pane_id: Option<::uuid::Uuid>,
+    pub pane_id: Option<::switchy_uuid::Uuid>,
 }
 
 /// Named rectangular region within an `AttachSurface` that routes mouse
@@ -94,14 +94,14 @@ pub struct InteractiveRegion {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachScene {
-    pub session_id: ::uuid::Uuid,
+    pub session_id: ::switchy_uuid::Uuid,
     pub focus: AttachFocusTarget,
     pub surfaces: Vec<AttachSurface>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachPaneChunk {
-    pub pane_id: ::uuid::Uuid,
+    pub pane_id: ::switchy_uuid::Uuid,
     #[serde(with = "bmux_codec::serde_bytes_vec")]
     pub data: Vec<u8>,
     /// Inclusive start offset (in pane output stream bytes) for `data`.
@@ -155,7 +155,7 @@ pub struct AttachMouseProtocolState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachPaneMouseProtocol {
-    pub pane_id: ::uuid::Uuid,
+    pub pane_id: ::switchy_uuid::Uuid,
     #[serde(default)]
     pub protocol: AttachMouseProtocolState,
 }
@@ -172,7 +172,7 @@ pub struct AttachInputModeState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AttachPaneInputMode {
-    pub pane_id: ::uuid::Uuid,
+    pub pane_id: ::switchy_uuid::Uuid,
     #[serde(default)]
     pub mode: AttachInputModeState,
 }
@@ -180,7 +180,7 @@ pub struct AttachPaneInputMode {
 /// Pane selector accepted by pane-runtime commands and protocol helpers.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PaneSelector {
-    ById(::uuid::Uuid),
+    ById(::switchy_uuid::Uuid),
     ByIndex(u32),
     Active,
 }
@@ -214,7 +214,7 @@ pub enum PaneFocusDirection {
 #[serde(rename_all = "snake_case")]
 pub enum PaneLayoutNode {
     Leaf {
-        pane_id: ::uuid::Uuid,
+        pane_id: ::switchy_uuid::Uuid,
     },
     Split {
         direction: PaneSplitDirection,
@@ -227,7 +227,7 @@ pub enum PaneLayoutNode {
 /// Summary returned when listing panes in the active session runtime.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PaneSummary {
-    pub id: ::uuid::Uuid,
+    pub id: ::switchy_uuid::Uuid,
     pub index: u32,
     pub name: Option<String>,
     pub focused: bool,

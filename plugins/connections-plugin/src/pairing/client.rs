@@ -6,7 +6,7 @@ use crate::transport::manager::{ConnectionManager, HostRoute, refusal};
 use crate::trust::Role;
 use anyhow::{Result, bail};
 use std::time::Duration;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 

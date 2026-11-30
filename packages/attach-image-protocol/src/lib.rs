@@ -4,7 +4,7 @@
 //! Neutral attach image transport DTOs.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Identifies which compression algorithm was used on a payload.
 ///

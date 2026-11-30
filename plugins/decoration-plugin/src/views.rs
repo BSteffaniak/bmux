@@ -11,7 +11,7 @@ use bmux_decoration_plugin_api::{
 };
 use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse, WireEventSinkHandle};
 use bmux_scene_protocol::scene_protocol::DecorationScene;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::{
     DecorationEngineCommand, DecorationRuntime, SharedState, send_engine_command_blocking,

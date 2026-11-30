@@ -20,7 +20,7 @@ struct Drive {
 impl Drive {
     fn new() -> Self {
         // Short: the drive server's socket path must fit a Unix socket address.
-        let id = uuid::Uuid::new_v4().simple().to_string();
+        let id = switchy_uuid::Uuid::new_v4().simple();
         let root = std::env::temp_dir().join(format!("brc-{}", &id[..8]));
         for dir in ["config", "runtime", "data", "state", "logs", "drive"] {
             let path = root.join(dir);

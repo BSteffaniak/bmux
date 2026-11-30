@@ -65,7 +65,7 @@ pub(super) struct TestRelay {
     pub events: std::sync::mpsc::Receiver<(String, Vec<u8>)>,
     stopped: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
-    _credential: tempfile::TempDir,
+    _credential: switchy_fs::standard::temp_dir::TempDir,
     pub relay: Option<Relay>,
     pub fail_pause: Arc<AtomicBool>,
 }
@@ -182,7 +182,7 @@ impl TestRelay {
                 socket.join().unwrap();
             }
         });
-        let credential = tempfile::tempdir().unwrap();
+        let credential = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = credential.path().join("key");
         let mut file = crate::platform::create_new(&path).unwrap();
         file.write_all("x".repeat(32).as_bytes()).unwrap();

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const SCROLLBACK_MODE_STATE_VERSION: u32 = 1;
 const ABSENT_SESSION_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;

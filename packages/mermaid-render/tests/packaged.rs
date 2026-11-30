@@ -14,8 +14,8 @@ fn embedded_fixture() {
 
 #[test]
 fn relocated_executable_needs_no_worker_guest_file_or_toolchain() {
-    let installation = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let installation = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let scratch = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let executable = installation
         .path()
         .join(format!("render-check{}", std::env::consts::EXE_SUFFIX));

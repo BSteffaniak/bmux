@@ -240,7 +240,7 @@ impl SessionControl {
     pub(super) fn adopt(
         host: &crate::runtime::PaneRuntimeHost,
         preparation: Preparation,
-        token: uuid::Uuid,
+        token: switchy_uuid::Uuid,
         leader: u32,
         master: &bmux_pty::PtyMaster,
     ) -> anyhow::Result<Self> {
@@ -413,8 +413,8 @@ mod tests {
 
     #[test]
     fn legacy_supervisor_state_is_removed() {
-        let runtime = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
+        let runtime = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let state = switchy_fs::standard::temp_dir::tempdir().unwrap();
         switchy_fs::sync::write(runtime.path().join("supervisor-abc.json"), b"{}").unwrap();
         switchy_fs::sync::write(runtime.path().join("other.json"), b"{}").unwrap();
         switchy_fs::sync::create_dir_all(state.path().join("auxiliary-images/x/y")).unwrap();

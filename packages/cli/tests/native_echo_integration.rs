@@ -245,7 +245,7 @@ struct SinkEvidence {
 }
 
 struct RetainedSink {
-    expected_session: uuid::Uuid,
+    expected_session: switchy_uuid::Uuid,
     viewport_generation: u64,
     expected: Arc<Mutex<Option<Expected>>>,
     accepted: switchy_async::sync::mpsc::BoundedSender<Acceptance>,

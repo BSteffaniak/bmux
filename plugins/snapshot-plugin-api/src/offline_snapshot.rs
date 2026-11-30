@@ -28,7 +28,7 @@ use bmux_context_state::ContextStateSnapshot;
 use bmux_session_models::{Session, SessionId, SessionSelector};
 use bmux_session_state::SessionManagerSnapshot;
 use serde::Deserialize;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::envelope::{CombinedSnapshotEnvelope, SectionV1};
 
@@ -693,7 +693,7 @@ mod tests {
     use super::*;
     use bmux_session_models::{ClientId, Session, SessionId};
     use std::collections::{BTreeSet, VecDeque};
-    use tempfile::tempdir;
+    use switchy_fs::standard::temp_dir::tempdir;
 
     fn make_envelope(sessions: &[Session], bindings: &[(Uuid, Uuid)]) -> CombinedSnapshotEnvelope {
         let sessions_bytes =

@@ -11,7 +11,9 @@ fn executable(path: &Path, contents: &str) {
 #[test]
 fn build_only_replaces_bundle_without_launching_or_requiring_runtime_environment() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let temp =
+        switchy_fs::standard::temp_dir::tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
     let target = "aarch64-apple-darwin";
     let artifacts = temp.path().join("artifacts");
     let source = artifacts.join(target).join("debug");
@@ -108,7 +110,9 @@ fn build_only_replaces_bundle_without_launching_or_requiring_runtime_environment
 #[test]
 fn run_hands_exact_immutable_generations_to_bterm_without_moving_installation() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let temp =
+        switchy_fs::standard::temp_dir::tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
     let target = "aarch64-apple-darwin";
     let artifacts = temp.path().join("artifacts");
     let source = artifacts.join(target).join("debug");

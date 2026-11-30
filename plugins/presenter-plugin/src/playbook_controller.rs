@@ -116,7 +116,7 @@ pub enum Control {
 #[derive(Clone, Debug)]
 pub struct LifecycleSnapshot {
     /// Controller identity, separate from service execution generation.
-    pub owner_epoch: uuid::Uuid,
+    pub owner_epoch: switchy_uuid::Uuid,
     pub revision: u64,
     pub attempt: Option<Attempt>,
     pub acknowledgment: Option<String>,
@@ -134,7 +134,7 @@ struct Admitted {
 /// Dropping the caller requests orderly stop; the owned task remains responsible
 /// for observing cleanup. It does not block synchronous owner destruction.
 pub struct Controller {
-    owner_epoch: uuid::Uuid,
+    owner_epoch: switchy_uuid::Uuid,
     commands: mpsc::BoundedSender<Admitted>,
     snapshots: watch::Receiver<LifecycleSnapshot>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
@@ -204,7 +204,7 @@ impl Controller {
         executable: PathBuf,
         attempts_root: PathBuf,
     ) -> Self {
-        let owner_epoch = uuid::Uuid::new_v4();
+        let owner_epoch = switchy_uuid::Uuid::new_v4();
         let (command_tx, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(LifecycleSnapshot {
             owner_epoch,
@@ -224,7 +224,7 @@ impl Controller {
             Worker {
                 cancellation: cancellation_rx,
                 cancelled_through: 0,
-                preparation_request_id: uuid::Uuid::new_v4().to_string(),
+                preparation_request_id: switchy_uuid::Uuid::new_v4().to_string(),
                 pending: Arc::clone(&pending),
                 _service_guard: connection.worker_guard(),
                 connection,
@@ -264,7 +264,7 @@ impl Controller {
         self.cancellation
             .send_modify(|revision| *revision = revision.saturating_add(1));
     }
-    pub fn owner_epoch(&self) -> uuid::Uuid {
+    pub fn owner_epoch(&self) -> switchy_uuid::Uuid {
         self.owner_epoch
     }
     /// Immediate admission acknowledgment, never a claim of execution completion.
@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn cancellation_bypasses_full_queue_and_blocks_settlement() {
-        let owner_epoch = uuid::Uuid::new_v4();
+        let owner_epoch = switchy_uuid::Uuid::new_v4();
         let (commands, mut queued) = mpsc::channel(1);
         let (updates, snapshots) = watch::channel(LifecycleSnapshot {
             owner_epoch,

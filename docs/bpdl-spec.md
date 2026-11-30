@@ -246,17 +246,17 @@ order is not significant.
 
 ### Primitives
 
-| BPDL         | Rust (generated) |
-| ------------ | ---------------- |
-| `bool`       | `bool`           |
-| `u8` … `u64` | `u8` … `u64`     |
-| `i8` … `i64` | `i8` … `i64`     |
-| `f32`, `f64` | `f32`, `f64`     |
-| `string`     | `String`         |
-| `bytes`      | `Vec<u8>`        |
-| `uuid`       | `::uuid::Uuid`   |
-| `char`       | `char`           |
-| `unit`       | `()`             |
+| BPDL         | Rust (generated)       |
+| ------------ | ---------------------- |
+| `bool`       | `bool`                 |
+| `u8` … `u64` | `u8` … `u64`           |
+| `i8` … `i64` | `i8` … `i64`           |
+| `f32`, `f64` | `f32`, `f64`           |
+| `string`     | `String`               |
+| `bytes`      | `Vec<u8>`              |
+| `uuid`       | `::switchy_uuid::Uuid` |
+| `char`       | `char`                 |
+| `unit`       | `()`                   |
 
 ### Containers
 

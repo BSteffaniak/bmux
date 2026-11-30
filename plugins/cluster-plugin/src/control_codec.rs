@@ -152,7 +152,7 @@ impl OwnedApplicationCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtocolRefreshCommand {
-    pub command_id: uuid::Uuid,
+    pub command_id: switchy_uuid::Uuid,
     pub replacement: ClusterMember,
     pub expected_serial: String,
     pub expected_revision: u64,
@@ -1381,7 +1381,7 @@ impl Writer {
         self.raw(value);
     }
 
-    pub(crate) fn uuid(&mut self, value: uuid::Uuid) {
+    pub(crate) fn uuid(&mut self, value: switchy_uuid::Uuid) {
         self.raw(value.as_bytes());
     }
 }
@@ -1496,8 +1496,8 @@ impl<'a> Reader<'a> {
         Ok(self.take(len)?.to_vec())
     }
 
-    pub(crate) fn uuid(&mut self) -> Result<uuid::Uuid, CodecError> {
-        Ok(uuid::Uuid::from_bytes(
+    pub(crate) fn uuid(&mut self) -> Result<switchy_uuid::Uuid, CodecError> {
+        Ok(switchy_uuid::Uuid::from_bytes(
             self.take(16)?.try_into().expect("exact length"),
         ))
     }
@@ -1510,8 +1510,8 @@ mod tests {
         ControlCommandRequest, ExecutionId, LogicalPaneId, LogicalTabId,
     };
 
-    fn id(value: u128) -> uuid::Uuid {
-        uuid::Uuid::from_u128(value)
+    fn id(value: u128) -> switchy_uuid::Uuid {
+        switchy_uuid::Uuid::from_u128(value)
     }
 
     fn command(request: ControlCommandRequest) -> ControlCommand {

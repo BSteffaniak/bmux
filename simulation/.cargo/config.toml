@@ -2,6 +2,8 @@
 # does), never for the main workspace, so real builds never see these settings.
 
 [build]
-# `getrandom` 0.3 and 0.4 (uuid, rand's OS generator, hashers' seeds) call switchy_random's
-# custom backend, which draws from the simulation run's seed and panics outside a run.
+# `getrandom` 0.3 and 0.4 (reached only through the cluster plugin's networking) call
+# switchy_random's custom backend (its `getrandom` feature), which draws from the simulation
+# run's seed and panics outside a run. The same cfg makes switchy_random refuse operating-system
+# entropy (`os_fill_bytes`, native UUIDs, native temporary names), so none reaches a run.
 rustflags = ["--cfg", 'getrandom_backend="custom"']

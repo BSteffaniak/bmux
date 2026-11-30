@@ -35,16 +35,14 @@ impl Fixture {
         let fixture_base = std::env::var_os("BMUX_RECORDING_TEST_TMP_ROOT")
             .map_or_else(std::env::temp_dir, PathBuf::from);
         assert!(fixture_base.is_absolute(), "fixture base must be absolute");
-        let root = fixture_base.join(format!("bmux-ir-{}", uuid::Uuid::new_v4().simple()));
+        let root = fixture_base.join(format!("bmux-ir-{}", switchy_uuid::Uuid::new_v4().simple()));
         let socket_base = std::env::var_os("BMUX_RECORDING_TEST_SOCKET_ROOT")
             .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
             .canonicalize()
             .expect("canonical socket base");
         assert!(socket_base.is_absolute(), "socket base must be absolute");
-        let short_tmp = socket_base.join(format!(
-            "t-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..8]
-        ));
+        let short_tmp =
+            socket_base.join(format!("t-{}", &switchy_uuid::Uuid::new_v4().simple()[..8]));
         // create_dir is exclusive; collisions fail instead of adopting old state.
         fs::DirBuilder::new()
             .mode(0o700)
@@ -236,7 +234,7 @@ impl Fixture {
                 .path()
                 .file_stem()
                 .and_then(|stem| stem.to_str())
-                .is_none_or(|stem| uuid::Uuid::parse_str(stem).is_err())
+                .is_none_or(|stem| switchy_uuid::Uuid::parse_str(stem).is_err())
             {
                 continue;
             }
@@ -244,7 +242,7 @@ impl Fixture {
             let Some(id) = locator["run_id"].as_str() else {
                 continue;
             };
-            let id = uuid::Uuid::parse_str(id).map_err(std::io::Error::other)?;
+            let id = switchy_uuid::Uuid::parse_str(id).map_err(std::io::Error::other)?;
             let runtime = locator["root"]
                 .as_str()
                 .map(Path::new)

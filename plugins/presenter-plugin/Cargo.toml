@@ -73,8 +73,8 @@ rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tempfile = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+switchy_fs = { workspace = true, features = ["std"] }
+switchy_uuid = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
 # Paused-time capture tests must also compile outside workspace feature unification.

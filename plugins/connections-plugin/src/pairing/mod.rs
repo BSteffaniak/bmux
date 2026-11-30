@@ -12,7 +12,7 @@ use protocol::{DeviceMessage, Refusal};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(600);
 pub const MAX_TTL: Duration = Duration::from_secs(3_600);
@@ -201,7 +201,7 @@ impl Sessions {
         {
             return Err(Refusal::Busy);
         }
-        let request_id = Uuid::new_v4().simple().to_string()[..8].to_owned();
+        let request_id = Uuid::new_v4().simple()[..8].to_owned();
         let phrase = protocol::phrase(&session.secret, &transcript);
         let device_name = protocol::sanitize_name(device_name);
         let (sender, receiver) = tokio::sync::oneshot::channel();

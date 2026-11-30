@@ -8,7 +8,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::process_store::ProcessStore;
 // pane-runtime-execution-v4 durable capture rejects requests above 256 KiB.

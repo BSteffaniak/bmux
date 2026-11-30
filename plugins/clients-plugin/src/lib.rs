@@ -56,7 +56,7 @@ use declaration::provides::{
     clients_selection_state_v1, clients_state,
 };
 use std::sync::{Arc, RwLock};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The host services a provider body calls through: onward typed calls
 /// (generated clients) and the synchronous host primitives it runs on the

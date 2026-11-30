@@ -76,7 +76,7 @@ mod tests {
     use bmux_attach_pipeline::render::{DamageCoalescingPolicy, DamageRect};
     use bmux_attach_pipeline::{PaneRenderBuffer, RetainedSurface};
     use bmux_client::AttachOpenInfo;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn view() -> (AttachViewState, Uuid) {
         let content = Uuid::from_u128(22);

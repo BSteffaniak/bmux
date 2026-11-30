@@ -174,14 +174,14 @@ fn acquire(root: &Path, timeout: Duration) -> Result<File, String> {
 /// nodes in one process do not share (and serialize on) a store lock.
 #[cfg(test)]
 pub struct TestScope {
-    _root: tempfile::TempDir,
+    _root: switchy_fs::standard::temp_dir::TempDir,
     pub connection: bmux_plugin_sdk::HostConnectionInfo,
 }
 
 #[cfg(test)]
 impl Default for TestScope {
     fn default() -> Self {
-        let root = tempfile::tempdir().expect("test durable scope");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("test durable scope");
         let data_dir = root.path().to_string_lossy().into_owned();
         Self {
             _root: root,
@@ -201,8 +201,10 @@ mod tests {
     use super::*;
     #[test]
     fn nested_mutation_cannot_switch_installations() {
-        let directory =
-            std::env::temp_dir().join(format!("bmux-cluster-scope-{}", uuid::Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!(
+            "bmux-cluster-scope-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let other = directory.join("other");
         let outer = mutation_at(Some(&directory)).unwrap();
         assert!(mutation_at(Some(&other)).is_err());
@@ -213,8 +215,10 @@ mod tests {
     }
     #[test]
     fn mutation_ownership_releases_after_full_transaction() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-cluster-authority-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-cluster-authority-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let mutation = acquire(&root, Duration::ZERO).unwrap();
         assert!(acquire(&root, Duration::ZERO).is_err());
         drop(mutation);
@@ -235,8 +239,10 @@ mod tests {
 
     #[test]
     fn stores_at_different_paths_never_contend() {
-        let base =
-            std::env::temp_dir().join(format!("bmux-cluster-stores-{}", uuid::Uuid::new_v4()));
+        let base = std::env::temp_dir().join(format!(
+            "bmux-cluster-stores-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         let (first, second) = (base.join("first"), base.join("second"));
         let held = StoreLock::for_store(Some(&first))
             .unwrap()
@@ -256,8 +262,10 @@ mod tests {
 
     #[test]
     fn corrupt_contract_is_never_reinitialized() {
-        let root =
-            std::env::temp_dir().join(format!("bmux-cluster-contract-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "bmux-cluster-contract-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let contract = root.join("bmux.cluster.writer");
         std::fs::write(&contract, b"corrupt").unwrap();

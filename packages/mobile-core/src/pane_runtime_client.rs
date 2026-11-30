@@ -11,7 +11,7 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_session_models::SessionSelector;
 use std::future::Future;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type ClientResult<T> = bmux_client::Result<T>;
 

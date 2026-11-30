@@ -84,7 +84,7 @@ fn stale_failure_does_not_contaminate_another_generation() {
 #[switchy_async::test]
 async fn cancelling_shutdown_observation_keeps_process_and_allows_rejoin() {
     use std::process::Stdio;
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
         .stdin(Stdio::piped())
@@ -137,7 +137,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
     // A quiet server outlives the idle deadline (scaled down from
     // OWNED_STOP_TIMEOUT) and is still awaited until it exits within the bound.
     let idle = std::time::Duration::from_millis(200);
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut child = switchy_async::process::Command::new("/bin/sleep")
         .arg("1")
         .stdout(Stdio::null())
@@ -164,7 +164,7 @@ async fn quiet_explicit_shutdown_waits_past_former_idle_deadline() {
 #[switchy_async::test]
 async fn stuck_server_exit_is_bounded_and_unsignalled() {
     use std::process::Stdio;
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut child = switchy_async::process::Command::new("/bin/sh")
         .args(["-c", "read line"])
         .stdin(Stdio::piped())

@@ -1330,7 +1330,8 @@ mod activation_registration_tests {
     fn owner(
         registry: &ActivationRegistrationRegistry,
     ) -> (ActivationScope, ActivationRegistrationPort) {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();
@@ -1690,7 +1691,7 @@ mod tests {
 
     fn activation() -> bmux_plugin_runtime::ActivationScope {
         bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()),
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()),
         )
         .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
         .expect("activation")

@@ -330,7 +330,7 @@ mod tests {
             render::DamageRect,
         };
         let make = |operation| ContentPaintOverlay {
-            surface_id: uuid::Uuid::nil(),
+            surface_id: switchy_uuid::Uuid::nil(),
             owner: None,
             revision: Some(7),
             operation_index: 0,
@@ -388,7 +388,7 @@ mod tests {
         let mut plan = ContentPaintPlan {
             clips: vec![],
             overlays: vec![ContentPaintOverlay {
-                surface_id: uuid::Uuid::nil(),
+                surface_id: switchy_uuid::Uuid::nil(),
                 owner: None,
                 revision: None,
                 operation_index: 0,
@@ -427,7 +427,7 @@ mod tests {
         let plan = ContentPaintPlan {
             clips: vec![DamageRect::new(0, 0, 4, 3)],
             overlays: vec![ContentPaintOverlay {
-                surface_id: uuid::Uuid::nil(),
+                surface_id: switchy_uuid::Uuid::nil(),
                 owner: None,
                 revision: None,
                 operation_index: 0,

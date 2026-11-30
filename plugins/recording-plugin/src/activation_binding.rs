@@ -204,7 +204,7 @@ mod tests {
                 cli_command: None,
                 runtime_scope: bmux_plugin_sdk::definition::RuntimeScopeId::default(),
                 instance: bmux_plugin_sdk::definition::LoadedInstanceId::from_uuid(
-                    uuid::Uuid::from_u128(0x91),
+                    switchy_uuid::Uuid::from_u128(0x91),
                 ),
                 role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
             })
@@ -237,7 +237,7 @@ mod tests {
                 cli_command: None,
                 runtime_scope: bmux_plugin_sdk::definition::RuntimeScopeId::default(),
                 instance: bmux_plugin_sdk::definition::LoadedInstanceId::from_uuid(
-                    uuid::Uuid::from_u128(0x92),
+                    switchy_uuid::Uuid::from_u128(0x92),
                 ),
                 role: bmux_plugin_sdk::definition::ComponentRole::Backend,
             },

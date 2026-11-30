@@ -66,8 +66,8 @@ struct World {
     /// Snapshot bytes staged on each node, by sender and boundary index. Staging
     /// is disposable: a crash clears the node's entries.
     staged: BTreeMap<usize, BTreeMap<(NodeId, u64), Vec<u8>>>,
-    proposed: BTreeSet<uuid::Uuid>,
-    acknowledged: BTreeSet<uuid::Uuid>,
+    proposed: BTreeSet<switchy_uuid::Uuid>,
+    acknowledged: BTreeSet<switchy_uuid::Uuid>,
     /// The membership has all three voters; faults may begin.
     formed: bool,
     /// The nemesis healed everything; the workload stops proposing.
@@ -413,7 +413,7 @@ fn drivers(world: &Shared) -> Vec<(usize, Arc<Driver<ControlState>>)> {
         .collect()
 }
 
-fn command(id: uuid::Uuid) -> Vec<u8> {
+fn command(id: switchy_uuid::Uuid) -> Vec<u8> {
     bmux_cluster_plugin::control_codec::encode_control_command(&ControlCommand {
         schema_version: 1,
         principal_id: "principal:simulation".into(),
@@ -528,7 +528,7 @@ async fn workload(world: Shared) -> simvar::client::ClientResult {
     let mut next = 0u128;
     while !lock(&world).quiet {
         next += 1;
-        let id = uuid::Uuid::from_u128(next);
+        let id = switchy_uuid::Uuid::from_u128(next);
         lock(&world).proposed.insert(id);
         let mut outcome = None;
         for (index, driver) in drivers(&world) {
@@ -713,7 +713,7 @@ fn finish(world: &Shared) -> simvar::client::ClientResult {
     }
 }
 
-type NodeWrites = Vec<(usize, BTreeSet<uuid::Uuid>)>;
+type NodeWrites = Vec<(usize, BTreeSet<switchy_uuid::Uuid>)>;
 
 /// Every node's applied writes, read while the cluster is quiescent; empty if it
 /// never settled.

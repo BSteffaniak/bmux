@@ -11,7 +11,7 @@ use bmux_scene_protocol::scene_protocol::Rect;
 #[test]
 fn pane_decoration_record_round_trips() {
     let value = PaneDecoration {
-        pane_id: uuid::Uuid::nil(),
+        pane_id: switchy_uuid::Uuid::nil(),
         border: BorderStyle::Ascii,
         focused: true,
         running_badge: Some("[RUNNING]".to_string()),
@@ -43,7 +43,7 @@ fn set_style_error_variant_payload_serializes() {
 #[test]
 fn decoration_event_is_tagged() {
     let ev = DecorationEvent::PaneRestyled {
-        pane_id: uuid::Uuid::nil(),
+        pane_id: switchy_uuid::Uuid::nil(),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
     assert!(json.contains("\"pane_restyled\""));
@@ -54,7 +54,7 @@ fn decoration_event_is_tagged() {
 #[test]
 fn pane_geometry_round_trips() {
     let g = PaneGeometry {
-        pane_id: uuid::Uuid::from_u128(1),
+        pane_id: switchy_uuid::Uuid::from_u128(1),
         rect: Rect {
             x: 0,
             y: 1,
@@ -76,7 +76,7 @@ fn pane_geometry_round_trips() {
 #[test]
 fn pane_activity_round_trips() {
     let a = PaneActivity {
-        pane_id: uuid::Uuid::from_u128(2),
+        pane_id: switchy_uuid::Uuid::from_u128(2),
         focused: true,
         zoomed: false,
         status: PaneLifecycle::Running,
@@ -95,26 +95,26 @@ fn pane_lifecycle_default_is_running() {
 fn pane_event_variants_are_tagged() {
     let events = [
         PaneEvent::Focused {
-            pane_id: uuid::Uuid::from_u128(1),
+            pane_id: switchy_uuid::Uuid::from_u128(1),
         },
         PaneEvent::Unfocused {
-            pane_id: uuid::Uuid::from_u128(2),
+            pane_id: switchy_uuid::Uuid::from_u128(2),
         },
         PaneEvent::Zoomed {
-            pane_id: uuid::Uuid::from_u128(3),
+            pane_id: switchy_uuid::Uuid::from_u128(3),
         },
         PaneEvent::Unzoomed {
-            pane_id: uuid::Uuid::from_u128(4),
+            pane_id: switchy_uuid::Uuid::from_u128(4),
         },
         PaneEvent::Opened {
-            pane_id: uuid::Uuid::from_u128(5),
-            session_id: uuid::Uuid::from_u128(6),
+            pane_id: switchy_uuid::Uuid::from_u128(5),
+            session_id: switchy_uuid::Uuid::from_u128(6),
         },
         PaneEvent::Closed {
-            pane_id: uuid::Uuid::from_u128(7),
+            pane_id: switchy_uuid::Uuid::from_u128(7),
         },
         PaneEvent::StatusChanged {
-            pane_id: uuid::Uuid::from_u128(8),
+            pane_id: switchy_uuid::Uuid::from_u128(8),
             exited: true,
         },
     ];
@@ -138,7 +138,7 @@ fn notify_error_invalid_argument_serializes() {
 #[test]
 fn pane_state_changed_decoration_event_is_tagged() {
     let ev = DecorationEvent::PaneStateChanged {
-        pane_id: uuid::Uuid::from_u128(9),
+        pane_id: switchy_uuid::Uuid::from_u128(9),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
     assert!(json.contains("\"pane_state_changed\""));

@@ -24,7 +24,7 @@ use bmux_terminal::event::{
 };
 use bmux_tui::style::Color;
 use switchy_async::sync::{mpsc, oneshot};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 fn key_event(code: KeyCode) -> KeyEvent {
     modified_key_event(code, KeyModifiers::NONE)

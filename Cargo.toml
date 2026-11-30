@@ -426,6 +426,7 @@ switchy_http          = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_http_wire     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_random        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -454,7 +455,6 @@ font8x8 = { version = "0.3.1", features = ["unicode"] }
 fontdb = { version = "0.24.0" }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
-getrandom = "0.4.3"
 gif = { version = "0.14.2" }
 iroh = { version = "1.5.0", default-features = true }
 iroh-relay = { version = "1.5.0", default-features = false }
@@ -496,7 +496,6 @@ signal-hook = { version = "0.4.6", default-features = false }
 sshenv_vault = { version = "0.0.1-alpha.6", features = ["macos-keychain"] }
 syn = { version = "3.0.10", default-features = false }
 sysinfo = { version = "0.40.4" }
-tempfile = { version = "3.27.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
@@ -514,7 +513,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }
 ttf-parser = { version = "0.25.1", default-features = true }
 uniffi = { version = "0.32.2" }
-uuid = { version = "1.29.3", default-features = false }
 wasm-bindgen = { version = "0.2.130" }
 wasm-bindgen-futures = { version = "0.4.80" }
 wayland-client = { version = "0.31.15", default-features = false }

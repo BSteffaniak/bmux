@@ -1178,8 +1178,8 @@ mod tests {
     fn scope() -> PluginCreateContext {
         PluginCreateContext {
             cli_command: None,
-            runtime_scope: RuntimeScopeId::from_uuid(uuid::Uuid::from_u128(1)),
-            instance: LoadedInstanceId::from_uuid(uuid::Uuid::from_u128(2)),
+            runtime_scope: RuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(1)),
+            instance: LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(2)),
             role: ComponentRole::Backend,
         }
     }

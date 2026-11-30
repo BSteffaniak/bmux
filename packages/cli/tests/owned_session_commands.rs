@@ -6,7 +6,7 @@ mod stable_executable;
 #[test]
 fn offline_commands_route_to_sessions_without_starting_a_server() {
     use std::process::{Command, Stdio};
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let config = root.join("config.toml");
     std::fs::write(&config, "[plugins]\ndisabled = []\n").unwrap();

@@ -1,7 +1,7 @@
 //! Bounded, reconstructible scrollback projections owned by one attachment.
 
 use bmux_attach_pipeline::{PaneScrollbackWindow, ScrollbackPin};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WINDOWS: usize = 32;

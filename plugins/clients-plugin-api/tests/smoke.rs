@@ -11,8 +11,8 @@ use bmux_clients_plugin_api::{
 #[test]
 fn client_summary_round_trips() {
     let summary = ClientSummary {
-        id: uuid::Uuid::nil(),
-        selected_session_id: Some(uuid::Uuid::nil()),
+        id: switchy_uuid::Uuid::nil(),
+        selected_session_id: Some(switchy_uuid::Uuid::nil()),
         selected_context_id: None,
         following_client_id: None,
         following_global: true,
@@ -32,7 +32,7 @@ fn client_query_error_variants_serialize() {
 #[test]
 fn command_ack_and_error_variants_serialize() {
     let ack = ClientAck {
-        client_id: uuid::Uuid::nil(),
+        client_id: switchy_uuid::Uuid::nil(),
     };
     assert!(
         serde_json::to_string(&ack)
@@ -60,7 +60,7 @@ fn command_ack_and_error_variants_serialize() {
 #[test]
 fn client_event_variants_are_tagged() {
     let ev = ClientEvent::Attached {
-        client_id: uuid::Uuid::nil(),
+        client_id: switchy_uuid::Uuid::nil(),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
     assert!(json.contains("\"attached\""));
@@ -71,8 +71,8 @@ fn current_stream_provenance_contract_has_no_caller_selected_identity() {
     use bmux_clients_plugin_api::clients_identity::{self, StreamProvenance};
     assert_eq!(clients_identity::INTERFACE_ID, "clients-identity/v1");
     let admitted = StreamProvenance::Admitted {
-        subject_id: uuid::Uuid::from_u128(1),
-        connection_id: uuid::Uuid::from_u128(2),
+        subject_id: switchy_uuid::Uuid::from_u128(1),
+        connection_id: switchy_uuid::Uuid::from_u128(2),
     };
     for value in [StreamProvenance::Local, admitted, StreamProvenance::Invalid] {
         let bytes = serde_json::to_vec(&value).unwrap();
@@ -120,10 +120,10 @@ fn event_kind_is_namespaced_by_plugin_id() {
 #[test]
 fn event_payload_alias_matches_declared_type() {
     let via_alias: clients_events::EventPayload = clients_events::EventPayload::Detached {
-        client_id: uuid::Uuid::nil(),
+        client_id: switchy_uuid::Uuid::nil(),
     };
     let via_type: ClientEvent = ClientEvent::Detached {
-        client_id: uuid::Uuid::nil(),
+        client_id: switchy_uuid::Uuid::nil(),
     };
     assert_eq!(
         serde_json::to_string(&via_alias).unwrap(),

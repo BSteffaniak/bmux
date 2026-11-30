@@ -12,7 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 serde = { workspace = true, features = ["derive"], optional = true }
-uuid  = { workspace = true, features = ["v4"] }
+switchy_uuid = { workspace = true, features = ["native"] }
 
 
 [features]
@@ -23,4 +23,4 @@ default = ["serde"]
 fail-on-warnings = []
 
 # Serialization features
-serde = ["dep:serde", "uuid/serde"]
+serde = ["dep:serde", "switchy_uuid/serde"]

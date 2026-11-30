@@ -928,7 +928,7 @@ pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -
 mod tests {
     #[test]
     fn selected_trace_and_keymap_use_supplied_roots_and_registry() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),

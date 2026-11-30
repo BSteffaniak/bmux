@@ -165,7 +165,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_targets_and_cancellation_fail_fast() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = bmux_config::ConfigPaths::new(
             root.path().join("c"),
             root.path().join("r"),

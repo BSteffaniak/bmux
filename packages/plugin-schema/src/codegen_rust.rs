@@ -1371,7 +1371,7 @@ fn rust_type(ty: &TypeRef, imports: &ImportMap, own_types: &OwnTypeMap) -> Strin
             Primitive::F64 => "f64".to_string(),
             Primitive::String => "String".to_string(),
             Primitive::Bytes => "Vec<u8>".to_string(),
-            Primitive::Uuid => "::uuid::Uuid".to_string(),
+            Primitive::Uuid => "::switchy_uuid::Uuid".to_string(),
             Primitive::Char => "char".to_string(),
         },
         TypeRef::Named(name) => pascal_case(name),
@@ -1663,7 +1663,7 @@ mod tests {
         let rust = emit(&schema);
         assert!(rust.contains("pub mod my_iface"));
         assert!(rust.contains("pub struct PaneState"));
-        assert!(rust.contains("pub id: ::uuid::Uuid"));
+        assert!(rust.contains("pub id: ::switchy_uuid::Uuid"));
         assert!(rust.contains("pub name: Option<String>"));
         assert!(rust.contains("pub count: u32"));
     }

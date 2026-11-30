@@ -5,7 +5,7 @@ use bmux_presenter::{Block, BlockKind, Deck, TextFormat};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 // Keep the same syntax options as bmux_markdown::parse_markdown_document. Source
 // edits retain renderer semantics without inventing a second Markdown renderer.

@@ -71,8 +71,8 @@ fn definition() -> PluginDefinition {
 fn scope(host: u128, instance: u128, role: ComponentRole) -> PluginCreateContext {
     PluginCreateContext {
         cli_command: None,
-        runtime_scope: RuntimeScopeId::from_uuid(uuid::Uuid::from_u128(host)),
-        instance: LoadedInstanceId::from_uuid(uuid::Uuid::from_u128(instance)),
+        runtime_scope: RuntimeScopeId::from_uuid(switchy_uuid::Uuid::from_u128(host)),
+        instance: LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(instance)),
         role,
     }
 }
@@ -89,7 +89,7 @@ fn lifecycle(scope: PluginCreateContext) -> PluginLifecycleContext {
         // Serialized ABI fixture: executable authority travels only in ports.
         callback_execution: None,
         scope,
-        activation: ActivationId::from_uuid(uuid::Uuid::from_u128(1)),
+        activation: ActivationId::from_uuid(switchy_uuid::Uuid::from_u128(1)),
         native,
         capabilities: bmux_plugin_sdk::definition::ActivationCapabilities::default(),
     }

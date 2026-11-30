@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bmux_agents_plugin_api::agent_states::{AgentSource, AgentState, PaneAgent};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::identify::Catalog;
 use crate::rules::{self, Channel, RuleState};

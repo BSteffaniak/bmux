@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 pub fn run(command: &mut Command, root: &Path, timeout: Duration) -> std::io::Result<Output> {
     // A descendant inheriting stdout must not keep Command::output waiting for
     // EOF forever. Files also avoid pipe-buffer deadlocks during teardown.
-    let stdout = tempfile::NamedTempFile::new_in(root)?;
-    let stderr = tempfile::NamedTempFile::new_in(root)?;
+    let stdout = switchy_fs::standard::temp_dir::NamedTempFile::new_in(root)?;
+    let stderr = switchy_fs::standard::temp_dir::NamedTempFile::new_in(root)?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.reopen()?))

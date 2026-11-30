@@ -13,7 +13,7 @@
 
 use bmux_session_models::{ClientId, SessionId};
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Result of a single `read_for_client` call.
 ///
@@ -135,7 +135,7 @@ impl PaneOutputReader for NoopPaneOutputReader {
 mod tests {
     use super::{NoopPaneOutputReader, OutputRead, PaneOutputReader, PaneOutputReaderHandle};
     use bmux_session_models::{ClientId, SessionId};
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     #[test]
     fn noop_reader_returns_none_and_false() {

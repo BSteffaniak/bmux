@@ -10,7 +10,7 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct Limits {

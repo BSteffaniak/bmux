@@ -46,7 +46,7 @@ pub struct ManagedRun {
     action_count: usize,
     typing_done: AtomicU64,
     typing_total: AtomicU64,
-    progress_context: std::sync::Mutex<(usize, Option<uuid::Uuid>)>,
+    progress_context: std::sync::Mutex<(usize, Option<switchy_uuid::Uuid>)>,
 }
 
 impl ManagedRun {
@@ -173,7 +173,7 @@ impl ManagedRun {
         &self,
         phase: &str,
         step: usize,
-        session_id: Option<uuid::Uuid>,
+        session_id: Option<switchy_uuid::Uuid>,
         cleanup_acknowledged: bool,
         diagnostic: Option<&str>,
     ) -> Result<()> {
@@ -262,8 +262,8 @@ mod tests {
         assert!(validate_environment(&config).is_err());
     }
 
-    fn fixture() -> (tempfile::TempDir, ManagedRun) {
-        let root = tempfile::tempdir().unwrap();
+    fn fixture() -> (switchy_fs::standard::temp_dir::TempDir, ManagedRun) {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let run = ManagedRun {
             root: root.path().into(),
             generation: 7,
@@ -302,7 +302,7 @@ mod tests {
     fn typing_progress_preserves_session_and_action_context() {
         let (_root, mut run) = fixture();
         run.action("send-keys", 5);
-        let session = uuid::Uuid::new_v4();
+        let session = switchy_uuid::Uuid::new_v4();
         run.publish("running", 2, Some(session), false, None)
             .unwrap();
         run.typing_progress(3, 10).unwrap();

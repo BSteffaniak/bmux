@@ -11,7 +11,7 @@ use bmux_sessions_plugin_api::{
 #[test]
 fn session_summary_round_trips() {
     let s = SessionSummary {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
         name: Some("editor".to_string()),
         client_count: 2,
     };
@@ -23,7 +23,7 @@ fn session_summary_round_trips() {
 #[test]
 fn session_selector_allows_id_or_name() {
     let by_id = SessionSelector {
-        id: Some(uuid::Uuid::nil()),
+        id: Some(switchy_uuid::Uuid::nil()),
         name: None,
     };
     let by_name = SessionSelector {
@@ -39,7 +39,7 @@ fn session_selector_allows_id_or_name() {
 #[test]
 fn session_ack_and_error_variants_serialize() {
     let ack = SessionAck {
-        id: uuid::Uuid::nil(),
+        id: switchy_uuid::Uuid::nil(),
     };
     assert!(serde_json::to_string(&ack).expect("ack").contains("id"));
 
@@ -57,7 +57,7 @@ fn session_ack_and_error_variants_serialize() {
 #[test]
 fn session_event_variants_are_tagged() {
     let ev = SessionEvent::Created {
-        session_id: uuid::Uuid::nil(),
+        session_id: switchy_uuid::Uuid::nil(),
         name: Some("editor".to_string()),
     };
     let json = serde_json::to_string(&ev).expect("serialize");
@@ -80,10 +80,10 @@ fn event_kind_is_namespaced_by_plugin_id() {
 #[test]
 fn event_payload_alias_matches_declared_type() {
     let via_alias: sessions_events::EventPayload = sessions_events::EventPayload::Removed {
-        session_id: uuid::Uuid::nil(),
+        session_id: switchy_uuid::Uuid::nil(),
     };
     let via_type: SessionEvent = SessionEvent::Removed {
-        session_id: uuid::Uuid::nil(),
+        session_id: switchy_uuid::Uuid::nil(),
     };
     assert_eq!(
         serde_json::to_string(&via_alias).unwrap(),

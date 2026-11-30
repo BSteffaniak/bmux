@@ -393,7 +393,7 @@ mod tests {
         use std::os::darwin::fs::MetadataExt as _;
         use std::os::fd::AsRawFd as _;
         use std::os::unix::fs::PermissionsExt as _;
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
         let source = root.join("development-bundle");
         let cache = root.join("private-images");

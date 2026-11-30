@@ -69,7 +69,7 @@ fn primary() -> Modifiers {
 
 #[test]
 fn named_view_restore_requires_actual_source_and_does_not_overwrite_local_intent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let configuration = configuration(root.path());
     let store = PreferenceStore::for_configuration(&configuration, "owned/named-runtime").unwrap();
     let original = binding("window/left", "authority/session/pane-a");
@@ -112,7 +112,7 @@ fn named_view_restore_requires_actual_source_and_does_not_overwrite_local_intent
 
 #[test]
 fn persistence_contains_logical_target_not_dpi_window_scale_or_animation_sample() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let mut configuration = configuration(root.path());
     let store = PreferenceStore::for_configuration(&configuration, "owned/runtime").unwrap();
     let view = binding("named/window", "authority/pane");

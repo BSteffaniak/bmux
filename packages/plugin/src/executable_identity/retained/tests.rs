@@ -1,8 +1,13 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
-    let root = tempfile::tempdir().unwrap();
+fn fixture() -> (
+    switchy_fs::standard::temp_dir::TempDir,
+    PathBuf,
+    PathBuf,
+    String,
+) {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let source = root.path().join("worker");
     let bytes =
         b"#!/bin/sh\nif [ \"$1\" = child ]; then echo retained; else exec \"$0\" child; fi\n";

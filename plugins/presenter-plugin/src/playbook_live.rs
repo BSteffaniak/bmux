@@ -206,7 +206,7 @@ impl LiveDemos {
                         parsed.config.viewport.rows,
                     );
                     let snapshot = LifecycleSnapshot {
-                        owner_epoch: uuid::Uuid::new_v4(),
+                        owner_epoch: switchy_uuid::Uuid::new_v4(),
                         revision: 0,
                         attempt: None,
                         acknowledgment: None,
@@ -297,7 +297,7 @@ impl LiveDemos {
     pub fn input_committed(
         &mut self,
         id: &str,
-        epoch: uuid::Uuid,
+        epoch: switchy_uuid::Uuid,
         generation: Option<u64>,
         input: &str,
     ) -> Result<String, String> {
@@ -574,8 +574,8 @@ mod audience_tests {
         entry.snapshot.error = Some("private diagnostic".into());
         entry.snapshot.surface = Some(Arc::new(crate::playbook_capture::CaptureSnapshot {
             attempt_generation: 1,
-            epoch: uuid::Uuid::new_v4(),
-            session: uuid::Uuid::new_v4(),
+            epoch: switchy_uuid::Uuid::new_v4(),
+            session: switchy_uuid::Uuid::new_v4(),
             frame: Arc::new(frame),
             surface: Arc::new(retained),
         }));

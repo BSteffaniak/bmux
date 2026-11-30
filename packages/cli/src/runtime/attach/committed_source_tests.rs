@@ -76,7 +76,7 @@ async fn same_connection_publisher_resends_full_committed_frame_only_on_refresh(
         ErasedIpcStream::new(Box::new(client_stream)),
         std::time::Duration::from_secs(2),
         "source-test",
-        uuid::Uuid::new_v4(),
+        switchy_uuid::Uuid::new_v4(),
     )
     .await
     .unwrap();
@@ -87,9 +87,9 @@ async fn same_connection_publisher_resends_full_committed_frame_only_on_refresh(
         .prepare(bmux_tui::damage::Damage::Full, |_| {})
         .unwrap();
     let snapshot = AttachSnapshot {
-        epoch: uuid::Uuid::new_v4(),
+        epoch: switchy_uuid::Uuid::new_v4(),
         revision: 7,
-        attached_id: uuid::Uuid::new_v4(),
+        attached_id: switchy_uuid::Uuid::new_v4(),
         prepared: prepared.into(),
         surfaces: vec![],
         selection_text: std::collections::BTreeMap::new(),

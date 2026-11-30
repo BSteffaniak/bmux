@@ -5,7 +5,7 @@ use std::path::Path;
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().context("durable file has no parent")?;
-    let temporary = parent.join(format!(".recording-{}.tmp", uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!(".recording-{}.tmp", switchy_uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = crate::platform::create_new(&temporary)
             .with_context(|| format!("creating durable temporary file {}", temporary.display()))?;
@@ -39,7 +39,8 @@ mod tests {
 
     #[test]
     fn replacement_is_complete_and_leaves_no_temporary_file() {
-        let root = std::env::temp_dir().join(format!("bmux-durable-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bmux-durable-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("metadata.json");
         write_atomic(&path, b"first").unwrap();
@@ -55,7 +56,8 @@ mod storage_tests {
     use super::*;
     #[test]
     fn private_tree_atomic_replace_and_no_replace_publication() {
-        let root = std::env::temp_dir().join(format!("bmux-private-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bmux-private-{}", switchy_uuid::Uuid::new_v4()));
         private_directory(&root).unwrap();
         private_directory(&root.join("nested/child")).unwrap();
         let path = root.join("state");
@@ -71,7 +73,8 @@ mod storage_tests {
     }
     #[test]
     fn failed_atomic_write_reports_the_operation_and_path() {
-        let root = std::env::temp_dir().join(format!("bmux-missing-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bmux-missing-{}", switchy_uuid::Uuid::new_v4()));
         let error = write_atomic(&root.join("state"), b"data").unwrap_err();
         assert!(format!("{error:#}").contains("creating durable temporary file"));
         assert!(format!("{error:#}").contains(&root.display().to_string()));

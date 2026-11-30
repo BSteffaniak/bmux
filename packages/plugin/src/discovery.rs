@@ -117,8 +117,8 @@ mod tests {
         DEFAULT_PLUGIN_MANIFEST_FILE, discover_plugin_manifests, discover_registered_plugins,
     };
     use std::fs;
-    fn temp_dir() -> tempfile::TempDir {
-        tempfile::Builder::new()
+    fn temp_dir() -> switchy_fs::standard::temp_dir::TempDir {
+        switchy_fs::standard::temp_dir::Builder::new()
             .prefix("bmux-plugin-discovery-")
             .tempdir()
             .expect("isolated temp dir should be created")

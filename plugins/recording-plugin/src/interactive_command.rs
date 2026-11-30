@@ -4,7 +4,7 @@ use bmux_plugin_sdk::NativeCommandContext;
 use bmux_recording_plugin_api::recording_process_v4 as process;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Default)]
 struct Options {

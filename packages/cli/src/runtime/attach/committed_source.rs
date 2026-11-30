@@ -5,7 +5,7 @@ use bmux_client::StreamingBmuxClient;
 
 pub(super) struct CommittedSource {
     id: String,
-    sent: Option<(u64, uuid::Uuid, u64)>,
+    sent: Option<(u64, switchy_uuid::Uuid, u64)>,
 }
 
 impl CommittedSource {
@@ -31,7 +31,7 @@ impl CommittedSource {
         bmux_broadcast_plugin::authorize_committed_output(client, runtime_dir)
             .await
             .ok()?;
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = switchy_uuid::Uuid::new_v4().to_string();
         match client::register(client, id.clone()).await {
             Ok(_) => Some(Self { id, sent: None }),
             Err(error) => {

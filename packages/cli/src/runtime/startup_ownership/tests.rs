@@ -1,7 +1,7 @@
 //! Isolated lifecycle protocol tests. Never select an installed runtime.
 use super::*;
 
-fn paths(root: &tempfile::TempDir) -> ConfigPaths {
+fn paths(root: &switchy_fs::standard::temp_dir::TempDir) -> ConfigPaths {
     ConfigPaths::new(
         root.path().join("config"),
         root.path().join("runtime"),
@@ -14,7 +14,7 @@ fn paths(root: &tempfile::TempDir) -> ConfigPaths {
 #[test]
 fn shared_ancestor_preserves_lifetime_exclusion_and_rejects_claim_symlinks() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
     let paths = paths(&root);
     let claim = StartupOwnership::acquire(&paths).unwrap();
@@ -35,7 +35,7 @@ fn shared_ancestor_preserves_lifetime_exclusion_and_rejects_claim_symlinks() {
 
 #[test]
 fn clean_release_is_not_extended_by_an_inherited_open_description() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let first = StartupOwnership::acquire(&paths).unwrap();
     // try_clone shares the same open file description as a descriptor inherited
@@ -53,7 +53,7 @@ fn clean_release_is_not_extended_by_an_inherited_open_description() {
 
 #[test]
 fn lifetime_exclusion_includes_before_readiness_and_releases_on_exit() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let claim = StartupOwnership::acquire(&paths).unwrap();
     // No socket or PID exists: the server is starting, not absent.
@@ -65,7 +65,7 @@ fn lifetime_exclusion_includes_before_readiness_and_releases_on_exit() {
 
 #[test]
 fn simultaneous_server_starts_have_one_lifetime_owner() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let barrier = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {
@@ -121,7 +121,7 @@ fn clean_stop_socket_owner_fixture() {
 #[cfg(unix)]
 #[switchy_async::test]
 async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     // The listener must never exist in the parallel test runner: unrelated
     // concurrent forks can inherit it until exec, correctly making it look live.
@@ -157,7 +157,7 @@ async fn clean_stop_then_restart_reclaims_only_recorded_socket() {
 #[switchy_async::test]
 async fn live_and_replacement_and_unknown_endpoints_are_preserved() {
     use std::os::unix::fs::symlink;
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let first = StartupOwnership::acquire(&paths).unwrap();
     let original = switchy_async::net::UnixListener::bind(paths.server_socket()).unwrap();
@@ -240,7 +240,7 @@ fn lifecycle_frontend_before_readiness() {
 
 #[test]
 fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let mut frontend = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -277,7 +277,7 @@ fn real_frontend_process_crash_before_readiness_keeps_server_owned() {
 
 #[test]
 fn frontend_loss_does_not_release_child_claim_and_server_crash_does() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let launch_lock = OpenOptions::new()
         .create(true)
@@ -323,7 +323,7 @@ fn frontend_loss_does_not_release_child_claim_and_server_crash_does() {
 #[cfg(unix)]
 #[test]
 fn corrupt_and_future_receipts_fail_even_without_an_endpoint() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     paths.ensure_runtime_dir().unwrap();
     for receipt in [
@@ -345,7 +345,7 @@ fn corrupt_and_future_receipts_fail_even_without_an_endpoint() {
 #[switchy_async::test]
 async fn windows_lifetime_claim_prevents_startup_and_pipe_name_remains_exclusive() {
     use switchy_async::net::windows::named_pipe::ServerOptions;
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     let claim = StartupOwnership::acquire(&paths).unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());
@@ -369,7 +369,7 @@ async fn windows_lifetime_claim_prevents_startup_and_pipe_name_remains_exclusive
 
 #[test]
 fn claim_path_must_not_be_symlink_or_directory() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = paths(&root);
     std::fs::create_dir_all(paths.runtime_dir.join(CLAIM_NAME)).unwrap();
     assert!(StartupOwnership::acquire(&paths).is_err());

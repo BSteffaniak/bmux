@@ -63,7 +63,7 @@ fn wait_restore(session: &mut PaneZoomSession<u32>, current: Option<u32>) {
 
 #[test]
 fn real_restore_loads_matching_namespace_and_pane_then_revalidates_source() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, mut state) = stored_session(root.path());
     let token = PaneViewRestoreToken::for_committed_pane("named-view", "committed-pane").unwrap();
     store
@@ -111,7 +111,7 @@ fn real_restore_loads_matching_namespace_and_pane_then_revalidates_source() {
 
 #[test]
 fn restore_mismatch_and_late_io_do_not_replace_user_intent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, mut state) = stored_session(root.path());
     let saved = PaneViewRestoreToken::for_committed_pane("named-view", "pane-a").unwrap();
     store
@@ -168,7 +168,7 @@ fn unnamed_window_has_no_restore_io_or_pane_writes() {
 
 #[test]
 fn remember_disabled_skips_real_restore_and_drops_pending_saves() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, _) = stored_session(root.path());
     let token = PaneViewRestoreToken::for_committed_pane("explicit-view", "pane").unwrap();
     store
@@ -202,7 +202,7 @@ fn remember_disabled_skips_real_restore_and_drops_pending_saves() {
 
 #[test]
 fn real_action_save_is_restored_by_another_named_view_session() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, mut state) = stored_session(root.path());
     let now = Instant::now();
     let token = PaneViewRestoreToken::for_committed_pane("explicit-view", "pane").unwrap();
@@ -719,7 +719,7 @@ fn queue_and_dequeue_failures_have_a_finite_retry_budget() {
 
 #[test]
 fn saved_requested_scale_survives_dpi_cap_and_independent_named_views() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, mut first) = stored_session(root.path());
     let token = PaneViewRestoreToken::for_committed_pane("same-name", "pane").unwrap();
     let binding = PaneViewBinding::new("first-instance", "pane/source").unwrap();
@@ -745,7 +745,7 @@ fn saved_requested_scale_survives_dpi_cap_and_independent_named_views() {
 
 #[test]
 fn invalidated_source_drops_queued_preferences_before_io_admission() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (store, mut state) = stored_session(root.path());
     let token = PaneViewRestoreToken::for_committed_pane("named", "pane").unwrap();
     let binding = PaneViewBinding::new("instance", "pane/source-a").unwrap();
@@ -768,7 +768,7 @@ fn invalidated_source_drops_queued_preferences_before_io_admission() {
 
 #[test]
 fn asynchronous_io_timeouts_stop_idle_polling() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let (_, mut state) = stored_session(root.path());
     let token = PaneViewRestoreToken::for_committed_pane("named", "pane").unwrap();
     let binding = PaneViewBinding::new("instance", "pane/source").unwrap();

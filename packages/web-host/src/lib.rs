@@ -417,7 +417,8 @@ pub async fn start(config: HostConfig, feed: SnapshotFeed) -> io::Result<HostHan
     let assets = assets::load(&config)?;
     let token = if config.auth_mode == AuthMode::Token {
         let mut entropy = [0_u8; 32];
-        getrandom::fill(&mut entropy).map_err(|_| io::Error::other("OS randomness unavailable"))?;
+        switchy_random::os_fill_bytes(&mut entropy)
+            .map_err(|_| io::Error::other("OS randomness unavailable"))?;
         Some(
             entropy
                 .iter()

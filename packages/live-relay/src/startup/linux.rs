@@ -185,7 +185,8 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     #[test]
     fn unsafe_volume_and_foreign_symlink_are_refused() {
-        let path = std::env::temp_dir().join(format!("relay-startup-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("relay-startup-{}", switchy_uuid::Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
         let file = File::open(&path).unwrap();
         // Ordinary test user cannot accidentally initialize/chown arbitrary paths.

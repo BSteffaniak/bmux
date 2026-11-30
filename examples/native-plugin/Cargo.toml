@@ -24,7 +24,7 @@ bmux_plugin_sdk             = { workspace = true }
 bmux_tab_bar_plugin_api     = { workspace = true }
 bmux_tabs_plugin_api        = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
-uuid                        = { workspace = true, features = ["std"] }
+switchy_uuid                = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

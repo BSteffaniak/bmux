@@ -190,7 +190,7 @@ mod tests {
     use super::*;
     #[test]
     fn entries_merge_without_cross_target_restore_or_legacy_replacement() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let legacy = temp.path().join("bmux-snapshot-v1.json");
         std::fs::write(&legacy, b"retained legacy bytes").unwrap();
         let first = ManagedCatalog::new(&legacy, "a".repeat(64), r#"{"build":"one"}"#).unwrap();
@@ -209,7 +209,7 @@ mod tests {
     }
     #[test]
     fn independent_target_writers_merge_all_layouts() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let legacy = temp.path().join("legacy.json");
         let workers: Vec<_> = (0..4)
             .map(|index| {
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn unknown_catalog_is_not_overwritten() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let catalog =
             ManagedCatalog::new(&temp.path().join("legacy"), "a".repeat(64), "{}").unwrap();
         std::fs::write(catalog.path(), br#"{"version":2,"targets":{}}"#).unwrap();

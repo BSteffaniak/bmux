@@ -417,7 +417,7 @@ pub(crate) fn preflight_publication(
     Ok(())
 }
 
-fn membership_command_id(member: &ClusterMember) -> Result<uuid::Uuid, String> {
+fn membership_command_id(member: &ClusterMember) -> Result<switchy_uuid::Uuid, String> {
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.membership-command.v1\0");
     digest.update(member.cluster_id.as_bytes());
@@ -425,9 +425,11 @@ fn membership_command_id(member: &ClusterMember) -> Result<uuid::Uuid, String> {
     digest.update(member.credential_serial.as_bytes());
     digest.update(format!("{:?}", member.state).as_bytes());
     let bytes: [u8; 32] = digest.finalize().into();
-    Ok(uuid::Uuid::from_bytes(bytes[..16].try_into().map_err(
-        |_| "membership command digest does not contain a UUID prefix".to_string(),
-    )?))
+    Ok(switchy_uuid::Uuid::from_bytes(
+        bytes[..16]
+            .try_into()
+            .map_err(|_| "membership command digest does not contain a UUID prefix".to_string())?,
+    ))
 }
 
 /// Applies a previously validated voter plan.

@@ -1696,7 +1696,7 @@ impl OwnedVoteStore {
             let cluster = String::from_utf8(get("cluster")?).map_err(io::Error::other)?;
             let bytes = crate::consensus_storage::encode_owned_snapshot(
                 &cluster,
-                &uuid::Uuid::new_v4().to_string(),
+                &switchy_uuid::Uuid::new_v4().to_string(),
                 applied,
                 &membership,
                 &get("control")?,
@@ -2217,7 +2217,7 @@ mod tests {
     #[test]
     fn staging_directory_rejects_leftovers_without_deleting_them() {
         let parent = std::env::temp_dir().canonicalize().unwrap();
-        let directory = tempfile::tempdir_in(parent).unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir_in(parent).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2256,7 +2256,7 @@ mod tests {
                 .unwrap(),
         );
         crate::consensus_network::verify_owned_append_response(&request, &response).unwrap();
-        request.request_id = uuid::Uuid::new_v4();
+        request.request_id = switchy_uuid::Uuid::new_v4();
         assert!(
             crate::consensus_network::verify_owned_append_response(&request, &response).is_err()
         );
@@ -2297,7 +2297,7 @@ mod tests {
             cluster_id: cluster_id.clone(),
             sender: local.as_bytes().to_vec(),
             recipient: peer.as_bytes().to_vec(),
-            request_id: uuid::Uuid::new_v4(),
+            request_id: switchy_uuid::Uuid::new_v4(),
             term: 1,
             previous: Some(position.clone()),
             entries: Vec::new(),
@@ -2327,7 +2327,7 @@ mod tests {
 
     #[test]
     fn append_commits_authority_and_repairs_membership_on_reopen() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority.redb");
         let leader = NodeId::from_bytes([1; 32]);
         let identity = |term, index| LogIdentity {
@@ -2387,7 +2387,7 @@ mod tests {
 
     #[test]
     fn committed_vote_survives_aborted_update_and_reopen() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         let mut store = OwnedVoteStore::create(&path, "cluster-a").unwrap();
         assert!(OwnedVoteStore::create(&path, "cluster-a").is_err());
@@ -2465,7 +2465,7 @@ mod tests {
     #[test]
     fn acknowledged_vote_survives_process_exit() {
         for abort in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("vote.redb");
             drop(OwnedVoteStore::create(&path, "cluster-a").unwrap());
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -2493,7 +2493,7 @@ mod tests {
 
     #[test]
     fn concurrent_initializers_publish_one_authority() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         let barrier = std::sync::Barrier::new(2);
         let (a, b) = std::thread::scope(|scope| {
@@ -2516,7 +2516,7 @@ mod tests {
 
     #[test]
     fn preflight_rejects_without_mutating_bytes() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         drop(Database::create(&path).unwrap());
         let legacy = std::fs::read(&path).unwrap();
@@ -2540,7 +2540,7 @@ mod tests {
 
     #[test]
     fn close_reports_sticky_backend_failure() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         let store = OwnedVoteStore::create(&path, "cluster-a").unwrap();
         store.status.store(2, std::sync::atomic::Ordering::SeqCst);
@@ -2553,7 +2553,7 @@ mod tests {
 
     #[test]
     fn waiting_operation_cannot_pass_a_failed_operation() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         OwnedVoteStore::create(&path, "cluster-a")
             .unwrap()
@@ -2601,7 +2601,7 @@ mod tests {
     #[test]
     fn publication_interruption_recovers_only_canonical_authority() {
         for point in ["before-publish", "after-publish"] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("vote.redb");
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -2636,7 +2636,7 @@ mod tests {
 
     #[test]
     fn unsupported_payload_is_rejected_without_mutating_authority() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         let store = OwnedVoteStore::create(&path, "cluster-a").unwrap();
         let tx = store.database.begin_write().unwrap();
@@ -2653,7 +2653,7 @@ mod tests {
 
     #[test]
     fn backend_rejects_growth_before_changing_file() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         OwnedVoteStore::create(&path, "cluster-a")
             .unwrap()
@@ -2677,7 +2677,7 @@ mod tests {
 
     #[test]
     fn preflight_admission_is_bounded_and_released() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         OwnedVoteStore::create(&path, "cluster-a")
             .unwrap()
@@ -2697,7 +2697,7 @@ mod tests {
 
     #[test]
     fn incomplete_metadata_is_not_initialized_on_open() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("vote.redb");
         drop(Database::create(&path).unwrap());
         assert!(OwnedVoteStore::open(&path, "cluster-a").is_err());
@@ -2853,12 +2853,12 @@ mod tests {
             schema_version: 1,
             principal_id: "principal:test".into(),
             command_id: CommandId {
-                value: uuid::Uuid::from_u128(command),
+                value: switchy_uuid::Uuid::from_u128(command),
             },
             issued_at_unix_ms: 50,
             request: ControlCommandRequest::CreateWorkspace {
                 workspace_id: WorkspaceId {
-                    value: uuid::Uuid::from_u128(workspace),
+                    value: switchy_uuid::Uuid::from_u128(workspace),
                 },
                 name: Some("owned".into()),
             },
@@ -2906,7 +2906,7 @@ mod tests {
     #[test]
     fn snapshot_install_rejects_membership_rewrite_at_matching_and_missing_boundaries() {
         for compact in [false, true] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("authority");
             let (mut store, bytes, boundary) = snapshot_install_fixture(&path);
             if compact {
@@ -2935,7 +2935,7 @@ mod tests {
 
     #[test]
     fn snapshot_install_rejects_equal_term_other_leader_and_replaces_uncommitted_suffix() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, bytes, boundary) = snapshot_install_fixture(&path);
         let membership = snapshot_membership(&bytes);
@@ -2999,7 +2999,7 @@ mod tests {
         assert!(!snapshot_install_fits(24 * 1024 * 1024, 1, 1, 1));
         assert!(!snapshot_install_fits(0, 1, 1, 8 * 1024 * 1024));
         assert!(snapshot_install_fits(1024 * 1024, 1024, 1024, 1024));
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, bytes, _) = snapshot_install_fixture(&path);
         // A large canonical control state: many individually bounded names,
@@ -3008,7 +3008,7 @@ mod tests {
             crate::consensus_storage::decode_owned_snapshot(&bytes).unwrap();
         let mut control = crate::control_state::ControlState::decode_snapshot(&control).unwrap();
         for index in 0..6144u128 {
-            let value = uuid::Uuid::from_u128(index + 100);
+            let value = switchy_uuid::Uuid::from_u128(index + 100);
             control.workspaces.insert(
                 value,
                 bmux_cluster_plugin_api::cluster_types::WorkspaceRecord {
@@ -3044,7 +3044,7 @@ mod tests {
 
     #[test]
     fn snapshot_install_capacity_counts_retained_suffix_without_poisoning() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, bytes, boundary) = snapshot_install_fixture(&path);
         store
@@ -3079,7 +3079,7 @@ mod tests {
 
     #[test]
     fn snapshot_install_roundtrip_preserves_vote_and_continuation() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (source, bytes, boundary) = snapshot_install_fixture(&root.path().join("source"));
         let path = root.path().join("target");
         let mut target = OwnedVoteStore::create(&path, "cluster").unwrap();
@@ -3128,7 +3128,7 @@ mod tests {
 
     #[test]
     fn snapshot_install_preserves_committed_suffix_and_rejects_rollback() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, bytes, boundary) = snapshot_install_fixture(&path);
         let next = at(1, 2);
@@ -3164,7 +3164,7 @@ mod tests {
 
     #[test]
     fn snapshot_install_rejects_stale_corrupt_and_foreign_objects() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (mut source, bytes, _) = snapshot_install_fixture(&root.path().join("source"));
         assert!(
             source
@@ -3200,7 +3200,7 @@ mod tests {
     #[test]
     fn snapshot_install_crash_recovers_one_atomic_authority() {
         for point in ["before-commit", "after-commit"] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let (source, bytes, boundary) = snapshot_install_fixture(&root.path().join("source"));
             let snapshot = root.path().join("snapshot");
             std::fs::write(&snapshot, &bytes).unwrap();
@@ -3257,7 +3257,7 @@ mod tests {
     #[test]
     fn snapshot_install_crash_replacement_preserves_acknowledged_state() {
         for point in ["before-commit", "after-commit"] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("target");
             let (mut target, _, boundary) = snapshot_install_fixture(&path);
             let command = proposal_command();
@@ -3354,7 +3354,7 @@ mod tests {
         assert_eq!(descriptor.last_included, Some(position));
         let restored = crate::control_state::ControlState::decode_snapshot(&control).unwrap();
         assert_eq!(restored.revision, 1);
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("installed");
         let mut installed = OwnedVoteStore::create(&path, "cluster").unwrap();
         installed.persist(store.state()).unwrap();
@@ -3372,7 +3372,7 @@ mod tests {
     #[test]
     fn application_crash_recovers_mutation_and_duplicate_together() {
         for point in ["before-commit", "after-commit"] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("authority.redb");
             let node = NodeId::from(1);
             let command = workspace_command(10, 20);
@@ -3435,7 +3435,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[test]
     fn applied_batch_mixed_entries_boundary_dedup_conflict_and_restart() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let node = NodeId::from(1);
         let membership = single_voter(node);
@@ -3456,7 +3456,7 @@ mod tests {
         conflict.request =
             bmux_cluster_plugin_api::cluster_types::ControlCommandRequest::CreateWorkspace {
                 workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                    value: uuid::Uuid::from_u128(99),
+                    value: switchy_uuid::Uuid::from_u128(99),
                 },
                 name: None,
             };
@@ -3556,7 +3556,7 @@ mod tests {
 
     #[test]
     fn applied_batch_byte_boundary_preserves_next_exact_identity() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (mut store, _, previous) = snapshot_install_fixture(&root.path().join("authority"));
         let command = proposal_at_framed_size(at(1, 2), 600 * 1024);
         let canonical = crate::control_codec::encode_control_command(&command);
@@ -3600,7 +3600,7 @@ mod tests {
 
     #[test]
     fn committed_entry_beyond_application_budget_fails_closed() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let node = NodeId::from(1);
         let mut store =
@@ -3659,7 +3659,7 @@ mod tests {
 
     #[test]
     fn applied_batch_decode_failure_never_acknowledges_partial_transaction() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, _, previous) = snapshot_install_fixture(&path);
         let before = control_bytes(&mut store);
@@ -3696,7 +3696,7 @@ mod tests {
 
     #[test]
     fn application_rejects_missing_committed_entry_atomically() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let node = NodeId::from(1);
         let mut store = OwnedVoteStore::bootstrap(
             &root.path().join("authority.redb"),
@@ -3739,7 +3739,7 @@ mod tests {
     }
 
     fn check_compaction_capacity(unapplied: u64) {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("capacity.redb");
         let node = NodeId::from(1);
         let mut store =
@@ -3781,7 +3781,7 @@ mod tests {
 
     #[test]
     fn engine_write_beyond_retention_requires_compaction_and_commits_nothing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("capacity.redb");
         let node = NodeId::from(1);
         let mut store =
@@ -3845,7 +3845,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     #[test]
     fn publishing_never_compacts_and_compaction_follows_the_published_boundary() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let node = NodeId::from(1);
         let mut store =
@@ -4032,7 +4032,7 @@ mod tests {
             ),
         ];
         for (name, compact, corrupt) in cases {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("authority");
             // Coherent base: genesis, applied boundary 1 (published), committed 2.
             let (mut store, bytes, _) = snapshot_install_fixture(&path);
@@ -4064,7 +4064,7 @@ mod tests {
     #[test]
     fn remote_snapshot_receipts_reject_future_applied_conflict_and_term_on_read_and_reopen() {
         for corruption in 0..3 {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let path = root.path().join("authority");
             let (mut store, _, boundary) = snapshot_install_fixture(&path);
             let mut receipt = [0; INSTALL_RECEIPT_BYTES];
@@ -4098,14 +4098,15 @@ mod tests {
 
     #[test]
     fn remote_snapshot_receipt_window_corruption_and_old_format_fail_closed() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let (mut store, bytes, boundary) = snapshot_install_fixture(&path);
         let mut first = [0; INSTALL_RECEIPT_BYTES];
         let mut latest = first;
         for sequence in 0..=MAX_INSTALL_RECEIPTS as u64 {
             let mut receipt = [0; INSTALL_RECEIPT_BYTES];
-            receipt[..16].copy_from_slice(uuid::Uuid::from_u128(u128::from(sequence)).as_bytes());
+            receipt[..16]
+                .copy_from_slice(switchy_uuid::Uuid::from_u128(u128::from(sequence)).as_bytes());
             receipt[16..48].copy_from_slice(boundary.leader.as_bytes());
             receipt[64..72].copy_from_slice(&sequence.to_le_bytes());
             receipt[72..104].copy_from_slice(&Sha256::digest(&bytes));
@@ -4161,7 +4162,7 @@ mod tests {
 
     #[test]
     fn owned_storage_installs_only_the_exact_accepted_snapshot() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (source, bytes, boundary) = snapshot_install_fixture(&root.path().join("source"));
         let membership = snapshot_membership(&bytes);
         let path = root.path().join("target");
@@ -4220,7 +4221,7 @@ mod tests {
 
     #[test]
     fn owned_storage_applies_across_bounded_batches_and_never_short() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("authority");
         let node = NodeId::from(1);
         let store = OwnedVoteStore::bootstrap(&path, "cluster", node, single_voter(node)).unwrap();

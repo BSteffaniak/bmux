@@ -5,7 +5,7 @@ use bmux_plugin::{
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::extension_retained::{
     ExtensionLayerDiffPlan, ExtensionRetainedLayerSnapshot, build_extension_layer_diff_plan,

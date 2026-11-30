@@ -220,9 +220,10 @@ fn development_paths(name: Option<&str>) -> SandboxPaths {
     if paths.config_paths.server_socket().as_os_str().len() >= 100 {
         // macOS's default TMPDIR alone can consume most of sockaddr_un.
         // Keep all owned paths together under a private short temporary root.
-        return SandboxPaths::at_root(
-            PathBuf::from("/tmp").join(format!("bmux-sbx-{}", uuid::Uuid::new_v4().simple())),
-        );
+        return SandboxPaths::at_root(PathBuf::from("/tmp").join(format!(
+            "bmux-sbx-{}",
+            switchy_uuid::Uuid::new_v4().simple()
+        )));
     }
     paths
 }
@@ -348,20 +349,20 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn private_test_root(temp: &tempfile::TempDir) -> PathBuf {
+    fn private_test_root(temp: &switchy_fs::standard::temp_dir::TempDir) -> PathBuf {
         let path = temp.path().join("private");
         drop(windows::Tree::create(&path).unwrap());
         path
     }
 
     #[cfg(not(windows))]
-    fn private_test_root(temp: &tempfile::TempDir) -> PathBuf {
+    fn private_test_root(temp: &switchy_fs::standard::temp_dir::TempDir) -> PathBuf {
         temp.path().to_owned()
     }
 
     #[test]
     fn private_snapshot_is_create_only_and_rejects_unknown_versions() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = private_test_root(&temp);
         let file = root.join("snapshot");
         private_write(&file, b"secret").unwrap();
@@ -386,7 +387,7 @@ mod tests {
 
     #[test]
     fn environment_routes_owned_directories_into_sandbox() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut sandbox = SandboxPaths::new(None);
         sandbox.root_dir = private_test_root(&temp);
         private_write(&sandbox.root_dir.join(DESCRIPTOR), b"{}").unwrap();

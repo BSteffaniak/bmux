@@ -376,7 +376,7 @@ mod tests {
     fn saved_window_target_restores_new_windows_without_mutating_existing_ones() {
         use crate::configuration::{ConfigOptions, SourcePolicy};
         use crate::runtime_paths::BtermPaths;
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let configuration = ConfigOptions {
             policy: SourcePolicy::Explicit,
             ..Default::default()

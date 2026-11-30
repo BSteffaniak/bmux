@@ -21,7 +21,7 @@ use bmux_tui_components::toast_stack::{
     ToastItem, ToastSeverity, ToastStackComponent, ToastStackPolicy, ToastStackState,
     ToastStackStyles,
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::{CompanionState, LAYOUT_ID, OWNER, external::notification_expired};
 

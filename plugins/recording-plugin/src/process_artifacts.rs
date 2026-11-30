@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub(crate) type ProcessRecordingEvent =
     RecordingEventEnvelope<bmux_ipc::Event, bmux_ipc::ErrorCode>;
@@ -231,7 +231,8 @@ fn publish_directory_noreplace(source: &Path, target: &Path) -> Result<()> {
 mod publication_tests {
     #[test]
     fn no_replace_publication_rejects_competing_empty_directory() {
-        let root = std::env::temp_dir().join(format!("bmux-no-replace-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bmux-no-replace-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let source = root.join("staging");
         let target = root.join("published");

@@ -392,7 +392,7 @@ where
             let mut routes = Vec::with_capacity(executions.len());
             for execution in executions {
                 let lease = bmux_cluster_plugin_api::cluster_types::CommandId {
-                    value: uuid::Uuid::new_v4(),
+                    value: switchy_uuid::Uuid::new_v4(),
                 };
                 let (endpoint, authority) = self
                     .worker_authority(
@@ -598,9 +598,9 @@ mod tests {
     #[test]
     fn projects_nested_logical_layout_exactly() {
         use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
-        let first = uuid::Uuid::from_u128(1);
-        let second = uuid::Uuid::from_u128(2);
-        let third = uuid::Uuid::from_u128(3);
+        let first = switchy_uuid::Uuid::from_u128(1);
+        let second = switchy_uuid::Uuid::from_u128(2);
+        let third = switchy_uuid::Uuid::from_u128(3);
         let layout = PaneLayoutNode::Split {
             direction: PaneSplitDirection::Vertical,
             ratio_percent: 40,
@@ -642,11 +642,11 @@ mod tests {
     #[test]
     fn explicit_unknown_tab_fails_instead_of_falling_back() {
         let workspace_id = WorkspaceId {
-            value: uuid::Uuid::from_u128(1),
+            value: switchy_uuid::Uuid::from_u128(1),
         };
         let tab = bmux_cluster_plugin_api::cluster_types::LogicalTabRecord {
             tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                value: uuid::Uuid::from_u128(2),
+                value: switchy_uuid::Uuid::from_u128(2),
             },
             workspace_id: workspace_id.clone(),
             name: None,
@@ -665,7 +665,7 @@ mod tests {
             select_layout_tab(
                 &tabs,
                 Some(&bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                    value: uuid::Uuid::from_u128(3),
+                    value: switchy_uuid::Uuid::from_u128(3),
                 }),
                 &workspace_id,
             )
@@ -677,13 +677,13 @@ mod tests {
     fn projected_layout_requires_exactly_one_rect_for_every_pane() {
         let pane = |id: u128| bmux_cluster_plugin_api::cluster_types::LogicalPaneRecord {
             pane_id: bmux_cluster_plugin_api::cluster_types::LogicalPaneId {
-                value: uuid::Uuid::from_u128(id),
+                value: switchy_uuid::Uuid::from_u128(id),
             },
             workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                value: uuid::Uuid::nil(),
+                value: switchy_uuid::Uuid::nil(),
             },
             tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId {
-                value: uuid::Uuid::nil(),
+                value: switchy_uuid::Uuid::nil(),
             },
             name: None,
             restart_policy: bmux_cluster_plugin_api::cluster_types::PaneRestartPolicy::Manual,
@@ -700,7 +700,7 @@ mod tests {
         let panes = vec![pane(1), pane(2)];
         let rect = |id: u128| AttachLayoutRect {
             pane_id: bmux_cluster_plugin_api::cluster_types::LogicalPaneId {
-                value: uuid::Uuid::from_u128(id),
+                value: switchy_uuid::Uuid::from_u128(id),
             },
             x: 0,
             y: 0,
@@ -719,10 +719,10 @@ mod tests {
             direction: bmux_attach_layout_protocol::PaneSplitDirection::Vertical,
             ratio_percent: 100,
             first: Box::new(bmux_attach_layout_protocol::PaneLayoutNode::Leaf {
-                pane_id: uuid::Uuid::from_u128(1),
+                pane_id: switchy_uuid::Uuid::from_u128(1),
             }),
             second: Box::new(bmux_attach_layout_protocol::PaneLayoutNode::Leaf {
-                pane_id: uuid::Uuid::from_u128(2),
+                pane_id: switchy_uuid::Uuid::from_u128(2),
             }),
         };
         assert!(

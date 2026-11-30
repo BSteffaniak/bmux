@@ -1065,7 +1065,7 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
 
 #[test]
 fn fixture_terminal_renders_screen_and_answers_typed_commands() {
-    let root = tempfile::tempdir().expect("terminal root");
+    let root = switchy_fs::standard::temp_dir::tempdir().expect("terminal root");
     let env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = vec![
         ("ENV".into(), None),
         ("PS1".into(), Some("$ ".into())),

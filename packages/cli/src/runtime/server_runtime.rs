@@ -480,7 +480,8 @@ mod tests {
 
     #[test]
     fn pid_publication_never_exposes_partial_contents() {
-        let root = std::env::temp_dir().join(format!("bmux-pid-publish-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bmux-pid-publish-{}", switchy_uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("server.pid");
         publish_server_pid_file(&path, 111).unwrap();

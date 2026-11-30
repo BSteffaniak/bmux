@@ -674,7 +674,7 @@ fn reconcile_client_membership_local(
     drop(manager);
 
     Ok(SessionAck {
-        id: next.unwrap_or_else(::uuid::Uuid::nil),
+        id: next.unwrap_or_else(::switchy_uuid::Uuid::nil),
     })
 }
 
@@ -711,7 +711,7 @@ async fn new_session_with_context(
     Ok(SessionAck { id: context.id })
 }
 
-fn record_selected_context_outcome(cx: &Call, context_id: ::uuid::Uuid) {
+fn record_selected_context_outcome(cx: &Call, context_id: ::switchy_uuid::Uuid) {
     cx.record_outcome(
         COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
         serde_json::json!(context_id),
@@ -1020,7 +1020,7 @@ mod tests {
     /// activation, as the host binder does.
     fn activated_instance(host: &Arc<PluginStateRegistry>) -> SessionsPlugin {
         let scope = bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::uuid::Uuid::new_v4()),
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::switchy_uuid::Uuid::new_v4()),
         )
         .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
         .expect("activation scope");
@@ -1269,8 +1269,8 @@ mod tests {
     #[tokio::test]
     async fn cli_new_session_dispatches_context_creation_without_local_state_or_preallocation() {
         use bmux_contexts_plugin_api::contexts_commands::ContextAck;
-        let context_id = ::uuid::Uuid::from_u128(123);
-        let session_id = ::uuid::Uuid::from_u128(456);
+        let context_id = ::switchy_uuid::Uuid::from_u128(123);
+        let session_id = ::switchy_uuid::Uuid::from_u128(456);
         for name in [None, Some("remote-work".to_string())] {
             let calls = Arc::new(AtomicUsize::new(0));
             // No activation or registry setup: the CLI is a remote caller only.
@@ -1408,7 +1408,7 @@ mod tests {
 
     #[test]
     fn selected_context_outcome_records_new_context_id() {
-        let context_id = ::uuid::Uuid::from_u128(42);
+        let context_id = ::switchy_uuid::Uuid::from_u128(42);
         let cx = Call::detached().with_outcome();
         record_selected_context_outcome(&cx, context_id);
 
@@ -1423,7 +1423,7 @@ mod tests {
 
     #[test]
     fn pane_runtime_session_selector_converts_id_to_bpdl_record_shape() {
-        let id = uuid::Uuid::new_v4();
+        let id = switchy_uuid::Uuid::new_v4();
         let selector = pane_runtime_session_selector(PrimitiveSessionSelector::ById(id));
 
         assert_eq!(selector.id, Some(id));
@@ -1441,7 +1441,7 @@ mod tests {
 
     #[test]
     fn attach_session_request_uses_generated_bpdl_struct_shape() {
-        let id = uuid::Uuid::new_v4();
+        let id = switchy_uuid::Uuid::new_v4();
         let request =
             bmux_pane_runtime_plugin_api::attach_runtime_commands::client::AttachSessionRequest {
                 selector: pane_runtime_session_selector(PrimitiveSessionSelector::ById(id)),

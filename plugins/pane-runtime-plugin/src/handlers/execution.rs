@@ -102,7 +102,7 @@ fn cluster_execution_input(ctx: &NativeServiceContext) -> bool {
 pub(crate) fn local_input_authority(
     host: &crate::runtime::PaneRuntimeHost,
     ctx: &NativeServiceContext,
-    session_id: uuid::Uuid,
+    session_id: switchy_uuid::Uuid,
 ) -> crate::runtime::input_authority::InputAuthority {
     let ctx = ctx.clone();
     let host = host.clone();

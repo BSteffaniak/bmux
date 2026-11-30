@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use switchy_async::time::Instant;
 use switchy_fs::sync::{Dir, File, FileKind, Metadata, OpenOptions};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TransferKey {
@@ -634,9 +634,9 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn private_root() -> tempfile::TempDir {
+    fn private_root() -> switchy_fs::standard::temp_dir::TempDir {
         let parent = std::env::temp_dir().canonicalize().unwrap();
-        tempfile::tempdir_in(parent).unwrap()
+        switchy_fs::standard::temp_dir::tempdir_in(parent).unwrap()
     }
 
     #[test]

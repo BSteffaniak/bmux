@@ -16,7 +16,7 @@ serde_json = { workspace = true }
 thiserror  = { workspace = true }
 
 [dev-dependencies]
-tempfile         = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 moosicbox_log_runtime = { workspace = true, features = ["file"] }
 
 [features]

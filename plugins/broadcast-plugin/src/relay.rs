@@ -7,7 +7,7 @@ use switchy_http::{
 };
 use switchy_http_wire::{Headers, Scheme, Url};
 use tokio::sync::Mutex;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 type Socket = WebSocket<Transport>;

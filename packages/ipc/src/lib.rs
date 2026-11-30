@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub mod compressed_stream;
 pub mod compression;

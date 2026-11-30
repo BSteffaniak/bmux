@@ -262,7 +262,7 @@ pub struct NativeCommandContext {
     /// server-internal invocations where no specific client is
     /// associated.
     #[serde(default)]
-    pub caller_client_id: Option<uuid::Uuid>,
+    pub caller_client_id: Option<switchy_uuid::Uuid>,
     /// How the host dispatched this command.
     ///
     /// Plugins use this to decide whether writing to `stdout` is
@@ -385,7 +385,7 @@ pub struct NativeServiceContext {
     /// server-internal invocations where no specific client is
     /// associated (e.g. CLI subcommands without an attached session).
     #[serde(default)]
-    pub caller_client_id: Option<uuid::Uuid>,
+    pub caller_client_id: Option<switchy_uuid::Uuid>,
     /// Cancellation state for this service invocation.
     #[serde(default)]
     pub cancellation: CancellationToken,
@@ -443,7 +443,7 @@ pub enum HostKernelBridge {
     Bound {
         version: u16,
         pointer: u64,
-        token: uuid::Uuid,
+        token: switchy_uuid::Uuid,
         ownership: u64,
     },
 }
@@ -515,7 +515,7 @@ impl<'de> Deserialize<'de> for HostKernelBridge {
             Bound {
                 version: u16,
                 pointer: u64,
-                token: uuid::Uuid,
+                token: switchy_uuid::Uuid,
                 ownership: u64,
             },
         }
@@ -553,7 +553,7 @@ impl HostKernelBridge {
     #[must_use]
     pub fn bound(
         pointer: HostKernelBridgeFn,
-        token: uuid::Uuid,
+        token: switchy_uuid::Uuid,
         ownership: BridgeOwnershipFn,
     ) -> Self {
         let bridge = std::mem::ManuallyDrop::new(Self::Bound {
@@ -570,7 +570,7 @@ impl HostKernelBridge {
     }
 
     #[must_use]
-    pub const fn token(&self) -> Option<uuid::Uuid> {
+    pub const fn token(&self) -> Option<switchy_uuid::Uuid> {
         match self {
             Self::Legacy(_) => None,
             Self::Bound { token, .. } => Some(*token),
@@ -634,7 +634,7 @@ impl HostKernelBridge {
 pub struct HostKernelBridgeRequest {
     /// Opaque host-issued invocation capability, not a claimed identity.
     #[serde(default)]
-    pub context_token: Option<uuid::Uuid>,
+    pub context_token: Option<switchy_uuid::Uuid>,
     /// Opaque invocation identity used to replay an oversized response without
     /// re-executing a side-effecting host operation.
     #[serde(default)]
@@ -912,7 +912,8 @@ mod tests {
         ) -> i32 {
             0
         }
-        let bridge = super::HostKernelBridge::bound(invoke, uuid::Uuid::from_u128(1), ownership);
+        let bridge =
+            super::HostKernelBridge::bound(invoke, switchy_uuid::Uuid::from_u128(1), ownership);
         assert_eq!(OWNERS.load(Ordering::SeqCst), 1);
         let cloned = bridge.clone();
         let bytes = super::encode_service_message(&bridge).unwrap();
@@ -928,7 +929,8 @@ mod tests {
         assert_eq!(OWNERS.load(Ordering::SeqCst), 1);
         drop(decoded);
         assert_eq!(OWNERS.load(Ordering::SeqCst), 0);
-        let failed = super::HostKernelBridge::bound(invoke, uuid::Uuid::from_u128(1), ownership);
+        let failed =
+            super::HostKernelBridge::bound(invoke, switchy_uuid::Uuid::from_u128(1), ownership);
         drop(failed);
         assert_eq!(OWNERS.load(Ordering::SeqCst), 0);
     }

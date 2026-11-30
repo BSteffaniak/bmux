@@ -200,8 +200,8 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
-    fn graph() -> tempfile::TempDir {
-        let directory = tempfile::tempdir().unwrap();
+    fn graph() -> switchy_fs::standard::temp_dir::TempDir {
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = directory.path();
         fs::write(
             root.join("Cargo.toml"),
@@ -309,7 +309,7 @@ mod tests {
         .unwrap();
         assert!(inputs(root).is_err());
         assert!(identity(root, &[PathBuf::from("packages/shared/src/resource.bin")]).is_err());
-        let other = tempfile::tempdir().unwrap();
+        let other = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(other.path().join("Cargo.toml"), "[package]\nname='other'\n").unwrap();
         symlink(other.path(), root.join("packages/external")).unwrap();
         assert!(dependency_path(root, Path::new(""), Path::new("packages/external")).is_err());

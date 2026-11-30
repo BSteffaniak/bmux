@@ -9,7 +9,7 @@ fn acl(path: &Path) -> Vec<u8> {
 
 #[test]
 fn broad_parent_stays_broad_but_owned_tree_and_snapshots_are_private() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let parent = temp.path().join("broad");
     std::fs::create_dir(&parent).unwrap();
     // Deliberately broad only inside this test's disposable directory. Production
@@ -66,7 +66,7 @@ fn broad_parent_stays_broad_but_owned_tree_and_snapshots_are_private() {
 
 #[test]
 fn rejects_junction_ancestor_without_repairing_target() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let target = temp.path().join("target");
     std::fs::create_dir(&target).unwrap();
     let before = acl(&target);
@@ -86,7 +86,7 @@ fn rejects_junction_ancestor_without_repairing_target() {
 
 #[test]
 fn rejects_existing_broad_owned_subdirectory_without_repair() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let root = temp.path().join("owned");
     let tree = Tree::create(&root).unwrap();
     let broad = root.join("broad");

@@ -69,7 +69,7 @@ use bmux_tabs_plugin_api::tabs_personal_views::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 pub mod attachments;
 

@@ -20,7 +20,7 @@ bmux_tabs_plugin_api       = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 toml                       = { workspace = true }
 tracing                    = { workspace = true }
-uuid                       = { workspace = true, features = ["std"] }
+switchy_uuid               = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }

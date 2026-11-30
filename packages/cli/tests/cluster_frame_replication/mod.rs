@@ -92,7 +92,7 @@ fn command(request: ControlCommandRequest) -> ControlCommand {
         schema_version: 1,
         principal_id: PRINCIPAL.to_string(),
         command_id: CommandId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         },
         issued_at_unix_ms: u64::try_from(
             std::time::SystemTime::now()
@@ -163,13 +163,13 @@ impl ClusterPane {
             .expect("initialized node has a cluster id");
         let node_id = identity.node_id;
         let workspace_id = WorkspaceId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         };
         let tab_id = LogicalTabId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         };
         let pane_id = LogicalPaneId {
-            value: uuid::Uuid::new_v4(),
+            value: switchy_uuid::Uuid::new_v4(),
         };
         let revision = mutate(
             client,
@@ -237,13 +237,17 @@ impl ClusterPane {
 
     /// Assign the pane's next execution generation to this node, running `launch`; the leader's
     /// reconciler launches it on the worker. Returns the new execution's id.
-    async fn assign(&self, client: &mut BmuxClient, launch: WorkerLaunchSpec) -> uuid::Uuid {
+    async fn assign(
+        &self,
+        client: &mut BmuxClient,
+        launch: WorkerLaunchSpec,
+    ) -> switchy_uuid::Uuid {
         let pane = self.record(client).await;
         let generation = pane
             .execution
             .as_ref()
             .map_or(0, |current| current.generation);
-        let execution_id = uuid::Uuid::new_v4();
+        let execution_id = switchy_uuid::Uuid::new_v4();
         mutate(
             client,
             ControlCommandRequest::AssignExecution {
@@ -266,7 +270,7 @@ impl ClusterPane {
 
     /// Wait for `execution_id` to be the pane's ready execution (setup only: the reconciler
     /// launches it in the background, before any attach exists).
-    async fn await_ready(&self, client: &mut BmuxClient, execution_id: uuid::Uuid) {
+    async fn await_ready(&self, client: &mut BmuxClient, execution_id: switchy_uuid::Uuid) {
         let deadline = switchy_async::time::Instant::now() + LAUNCH_DEADLINE;
         loop {
             let pane = self.record(client).await;
@@ -310,7 +314,7 @@ fn shows(state: &mut AttachState, text: &str) -> bool {
         .any(|(_, _, screen)| screen.contains(text))
 }
 
-fn has_stream(state: &AttachState, execution_id: uuid::Uuid) -> bool {
+fn has_stream(state: &AttachState, execution_id: switchy_uuid::Uuid) -> bool {
     let stream_id = format!("execution:{execution_id}");
     state
         .resume_state()
@@ -319,7 +323,7 @@ fn has_stream(state: &AttachState, execution_id: uuid::Uuid) -> bool {
         .any(|cursor| cursor.stream_id.as_str() == stream_id)
 }
 
-fn execution_stream(state: &AttachState, execution_id: uuid::Uuid) -> AttachStreamCursor {
+fn execution_stream(state: &AttachState, execution_id: switchy_uuid::Uuid) -> AttachStreamCursor {
     let stream_id = format!("execution:{execution_id}");
     let streams = state.resume_state().streams;
     streams
@@ -420,7 +424,7 @@ impl Attached {
         pushed
     }
 
-    async fn type_line(&mut self, execution_id: uuid::Uuid, line: &str) {
+    async fn type_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) {
         let stream = execution_stream(&self.state, execution_id);
         self.command_sequence += 1;
         self.session

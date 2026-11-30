@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 bmux_mobile_core = { workspace = true }
 thiserror        = { workspace = true }
 uniffi           = { workspace = true, features = ["cli"] }
-uuid             = { workspace = true, features = ["v4"] }
+switchy_uuid     = { workspace = true, features = ["native"] }
 
 [features]
 default = []
@@ -25,4 +25,4 @@ default = []
 fail-on-warnings = ["bmux_mobile_core/fail-on-warnings"]
 
 [dev-dependencies]
-tempfile = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }

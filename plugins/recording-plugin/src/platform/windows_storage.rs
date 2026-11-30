@@ -122,7 +122,7 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("private directory has no parent"))?;
     let _parent = checked_with_policy(parent, true, true)?;
-    let temporary = parent.join(format!(".recording-dir-{}", uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!(".recording-dir-{}", switchy_uuid::Uuid::new_v4()));
     let security = Security::current_user()?;
     let attributes = security.attributes();
     let name = wide(temporary.as_os_str())?;
@@ -150,7 +150,10 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("private file has no parent"))?;
-    let temporary = parent.join(format!(".recording-create-{}", uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!(
+        ".recording-create-{}",
+        switchy_uuid::Uuid::new_v4()
+    ));
     let file = create_raw(&temporary)?;
     file.sync_all()?;
     drop(file);
@@ -207,7 +210,8 @@ mod tests {
 
     #[test]
     fn fresh_private_tree_below_inherited_tempfile_parent() {
-        let parent = tempfile::tempdir().expect("create inherited tempfile parent");
+        let parent =
+            switchy_fs::standard::temp_dir::tempdir().expect("create inherited tempfile parent");
         // Match ConfigPaths: the generic data directory is not a recording leaf.
         let data = parent.path().join("data");
         std::fs::create_dir(&data).expect("create generic inherited data directory");
@@ -226,7 +230,7 @@ mod tests {
 
     #[test]
     fn validation_error_identifies_parent_policy_and_original_cause() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let file = parent.path().join("not-directory");
         std::fs::write(&file, b"data").unwrap();
         let error = create_private_directory(&file.join("leaf")).unwrap_err();

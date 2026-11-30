@@ -1082,7 +1082,7 @@ inherit_base = false
     #[test]
     fn manifest_load_from_file_and_get() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(
             &path,
@@ -1111,7 +1111,7 @@ runtime_dir = "/tmp/runtime-dev"
     #[test]
     fn manifest_detects_duplicate_runtime_dir() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(
             &path,
@@ -1133,7 +1133,7 @@ runtime_dir = "/tmp/shared"
     #[test]
     fn manifest_extend_merges_files() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let child = tmp.path().join("child.toml");
         std::fs::write(
             &child,
@@ -1212,7 +1212,7 @@ runtime_dir = "/tmp/main"
     #[test]
     fn write_slot_block_creates_file_when_absent() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         let block = NewSlotBlock {
             name: "cursor".into(),
@@ -1231,7 +1231,7 @@ runtime_dir = "/tmp/main"
     #[test]
     fn write_slot_block_appends_to_existing_file() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(
             &path,
@@ -1251,7 +1251,7 @@ runtime_dir = "/tmp/main"
     #[test]
     fn write_slot_block_refuses_duplicate() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         let block = NewSlotBlock {
             name: "dev".into(),
@@ -1266,7 +1266,7 @@ runtime_dir = "/tmp/main"
     #[test]
     fn remove_slot_block_drops_named_block() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(
             &path,
@@ -1282,7 +1282,7 @@ runtime_dir = "/tmp/main"
     #[test]
     fn remove_slot_block_unknown_slot_errors() {
         let _g = env_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = tmp.path().join("slots.toml");
         std::fs::write(&path, "[slots.only]\nbinary = \"/tmp/bmux\"\n").unwrap();
         let err = remove_slot_block(&path, "absent").unwrap_err();

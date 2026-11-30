@@ -54,7 +54,7 @@ fn shared_bundle() -> &'static Path {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-        let staging = tempfile::Builder::new()
+        let staging = switchy_fs::standard::temp_dir::Builder::new()
             .prefix(".bterm-inspection-bundle-")
             .tempdir_in(parent)
             .unwrap()

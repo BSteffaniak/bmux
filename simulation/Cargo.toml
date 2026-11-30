@@ -24,10 +24,11 @@ bmux_tui            = { path = "../packages/tui", default-features = false }
 bmux_tui_components = { path = "../packages/tui-components", default-features = false }
 switchy_async       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-uuid                = { version = "1", default-features = false }
+switchy_uuid        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 simvar              = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_env         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_random      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_cargo       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }
 switchy_simulation  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

@@ -24,7 +24,7 @@ use bmux_attach_layout_protocol::{
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Opaque projection of a removed session runtime — carries the info
 /// server needs after `remove_runtime` without leaking the concrete

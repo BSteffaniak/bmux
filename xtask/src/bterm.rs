@@ -84,7 +84,7 @@ pub fn stage(workspace: &Path, source: &Path, destination: &Path, target: &str) 
         .parent()
         .ok_or_else(|| error("destination requires a parent"))?;
     fs::create_dir_all(parent)?;
-    let staging = tempfile::tempdir_in(parent)?;
+    let staging = switchy_fs::standard::temp_dir::tempdir_in(parent)?;
     let payload = staging.path().join("payload");
     let mac = target.contains("apple-darwin");
     let root = if mac {
@@ -260,7 +260,10 @@ mod tests {
     #[test]
     fn stages_all_platform_layouts_and_detects_corruption() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir_in(
+            std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap();
         let source = dir.path().join("source");
         fs::create_dir(&source).unwrap();
         for name in [
@@ -327,7 +330,7 @@ mod tests {
     }
     #[test]
     fn rejects_traversal_and_duplicate_roles() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(dir.path().join("binary"), "fixture").unwrap();
         let make = |path: &str| Artifact {
             role: "frontend".into(),
@@ -359,7 +362,7 @@ mod tests {
     #[test]
     fn rejects_symlinked_bundle_artifact() {
         use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(dir.path().join("outside"), "fixture").unwrap();
         symlink("outside", dir.path().join("binary")).unwrap();
         let manifest = Manifest {
@@ -382,7 +385,7 @@ mod tests {
 
     #[test]
     fn missing_companion_does_not_publish() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let destination = dir.path().join("bundle");
         assert!(
             stage(

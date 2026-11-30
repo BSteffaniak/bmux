@@ -447,7 +447,7 @@ pub struct GatewayRuntime {
     paths: Mutex<Option<ConfigPaths>>,
     states: Mutex<BTreeMap<String, ClusterGatewayRuntimeState>>,
     #[cfg(test)]
-    _root: Option<tempfile::TempDir>,
+    _root: Option<switchy_fs::standard::temp_dir::TempDir>,
 }
 
 impl GatewayRuntime {
@@ -473,7 +473,7 @@ impl GatewayRuntime {
     /// A runtime persisting under its own private directory.
     #[cfg(test)]
     fn for_tests() -> Self {
-        let root = tempfile::tempdir().expect("gateway test directory");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("gateway test directory");
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),
@@ -4359,7 +4359,7 @@ mod tests {
 
     #[test]
     fn persisted_state_round_trips() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),

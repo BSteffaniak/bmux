@@ -14,9 +14,16 @@ simvar                  = { workspace = true, features = ["fs", "random", "time"
 switchy_async           = { workspace = true, features = ["simulator", "time"] }
 switchy_fs              = { workspace = true, features = ["simulator", "sync"] }
 switchy_time            = { workspace = true, features = ["simulator"] }
-uuid                    = { workspace = true }
+# The cluster plugin's networking (iroh) still reaches `getrandom` 0.4, which simulation
+# builds send to the run's seed through switchy_random's custom backend.
+switchy_random = { workspace = true, features = ["getrandom"] }
+switchy_uuid            = { workspace = true }
 
 [features]
 default = []
 
 fail-on-warnings = []
+
+[package.metadata.cargo-machete]
+# Linked for its `getrandom` custom-backend symbol only (no source reference).
+ignored = ["switchy_random"]

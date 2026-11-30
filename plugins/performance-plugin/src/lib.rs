@@ -1293,7 +1293,7 @@ mod tests {
     }
     #[test]
     fn performance_snapshot_projects_bounded_pane_facts() {
-        let pane_id = uuid::Uuid::from_u128(42);
+        let pane_id = switchy_uuid::Uuid::from_u128(42);
         let snapshot = MetricsSnapshot {
             sampled_at_epoch_ms: 1,
             panes: BTreeMap::from([(

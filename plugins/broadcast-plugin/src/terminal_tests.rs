@@ -53,7 +53,7 @@ async fn negotiation_reconstructs_delta_before_latest_coalescing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let executable = root.path().join("observer-fixture");
     let bytes = b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo fixture; exit 0; fi\nexit 7\n";
     std::fs::write(&executable, bytes).unwrap();

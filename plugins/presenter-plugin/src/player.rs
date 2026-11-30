@@ -135,7 +135,7 @@ fn prepare_states(
 #[derive(Clone)]
 struct CommittedDemo {
     id: String,
-    owner_epoch: uuid::Uuid,
+    owner_epoch: switchy_uuid::Uuid,
     generation: Option<u64>,
 }
 
@@ -220,7 +220,7 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub(crate) fn audience_epoch(&self) -> (u64, Vec<(&str, uuid::Uuid)>) {
+    pub(crate) fn audience_epoch(&self) -> (u64, Vec<(&str, switchy_uuid::Uuid)>) {
         let demos = self.live_demos.as_ref().map_or_else(Vec::new, |demos| {
             demos
                 .entries
@@ -1493,7 +1493,7 @@ fn paint_audience(
                 id: id.into(),
                 owner_epoch: operator.scene.identity["owner_epoch"]
                     .as_str()
-                    .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                    .and_then(|value| switchy_uuid::Uuid::parse_str(value).ok())
                     .unwrap_or_default(),
                 generation: operator.scene.identity["generation"].as_u64(),
             }),
@@ -2808,7 +2808,7 @@ mod tests {
         player.local_view.focused_block = Some("demo".into());
         let identity = CommittedDemo {
             id: "demo".into(),
-            owner_epoch: uuid::Uuid::new_v4(),
+            owner_epoch: switchy_uuid::Uuid::new_v4(),
             generation: Some(41),
         };
         player.local_view.painted_demo = Some(identity.clone());

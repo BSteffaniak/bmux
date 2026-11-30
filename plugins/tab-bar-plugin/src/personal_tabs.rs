@@ -10,7 +10,7 @@
 use bmux_tab_bar_plugin_api::status_items_list::{Severity, StatusItem};
 use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, PersonalViewWorkspace};
 use bmux_tabs_plugin_api::tabs_list::{TabListEntry, TabListSnapshot};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The value before any projection arrives: the nil view means none.
 pub const fn no_projection() -> PersonalViewProjection {
@@ -140,7 +140,7 @@ pub fn label_of(projection: Option<&PersonalViewProjection>, tab: Uuid) -> Optio
 
 /// The first eight hex digits of a client id, enough to tell clients apart.
 fn short_id(id: Uuid) -> String {
-    id.simple().to_string().chars().take(8).collect()
+    id.simple().chars().take(8).collect()
 }
 
 /// How long the bar offers to undo a removal.

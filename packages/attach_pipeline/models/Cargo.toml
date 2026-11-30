@@ -12,11 +12,11 @@ version     = { workspace = true }
 
 [dependencies]
 serde = { workspace = true, features = ["derive"], optional = true }
-uuid  = { workspace = true, features = ["std"] }
+switchy_uuid = { workspace = true }
 
 [features]
 default = ["serde"]
 
 fail-on-warnings = []
 
-serde = ["dep:serde", "uuid/serde"]
+serde = ["dep:serde", "switchy_uuid/serde"]

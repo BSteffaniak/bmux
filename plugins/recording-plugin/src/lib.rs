@@ -83,7 +83,7 @@ pub struct RollingRecordingRuntimeHandle(pub Arc<Mutex<Option<RecordingRuntime>>
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct StartRequest {
-    session_id: Option<uuid::Uuid>,
+    session_id: Option<switchy_uuid::Uuid>,
     capture_input: bool,
     name: Option<String>,
     profile: Option<recording_types::RecordingProfile>,
@@ -92,13 +92,13 @@ struct StartRequest {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct StopRequest {
-    recording_id: Option<uuid::Uuid>,
+    recording_id: Option<switchy_uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct WriteCustomEventRequest {
-    session_id: Option<uuid::Uuid>,
-    pane_id: Option<uuid::Uuid>,
+    session_id: Option<switchy_uuid::Uuid>,
+    pane_id: Option<switchy_uuid::Uuid>,
     source: String,
     name: String,
     #[serde(with = "bmux_codec::serde_bytes_vec")]
@@ -107,7 +107,7 @@ struct WriteCustomEventRequest {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct DeleteRequest {
-    recording_id: uuid::Uuid,
+    recording_id: switchy_uuid::Uuid,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -156,7 +156,7 @@ fn cut_window(
 
 #[derive(Debug, Clone, serde::Deserialize)]
 struct JobStatusRequest {
-    job_id: uuid::Uuid,
+    job_id: switchy_uuid::Uuid,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -585,7 +585,7 @@ pub struct RecordingOwner {
     config: Arc<RwLock<RecordingPluginConfig>>,
     manual: Arc<RwLock<ManualRecordingRuntimeHandle>>,
     rolling: Arc<RwLock<RollingRecordingRuntimeHandle>>,
-    jobs: Arc<Mutex<BTreeMap<uuid::Uuid, recording_types::RecordingJob>>>,
+    jobs: Arc<Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>>>,
     cut_lock: Arc<Mutex<()>>,
     tasks: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     prune: Arc<Mutex<Option<PruneWorker>>>,
@@ -932,7 +932,7 @@ impl RecordingOwner {
                 )
             },
             "recording-commands/v3", "stop" => |req: StopRequest, _ctx| {
-                Ok::<Result<uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
+                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
                     self.recording_stop_generated(req.recording_id),
                 )
             },
@@ -942,7 +942,7 @@ impl RecordingOwner {
                 )
             },
             "recording-commands/v3", "delete" => |req: DeleteRequest, _ctx| {
-                Ok::<Result<uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
+                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
                     self.recording_delete_generated(req.recording_id),
                 )
             },
@@ -963,7 +963,7 @@ impl RecordingOwner {
                 )
             },
             "recording-commands/v3", "rolling-stop" => |_req: (), _ctx| {
-                Ok::<Result<uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
+                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
                     self.recording_rolling_stop_generated(),
                 )
             },
@@ -1088,7 +1088,7 @@ impl RecordingOwner {
             .map_err(|_| anyhow::anyhow!("recording cut filesystem lock is poisoned"))?;
         execute_recording_cut(plan)
     }
-    fn handle_delete(&self, recording_id: uuid::Uuid) -> Option<uuid::Uuid> {
+    fn handle_delete(&self, recording_id: switchy_uuid::Uuid) -> Option<switchy_uuid::Uuid> {
         let handle = self.manual_handle();
         let guard = handle.read().ok()?;
         let mut runtime = guard.0.lock().ok()?;
@@ -1292,7 +1292,7 @@ impl RecordingOwner {
             usage,
         }
     }
-    fn handle_rolling_stop(&self) -> Option<uuid::Uuid> {
+    fn handle_rolling_stop(&self) -> Option<switchy_uuid::Uuid> {
         let handle = self.rolling_handle();
         let guard = handle.read().ok()?;
         let mut rolling = guard.0.lock().ok()?;
@@ -1302,7 +1302,7 @@ impl RecordingOwner {
     }
     fn handle_start(
         &self,
-        session_id: Option<uuid::Uuid>,
+        session_id: Option<switchy_uuid::Uuid>,
         capture_input: bool,
         name: Option<String>,
         profile: Option<RecordingProfile>,
@@ -1328,7 +1328,7 @@ impl RecordingOwner {
         };
         runtime.status()
     }
-    fn handle_stop(&self, recording_id: Option<uuid::Uuid>) -> Option<RecordingSummary> {
+    fn handle_stop(&self, recording_id: Option<switchy_uuid::Uuid>) -> Option<RecordingSummary> {
         let handle = self.manual_handle();
         let guard = handle.read().ok()?;
         let mut runtime = guard.0.lock().ok()?;
@@ -1336,8 +1336,8 @@ impl RecordingOwner {
     }
     fn handle_write_custom_event(
         &self,
-        session_id: Option<uuid::Uuid>,
-        pane_id: Option<uuid::Uuid>,
+        session_id: Option<switchy_uuid::Uuid>,
+        pane_id: Option<switchy_uuid::Uuid>,
         source: String,
         name: String,
         payload: Vec<u8>,
@@ -1452,7 +1452,7 @@ impl RecordingOwner {
     }
     pub(crate) fn publish_recording_export_completed(
         &self,
-        recording_id: uuid::Uuid,
+        recording_id: switchy_uuid::Uuid,
         output_path: String,
     ) {
         let _ = self
@@ -1464,7 +1464,7 @@ impl RecordingOwner {
     }
     pub(crate) fn publish_recording_export_failed(
         &self,
-        recording_id: uuid::Uuid,
+        recording_id: switchy_uuid::Uuid,
         output_path: String,
         reason: String,
     ) {
@@ -1478,7 +1478,7 @@ impl RecordingOwner {
     }
     pub(crate) fn publish_recording_export_started(
         &self,
-        recording_id: uuid::Uuid,
+        recording_id: switchy_uuid::Uuid,
         output_path: String,
     ) {
         let _ = self
@@ -1507,7 +1507,7 @@ impl RecordingOwner {
             .host
             .publish(recording_events::RecordingEvent::Started { target });
     }
-    fn publish_recording_stopped(&self, recording_id: uuid::Uuid) {
+    fn publish_recording_stopped(&self, recording_id: switchy_uuid::Uuid) {
         let _ = self
             .host
             .publish(recording_events::RecordingEvent::Stopped { recording_id });
@@ -1545,21 +1545,23 @@ impl RecordingOwner {
     }
     fn recording_delete_generated(
         &self,
-        recording_id: uuid::Uuid,
-    ) -> Result<uuid::Uuid, recording_types::RecordingError> {
+        recording_id: switchy_uuid::Uuid,
+    ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         self.handle_delete(recording_id)
             .ok_or_else(|| generated_failed("recording delete failed"))
     }
     fn recording_job_status_generated(
         &self,
-        job_id: uuid::Uuid,
+        job_id: switchy_uuid::Uuid,
     ) -> Option<recording_types::RecordingJob> {
         self.recording_jobs()
             .lock()
             .ok()
             .and_then(|jobs| jobs.get(&job_id).cloned())
     }
-    fn recording_jobs(&self) -> &Mutex<BTreeMap<uuid::Uuid, recording_types::RecordingJob>> {
+    fn recording_jobs(
+        &self,
+    ) -> &Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>> {
         &self.jobs
     }
     fn recording_list_generated(&self) -> Vec<recording_types::RecordingSummary> {
@@ -1696,7 +1698,7 @@ impl RecordingOwner {
     }
     fn recording_rolling_stop_generated(
         &self,
-    ) -> Result<uuid::Uuid, recording_types::RecordingError> {
+    ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         let recording_id = self
             .handle_rolling_stop()
             .ok_or(recording_types::RecordingError::NoActive)?;
@@ -1725,8 +1727,8 @@ impl RecordingOwner {
     }
     fn recording_stop_generated(
         &self,
-        recording_id: Option<uuid::Uuid>,
-    ) -> Result<uuid::Uuid, recording_types::RecordingError> {
+        recording_id: Option<switchy_uuid::Uuid>,
+    ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         let summary = self
             .handle_stop(recording_id)
             .ok_or(recording_types::RecordingError::NoActive)?;
@@ -1765,7 +1767,7 @@ impl RecordingOwner {
     fn rolling_handle(&self) -> Arc<RwLock<RollingRecordingRuntimeHandle>> {
         Arc::clone(&self.rolling)
     }
-    fn run_queued_cut_job(&self, job_id: uuid::Uuid, req: QueueCutRequest) {
+    fn run_queued_cut_job(&self, job_id: switchy_uuid::Uuid, req: QueueCutRequest) {
         let cutting = self.update_recording_job(job_id, |job| {
             job.status = recording_types::RecordingJobStatus::Cutting;
         });
@@ -1976,7 +1978,7 @@ impl RecordingOwner {
     }
     fn update_recording_job(
         &self,
-        job_id: uuid::Uuid,
+        job_id: switchy_uuid::Uuid,
         update: impl FnOnce(&mut recording_types::RecordingJob),
     ) -> recording_types::RecordingJob {
         let mut jobs = self
@@ -2138,7 +2140,7 @@ fn recording_error_message(error: &recording_types::RecordingError) -> String {
 
 fn new_recording_job(kind: recording_types::RecordingJobKind) -> recording_types::RecordingJob {
     recording_types::RecordingJob {
-        id: uuid::Uuid::new_v4(),
+        id: switchy_uuid::Uuid::new_v4(),
         kind,
         status: recording_types::RecordingJobStatus::Queued,
         recording_id: None,
@@ -2157,7 +2159,7 @@ pub(crate) struct AutoExportSettings {
 pub(crate) fn auto_export_output_path(
     recording_dir: &Path,
     explicit_output_dir: Option<&Path>,
-    recording_id: uuid::Uuid,
+    recording_id: switchy_uuid::Uuid,
 ) -> PathBuf {
     let output_dir = explicit_output_dir.map_or_else(
         || {
@@ -2312,7 +2314,7 @@ fn clear_report_response(
     root: &Path,
     was_active: bool,
     restarted: bool,
-    stopped_recording_id: Option<uuid::Uuid>,
+    stopped_recording_id: Option<switchy_uuid::Uuid>,
     restarted_recording: Option<RecordingSummary>,
     usage_before: &RecordingRollingUsage,
 ) -> RecordingRollingClearReport {
@@ -2420,20 +2422,20 @@ mod tests {
     }
     #[test]
     fn recording_owner_has_separate_writers_jobs_and_cut_lock() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let first = owner(&root.path().join("first"));
         let second = owner(&root.path().join("second"));
         assert!(!std::sync::Arc::ptr_eq(&first.manual, &second.manual));
         assert!(!std::sync::Arc::ptr_eq(&first.cut_lock, &second.cut_lock));
         first.jobs.lock().unwrap().insert(
-            uuid::Uuid::new_v4(),
+            switchy_uuid::Uuid::new_v4(),
             super::new_recording_job(super::recording_types::RecordingJobKind::Cut),
         );
         assert!(second.jobs.lock().unwrap().is_empty());
     }
     #[test]
     fn standalone_activation_preserves_enabled_preference_without_capture_runtime() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let owner = owner(root.path());
         {
             let mut config = owner.config.write().unwrap();
@@ -2454,7 +2456,7 @@ mod tests {
 
     #[test]
     fn prune_producer_is_retained_until_deactivation() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let owner = owner(root.path());
         owner.activate_owner().unwrap();
         assert!(owner.activate_owner().is_err());
@@ -2463,7 +2465,7 @@ mod tests {
     }
     #[test]
     fn retired_process_interfaces_are_rejected_by_actual_plugin_dispatch() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let plugin = RecordingPlugin {
             owner: std::sync::RwLock::new(Some(owner(root.path()))),
             ..RecordingPlugin::default()
@@ -2495,7 +2497,7 @@ mod tests {
 
     #[test]
     fn cohesive_process_dispatch_uses_generated_v4_request_decoder() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let plugin = RecordingPlugin {
             owner: std::sync::RwLock::new(Some(owner(root.path()))),
             ..RecordingPlugin::default()
@@ -2519,8 +2521,8 @@ mod tests {
 
     #[test]
     fn auto_export_output_path_uses_configured_directory() {
-        let recording_id =
-            uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("valid uuid");
+        let recording_id = switchy_uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111")
+            .expect("valid uuid");
         let output = auto_export_output_path(
             Path::new("/raw/recordings/22222222-2222-4222-8222-222222222222"),
             Some(Path::new("/exports")),
@@ -2535,8 +2537,8 @@ mod tests {
 
     #[test]
     fn auto_export_output_path_defaults_next_to_recordings_root() {
-        let recording_id =
-            uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("valid uuid");
+        let recording_id = switchy_uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111")
+            .expect("valid uuid");
         let output = auto_export_output_path(
             Path::new("/raw/recordings/22222222-2222-4222-8222-222222222222"),
             None,

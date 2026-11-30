@@ -72,11 +72,11 @@ fn from_wire(identity: &WireIdentity) -> Option<LogIdentity> {
     })
 }
 
-const fn request_id(incarnation: u64, seq: u64) -> uuid::Uuid {
-    uuid::Uuid::from_u64_pair(incarnation, seq)
+const fn request_id(incarnation: u64, seq: u64) -> switchy_uuid::Uuid {
+    switchy_uuid::Uuid::from_u64_pair(incarnation, seq)
 }
 
-const fn sequence(id: uuid::Uuid) -> u64 {
+const fn sequence(id: switchy_uuid::Uuid) -> u64 {
     id.as_u64_pair().1
 }
 

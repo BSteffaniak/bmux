@@ -5,7 +5,7 @@
 //! - **Runtime**: dynamic variables like `${SESSION_ID}`, `${PANE_COUNT}`
 
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Runtime variable context, updated as the playbook executes.
 #[derive(Debug, Clone)]

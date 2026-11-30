@@ -1,7 +1,7 @@
 //! Durable no-replay fences contain only random source operation identities, never secrets.
 use std::{io::Write, path::Path};
 pub(crate) fn claim(root: &Path, source: &str) -> Result<(), &'static str> {
-    let id = uuid::Uuid::parse_str(source).map_err(|_| "invalid_source")?;
+    let id = switchy_uuid::Uuid::parse_str(source).map_err(|_| "invalid_source")?;
     let directory = root.join("broadcast-starts");
     crate::profiles::private_dir(&directory, true)?;
     if std::fs::read_dir(&directory)
@@ -29,8 +29,8 @@ mod tests {
     use super::*;
     #[test]
     fn identity_cannot_replay_across_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = uuid::Uuid::new_v4().to_string();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let id = switchy_uuid::Uuid::new_v4().to_string();
         claim(dir.path(), &id).unwrap();
         assert_eq!(claim(dir.path(), &id), Err("start_identity_superseded"));
     }

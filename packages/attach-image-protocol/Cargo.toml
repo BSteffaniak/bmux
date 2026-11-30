@@ -13,7 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_codec = { workspace = true }
 serde      = { workspace = true, features = ["derive", "std"] }
-uuid       = { workspace = true, features = ["serde", "std"] }
+switchy_uuid = { workspace = true, features = ["serde"] }
 
 [features]
 default          = []

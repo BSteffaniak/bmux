@@ -52,7 +52,7 @@ impl PluginInstance for Probe {
 }
 
 fn register(role: &str) -> (bmux_plugin::PluginRegistry, String, Held) {
-    let plugin_id = format!("example.frontend-{}", uuid::Uuid::new_v4());
+    let plugin_id = format!("example.frontend-{}", switchy_uuid::Uuid::new_v4());
     let manifest = format!(
         "id='{plugin_id}'\nname='Frontend probe'\nversion='1.0.0'\ncomponent_roles=['{role}']\n"
     );
@@ -109,7 +109,7 @@ fn with_runtime(test: impl FnOnce(crate::runtime_owner::RuntimeOwner, ConfigPath
         .unwrap();
     let driver = crate::runtime_owner::RuntimeDriver::new(runtime).unwrap();
     let owner = driver.owner();
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = ConfigPaths::new(
         root.path().join("config"),
         root.path().join("runtime"),
@@ -299,7 +299,7 @@ impl PluginInstance for HandleProbe {
 #[test]
 fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
     with_runtime(|owner, paths| {
-        let plugin_id = format!("example.frontend-{}", uuid::Uuid::new_v4());
+        let plugin_id = format!("example.frontend-{}", switchy_uuid::Uuid::new_v4());
         let manifest = format!(
             "id='{plugin_id}'\nname='Frontend probe'\nversion='1.0.0'\ncomponent_roles=['frontend']\n"
         );

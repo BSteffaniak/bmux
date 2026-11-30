@@ -13,7 +13,7 @@ use bmux_plugin::{
     RenderLayerScene, RenderSurfaceChrome,
 };
 use std::sync::Arc;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Most producers sampled per frame.
 const MAX_SOURCES: usize = 64;

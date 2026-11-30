@@ -201,7 +201,8 @@ struct WireRequest {
 
 fn secret() -> io::Result<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("OS randomness unavailable"))?;
+    switchy_random::os_fill_bytes(&mut bytes)
+        .map_err(|_| io::Error::other("OS randomness unavailable"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 

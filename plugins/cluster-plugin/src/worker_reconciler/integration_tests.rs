@@ -9,7 +9,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tempfile::TempDir;
+use switchy_fs::standard::temp_dir::TempDir;
 
 #[derive(Clone, Default)]
 struct RecordingRuntime {
@@ -21,7 +21,7 @@ impl WorkerPaneRuntime for RecordingRuntime {
         &self,
         authority: &WorkerAuthority,
         _spec: &WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         *self.launches.lock().unwrap() += 1;
         Ok((authority.execution_id.value, authority.pane_id.value))
     }
@@ -30,18 +30,23 @@ impl WorkerPaneRuntime for RecordingRuntime {
         &self,
         _authority: &WorkerAuthority,
         _spec: &bmux_cluster_plugin_api::cluster_types::WorkerAdoptionSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         unreachable!()
     }
 
-    fn input(&self, _: uuid::Uuid, _: uuid::Uuid, _: &[u8]) -> Result<(), WorkerServiceError> {
+    fn input(
+        &self,
+        _: switchy_uuid::Uuid,
+        _: switchy_uuid::Uuid,
+        _: &[u8],
+    ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
 
     fn observe(
         &self,
-        _client_id: uuid::Uuid,
-        _targets: &[(uuid::Uuid, uuid::Uuid)],
+        _client_id: switchy_uuid::Uuid,
+        _targets: &[(switchy_uuid::Uuid, switchy_uuid::Uuid)],
         _max_history_lines: u32,
     ) -> Result<(), WorkerServiceError> {
         Ok(())
@@ -49,8 +54,8 @@ impl WorkerPaneRuntime for RecordingRuntime {
 
     fn resize(
         &self,
-        _: uuid::Uuid,
-        _: uuid::Uuid,
+        _: switchy_uuid::Uuid,
+        _: switchy_uuid::Uuid,
         _: u16,
         _: u16,
     ) -> Result<(), WorkerServiceError> {
@@ -58,24 +63,28 @@ impl WorkerPaneRuntime for RecordingRuntime {
     }
     fn signal(
         &self,
-        _: uuid::Uuid,
-        _: uuid::Uuid,
+        _: switchy_uuid::Uuid,
+        _: switchy_uuid::Uuid,
         _: bmux_cluster_plugin_api::cluster_types::WorkerSignal,
     ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
-    fn close(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<(), WorkerServiceError> {
+    fn close(
+        &self,
+        _: switchy_uuid::Uuid,
+        _: switchy_uuid::Uuid,
+    ) -> Result<(), WorkerServiceError> {
         Ok(())
     }
     fn restart(
         &self,
-        _: uuid::Uuid,
-        _: uuid::Uuid,
+        _: switchy_uuid::Uuid,
+        _: switchy_uuid::Uuid,
         _: &WorkerLaunchSpec,
-    ) -> Result<(uuid::Uuid, uuid::Uuid), WorkerServiceError> {
+    ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
         unreachable!()
     }
-    fn contains(&self, _: uuid::Uuid, _: uuid::Uuid) -> bool {
+    fn contains(&self, _: switchy_uuid::Uuid, _: switchy_uuid::Uuid) -> bool {
         true
     }
 }
@@ -150,7 +159,7 @@ fn command(id: u128, request: ControlCommandRequest) -> ControlCommand {
         schema_version: 1,
         principal_id: "principal:test".to_string(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(id),
+            value: switchy_uuid::Uuid::from_u128(id),
         },
         issued_at_unix_ms: crate::now_unix_ms(),
         request,
@@ -230,13 +239,13 @@ async fn leader_failover_recovers_committed_launch_without_duplicate_execution()
         now,
     );
     let workspace_id = WorkspaceId {
-        value: uuid::Uuid::from_u128(10),
+        value: switchy_uuid::Uuid::from_u128(10),
     };
     let tab_id = LogicalTabId {
-        value: uuid::Uuid::from_u128(20),
+        value: switchy_uuid::Uuid::from_u128(20),
     };
     let pane_id = LogicalPaneId {
-        value: uuid::Uuid::from_u128(30),
+        value: switchy_uuid::Uuid::from_u128(30),
     };
     for request in [
         ControlCommandRequest::UpsertMember {
@@ -278,7 +287,7 @@ async fn leader_failover_recovers_committed_launch_without_duplicate_execution()
         },
     ] {
         nodes[leader_index]
-            .mutate(command(uuid::Uuid::new_v4().as_u128(), request))
+            .mutate(command(switchy_uuid::Uuid::new_v4().as_u128(), request))
             .await
             .unwrap();
     }
@@ -286,7 +295,7 @@ async fn leader_failover_recovers_committed_launch_without_duplicate_execution()
         node_id: worker_member.node_id.clone(),
         generation: 1,
         execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
-            value: uuid::Uuid::from_u128(40),
+            value: switchy_uuid::Uuid::from_u128(40),
         },
     };
     let original = command(

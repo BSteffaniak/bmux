@@ -53,7 +53,7 @@ fn stage_error(stage: &'static str, error: &std::io::Error) -> std::io::Error {
 mod tests {
     #[test]
     fn publication_replaces_prior_complete_state() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("receipt.json");
         super::commit(&path, &vec![1, 2]).unwrap();
         super::commit(&path, &vec![3, 4]).unwrap();
@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn publication_replaces_state_that_readers_hold_open() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("receipt.json");
         super::commit(&path, &vec![1]).unwrap();
         let reader = std::fs::File::open(&path).unwrap();

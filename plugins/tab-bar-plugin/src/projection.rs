@@ -4,7 +4,7 @@ use bmux_tui::composition::{Row, TextBlock};
 use bmux_tui::measured_list::MeasuredListIndex;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use super::{
     ActiveAlignment, Density, HintPolicy, OverflowStyle, Preset, SeparatorSet, Settings,

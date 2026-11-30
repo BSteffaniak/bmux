@@ -13,7 +13,7 @@ fn store(root: &Path) -> PairingStore {
 
 #[test]
 fn publication_is_immutable_and_atomic_between_racers() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("private");
     let directory = Arc::new(PrivateDirectory::open(&path).unwrap());
     let barrier = Barrier::new(8);
@@ -68,7 +68,7 @@ fn increment(store: &PairingStore) {
 }
 #[test]
 fn transactions_serialize_processes_and_threads_and_remove_records() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let store = store(root.path());
     let mut children: Vec<_> = (0..3)
         .map(|_| {
@@ -110,7 +110,7 @@ fn transactions_serialize_processes_and_threads_and_remove_records() {
 
 #[test]
 fn private_directory_rejects_inherited_acl_and_pins_its_entry() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let directory = PrivateDirectory::open(&root.path().join("private")).unwrap();
     private(&directory.handle, true).unwrap();
     // Unlike Unix, Windows pins ancestry by withholding FILE_SHARE_DELETE.
@@ -121,7 +121,7 @@ fn private_directory_rejects_inherited_acl_and_pins_its_entry() {
 }
 #[test]
 fn hardlinked_and_directory_records_are_rejected_without_mutation() {
-    let root = tempfile::tempdir().unwrap();
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let path = root.path().join("private");
     let directory = PrivateDirectory::open(&path).unwrap();
     directory

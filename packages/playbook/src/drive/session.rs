@@ -19,7 +19,7 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_presentation_v1 as presentation, pane_runtime_state as pane_state,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::sandbox;
 use crate::types::{PluginConfig, SandboxEnvMode};

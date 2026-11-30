@@ -165,7 +165,7 @@ fn save(dir: &Path, profiles: &Profiles) -> Result<(), &'static str> {
     if bytes.len() > 65536 {
         return Err("profiles_bound");
     }
-    let temp = dir.join(format!("profiles-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = dir.join(format!("profiles-{}.tmp", switchy_uuid::Uuid::new_v4()));
     let mut file = crate::platform::create_new(&temp).map_err(|_| "profiles_unwritable")?;
     let result = (|| {
         file.write_all(&bytes)?;
@@ -185,7 +185,7 @@ pub(crate) fn import(root: &Path, profile: &str, source: &Path) -> Result<PathBu
     private_dir(&parent, true)?;
     let dir = parent.join("credentials");
     private_dir(&dir, true)?;
-    let path = dir.join(format!("{profile}-{}", uuid::Uuid::new_v4()));
+    let path = dir.join(format!("{profile}-{}", switchy_uuid::Uuid::new_v4()));
     let mut file = crate::platform::create_new(&path).map_err(|_| "credential_unwritable")?;
     file.write_all(key.as_bytes())
         .and_then(|()| file.sync_all())
@@ -206,13 +206,13 @@ mod tests {
     }
     #[test]
     fn inspection_does_not_create_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         assert!(load(dir.path()).unwrap().profiles.is_empty());
         assert!(!dir.path().join("broadcast").exists());
     }
     #[test]
     fn explicit_precedes_default() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         update(dir.path(), "a", profile("a"), true).unwrap();
         update(dir.path(), "b", profile("b"), false).unwrap();
         assert_eq!(selected(dir.path(), None).unwrap().channel, "a");
@@ -221,7 +221,7 @@ mod tests {
     }
     #[test]
     fn corrupt_is_not_reset() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         update(dir.path(), "a", profile("a"), true).unwrap();
         std::fs::write(dir.path().join("broadcast/profiles.json"), b"{").unwrap();
         assert!(update(dir.path(), "b", profile("b"), false).is_err());
@@ -234,8 +234,8 @@ mod tests {
     #[test]
     fn credentials_symlink_is_rejected() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let dir = tempfile::tempdir().unwrap();
-        let target = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let target = switchy_fs::standard::temp_dir::tempdir().unwrap();
         private_dir(&dir.path().join("broadcast"), true).unwrap();
         symlink(target.path(), dir.path().join("broadcast/credentials")).unwrap();
         let key = dir.path().join("key");
@@ -245,7 +245,7 @@ mod tests {
     }
     #[test]
     fn concurrent_transactions_preserve_updates_or_reject_lock() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = dir.path().to_owned();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
         let mut workers = Vec::new();

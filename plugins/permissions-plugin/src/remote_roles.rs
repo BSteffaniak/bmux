@@ -11,7 +11,7 @@ use bmux_plugin_sdk::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 type Roles = Arc<RwLock<BTreeMap<Uuid, RemoteRole>>>;
 

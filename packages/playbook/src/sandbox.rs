@@ -387,8 +387,9 @@ fn allocate_private_root(mut candidate: impl FnMut() -> PathBuf) -> std::io::Res
 
 fn create_temp_paths() -> std::io::Result<(ConfigPaths, PathBuf)> {
     let parent = std::env::temp_dir();
-    let root =
-        allocate_private_root(|| parent.join(format!("bpb-{}", uuid::Uuid::new_v4().simple())))?;
+    let root = allocate_private_root(|| {
+        parent.join(format!("bpb-{}", switchy_uuid::Uuid::new_v4().simple()))
+    })?;
     let paths = ConfigPaths::new(
         root.join("c"),
         root.join("r"),
@@ -950,7 +951,7 @@ mod tests {
 
     #[test]
     fn private_root_allocation_retries_collisions_without_adopting_paths() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let occupied = parent.path().join("occupied");
         create_private_directory(&occupied).unwrap();
         let marker = occupied.join("marker");
@@ -976,7 +977,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn private_root_allocation_never_follows_or_removes_collision_symlinks() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let target = parent.path().join("missing-target");
         let alias = parent.path().join("alias");
         std::os::unix::fs::symlink(&target, &alias).unwrap();
@@ -992,7 +993,7 @@ mod tests {
 
     #[test]
     fn private_root_allocation_bounds_collisions_and_propagates_other_errors() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let occupied = parent.path().join("occupied");
         std::fs::write(&occupied, b"untouched").unwrap();
         let mut attempts = 0;
@@ -1016,7 +1017,7 @@ mod tests {
 
     #[test]
     fn private_root_allocation_is_exclusive_under_concurrency() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let barrier = std::sync::Barrier::new(16);
         let roots = std::thread::scope(|scope| {
             let workers = (0..16)
@@ -1105,7 +1106,7 @@ mod tests {
 
     #[test]
     fn requested_recording_only_adds_recording_to_minimal_baseline() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = test_paths(root.path());
         let mut bundled: Vec<String> = REQUIRED_SANDBOX_PLUGINS
             .iter()
@@ -1140,7 +1141,7 @@ mod tests {
 
     #[test]
     fn requested_recording_rejects_explicit_dsl_disable_without_writing_config() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = test_paths(root.path());
         let plugins = PluginConfig {
             enable: vec!["bmux.recording".to_owned()],
@@ -1163,7 +1164,7 @@ mod tests {
             .unwrap()
             .push(toml::Value::String("bmux.recording".to_owned()));
         assert_eq!(actual, original);
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = test_paths(root.path());
         let source_path = root.path().join("source.toml");
         std::fs::write(&source_path, source).unwrap();
@@ -1188,7 +1189,7 @@ mod tests {
             "[plugins.sources.'bmux.recording']\nsource = 'unknown'\n",
             "[plugins]\ndisabled = ['bmux.recording'\n",
         ] {
-            let root = tempfile::tempdir().unwrap();
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
             let paths = test_paths(root.path());
             let source_path = root.path().join("source.toml");
             std::fs::write(&source_path, source).unwrap();
@@ -1205,7 +1206,7 @@ mod tests {
     #[test]
     fn private_sandbox_creation_does_not_repair_or_follow_existing_paths() {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let directory = root.path().join("sandbox");
         create_private_directory(&directory).unwrap();
         assert_eq!(
@@ -1258,7 +1259,7 @@ mod tests {
 
     #[test]
     fn generated_input_profile_is_isolated_and_conflicts_with_custom_config() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("config"),
             root.path().join("runtime"),
@@ -1296,7 +1297,7 @@ mod tests {
 
     #[test]
     fn default_sandbox_keeps_typed_session_providers_without_cosmetic_plugins() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("c"),
             root.path().join("r"),
@@ -1327,7 +1328,7 @@ mod tests {
 
     #[test]
     fn explicitly_disabled_typed_provider_is_preserved_and_rejected_before_config_write() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = ConfigPaths::new(
             root.path().join("c"),
             root.path().join("r"),

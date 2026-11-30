@@ -259,7 +259,7 @@ mod tests {
             .unwrap();
         assert_eq!(css.filename, "style.css");
         assert_eq!(css.content_type.header(), "text/css; charset=utf-8");
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         for asset in &defaults {
             let bytes: &[u8] = if matches!(asset.content_type, ContentType::Wasm) {
                 b"\0asm\x01\0\0\0"
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn document_defaults_are_validated_and_embedded_once() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut config = HostConfig::new(directory.path().to_path_buf());
         for asset in &config.assets {
             let bytes: &[u8] = if matches!(asset.content_type, ContentType::Wasm) {

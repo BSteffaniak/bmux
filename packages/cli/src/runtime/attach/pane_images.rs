@@ -31,7 +31,7 @@ use bmux_tui::geometry::Rect;
     feature = "image-iterm2"
 ))]
 use bmux_tui::image::{ImagePayload, ImagePlacement};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// The prefix of every pane image's key: `pane:<surface id>:`, so a surface's pane images can be
 /// told apart from other images in the scene.
@@ -284,7 +284,7 @@ mod tests {
     use super::{ImageIdentity, PaneImagePayloads};
     use bmux_attach_image_protocol::{AttachImageProtocol, AttachPaneImage, CompressionId};
     use std::collections::HashMap;
-    use uuid::Uuid;
+    use switchy_uuid::Uuid;
 
     fn image(id: u64, raw_data: Vec<u8>) -> AttachPaneImage {
         AttachPaneImage {

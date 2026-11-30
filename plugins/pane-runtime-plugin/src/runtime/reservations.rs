@@ -80,9 +80,9 @@ fn with_store<T>(
 }
 pub(crate) fn reserve(
     host: &crate::runtime::PaneRuntimeHost,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     options: ProgramOptions,
-    authorize: impl Fn(uuid::Uuid) -> Result<(), RecoveryError>,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
 ) -> Result<LaunchReservation, RecoveryError> {
     let _admission = super::managed_idle::admit(host).map_err(failed)?;
     crate::readiness::check_admission(host).map_err(failed)?;
@@ -90,10 +90,10 @@ pub(crate) fn reserve(
 }
 pub(crate) fn reserve_environment(
     host: &crate::runtime::PaneRuntimeHost,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     options: ProgramOptions,
     environment: Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
-    authorize: impl Fn(uuid::Uuid) -> Result<(), RecoveryError>,
+    authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
 ) -> Result<LaunchReservation, RecoveryError> {
     super::environment::validate(&environment)
         .map_err(|reason| RecoveryError::OperationFailed { reason })?;
@@ -109,7 +109,7 @@ pub(crate) fn reserve_environment(
 pub(crate) fn launch(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     launch_named(host, reservation, None, authorize)
 }
@@ -117,7 +117,7 @@ pub(super) fn launch_named(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
     name: Option<String>,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     let _admission = super::managed_idle::admit(host).map_err(failed)?;
     // Drop storage mutex before awaiting runtime work: capture callbacks must
@@ -431,7 +431,7 @@ impl ReservationStore {
             let Some(mutation) = name
                 .strip_prefix("launch-")
                 .and_then(|rest| rest.strip_suffix(".json"))
-                .and_then(|id| id.parse::<uuid::Uuid>().ok())
+                .and_then(|id| id.parse::<switchy_uuid::Uuid>().ok())
             else {
                 continue;
             };
@@ -479,7 +479,7 @@ impl ReservationStore {
         Ok(retired)
     }
 
-    fn read(&self, mutation: uuid::Uuid) -> Result<StoredReservation, RecoveryError> {
+    fn read(&self, mutation: switchy_uuid::Uuid) -> Result<StoredReservation, RecoveryError> {
         let bytes = switchy_fs::sync::read(self.root.join(format!("launch-{mutation}.json")))
             .map_err(failed)?;
         let stored: StoredReservation = serde_json::from_slice(&bytes).map_err(failed)?;
@@ -511,20 +511,20 @@ impl ReservationStore {
     }
     pub(super) fn reserve(
         &self,
-        mutation: uuid::Uuid,
+        mutation: switchy_uuid::Uuid,
         options: ProgramOptions,
-        authorize: impl Fn(uuid::Uuid) -> Result<(), RecoveryError>,
+        authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
     ) -> Result<LaunchReservation, RecoveryError> {
         self.reserve_environment(mutation, options, None, authorize)
     }
     pub(super) fn reserve_environment(
         &self,
-        mutation: uuid::Uuid,
+        mutation: switchy_uuid::Uuid,
         options: ProgramOptions,
         environment: Option<
             Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
         >,
-        authorize: impl Fn(uuid::Uuid) -> Result<(), RecoveryError>,
+        authorize: impl Fn(switchy_uuid::Uuid) -> Result<(), RecoveryError>,
     ) -> Result<LaunchReservation, RecoveryError> {
         let path = self.root.join(format!("launch-{mutation}.json"));
         if switchy_fs::exists(&path) {
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn owned_directory_validation_accepts_platform_alias_ancestors_but_not_owned_symlinks() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = ReservationStore::open(root.path()).unwrap();
         assert_eq!(store.root, root.path());
         #[cfg(unix)]
@@ -622,7 +622,7 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            let alias_root = tempfile::Builder::new()
+            let alias_root = switchy_fs::standard::temp_dir::Builder::new()
                 .prefix("bmux-authority-alias-")
                 .tempdir_in("/tmp")
                 .unwrap();
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn managed_target_writer_lock_excludes_other_owner_until_drop() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let scope = super::super::managed_scope::Scope {
             target: "a".repeat(64),
             identity: "{}".into(),
@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn target_stores_never_adopt_legacy_or_foreign_receipts() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let legacy = ReservationStore::open(root.path()).unwrap();
         let target_a = ReservationStore::open(&root.path().join("targets").join("a")).unwrap();
         let target_b = ReservationStore::open(&root.path().join("targets").join("b")).unwrap();
@@ -693,12 +693,12 @@ mod tests {
 
     #[test]
     fn target_marker_cannot_replace_retained_or_mismatched_authority() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let marker = root.path().join("managed-target.json");
         verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
         verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
         assert!(verify_or_create_marker(&marker, "{\"target\":\"b\"}").is_err());
-        let retained = tempfile::tempdir().unwrap();
+        let retained = switchy_fs::standard::temp_dir::tempdir().unwrap();
         switchy_fs::sync::write(retained.path().join("launch-retained.json"), b"unknown").unwrap();
         assert!(
             verify_or_create_marker(&retained.path().join("managed-target.json"), "{}").is_err()
@@ -708,7 +708,7 @@ mod tests {
 
     #[test]
     fn reopened_launch_admission_preserves_identity_phase_and_unknown_outcome() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mutation = crate::ids::new_uuid();
         let options = ProgramOptions {
             program: "/bin/sh".into(),
@@ -760,7 +760,7 @@ mod tests {
         use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
             TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
         };
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = ReservationStore::open(root.path()).unwrap();
         let reservation = store
             .reserve(
@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn keyed_admission_preserves_identity_rejects_conflict_and_corruption() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = ReservationStore::open(root.path()).unwrap();
         let mutation = crate::ids::new_uuid();
         let options = ProgramOptions {
@@ -867,7 +867,7 @@ fn find(
         let mutation = name
             .trim_start_matches("launch-")
             .trim_end_matches(".json")
-            .parse::<uuid::Uuid>()
+            .parse::<switchy_uuid::Uuid>()
             .map_err(failed)?;
         let stored = store.read(mutation)?;
         if stored.receipt.reservation.execution == *reference {
@@ -1060,7 +1060,7 @@ struct StoredInput {
 pub(crate) fn input_receipt(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
 ) -> Result<
     bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalInputReceipt,
     RecoveryError,
@@ -1148,7 +1148,7 @@ fn validate_fresh_input(
 pub(crate) fn send_admitted(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     data: Vec<u8>,
     authority: super::input_authority::InputAuthority,
 ) -> Result<
@@ -1251,7 +1251,7 @@ pub(crate) fn send_admitted(
 pub(crate) fn retire(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     expected: u64,
 ) -> Result<
     bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalRetirementReceipt,
@@ -1362,10 +1362,10 @@ pub(crate) fn retire(
 pub(crate) fn resolve(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     expected: u64,
     action: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalResolutionAction,
-    input: Option<uuid::Uuid>,
+    input: Option<switchy_uuid::Uuid>,
     grace: u32,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<
@@ -1452,10 +1452,10 @@ pub(crate) fn resolve(
 fn settle_resolution(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
-    mutation: uuid::Uuid,
+    mutation: switchy_uuid::Uuid,
     expected: u64,
     action: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalResolutionAction,
-    input: Option<uuid::Uuid>,
+    input: Option<switchy_uuid::Uuid>,
     request: Vec<u8>,
     effect: Result<(), String>,
 ) -> Result<

@@ -54,8 +54,8 @@ use bmux_snapshot_runtime::StatefulPluginRegistry;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, RwLock};
+use switchy_uuid::Uuid;
 use tracing::instrument;
-use uuid::Uuid;
 
 /// Why the neutral writer refuses to select for a client whose selection
 /// was explicitly cleared.
@@ -756,7 +756,7 @@ async fn log_warn(cx: &Call, message: String) {
 /// carry a client id (e.g. the bundled direct fast path).
 async fn resolve_caller_client_id(
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
 ) -> Result<ClientId, String> {
     if let Some(id) = caller_client_id {
         return Ok(ClientId(id));
@@ -810,7 +810,7 @@ fn get_context_local(
 async fn current_context_local(
     events: &ContextEvents,
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
 ) -> Result<Option<ContextSummary>, String> {
     let client_id = resolve_caller_client_id(cx, caller_client_id).await?;
     let state = events.local_state()?;
@@ -852,7 +852,7 @@ async fn list_visits_local(
 async fn create_context_local(
     events: &ContextEvents,
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
     name: Option<String>,
     attributes: BTreeMap<String, String>,
 ) -> Result<ContextAck, CreateContextError> {
@@ -862,7 +862,7 @@ async fn create_context_local(
 async fn create_context_with_options(
     events: &ContextEvents,
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
     name: Option<String>,
     mut attributes: BTreeMap<String, String>,
     options: Option<contexts_spawn_v1::InitialShellOptions>,
@@ -1170,7 +1170,7 @@ fn clear_selection_for_client(
 async fn select_context_local(
     events: &ContextEvents,
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
     selector: &StateContextSelector,
 ) -> Result<ContextAck, SelectContextError> {
     let Some(context_selector) = primitive_selector(selector) else {
@@ -1312,7 +1312,7 @@ fn resolve_selection_target(
 async fn close_context_local(
     events: &ContextEvents,
     cx: &Call,
-    caller_client_id: Option<::uuid::Uuid>,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
     selector: &StateContextSelector,
     force: bool,
 ) -> Result<ContextAck, CloseContextError> {
@@ -1404,7 +1404,7 @@ async fn close_context_local(
 /// caller's selection afterwards, if any.
 struct CloseOutcome {
     removed_here: bool,
-    replacement: Option<(::uuid::Uuid, Option<SessionId>)>,
+    replacement: Option<(::switchy_uuid::Uuid, Option<SessionId>)>,
 }
 
 fn validate_context_rename_name(name: &str) -> Result<String, RenameContextError> {
@@ -1963,8 +1963,8 @@ mod tests {
     #[test]
     fn created_bound_context_has_one_coherent_session_identity() {
         let mut state = super::ContextState::default();
-        let client = super::ClientId(uuid::Uuid::new_v4());
-        let session = super::SessionId(uuid::Uuid::new_v4());
+        let client = super::ClientId(switchy_uuid::Uuid::new_v4());
+        let session = super::SessionId(switchy_uuid::Uuid::new_v4());
         let context = state.create_bound(client, None, std::collections::BTreeMap::new(), session);
         assert_eq!(state.session_by_context.get(&context.id), Some(&session));
         assert_eq!(

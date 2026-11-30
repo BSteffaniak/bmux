@@ -60,7 +60,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Retired storage keys of the former process-global "active tab" marker.
 ///
@@ -3733,7 +3733,7 @@ fn reset_tab_order(
     let _mutation = TAB_ORDER_MUTATION.lock()?;
     let contexts = list_contexts_in_active_workspace(caller)?;
     let mut ids: Vec<Uuid> = contexts.iter().map(|context| context.id).collect();
-    ids.sort_by_key(uuid::Uuid::as_u128);
+    ids.sort_by_key(switchy_uuid::Uuid::as_u128);
     set_stored_tab_order_ids_for_workspace(
         &tab_states(runtime_state),
         caller,
@@ -4641,7 +4641,7 @@ fn project_tab_order_ids(mut order_ids: Vec<Uuid>, contexts: &[ContextSummary]) 
         .filter(|context| !known_ids.contains(&context.id))
         .map(|context| context.id)
         .collect::<Vec<_>>();
-    missing.sort_by_key(uuid::Uuid::as_u128);
+    missing.sort_by_key(switchy_uuid::Uuid::as_u128);
     for id in missing {
         if known_ids.insert(id) {
             order_ids.push(id);
@@ -6940,7 +6940,7 @@ mod tests {
         );
         assert_eq!(
             resolve_tab_order_ids(&host, &runtime, &[]).unwrap(),
-            [] as [uuid::Uuid; 0]
+            [] as [switchy_uuid::Uuid; 0]
         );
         assert_eq!(*host.storage.lock().unwrap(), storage_before);
         assert_eq!(
@@ -7034,7 +7034,7 @@ mod tests {
         set_stored_tab_order_ids(&host, &[Uuid::from_u128(1)]).unwrap();
         assert_eq!(
             get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).unwrap(),
-            [] as [uuid::Uuid; 0]
+            [] as [switchy_uuid::Uuid; 0]
         );
         assert_eq!(arrangements::read(&host).unwrap(), Some(orders));
         let replacement = BTreeMap::from([(workspace, vec![Uuid::from_u128(1000), absent])]);

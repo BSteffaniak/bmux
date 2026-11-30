@@ -16,7 +16,7 @@ bmux_plugin_schema_macros  = { workspace = true }
 bmux_plugin_sdk            = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 serde                      = { workspace = true, features = ["derive", "std"] }
-uuid                       = { workspace = true, features = ["serde", "std"] }
+switchy_uuid               = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

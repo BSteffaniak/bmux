@@ -36,7 +36,7 @@ use bmux_tabs_plugin_api::{personal_view, tabs_list, tabs_status};
 use bmux_tui_components::panel_window::{PanelShape, WindowControl, WindowControls};
 use bmux_tui_components::virtual_list::{CursorInput, CursorOutcome, ItemCursor};
 use std::sync::Mutex;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const OWNER: &str = "bmux.sidebar";
 const LAYOUT_ID: &str = "sidebar";
@@ -4251,7 +4251,7 @@ mod tests {
             name: "build".to_string(),
             active: true,
             workspace: "default".to_string(),
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
         };
         assert_eq!(
             render_template(
@@ -4278,7 +4278,7 @@ mod tests {
             name: "build".to_string(),
             active: false,
             workspace: "default".to_string(),
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
         };
         let activity = activity::TabActivity {
             state: activity::TabState::Idle,
@@ -4320,7 +4320,7 @@ mod tests {
             name: "build".to_string(),
             active: false,
             workspace: "default".to_string(),
-            workspace_id: uuid::Uuid::nil(),
+            workspace_id: switchy_uuid::Uuid::nil(),
         };
         let fact = PresentationFact {
             entity: PresentationEntityRef::new("bmux.tabs", tab.id.to_string()),
@@ -4365,14 +4365,14 @@ mod tests {
                     name: "one".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
                 tabs_list::TabListEntry {
                     id: second,
                     name: "two".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
             ],
             revision: 1,
@@ -7188,7 +7188,7 @@ mod tests {
                     name: format!("tab-{index}"),
                     active: index == 4,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 })
                 .collect(),
             revision: 1,
@@ -7217,14 +7217,14 @@ mod tests {
                     name: "one".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
                 tabs_list::TabListEntry {
                     id: second,
                     name: "two".to_string(),
                     active: false,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 },
             ],
             revision: 1,
@@ -7271,7 +7271,7 @@ mod tests {
                     name: format!("tab-{index}"),
                     active: index == 1_999,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 })
                 .collect(),
             revision: 1,
@@ -7299,7 +7299,7 @@ mod tests {
                 name: "single".to_string(),
                 active: true,
                 workspace: "default".to_string(),
-                workspace_id: uuid::Uuid::nil(),
+                workspace_id: switchy_uuid::Uuid::nil(),
             }],
             revision: 1,
         });
@@ -7312,7 +7312,7 @@ mod tests {
                     name: format!("tab-{index}"),
                     active: index == 1_999,
                     workspace: "default".to_string(),
-                    workspace_id: uuid::Uuid::nil(),
+                    workspace_id: switchy_uuid::Uuid::nil(),
                 })
                 .collect(),
             revision: 2,
@@ -7337,7 +7337,7 @@ mod tests {
                 name: "one".to_string(),
                 active: true,
                 workspace: "default".to_string(),
-                workspace_id: uuid::Uuid::nil(),
+                workspace_id: switchy_uuid::Uuid::nil(),
             }],
             revision: 1,
         });
@@ -7373,7 +7373,7 @@ mod tests {
                 name: "main".to_string(),
                 active: true,
                 workspace: "default".to_string(),
-                workspace_id: uuid::Uuid::nil(),
+                workspace_id: switchy_uuid::Uuid::nil(),
             }],
             revision: 1,
         });

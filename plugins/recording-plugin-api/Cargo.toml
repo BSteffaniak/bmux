@@ -23,7 +23,7 @@ bmux_recording_runtime       = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true, features = ["std"] }
 tracing                      = { workspace = true, features = ["std"] }
-uuid                         = { workspace = true, features = ["serde", "std", "v4"] }
+switchy_uuid                 = { workspace = true, features = ["native", "serde"] }
 
 [package.metadata.cargo-machete]
 # These deps are consumed by code generated from the BPDL schema via the

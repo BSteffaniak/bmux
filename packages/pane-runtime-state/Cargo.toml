@@ -18,7 +18,7 @@ bmux_ipc                    = { workspace = true }
 bmux_session_models         = { workspace = true, features = ["serde"] }
 serde                       = { workspace = true, features = ["derive", "std"] }
 thiserror                   = { workspace = true }
-uuid                        = { workspace = true, features = ["serde", "std"] }
+switchy_uuid                = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 serde_json                = { workspace = true }

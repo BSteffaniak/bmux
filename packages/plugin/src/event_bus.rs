@@ -1900,7 +1900,7 @@ mod tests {
 
     fn activation() -> bmux_plugin_runtime::ActivationScope {
         let instance = bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()),
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()),
         );
         instance
             .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)

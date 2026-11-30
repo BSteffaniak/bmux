@@ -564,7 +564,7 @@ mod tests {
     }
 
     fn instance() -> PluginInstanceId {
-        PluginInstanceId::from_uuid(uuid::Uuid::new_v4())
+        PluginInstanceId::from_uuid(switchy_uuid::Uuid::new_v4())
     }
     fn authority(reject: bool) -> (PluginCallbackAuthority, Arc<Authority>) {
         let source = Arc::new(Authority {

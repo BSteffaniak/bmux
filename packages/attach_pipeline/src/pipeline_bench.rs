@@ -28,7 +28,7 @@ use bmux_bench::corpus::{self, Frame, SYNC_BEGIN, SYNC_END};
 use bmux_bench::metrics::{Cost, PhaseRecorder, Probe, Report, Scenario};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 // Allocations are counted in this test binary: the metrics below report them per frame.
 #[global_allocator]

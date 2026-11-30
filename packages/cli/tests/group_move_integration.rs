@@ -75,7 +75,7 @@ async fn real_group_move_keeps_server_responsive() {
         )
         .await;
         eprintln!("tab={tab:?}");
-        ids.push(uuid::Uuid::parse_str(&tab.unwrap().id.unwrap()).unwrap());
+        ids.push(switchy_uuid::Uuid::parse_str(&tab.unwrap().id.unwrap()).unwrap());
     }
     let destination: WorkspaceResult = call(
         &mut client,

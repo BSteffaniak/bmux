@@ -64,7 +64,7 @@ struct State {
     epoch: u64,
     claim: Option<u32>,
     nested: Vec<NestedShell>,
-    pending_replay: Option<(crate::process::Identity, uuid::Uuid, String)>,
+    pending_replay: Option<(crate::process::Identity, switchy_uuid::Uuid, String)>,
 }
 
 impl State {
@@ -546,7 +546,7 @@ struct Accepted {
     peer: u32,
     peer_identity: crate::process::Identity,
     root: crate::process::Identity,
-    invocation: uuid::Uuid,
+    invocation: switchy_uuid::Uuid,
     hello: Hello,
     registration: crate::execution::Registration,
     epoch: u64,
@@ -603,7 +603,7 @@ fn accept_hello(
         let execution = scopes::execution_mut(&mut state, invocation)
             .map_err(|_| Rejection("launch_unavailable"))?;
         let registration = execution
-            .register(uuid::Uuid::new_v4())
+            .register(switchy_uuid::Uuid::new_v4())
             .map_err(|_| Rejection("launch_unavailable"))?;
         let offer = if hello.accept_restore {
             execution
@@ -633,7 +633,7 @@ fn registration_target(
     entry: &Entry,
     peer: u32,
     deadline: std::time::Instant,
-) -> Result<(uuid::Uuid, crate::process::Identity, bool, u64), Rejection> {
+) -> Result<(switchy_uuid::Uuid, crate::process::Identity, bool, u64), Rejection> {
     // Some shells start a command while its pre-exec callback is still finishing,
     // and nested-shell boundaries arrive on other sockets. Wait for the
     // authoritative boundary instead of assigning the outer command.

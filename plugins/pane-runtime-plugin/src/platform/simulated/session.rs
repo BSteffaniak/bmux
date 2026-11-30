@@ -255,7 +255,7 @@ impl Session {
     pub(crate) fn commit_record(
         &self,
         root: &Path,
-        token: uuid::Uuid,
+        token: switchy_uuid::Uuid,
         owner: &Owner,
     ) -> anyhow::Result<Option<PathBuf>> {
         // The job's kill-on-close covers a crashed server on Windows; nothing to record.

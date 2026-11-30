@@ -519,7 +519,7 @@ pub(super) fn display_hint(value: &str) -> String {
 }
 
 struct TerminalChoice {
-    id: uuid::Uuid,
+    id: switchy_uuid::Uuid,
     label: String,
 }
 
@@ -541,7 +541,7 @@ fn terminal_choice(input: &str, choices: &[TerminalChoice]) -> Result<usize, &'s
             .filter(|index| *index < choices.len())
             .ok_or("choose a listed number or full session UUID (q cancels)");
     }
-    let id = uuid::Uuid::parse_str(input)
+    let id = switchy_uuid::Uuid::parse_str(input)
         .map_err(|_| "choose a listed number or full session UUID (q cancels)")?;
     choices
         .iter()
@@ -775,7 +775,7 @@ pub(crate) async fn connected(
         }
         let mut id = match map.get("--source") {
             Some(id) => id.clone(),
-            None if map.contains_key("--session") => uuid::Uuid::new_v4().to_string(),
+            None if map.contains_key("--session") => switchy_uuid::Uuid::new_v4().to_string(),
             None => {
                 let sources = turnkey::client::sources(client)
                     .await
@@ -793,10 +793,10 @@ pub(crate) async fn connected(
             }
         };
         if let Some(session) = map.get("--session") {
-            let session =
-                uuid::Uuid::parse_str(session).map_err(|_| failed("invalid session UUID"))?;
+            let session = switchy_uuid::Uuid::parse_str(session)
+                .map_err(|_| failed("invalid session UUID"))?;
             if !map.contains_key("--source") {
-                id = uuid::Uuid::new_v4().to_string();
+                id = switchy_uuid::Uuid::new_v4().to_string();
             }
             let (executable, derived_hash, derived_version) =
                 crate::identity::installed(map.get("--executable").map(String::as_str))
@@ -825,7 +825,7 @@ pub(crate) async fn connected(
             .await
             .map_err(|_| failed("terminal source verification failed"))?;
         }
-        uuid::Uuid::parse_str(&id).map_err(|_| failed("invalid source UUID"))?;
+        switchy_uuid::Uuid::parse_str(&id).map_err(|_| failed("invalid source UUID"))?;
         if ["--endpoint", "--channel", "--credential-file"]
             .iter()
             .any(|key| map.contains_key(*key))
@@ -1050,14 +1050,14 @@ mod tests {
     use super::*;
     #[test]
     fn picker_resolves_numbers_and_pasted_uuids_only_in_displayed_snapshot() {
-        let id = uuid::Uuid::parse_str("17af57cf-c912-4809-8b0d-5a10fba78569").unwrap();
+        let id = switchy_uuid::Uuid::parse_str("17af57cf-c912-4809-8b0d-5a10fba78569").unwrap();
         let choices = vec![
             TerminalChoice {
                 id,
                 label: "editor".into(),
             },
             TerminalChoice {
-                id: uuid::Uuid::new_v4(),
+                id: switchy_uuid::Uuid::new_v4(),
                 label: "editor".into(),
             },
         ];
@@ -1071,7 +1071,7 @@ mod tests {
         for invalid in ["0", "3", "editor", "99999999999999999999999999", "-1"] {
             assert!(terminal_choice(invalid, &choices).is_err());
         }
-        assert!(terminal_choice(&uuid::Uuid::new_v4().to_string(), &choices).is_err());
+        assert!(terminal_choice(&switchy_uuid::Uuid::new_v4().to_string(), &choices).is_err());
         assert!(terminal_choice("1", &[]).is_err());
         assert_eq!(terminal_choice("q", &choices), Err("broadcast cancelled"));
         assert_eq!(terminal_choice("", &choices), Err("broadcast cancelled"));

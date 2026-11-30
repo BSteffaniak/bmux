@@ -456,9 +456,13 @@ mod tests {
                 profile: profile.clone(),
                 fail_start: false,
             };
-            let token = start_publication(&mut client, profile, uuid::Uuid::new_v4().to_string())
-                .await
-                .unwrap();
+            let token = start_publication(
+                &mut client,
+                profile,
+                switchy_uuid::Uuid::new_v4().to_string(),
+            )
+            .await
+            .unwrap();
             assert!(
                 !turnkey::client::stop_owned(&mut client, token)
                     .await
@@ -475,7 +479,7 @@ mod tests {
             start_publication(
                 &mut client,
                 Some("missing".into()),
-                uuid::Uuid::new_v4().to_string()
+                switchy_uuid::Uuid::new_v4().to_string()
             )
             .await
             .is_none()
@@ -549,7 +553,7 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn generated_source_lifecycle_uses_one_client_and_refresh_contract() {
-        let source = uuid::Uuid::new_v4().to_string();
+        let source = switchy_uuid::Uuid::new_v4().to_string();
         let mut client = RecordingClient {
             calls: Vec::new(),
             refresh: 1,
@@ -618,8 +622,10 @@ mod tests {
     impl ProofDirectory {
         fn new() -> Self {
             use std::os::unix::fs::PermissionsExt;
-            let path =
-                std::env::temp_dir().join(format!("bmux-presenter-proof-{}", uuid::Uuid::new_v4()));
+            let path = std::env::temp_dir().join(format!(
+                "bmux-presenter-proof-{}",
+                switchy_uuid::Uuid::new_v4()
+            ));
             std::fs::create_dir(&path).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             Self(path)
@@ -705,7 +711,7 @@ mod tests {
             prepared: false,
         };
         assert!(authorize_source(&mut reconnected, &proof.0).await);
-        output::client::register(&mut reconnected, uuid::Uuid::new_v4().to_string())
+        output::client::register(&mut reconnected, switchy_uuid::Uuid::new_v4().to_string())
             .await
             .unwrap();
         assert_eq!(

@@ -86,7 +86,10 @@ mod tests {
 
     #[switchy_async::test]
     async fn pipe_server_must_match_explicit_parent_authority() {
-        let name = format!(r"\\.\pipe\bmux-output-test-{}", uuid::Uuid::new_v4());
+        let name = format!(
+            r"\\.\pipe\bmux-output-test-{}",
+            switchy_uuid::Uuid::new_v4()
+        );
         let server = ServerOptions::new()
             .first_pipe_instance(true)
             .create(&name)

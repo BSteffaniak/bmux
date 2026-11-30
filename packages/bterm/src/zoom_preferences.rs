@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn isolated_read_is_side_effect_free_and_save_roundtrips() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temp.path().join("sandbox");
         let store = PreferenceStore::for_configuration(&configuration(&root), "runtime-a").unwrap();
         assert!(store.path().starts_with(root.join("state")));
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn identity_ignores_mutable_native_content_but_includes_source_selection() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let mut config = configuration(temp.path());
         let original = PreferenceStore::for_configuration(&config, "runtime").unwrap();
         config.native.typography.size = 17.5;
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn corruption_and_unsupported_versions_are_not_overwritten() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store =
             PreferenceStore::for_configuration(&configuration(temp.path()), "runtime").unwrap();
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn retention_and_values_are_bounded() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let config = configuration(temp.path());
         for index in 0..=MAX_ENTRIES {
             PreferenceStore::for_configuration(&config, &format!("runtime-{index}"))
@@ -549,7 +549,7 @@ mod tests {
     #[test]
     fn sandbox_state_does_not_follow_file_symlinks() {
         use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = PreferenceStore::for_configuration(
             &configuration(&temp.path().join("sandbox")),
             "../external-target",
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn window_and_pane_updates_preserve_each_other_and_migrate_legacy() {
         use crate::pane_zoom::PaneViewBinding;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store =
             PreferenceStore::for_configuration(&configuration(temp.path()), "runtime").unwrap();
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn pane_preference_retention_is_bounded_and_corruption_is_not_overwritten() {
         use crate::pane_zoom::PaneViewBinding;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store =
             PreferenceStore::for_configuration(&configuration(temp.path()), "runtime").unwrap();
         let token = |index| {
@@ -635,7 +635,7 @@ mod tests {
 
     #[test]
     fn malformed_entry_shapes_are_rejected() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store =
             PreferenceStore::for_configuration(&configuration(temp.path()), "runtime").unwrap();
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn interrupted_scratch_is_repaired_and_lock_contention_is_explicit() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store =
             PreferenceStore::for_configuration(&configuration(temp.path()), "runtime").unwrap();
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();

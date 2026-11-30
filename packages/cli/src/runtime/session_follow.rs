@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use bmux_session_models::SessionSelector;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[cfg(feature = "bundled-plugin-sessions")]
 use super::{ConnectionContext, ConnectionPolicyScope, connect_with_context, map_cli_client_error};

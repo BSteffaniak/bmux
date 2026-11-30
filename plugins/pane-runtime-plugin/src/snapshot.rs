@@ -15,7 +15,7 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_snapshot_runtime::StatefulPluginRegistry;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 use crate::padding::PanePaddingSpec;
 use crate::runtime::PanePaddingRuntimeHandle;
@@ -1099,13 +1099,13 @@ mod tests {
             crate::ids::new_uuid(),
         );
         let only_execution = crate::ids::new_uuid();
-        let pane = |id: uuid::Uuid, nonresumable: bool| {
+        let pane = |id: switchy_uuid::Uuid, nonresumable: bool| {
             serde_json::json!({
                 "id": id, "shell": "/bin/sh",
                 "resume_policy": if nonresumable { "nonresumable" } else { "resumable" },
             })
         };
-        let surface = |id: uuid::Uuid, anchor: uuid::Uuid| {
+        let surface = |id: switchy_uuid::Uuid, anchor: switchy_uuid::Uuid| {
             serde_json::json!({
                 "id": crate::ids::new_uuid(), "pane_id": id, "anchor_pane_id": anchor,
                 "x": 0, "y": 0, "w": 1, "h": 1, "z": 0,

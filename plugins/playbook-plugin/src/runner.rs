@@ -110,7 +110,7 @@ impl Owner {
     }
 
     pub(super) fn prepare(&mut self, mut spec: Preparation) -> Result<Attempt> {
-        uuid::Uuid::parse_str(&spec.request_id).map_err(message)?;
+        switchy_uuid::Uuid::parse_str(&spec.request_id).map_err(message)?;
         let original_request = serde_json::to_vec(&spec).map_err(message)?;
         let speed = if spec.playback_speed.is_empty() {
             bmux_playbook::PlaybackSpeed::Instant
@@ -158,16 +158,16 @@ impl Owner {
         spec.executable = executable.to_string_lossy().into_owned();
         spec.attempts_root = attempts_root.to_string_lossy().into_owned();
         loop {
-            let bytes = uuid::Uuid::new_v4().into_bytes();
+            let bytes = switchy_uuid::Uuid::new_v4().into_bytes();
             self.generation = u64::from_le_bytes(bytes[..8].try_into().map_err(message)?) >> 1;
             if self.generation != 0 && !self.runs.contains_key(&self.generation) {
                 break;
             }
         }
-        let root = attempts_root.join(format!("playbook-{}", uuid::Uuid::new_v4()));
+        let root = attempts_root.join(format!("playbook-{}", switchy_uuid::Uuid::new_v4()));
         create_private_directory(&root).map_err(message)?;
         let sandbox = root.join("sandbox");
-        let mut temporary = tempfile::Builder::new();
+        let mut temporary = switchy_fs::standard::temp_dir::Builder::new();
         temporary.prefix("bpr-");
         #[cfg(unix)]
         {
@@ -393,7 +393,7 @@ impl Owner {
         }
         run.cleanup_runtime()?;
         let mut spec = run.spec.clone();
-        spec.request_id = uuid::Uuid::new_v4().to_string();
+        spec.request_id = switchy_uuid::Uuid::new_v4().to_string();
         let next = self.prepare(spec)?;
         self.start(next.generation)
     }
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn application_inputs_reach_only_the_runner_and_never_serialized_evidence() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(root.path().join("deck.playbook"), "new-session\n").unwrap();
         let mut owner = Owner::default();
         let attempt = owner.prepare(specification(root.path())).unwrap();
@@ -775,7 +775,7 @@ mod tests {
         let canonical_root = root.canonicalize().unwrap();
         let root = canonical_root.as_path();
         Preparation {
-            request_id: uuid::Uuid::new_v4().to_string(),
+            request_id: switchy_uuid::Uuid::new_v4().to_string(),
             source: root.join("deck.playbook").to_string_lossy().into_owned(),
             allowed_root: root.to_string_lossy().into_owned(),
             executable: std::env::current_exe()
@@ -795,7 +795,7 @@ mod tests {
 
     #[test]
     fn preparation_identity_recovers_original_attempt_without_rereading_changed_source() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='approved'\n",
@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn unknown_preparation_lookup_does_not_create_or_settle_an_attempt() {
         let mut owner = Owner::default();
-        let request_id = uuid::Uuid::new_v4().to_string();
+        let request_id = switchy_uuid::Uuid::new_v4().to_string();
         for _ in 0..3 {
             let error = owner.lookup_preparation(&request_id).unwrap_err();
             assert!(error.contains("absence does not prove"));
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn lost_preparation_reply_is_recovered_by_lookup_without_repreparing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='approved'\n",
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn independent_attempts_do_not_replace_each_other_and_sources_are_pinned() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='one'\n",
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn deep_attempt_roots_use_a_separately_owned_short_runtime() {
-        let temporary = tempfile::tempdir().unwrap();
+        let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let deep = temporary.path().join("retained-state-root-".repeat(10));
         fs::create_dir(&deep).unwrap();
         fs::write(deep.join("deck.playbook"), "new-session name='one'\n").unwrap();
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn playback_speed_is_validated_fenced_retained_and_cannot_revive_stop() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(root.path().join("deck.playbook"), "new-session\n").unwrap();
         let mut owner = Owner::default();
         let mut spec = specification(root.path());
@@ -972,7 +972,7 @@ mod tests {
 
     #[test]
     fn restart_cannot_bypass_missing_cleanup_acknowledgement() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='one'\n",

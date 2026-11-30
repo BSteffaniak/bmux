@@ -172,7 +172,7 @@ async fn raw_guard_cannot_reach_component_executor_author() {
     let executor = Executor::default();
     let owner = owner(&host, &executor);
     let authority = PluginCallbackAuthority::from_host(Arc::new(Arc::clone(&owner)));
-    let target = PluginInstanceId::from_uuid(uuid::Uuid::from_u128(4));
+    let target = PluginInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(4));
     assert!(
         executor
             .execute_entered(

@@ -21,7 +21,7 @@ pub enum SyncUpdateHold {
     /// No longer: it outlived its bound.
     Expired,
 }
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaneRect {

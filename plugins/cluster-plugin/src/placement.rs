@@ -214,7 +214,7 @@ fn deterministic_execution_id(
     command_id: &CommandId,
     pane_id: &LogicalPaneId,
     generation: u64,
-) -> uuid::Uuid {
+) -> switchy_uuid::Uuid {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(b"bmux.cluster.execution.v1\0");
@@ -224,7 +224,7 @@ fn deterministic_execution_id(
     let bytes: [u8; 16] = digest.finalize()[..16]
         .try_into()
         .expect("SHA-256 prefix is exactly 16 bytes");
-    uuid::Uuid::from_bytes(bytes)
+    switchy_uuid::Uuid::from_bytes(bytes)
 }
 
 #[must_use]
@@ -422,10 +422,10 @@ mod tests {
     fn pane_state(assigned_generation: Option<u64>) -> crate::control_state::ControlState {
         let mut state = crate::control_state::ControlState::new("cluster:test");
         let workspace_id = WorkspaceId {
-            value: uuid::Uuid::from_u128(10),
+            value: switchy_uuid::Uuid::from_u128(10),
         };
         let tab_id = LogicalTabId {
-            value: uuid::Uuid::from_u128(20),
+            value: switchy_uuid::Uuid::from_u128(20),
         };
         state.workspaces.insert(
             workspace_id.value,
@@ -447,10 +447,10 @@ mod tests {
             },
         );
         state.panes.insert(
-            uuid::Uuid::from_u128(30),
+            switchy_uuid::Uuid::from_u128(30),
             bmux_cluster_plugin_api::cluster_types::LogicalPaneRecord {
                 pane_id: LogicalPaneId {
-                    value: uuid::Uuid::from_u128(30),
+                    value: switchy_uuid::Uuid::from_u128(30),
                 },
                 workspace_id,
                 tab_id,
@@ -467,7 +467,7 @@ mod tests {
                     node_id: NodeId::from(1).to_string(),
                     generation,
                     execution_id: ExecutionId {
-                        value: uuid::Uuid::from_u128(40),
+                        value: switchy_uuid::Uuid::from_u128(40),
                     },
                 }),
                 revision: 7,
@@ -479,10 +479,10 @@ mod tests {
     #[test]
     fn assignment_plan_fences_current_generation_before_launch() {
         let pane_id = LogicalPaneId {
-            value: uuid::Uuid::from_u128(30),
+            value: switchy_uuid::Uuid::from_u128(30),
         };
         let command_id = CommandId {
-            value: uuid::Uuid::from_u128(100),
+            value: switchy_uuid::Uuid::from_u128(100),
         };
         let plan = plan_assignment(
             &pane_state(Some(4)),
@@ -507,7 +507,10 @@ mod tests {
         assert_eq!(expected_generation, 4);
         assert_eq!(assignment.generation, 5);
         assert_eq!(assignment.node_id, NodeId::from(2).to_string());
-        assert_ne!(assignment.execution_id.value, uuid::Uuid::from_u128(40));
+        assert_ne!(
+            assignment.execution_id.value,
+            switchy_uuid::Uuid::from_u128(40)
+        );
 
         let replay = plan_assignment(
             &pane_state(Some(4)),
@@ -542,11 +545,11 @@ mod tests {
         let plan = plan_assignment_with_launch(
             &pane_state(None),
             &LogicalPaneId {
-                value: uuid::Uuid::from_u128(30),
+                value: switchy_uuid::Uuid::from_u128(30),
             },
             "principal:test".to_string(),
             CommandId {
-                value: uuid::Uuid::from_u128(101),
+                value: switchy_uuid::Uuid::from_u128(101),
             },
             56,
             &request(),
@@ -568,11 +571,11 @@ mod tests {
         let error = plan_assignment(
             &pane_state(None),
             &LogicalPaneId {
-                value: uuid::Uuid::from_u128(30),
+                value: switchy_uuid::Uuid::from_u128(30),
             },
             "principal:test".to_string(),
             CommandId {
-                value: uuid::Uuid::from_u128(101),
+                value: switchy_uuid::Uuid::from_u128(101),
             },
             55,
             &request(),

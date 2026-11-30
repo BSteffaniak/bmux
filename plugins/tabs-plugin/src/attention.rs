@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, TabState};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// How long an agent must stay idle after working before that counts as
 /// finishing.

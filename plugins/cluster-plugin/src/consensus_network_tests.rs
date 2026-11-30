@@ -14,7 +14,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_connections_plugin_api::{connection_types::ConnectionError, connections_commands};
 use bmux_plugin_sdk::{PluginError, Result as PluginResult, ServiceKind, decode_service_message};
 use std::sync::{Arc, Mutex};
-use tempfile::TempDir;
+use switchy_fs::standard::temp_dir::TempDir;
 
 fn signed_append_v2_fixture() -> (NodeIdentity, AppendRequest, AppendResponseV2) {
     let sender = NodeIdentity::new_for_test(41);
@@ -23,7 +23,7 @@ fn signed_append_v2_fixture() -> (NodeIdentity, AppendRequest, AppendResponseV2)
         cluster_id: "cluster:v2-test".into(),
         sender: sender.node_id().as_bytes().to_vec(),
         recipient: receiver.node_id().as_bytes().to_vec(),
-        request_id: uuid::Uuid::from_u128(123),
+        request_id: switchy_uuid::Uuid::from_u128(123),
         term: 7,
         previous: None,
         entries: Vec::new(),
@@ -70,7 +70,7 @@ fn append_v2_stale_reply_is_signed_and_request_bound() {
     changed.term += 1;
     assert!(verify_owned_append_v2_response(&request, &changed).is_err());
     changed = response.clone();
-    changed.request_id = uuid::Uuid::from_u128(999);
+    changed.request_id = switchy_uuid::Uuid::from_u128(999);
     assert!(verify_owned_append_v2_response(&request, &changed).is_err());
     changed = response.clone();
     changed.source = NodeIdentity::new_for_test(43).node_id().as_bytes().to_vec();
@@ -255,7 +255,7 @@ struct ForwardingCaller {
 
 impl Default for ForwardingCaller {
     fn default() -> Self {
-        let root = tempfile::tempdir().expect("owned forwarding storage");
+        let root = switchy_fs::standard::temp_dir::tempdir().expect("owned forwarding storage");
         let data_dir = root.path().to_string_lossy().into_owned();
         Self {
             _root: root,
@@ -499,12 +499,12 @@ fn command(id: u128, workspace: u128) -> ControlCommand {
         schema_version: 1,
         principal_id: "principal:forward".to_string(),
         command_id: CommandId {
-            value: uuid::Uuid::from_u128(id),
+            value: switchy_uuid::Uuid::from_u128(id),
         },
         issued_at_unix_ms: u64::try_from(id).unwrap(),
         request: ControlCommandRequest::CreateWorkspace {
             workspace_id: WorkspaceId {
-                value: uuid::Uuid::from_u128(workspace),
+                value: switchy_uuid::Uuid::from_u128(workspace),
             },
             name: Some("forwarded".to_string()),
         },
@@ -683,18 +683,18 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
         } if reason.contains("retry the same CommandId")
     ));
     let replay = follower_service.mutate(command(2, 200)).await.unwrap();
-    assert_eq!(replay.command_id.value, uuid::Uuid::from_u128(2));
+    assert_eq!(replay.command_id.value, switchy_uuid::Uuid::from_u128(2));
     let view = follower_service.read_linearizable().await.unwrap();
     assert_eq!(view.consistency, ControlReadConsistency::Linearizable);
     assert!(
         view.workspaces
             .iter()
-            .any(|workspace| workspace.workspace_id.value == uuid::Uuid::from_u128(100))
+            .any(|workspace| workspace.workspace_id.value == switchy_uuid::Uuid::from_u128(100))
     );
     assert!(
         view.workspaces
             .iter()
-            .any(|workspace| workspace.workspace_id.value == uuid::Uuid::from_u128(200))
+            .any(|workspace| workspace.workspace_id.value == switchy_uuid::Uuid::from_u128(200))
     );
     assert_eq!(
         *caller.forwarded.lock().unwrap(),
@@ -783,7 +783,7 @@ async fn activate_bounded_members(leader: &ConsensusNode) {
         .activate_feature(crate::control_codec::FeatureActivationCommand {
             principal_id: "principal:forward".into(),
             command_id: CommandId {
-                value: uuid::Uuid::from_u128(500),
+                value: switchy_uuid::Uuid::from_u128(500),
             },
             issued_at_unix_ms: 500,
             expected_control_revision: leader.persisted_control_state().revision,
@@ -818,7 +818,7 @@ async fn assert_activated_forwarding(
     let mut oversized = command(601, 0);
     oversized.request = ControlCommandRequest::CompleteWorkflow {
         original_command_id: CommandId {
-            value: uuid::Uuid::from_u128(600),
+            value: switchy_uuid::Uuid::from_u128(600),
         },
         response: vec![0; 1_048_576],
     };
@@ -859,6 +859,6 @@ async fn assert_bounded_forwarding(
         !leader
             .persisted_control_state()
             .workspaces
-            .contains_key(&uuid::Uuid::from_u128(300))
+            .contains_key(&switchy_uuid::Uuid::from_u128(300))
     );
 }

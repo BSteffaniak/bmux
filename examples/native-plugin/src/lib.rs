@@ -236,7 +236,7 @@ fn run_permissions_grant(context: &NativeCommandContext) -> i32 {
         eprintln!("example.native permissions-grant requires --client <uuid>");
         return EXIT_USAGE;
     };
-    let Ok(client_id) = uuid::Uuid::parse_str(&client_id) else {
+    let Ok(client_id) = switchy_uuid::Uuid::parse_str(&client_id) else {
         eprintln!("example.native permissions-grant received invalid client id");
         return EXIT_USAGE;
     };
@@ -297,7 +297,7 @@ fn run_permissions_revoke(context: &NativeCommandContext) -> i32 {
         eprintln!("example.native permissions-revoke requires --client <uuid>");
         return EXIT_USAGE;
     };
-    let Ok(client_id) = uuid::Uuid::parse_str(&client_id) else {
+    let Ok(client_id) = switchy_uuid::Uuid::parse_str(&client_id) else {
         eprintln!("example.native permissions-revoke received invalid client id");
         return EXIT_USAGE;
     };

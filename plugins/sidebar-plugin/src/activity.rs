@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use bmux_plugin::{RenderColor, RenderNamedColor};
 use bmux_tabs_plugin_api::tabs_status::{self, GitStatus, TabStatus, TabStatusSnapshot};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Ordered most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

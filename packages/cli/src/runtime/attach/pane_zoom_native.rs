@@ -17,7 +17,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Exact committed local pane-view binding, not an execution capability. Bterm
 /// may retain this for an event, but dequeue validates it against current output.

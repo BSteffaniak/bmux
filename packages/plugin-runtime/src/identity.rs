@@ -1,6 +1,6 @@
 //! Host-issued identities. Logical plugin names are deliberately not scope keys.
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 macro_rules! identity {
     ($name:ident) => {

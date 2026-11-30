@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 mod terminal_profile;
 

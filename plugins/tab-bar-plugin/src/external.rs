@@ -18,7 +18,7 @@ use bmux_tab_bar_plugin_api::{
     status_items_list::{self, StatusItem, StatusItemSnapshot},
 };
 
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 /// Most items one plugin may keep on the bar at once.
 pub const MAX_ITEMS_PER_OWNER: usize = 8;

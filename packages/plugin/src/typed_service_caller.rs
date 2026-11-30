@@ -52,7 +52,7 @@ fn execute_selected_kernel(
 pub struct TypedServiceCaller {
     plugin_id: String,
     host_service_port: Option<bmux_plugin_sdk::PluginHostServices>,
-    caller_client_id: Option<uuid::Uuid>,
+    caller_client_id: Option<switchy_uuid::Uuid>,
     cancellation: Option<bmux_plugin_sdk::CancellationToken>,
     required_capabilities: Vec<String>,
     provided_capabilities: Vec<String>,
@@ -333,7 +333,8 @@ mod registration_capability_tests {
 
     #[switchy_async::test]
     async fn registration_caller_preserves_activation_capability_not_temporary_invocation() {
-        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::new_v4()));
+        let instance =
+            InstanceScope::new(PluginRuntimeScopeId::from_uuid(switchy_uuid::Uuid::new_v4()));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();

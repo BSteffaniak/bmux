@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::RwLock;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const DEVICES: TableDefinition<&str, &[u8]> = TableDefinition::new("devices");
 /// The audit log (see `crate::audit`), keyed by a growing sequence number.
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn approval_transition_persists_and_reloads() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let pending = store.stage_pending(&key(1), "laptop", Role::Full).unwrap();
         assert_eq!(pending.state, DeviceState::Pending);
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn recovery_completes_or_discards_interrupted_approvals() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let granted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
         store.stage_pending(&key(2), "b", Role::ViewOnly).unwrap();
@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn audit_log_is_bounded_and_persists() {
         use crate::audit::{CAPACITY, Event, Kind};
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         assert_eq!(store.audit(10).unwrap(), Vec::new());
         for n in 0..CAPACITY + 5 {
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn revocation_and_role_changes_publish_events() {
-        let root = tempfile::tempdir().unwrap();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let mut events = store.subscribe();
         store.stage_pending(&key(1), "a", Role::Full).unwrap();

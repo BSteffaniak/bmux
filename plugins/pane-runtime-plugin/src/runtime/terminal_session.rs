@@ -40,7 +40,7 @@ pub(crate) fn create(
     name: Option<String>,
     options: v3::TerminalProgramOptions,
     lifecycle: v3::TerminalLifecycle,
-    authorize: impl Fn(uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
 ) -> Result<v3::TerminalExecutionRef, v3::TerminalExecutionError> {
     match lifecycle {
         v3::TerminalLifecycle::ConventionalTerminalSession => {}

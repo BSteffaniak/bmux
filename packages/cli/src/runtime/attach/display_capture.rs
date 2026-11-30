@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 mod terminal_profile;
 
@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn capture_failure_stops_frame_activity_and_cursor_writes() {
         for successful_writes in 0..8 {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
             let (mut writer, client_id) = rolling_writer(dir.path());
             writer.rolling_window = None;
             let calls = Arc::new(AtomicUsize::new(0));
@@ -927,7 +927,7 @@ mod tests {
 
     #[test]
     fn capture_standalone_activity_failure_stops_following_events() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, _) = rolling_writer(dir.path());
         writer.rolling_window = None;
         let calls = Arc::new(AtomicUsize::new(0));
@@ -963,7 +963,7 @@ mod tests {
 
     #[test]
     fn capture_flush_failure_is_terminal_and_new_capture_can_recover() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, client_id) = rolling_writer(dir.path());
         writer.rolling_window = None;
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1062,7 +1062,7 @@ mod tests {
 
     #[test]
     fn capture_buffered_failure_does_not_retry_on_drop() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, _) = rolling_writer(dir.path());
         writer.rolling_window = None;
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1109,7 +1109,7 @@ mod tests {
     /// segment must open with its own baseline.
     #[test]
     fn rotate_advances_exactly_one_segment() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, client_id) = rolling_writer(dir.path());
 
         writer
@@ -1126,7 +1126,7 @@ mod tests {
     /// segment start yields a coherent stream-opened/resize/repaint prefix.
     #[test]
     fn segment_baseline_events_share_boundary_timestamp() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, client_id) = rolling_writer(dir.path());
         let boundary_ns = 7 * SECOND_NS;
 
@@ -1159,7 +1159,7 @@ mod tests {
     /// runtime path left for a test to drive into it.
     #[test]
     fn rolling_window_capture_stays_bounded() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, client_id) = rolling_writer(dir.path());
 
         for step in 0..40_u64 {
@@ -1204,7 +1204,7 @@ mod tests {
     ))]
     #[test]
     fn empty_image_update_does_not_rotate() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
         let (mut writer, _client_id) = rolling_writer(dir.path());
 
         let outcome = writer

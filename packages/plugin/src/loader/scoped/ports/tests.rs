@@ -508,7 +508,9 @@ use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeS
 
 #[test]
 fn retained_lifecycle_port_outlives_setup_but_not_activation_and_holds_child_admission() {
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(392)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(392),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -574,7 +576,9 @@ fn retained_lifecycle_port_outlives_setup_but_not_activation_and_holds_child_adm
 
 #[test]
 fn typed_pre_dispatch_rejection_with_reason_is_explicit_not_a_transport_failure() {
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(394)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(394),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -627,7 +631,9 @@ fn typed_pre_dispatch_rejection_with_reason_is_explicit_not_a_transport_failure(
 
 #[test]
 fn retained_lifecycle_port_rejects_late_registration_before_effects() {
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(393)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(393),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -674,8 +680,9 @@ fn admitted_kernel_failures_are_readable_and_acknowledgeable_without_replay() {
         }
     }
     for mode in 0..3 {
-        let instance =
-            InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(34)));
+        let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+            switchy_uuid::Uuid::from_u128(34),
+        ));
         let activation = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .unwrap();
@@ -756,7 +763,9 @@ fn v3_kernel_outcome_is_retained_and_v2_rejects_grant() {
             Ok(vec![9; 8192])
         }
     }
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(21)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(21),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -837,7 +846,9 @@ fn v3_kernel_outcome_is_retained_and_v2_rejects_grant() {
 
 #[test]
 fn v3_without_grant_has_valid_unsupported_callback() {
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(22)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(22),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -861,7 +872,9 @@ fn v3_without_grant_has_valid_unsupported_callback() {
 
 #[test]
 fn cancelled_v3_host_start_is_typed_and_dispatch_is_not_replayed() {
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(31)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(31),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -913,8 +926,9 @@ fn event_cancel_before_delivery_differs_from_failure_after_delivery() {
     }
     for version in [abi::ABI_VERSION_V2, abi::ABI_VERSION] {
         for cancelled_first in [false, true] {
-            let instance =
-                InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(32)));
+            let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+                switchy_uuid::Uuid::from_u128(32),
+            ));
             let activation = instance
                 .begin_activation(PluginConcurrencyConfig::Concurrent)
                 .unwrap();
@@ -973,8 +987,9 @@ fn typed_dispatch_cancellation_clears_child_only_for_v3() {
     }
     for version in [abi::ABI_VERSION_V2, abi::ABI_VERSION] {
         for typed in [false, true] {
-            let instance =
-                InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(33)));
+            let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+                switchy_uuid::Uuid::from_u128(33),
+            ));
             let activation = instance
                 .begin_activation(PluginConcurrencyConfig::Concurrent)
                 .unwrap();
@@ -1042,7 +1057,9 @@ async fn opaque_port_retention_and_read_growth_do_not_repeat_host_effects() {
             Ok(vec![9; 8192])
         }
     }
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(11)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(11),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();
@@ -1144,7 +1161,9 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
             Ok(vec![7])
         }
     }
-    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(uuid::Uuid::from_u128(395)));
+    let instance = InstanceScope::new(PluginRuntimeScopeId::from_uuid(
+        switchy_uuid::Uuid::from_u128(395),
+    ));
     let activation = instance
         .begin_activation(PluginConcurrencyConfig::Concurrent)
         .unwrap();

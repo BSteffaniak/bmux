@@ -14,7 +14,7 @@ use bmux_scene_protocol::scene_protocol::{
     Color as SceneColor, NamedColor, PaintCommand, Rect as SceneRect, Style as SceneStyle,
 };
 use bmux_scene_protocol_render::capabilities::{SceneRenderCapabilities, capability_query_matches};
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const SEMANTIC_BORDER_GRAPHIC_Z: i16 = -1;
 const SEGMENT_KEY_STRIDE: u64 = 1_024;
