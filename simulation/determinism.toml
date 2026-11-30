@@ -1255,7 +1255,7 @@ reason = "Linked through tracing-subscriber; none of it runs in a run: no line r
 name = "time"
 version = "^0.3"
 verdict = "not-run"
-reason = "Linked through iroh, moosicbox_log_runtime, plist; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+reason = "Linked through iroh, plist; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
 name = "time-core"
