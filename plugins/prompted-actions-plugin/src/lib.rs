@@ -58,19 +58,25 @@ mod activation_ports;
 
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::rt;
+
+/// At most this many prompt flows of one frontend run at once.
+const MAX_ACTIVE_FLOWS: usize = 16;
 
 #[derive(Default)]
 pub struct PromptedActionsPlugin {
     binding: activation_ports::Binding,
-    tasks: std::sync::Mutex<switchy_async::task::JoinSet<()>>,
+    tasks: std::sync::Mutex<Vec<rt::JoinHandle<()>>>,
 }
 
 impl Drop for PromptedActionsPlugin {
     fn drop(&mut self) {
-        // Dropping JoinSet aborts only this frontend's prompt flows, never the
-        // backend work that a successfully submitted action may have started.
+        // Aborts only this frontend's prompt flows, never the backend work
+        // that a successfully submitted action may have started.
         if let Ok(tasks) = self.tasks.get_mut() {
-            tasks.abort_all();
+            for task in tasks.drain(..) {
+                task.abort();
+            }
         }
     }
 }
@@ -89,25 +95,29 @@ impl PromptedActionsPlugin {
         }
     }
 
-    fn run(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        if context.command != "run" {
-            return Err(PluginCommandError::unknown_command(&context.command));
-        }
+    /// Start one prompt flow on plug-rt; the command returns once it is
+    /// submitted, and the flow dispatches its action when the form is.
+    fn start_flow(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         let (prompt, actions) = self.binding.ports()?;
         let action = resolve_prompted_action(context)?;
-        switchy_async::runtime::Handle::try_current().map_err(|_| {
-            PluginCommandError::unavailable("prompted actions require a frontend async runtime")
-        })?;
+        if !rt::runtime_available() {
+            return Err(PluginCommandError::unavailable(
+                "prompted actions require a frontend async runtime",
+            ));
+        }
         let mut tasks = self.tasks.lock().map_err(|_| {
             PluginCommandError::unavailable("prompted action task owner requires recovery")
         })?;
-        while tasks.try_join_next().is_some() {}
-        if tasks.len() >= 16 {
+        tasks.retain(|task| !task.is_finished());
+        if tasks.len() >= MAX_ACTIVE_FLOWS {
             return Err(PluginCommandError::unavailable(
                 "too many active prompted action flows",
             ));
         }
-        tasks.spawn(sequence::run_prompted_sequence(action, prompt, actions));
+        tasks.push(rt::spawn_named(
+            "prompted-action",
+            sequence::run_prompted_sequence(action, prompt, actions),
+        ));
         drop(tasks);
         Ok(EXIT_OK)
     }
@@ -155,14 +165,20 @@ fn plugin_config_action_names_display(settings: Option<&toml::Value>) -> String 
         .join(", ")
 }
 
+// Starting a flow only submits it to plug-rt; the command never suspends.
+impl declaration::Commands for PromptedActionsPlugin {
+    fn run(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> impl std::future::Future<Output = author::Result<i32>> + Send {
+        std::future::ready(self.command_now(cx, &context))
+    }
+}
+
 impl Plugin for PromptedActionsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.native_command(
-            "run",
-            |plugin: &Self, cx: &Call, context: NativeCommandContext| {
-                std::future::ready(plugin.command_now(cx, &context))
-            },
-        );
+        d.commands::<dyn declaration::Commands>();
     }
 
     fn activate(
@@ -174,14 +190,18 @@ impl Plugin for PromptedActionsPlugin {
 
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
         self.binding.close(cx.lifecycle())?;
-        let mut tasks = {
+        let tasks = {
             let mut owned = self.tasks.lock().map_err(|_| {
                 PluginCommandError::unavailable("prompted action task owner requires recovery")
             })?;
             std::mem::take(&mut *owned)
         };
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
         self.binding.drained(cx.lifecycle())
     }
 }
@@ -196,13 +216,7 @@ impl PromptedActionsPlugin {
                 "prompted action invocation cancelled",
             ));
         }
-        let entry = self.binding.enter(
-            cx.invocation()
-                .and_then(|call| call.callback_execution.as_ref()),
-        )?;
-        let result = self.run(context);
-        drop(entry);
-        result
+        self.start_flow(context)
     }
 }
 
@@ -300,26 +314,138 @@ mod definition_tests {
     async fn dropping_one_frontend_aborts_only_its_prompt_flow() {
         let first = super::PromptedActionsPlugin::default();
         let second = super::PromptedActionsPlugin::default();
-        let first_task = first
-            .tasks
-            .lock()
-            .unwrap()
-            .spawn(std::future::pending::<()>());
-        let second_task = second
-            .tasks
-            .lock()
-            .unwrap()
-            .spawn(std::future::pending::<()>());
+        // Each flow holds a sender; its receiver closes when the flow ends.
+        let flow = |plugin: &super::PromptedActionsPlugin| {
+            let (alive, ended) = switchy_async::sync::oneshot::channel::<()>();
+            plugin
+                .tasks
+                .lock()
+                .unwrap()
+                .push(super::rt::spawn(async move {
+                    let _alive = alive;
+                    std::future::pending::<()>().await;
+                }));
+            ended
+        };
+        let first_ended = flow(&first);
+        let mut second_ended = flow(&second);
         drop(first);
-        switchy_async::time::timeout(std::time::Duration::from_secs(1), async {
-            while !first_task.is_finished() {
-                switchy_async::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!second_task.is_finished());
+        super::rt::time::timeout(std::time::Duration::from_secs(1), first_ended)
+            .await
+            .expect("the dropped frontend's flow ends")
+            .expect_err("the flow was aborted, not completed");
+        assert!(matches!(
+            second_ended.try_recv(),
+            Err(switchy_async::sync::oneshot::error::TryRecvError::Empty)
+        ));
         drop(second);
+    }
+
+    fn command_context(settings: toml::Value) -> bmux_plugin_sdk::NativeCommandContext {
+        bmux_plugin_sdk::NativeCommandContext {
+            plugin_id: "bmux.prompted_actions".into(),
+            command: "run".into(),
+            arguments: vec!["cut".into()],
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            services: Vec::new(),
+            available_capabilities: Vec::new(),
+            enabled_plugins: Vec::new(),
+            plugin_search_roots: Vec::new(),
+            registered_plugins: Vec::new(),
+            active_keybindings: Vec::new(),
+            host: bmux_plugin_sdk::HostMetadata {
+                product_name: "test".into(),
+                product_version: "test".into(),
+                plugin_api_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+                plugin_abi_version: bmux_plugin_sdk::ApiVersion::new(1, 1),
+            },
+            connection: bmux_plugin_sdk::HostConnectionInfo {
+                config_dir: String::new(),
+                config_dir_candidates: Vec::new(),
+                runtime_dir: String::new(),
+                data_dir: String::new(),
+                state_dir: String::new(),
+            },
+            settings: Some(settings),
+            plugin_settings_map: std::collections::BTreeMap::new(),
+            caller_client_id: None,
+            invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource::Unknown,
+            host_kernel_bridge: None,
+            host_service_port: None,
+        }
+    }
+
+    /// The generated `run` handler submits the action's form on the
+    /// activation's prompt port and dispatches the filled template once the
+    /// form is submitted.
+    #[switchy_async::test]
+    #[allow(clippy::literal_string_with_formatting_args)] // `{seconds}` is a template placeholder.
+    async fn run_command_prompts_then_dispatches_the_filled_action() {
+        use super::declaration::Commands as _;
+        use bmux_plugin_sdk::{PromptFormValue, PromptResponse, PromptValue};
+
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        owner.mark_active().unwrap();
+        let (prompt, mut prompts) =
+            bmux_plugin::prompt::PromptPort::channel(owner.clone(), 2).unwrap();
+        let (actions, mut dispatched) =
+            bmux_plugin::action_dispatch::ActionDispatchPort::channel(owner.clone(), 2).unwrap();
+        let plugin = super::PromptedActionsPlugin::with_ports(prompt, actions);
+        let scope = bmux_plugin_sdk::definition::PluginCreateContext {
+            cli_command: None,
+            runtime_scope: owner.runtime_id(),
+            instance: owner.instance_id(),
+            role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
+        };
+        let lifecycle = super::activation_ports::lifecycle(scope, owner.id());
+        plugin.binding.activate(&lifecycle).unwrap();
+
+        let settings: toml::Value = toml::from_str(
+            r#"[[actions]]
+name = "cut"
+command = "plugin:bmux.recording:recording-cut --last-seconds {seconds}"
+
+[[actions.prompts]]
+key = "seconds"
+type = "text"
+title = "Seconds"
+"#,
+        )
+        .unwrap();
+        let cx = bmux_plugin_sdk::author::Call::default();
+        assert_eq!(plugin.run(&cx, command_context(settings)).await.unwrap(), 0);
+
+        let form = prompts.recv().await.unwrap();
+        form.respond(PromptResponse::Submitted(PromptValue::Form(
+            std::collections::BTreeMap::from([(
+                "seconds".to_owned(),
+                PromptFormValue::Text("30".into()),
+            )]),
+        )))
+        .unwrap();
+        assert_eq!(
+            dispatched.recv().await.unwrap().action,
+            "plugin:bmux.recording:recording-cut --last-seconds 30"
+        );
+    }
+
+    #[switchy_async::test]
+    async fn run_without_an_activation_has_no_ports() {
+        use super::declaration::Commands as _;
+        let plugin = super::PromptedActionsPlugin::default();
+        let cx = bmux_plugin_sdk::author::Call::default();
+        // Without an activation there are no ports to prompt on.
+        let error = plugin
+            .run(&cx, command_context(toml::Value::Table(toml::Table::new())))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("not active"), "{}", error.message);
     }
 }
 

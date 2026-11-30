@@ -1,6 +1,6 @@
 //! Async prompted-action runner.
 //!
-//! Spawned on a tokio task from [`run_command`](super::PromptedActionsPlugin::run_command).
+//! Spawned on a plug-rt task by the `run` command.
 //! Shows one form with a field per prompt definition, substitutes the
 //! submitted values into the action template, and dispatches the result.
 
