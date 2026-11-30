@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["compression"]
+description = "DEFLATE, zlib and gzip compression with CRC-32 and Adler-32 for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "deflate", "gzip", "zlib"]
+license     = { workspace = true }
+name        = "bmux_deflate"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dev-dependencies]
+# Fixtures record decompressed outputs as SHA-256 digests.
+sha2 = { workspace = true }
