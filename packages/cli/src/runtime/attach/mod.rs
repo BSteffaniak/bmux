@@ -1,6 +1,7 @@
 pub mod adapters;
 mod committed_source;
 pub mod connection_banner;
+mod device_seal;
 mod display_capture;
 pub mod events;
 pub mod frontend_bindings;

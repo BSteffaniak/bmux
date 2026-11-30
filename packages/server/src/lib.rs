@@ -256,9 +256,11 @@ struct ServerState {
     service_registry: Mutex<ServiceRegistry>,
     service_resolver: Mutex<Option<Arc<ServiceResolverHandler>>>,
     plugin_state_replayers: Mutex<Vec<PluginStateReplayer>>,
+    #[cfg(feature = "device-seal")]
     device_seal_pending: AsyncMutex<BTreeMap<Uuid, DeviceSealPending>>,
 }
 
+#[cfg(feature = "device-seal")]
 struct DeviceSealPending {
     target_client_id: ClientId,
     response_tx: oneshot::Sender<Vec<u8>>,
@@ -1910,6 +1912,7 @@ impl BmuxServer {
                 service_registry: Mutex::new(ServiceRegistry::default()),
                 service_resolver: Mutex::new(None),
                 plugin_state_replayers: Mutex::new(Vec::new()),
+                #[cfg(feature = "device-seal")]
                 device_seal_pending: AsyncMutex::new(BTreeMap::new()),
             }),
             shutdown_tx,
@@ -4149,6 +4152,7 @@ async fn finish_writer(mut task: tokio::task::JoinHandle<()>, timeout: std::time
     }
 }
 
+#[cfg(feature = "device-seal")]
 async fn select_device_seal_broker_client(state: &Arc<ServerState>) -> Option<ClientId> {
     // Only a local client may broker the host's device seal.
     let event_push_clients = state
@@ -4817,6 +4821,14 @@ async fn dispatch_request(
                 |events| Response::Ok(ResponsePayload::EventBatch { events }),
             )
         }
+        #[cfg(not(feature = "device-seal"))]
+        Request::DeviceSealBroker { .. } | Request::DeviceSealBrokerResponse { .. } => {
+            Response::Err(ErrorResponse {
+                code: ErrorCode::InvalidRequest,
+                message: "device-seal broker is disabled".into(),
+            })
+        }
+        #[cfg(feature = "device-seal")]
         Request::DeviceSealBroker { payload } => {
             let Some(target_client_id) = select_device_seal_broker_client(state).await else {
                 return Ok(Response::Err(ErrorResponse {
@@ -4863,6 +4875,7 @@ async fn dispatch_request(
                 }
             }
         }
+        #[cfg(feature = "device-seal")]
         Request::DeviceSealBrokerResponse {
             request_id,
             ok,

@@ -407,6 +407,7 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
             "Print the resolved env-var set as structured data",
         )
         .with_alias(&["env", "print"]),
+        #[cfg(feature = "device-seal")]
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::DeviceSealBroker,
             &["device-seal-broker"],
@@ -457,6 +458,14 @@ mod tests {
         let paths = reserved_built_in_paths();
         assert!(!paths.contains(&vec!["session".to_string()]));
         assert!(!paths.contains(&vec!["plugin".to_string()]));
+    }
+
+    #[test]
+    fn device_seal_registration_matches_build() {
+        assert_eq!(
+            reserved_built_in_paths().contains(&vec!["device-seal-broker".into()]),
+            cfg!(feature = "device-seal")
+        );
     }
 
     #[test]

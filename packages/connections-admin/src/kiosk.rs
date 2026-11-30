@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
+use switchy_uuid::{Uuid, uuid::new_v4 as native_v4};
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct ResolvedKioskProfile {
@@ -106,10 +106,9 @@ pub fn run_kiosk_issue_token(
     let ttl = ttl_secs.unwrap_or(resolved.token_ttl_secs);
     let expires_at_unix = now.saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX));
 
-    let token_id = Uuid::new_v4().to_string();
-    let token_secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let secret_sha256_hex = sha256_hex(token_secret.as_bytes());
-    let token_value = format!("k1.{token_id}.{token_secret}");
+    // Credentials must use OS entropy even if another dependency enables simulation.
+    let (token_id, token_value, secret_sha256_hex) =
+        kiosk_token_material(native_v4(), native_v4(), native_v4());
 
     let mut store = load_token_store()?;
     store.tokens.insert(
@@ -476,6 +475,13 @@ fn is_shell_script_path(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "sh")
 }
 
+// Keep the k1 credential and its persisted verifier on the same encoding path.
+fn kiosk_token_material(id: Uuid, first: Uuid, second: Uuid) -> (String, String, String) {
+    let secret = format!("{}{}", first.simple(), second.simple());
+    let digest = sha256_hex(secret.as_bytes());
+    (id.to_string(), format!("k1.{id}.{secret}"), digest)
+}
+
 fn parse_raw_token(token: &str) -> Result<(&str, &str)> {
     let mut parts = token.splitn(3, '.');
     let prefix = parts.next().unwrap_or_default();
@@ -535,6 +541,23 @@ fn current_unix_timestamp() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn k1_credential_and_stored_verifier_match_legacy_bytes() {
+        let (id, token, verifier) = kiosk_token_material(
+            Uuid::from_u128(0x00112233_4455_4677_8899_aabbccddeeff),
+            Uuid::from_u128(0x01234567_89ab_4def_8123_456789abcdef),
+            Uuid::from_u128(0xfedcba98_7654_4321_bedc_ba9876543210),
+        );
+        let secret = "0123456789ab4def8123456789abcdeffedcba9876544321bedcba9876543210";
+        assert_eq!(id, "00112233-4455-4677-8899-aabbccddeeff");
+        assert_eq!(token, format!("k1.{id}.{secret}"));
+        assert_eq!(
+            verifier,
+            "f06567c5bd3e93abd7b532f11bdaa40780b3dce82c10dc2268e244b499bef546"
+        );
+        assert_eq!(parse_raw_token(&token).unwrap(), (id.as_str(), secret));
+    }
+
     #[test]
     fn only_a_matching_live_secret_consumes_a_single_use_token() {
         let mut store = KioskTokenStore::default();

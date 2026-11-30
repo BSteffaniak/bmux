@@ -408,6 +408,7 @@ pub enum Command {
         command: SlotCommand,
     },
     /// Internal sshenv device-seal broker used by panes.
+    #[cfg_attr(not(feature = "device-seal"), command(hide = true))]
     DeviceSealBroker,
     #[command(external_subcommand)]
     External(Vec<String> => external),
@@ -1220,6 +1221,18 @@ pub enum TerminalCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_seal_help_matches_build() {
+        use clap::CommandFactory;
+        assert_eq!(
+            super::Cli::command()
+                .render_long_help()
+                .to_string()
+                .contains("device-seal-broker"),
+            cfg!(feature = "device-seal")
+        );
+    }
+
     #[test]
     fn command_construction_fits_one_megabyte_stack() {
         const CHILD: &str = "BMUX_SCHEMA_STACK_REGRESSION_CHILD";

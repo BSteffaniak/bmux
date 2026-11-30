@@ -214,7 +214,6 @@ bytemuck = { version = "1.25", default-features = false }
 cranelift-codegen = { version = "0.138.0", default-features = false, features = [
     "all-native-arch",
 ] }
-pollster = { version = "1.0", default-features = false }
 raw-window-handle = { version = "0.6.2", default-features = false, features = [
     "std",
 ] }
@@ -416,7 +415,7 @@ url = { version = "2.5.9", default-features = false }
 
 switchy = { version = "0.5.0", package = "switchy", default-features = false }
 
-moosicbox_log_runtime = { version = "0.5.0", package = "moosicbox_log_runtime", default-features = false }
+moosicbox_log_runtime = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 moosicbox_log_watch   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 simvar_observer       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_async         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -427,6 +426,7 @@ switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_uuid          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 # Bcode's session bridge, for the feedback plugin, and the Bcode it embeds.
 bcode_bundled_plugins         = { git = "https://github.com/BSteffaniak/bcode", branch = "master", default-features = false }
@@ -514,7 +514,6 @@ toml_edit = { version = "0.25.20", default-features = false, features = [
     "display",
 ] }
 tracing = { version = "0.1.44", default-features = false }
-tracing-appender = { version = "0.2.5", default-features = false }
 tracing-log = { version = "0.2.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }

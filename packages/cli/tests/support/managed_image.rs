@@ -23,8 +23,28 @@ impl Image {
         let directory = root.join("launch-image");
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("bmux");
-        std::fs::copy(super::support::bmux_binary(), &path).unwrap();
-        let sha256 = digest(&std::fs::read(&path).unwrap());
+        // Exercise a packaged companion, not a fresh 2 GiB debug-symbol image.
+        // Darwin validates the new Mach-O before main; the server then hashes
+        // the whole immutable artifact again as part of managed admission.
+        // Only transform the fixture copy, before signing, hashing and pinning it.
+        assert!(
+            std::process::Command::new("/usr/bin/strip")
+                .arg("-o")
+                .arg(&path)
+                .arg(super::support::bmux_binary())
+                .status()
+                .expect("strip fixture companion")
+                .success()
+        );
+        assert!(
+            std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&path)
+                .status()
+                .expect("sign fixture companion")
+                .success()
+        );
+        let sha256 = bmux_plugin::executable_sha256(&path.canonicalize().unwrap()).unwrap();
         // The frontend is never executed in this server-side handshake test.
         std::fs::write(directory.join("frontend"), b"test frontend").unwrap();
         // Match startup_ownership's canonical struct field order for identity hashing.

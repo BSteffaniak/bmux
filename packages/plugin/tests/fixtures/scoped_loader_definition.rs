@@ -323,7 +323,16 @@ pub fn plugin_definition() -> PluginDefinition {
             roles: vec![ComponentRole::Backend, ComponentRole::Frontend],
             required_capabilities: vec!["acceptance.allowed".into()],
             contracts: vec![],
-            manifest_toml: None,
+            manifest_toml: Some(
+                r#"id = "acceptance.scoped-loader"
+name = "Scoped loader fixture"
+version = "1.0.0"
+runtime = "native"
+component_roles = ["backend", "frontend"]
+required_capabilities = ["acceptance.allowed"]
+"#
+                .into(),
+            ),
         },
         |scope| {
             Ok(Arc::new(Counter {

@@ -588,7 +588,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let (writer, handle) = DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
             .expect("start writer");
-        let (mut non_blocking_writer, guard) = tracing_appender::non_blocking(writer);
+        let (mut non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
         non_blocking_writer
             .write_all(b"queued\n")
             .expect("queue log");

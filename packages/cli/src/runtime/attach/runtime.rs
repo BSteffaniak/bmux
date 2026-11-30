@@ -8060,21 +8060,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     attach_result
 }
 
-fn handle_device_seal_broker_request(payload: &[u8]) -> (bool, Vec<u8>, Option<String>) {
-    let result = sshenv_vault::device::execute_device_seal_broker_payload(payload);
-    (result.ok, result.response_payload, result.error)
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)] // The broker callback is currently consumed only by macOS attach flows.
-fn store_device_seal_keychain_secret(
-    _service: &str,
-    _account: &str,
-    _secret_hex: &str,
-) -> Result<()> {
-    anyhow::bail!("macOS Keychain device seal broker is only supported on macOS")
-}
-
 struct AttachServerEventHandling {
     control: AttachLoopControl,
     image_fetch_requested: bool,
@@ -8168,7 +8153,8 @@ async fn handle_attach_stream_server_event(
                 payload_len = payload.len(),
                 "device_seal_broker.request_received"
             );
-            let (ok, response_payload, error) = handle_device_seal_broker_request(&payload);
+            let (ok, response_payload, error) =
+                super::device_seal::handle_device_seal_broker_request(&payload);
             tracing::info!(
                 %request_id,
                 ok,

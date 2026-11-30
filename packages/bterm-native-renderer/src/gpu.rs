@@ -762,7 +762,7 @@ impl Gpu {
             &mut self.completion_failure,
         )?;
         let validation_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
-        let validation_error = pollster::block_on(validation);
+        let validation_error = switchy_async::owned::block_on(validation);
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_validation_ns = elapsed_ns(validation_start);
         }

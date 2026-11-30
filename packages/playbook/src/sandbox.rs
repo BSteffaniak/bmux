@@ -269,10 +269,31 @@ impl SandboxServer {
         // bounds its own exit (`server stop` waits at most 120 s by default).
         tokio::time::timeout(SANDBOX_STOP_BOUND, cleanup).await??;
         if let ServerHandle::Foreground { child, .. } = &mut self.handle {
-            anyhow::ensure!(
-                wait_for_child_exit(child, SANDBOX_STOP_BOUND).await?,
-                "sandbox child exit unconfirmed"
-            );
+            let timeout = SANDBOX_STOP_BOUND;
+            let status = wait_for_child_exit(child, timeout).await?;
+            if !status.is_some_and(|s| s.success()) {
+                let receipt = std::fs::read(paths.runtime_dir.join("shutdown-result.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+                let reason = receipt
+                    .as_ref()
+                    .filter(|r| {
+                        r["pid"] == identity["pid"]
+                            && r["started_at_epoch_ms"] == identity["started_at_epoch_ms"]
+                    })
+                    .and_then(|r| r["error"].as_str())
+                    .unwrap_or("no matching shutdown error recorded");
+                match status {
+                    Some(status) => anyhow::bail!(
+                        "sandbox child {} exited with {status}: {reason}",
+                        child.id()
+                    ),
+                    None => anyhow::bail!(
+                        "sandbox child {} still running after {timeout:?}: {reason}",
+                        child.id()
+                    ),
+                }
+            }
         }
         let fence = std::fs::OpenOptions::new()
             .read(true)
@@ -891,15 +912,18 @@ pub(crate) const SANDBOX_STARTUP_BOUND: Duration = Duration::from_secs(120);
 /// owned-stop exit bound, so only a server that would never exit trips it.
 const SANDBOX_STOP_BOUND: Duration = Duration::from_secs(120);
 
-async fn wait_for_child_exit(child: &mut std::process::Child, timeout: Duration) -> Result<bool> {
+async fn wait_for_child_exit(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<Option<std::process::ExitStatus>> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if child.try_wait()?.is_some() {
-            return Ok(true);
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    Ok(child.try_wait()?.is_some())
+    Ok(child.try_wait()?)
 }
 
 fn read_log_excerpt(path: &Path) -> String {

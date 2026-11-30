@@ -224,6 +224,67 @@ impl StylePalette {
 mod tests {
     use super::*;
 
+    #[test]
+    fn replica_append_and_clone_keep_first_id_across_spill() {
+        let mut palette = StylePalette::default();
+        for i in 0..160 {
+            let style = Style {
+                fg: Some(Color::Indexed(i)),
+                ..Style::default()
+            };
+            assert_eq!(palette.intern(style), StyleId(u32::from(i) + 1));
+        }
+        let shared = palette.clone();
+        let first = shared.get(StyleId(2));
+        palette.push(first);
+        for id in (1..=160).rev() {
+            let style = shared.get(StyleId(id));
+            assert_eq!(palette.intern(style), StyleId(id));
+            assert_eq!(palette.intern(style), StyleId(id));
+        }
+        assert_eq!(palette.intern(first), StyleId(2));
+        assert_eq!(shared.len(), 161);
+        assert_eq!(palette.len(), 162);
+    }
+
+    #[test]
+    fn packed_style_words_are_stable() {
+        use std::hash::{Hash, Hasher};
+        #[derive(Default)]
+        struct Words(Vec<u64>);
+        impl Hasher for Words {
+            fn finish(&self) -> u64 {
+                unreachable!()
+            }
+            fn write(&mut self, _: &[u8]) {
+                panic!("expected packed words")
+            }
+            fn write_u64(&mut self, word: u64) {
+                self.0.push(word);
+            }
+        }
+        for bit in 0..=7 {
+            let style = Style {
+                fg: Some(Color::Rgb { r: 1, g: 2, b: 3 }),
+                bg: Some(Color::Indexed(255)),
+                bold: bit == 0,
+                italic: bit == 1,
+                underline: bit == 2,
+                inverse: bit == 3,
+                dim: bit == 4,
+                strike: bit == 5,
+                hidden: bit == 6,
+            };
+            let mut words = Words::default();
+            style.hash(&mut words);
+            let flag = if bit == 7 { 0 } else { 1 << (40 + bit) };
+            assert_eq!(words.0, [flag | 0x2_0001_0203, 0x1_0000_00ff]);
+        }
+        let mut words = Words::default();
+        Style::default().hash(&mut words);
+        assert_eq!(words.0, [0, 0]);
+    }
+
     /// Interning finds styles a palette was built or deserialized with, keeping a duplicated
     /// style's first id, and gives a new style the next id.
     #[test]

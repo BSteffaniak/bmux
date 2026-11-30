@@ -567,3 +567,46 @@ async fn scoped_static_host_services_async_route_and_subscriptions() {
 async fn scoped_dynamic_host_services_async_route_and_subscriptions() {
     host_service_parity(dynamic_artifact()).await;
 }
+
+#[test]
+#[ignore = "run tests/native_loader_parity.py to build trusted rejection fixtures"]
+fn native_loader_rejections() {
+    let root = std::path::PathBuf::from(std::env::var_os("BMUX_REJECTION_FIXTURES").unwrap());
+    let details = |path: &std::path::Path| {
+        let Err(bmux_plugin_sdk::PluginError::ServiceProtocol { details }) =
+            (unsafe { DefinitionArtifact::load(path) })
+        else {
+            panic!("expected protocol error for {path:?}")
+        };
+        details
+    };
+    let file = |name: &str| root.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
+    assert_eq!(
+        details(&file("absent")),
+        if cfg!(windows) {
+            "LoadLibraryExW failed"
+        } else {
+            "dlopen failed"
+        }
+    );
+    assert_eq!(
+        details(&file("no_entry")),
+        if cfg!(windows) {
+            "GetProcAddress failed"
+        } else {
+            "dlsym failed"
+        }
+    );
+    assert_eq!(
+        details(&file("null_descriptor")),
+        "invalid native v2 descriptor pointer"
+    );
+    assert_eq!(
+        details(&file("bad_header")),
+        "unsupported native descriptor size/version"
+    );
+    assert_eq!(
+        details(std::path::Path::new("interior\0nul")),
+        "interior zero element in parameter"
+    );
+}

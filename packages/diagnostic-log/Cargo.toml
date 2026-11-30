@@ -17,7 +17,7 @@ thiserror  = { workspace = true }
 
 [dev-dependencies]
 tempfile         = { workspace = true }
-tracing-appender = { workspace = true }
+moosicbox_log_runtime = { workspace = true, features = ["file"] }
 
 [features]
 fail-on-warnings = []

@@ -1547,7 +1547,7 @@ fn init_segmented_logging(
         max_total_mb,
         subject_id: None,
     })?;
-    let (non_blocking_writer, guard) = tracing_appender::non_blocking(writer);
+    let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
     let env_filter = tracing_subscriber::EnvFilter::try_new(format!("bmux={runtime_level}"))?;
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
@@ -1619,6 +1619,35 @@ mod tests {
         assert!(log_level_requested(args(&["bmux", "--log-level=trace"]), None));
         assert!(log_level_requested(args(&["bmux", "-v", "list"]), None));
         assert!(log_level_requested(args(&["bmux", "--verbose"]), None));
+    }
+
+    #[test]
+    fn command_logging_flushes_final_record_on_return() {
+        // The tracing subscriber is process-global; use a fresh process so no
+        // other test can install it or retain this command's logging handle.
+        if std::env::var_os("BMUX_TEST_COMMAND_LOG_CHILD").is_some() {
+            let _logging_guard =
+                init_logging(false, Some(LogLevel::Info), true, LogProcessScope::Command)
+                    .expect("initialize command file logging");
+            tracing::info!(target: "bmux", "command-log-final-record");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::bootstrap::tests::command_logging_flushes_final_record_on_return",
+            ])
+            .env("BMUX_TEST_COMMAND_LOG_CHILD", "1")
+            .env("BMUX_CONFIG_DIR", root.path().join("config"))
+            .env("BMUX_STATE_DIR", root.path().join("state"))
+            .env("BMUX_LOG_DIR", root.path().join("logs"))
+            .env_remove("RUST_LOG")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let log = std::fs::read_to_string(root.path().join("logs/bmux.log")).unwrap();
+        assert_eq!(log.matches("command-log-final-record").count(), 1);
     }
 
     #[tokio::test]

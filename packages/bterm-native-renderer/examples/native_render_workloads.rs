@@ -311,7 +311,7 @@ impl Workload {
             self.renderer = None;
             let start = Instant::now();
             self.renderer = Some(
-                pollster::block_on(NativeRenderer::new(
+                switchy_async::owned::block_on(NativeRenderer::new(
                     context.surface_target(),
                     RendererOptions {
                         size: metrics.physical_size,

@@ -179,7 +179,7 @@ pub(super) enum RuntimeLoggingHandle {
     },
     Diagnostic {
         // Drop the non-blocking guard before finalizing the manifest handle.
-        _guard: tracing_appender::non_blocking::WorkerGuard,
+        _guard: moosicbox_log_runtime::writer::WorkerGuard,
         handle: bmux_diagnostic_log::DiagnosticLogHandle,
     },
 }

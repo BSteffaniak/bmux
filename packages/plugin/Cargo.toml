@@ -23,7 +23,6 @@ bmux_keyboard           = { workspace = true, optional = true }
 bmux_perf_telemetry     = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true, features = ["serde"], optional = true }
-libloading              = { workspace = true }
 regex                   = { workspace = true, features = ["perf", "unicode"] }
 serde                   = { workspace = true, features = ["derive", "std"] }
 serde_json              = { workspace = true }
@@ -35,6 +34,9 @@ toml                    = { workspace = true, features = ["parse"] }
 tracing                 = { workspace = true, features = ["std"] }
 uuid                    = { workspace = true, features = ["serde", "std"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+libloading = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
@@ -44,6 +46,12 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
 ] }
+
+# Build the same trusted fixture on each native host without creating a package.
+[[example]]
+name = "scoped_loader_native"
+path = "tests/fixtures/scoped_loader_native.rs"
+crate-type = ["cdylib"]
 
 [dev-dependencies]
 serial_test = { workspace = true }

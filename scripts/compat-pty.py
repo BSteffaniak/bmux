@@ -68,6 +68,10 @@ def run(command, marker, transcript, timeout):
         next_detach = 0
         sent = False
         tail = b''
+        # Emulate a legacy outer terminal. A real terminal replies to DA even
+        # when it does not implement the preceding kitty-keyboard query.
+        probe = b'\x1b[?u\x1b[c'
+        probe_answered = False
         total = 0
         with transcript.open('wb') as output:
             while True:
@@ -90,8 +94,12 @@ def run(command, marker, transcript, timeout):
                         return 1
                     output.write(data)
                     output.flush()
-                    ready = ready or READY in tail + data
-                    tail = (tail + data)[-len(READY):]
+                    chunk = tail + data
+                    if not ready and not probe_answered and probe in chunk:
+                        os.write(master, b'\x1b[?1;2c')
+                        probe_answered = True
+                    ready = ready or READY in chunk
+                    tail = chunk[-max(len(READY), len(probe)):]
                 if ready and marker.is_file() and time.monotonic() >= next_detach:
                     # Startup can consume input before the attach input loop is
                     # active. Retrying this idempotent detach request is bounded

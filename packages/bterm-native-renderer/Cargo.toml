@@ -17,8 +17,8 @@ bmux_tui              = { workspace = true }
 bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 bytemuck              = { workspace = true, features = ["derive"] }
 fontdb                = { workspace = true }
-pollster              = { workspace = true }
 swash                 = { workspace = true }
+switchy_async         = { workspace = true, features = ["owned-driver"] }
 thiserror             = { workspace = true }
 wgpu                  = { workspace = true }
 

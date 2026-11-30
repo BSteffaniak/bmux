@@ -14,4 +14,5 @@ version     = { workspace = true }
 clap = { workspace = true, features = ["derive", "help", "std", "usage"] }
 
 [features]
+device-seal = []
 fail-on-warnings = []

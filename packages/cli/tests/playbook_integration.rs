@@ -867,8 +867,8 @@ fn parse_and_validate_fixtures() {
 #[test]
 fn attach_sim_fixtures_run_without_sandbox() {
     for name in ATTACH_SIM_FIXTURES {
-        let (_json, pass) = run_playbook_fixture(name);
-        assert!(pass, "attach-sim fixture failed: {name}");
+        let (json, pass) = run_playbook_fixture(name);
+        assert!(pass, "attach-sim fixture {name} failed: {}", json["error"]);
     }
 }
 

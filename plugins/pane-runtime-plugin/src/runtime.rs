@@ -4192,18 +4192,27 @@ fn clear_managed_launch_env(command: &mut SpawnCommand) {
     }
 }
 
-fn configure_device_seal_broker_env(command: &mut SpawnCommand) {
+fn configure_device_seal_broker_env(command: &mut SpawnCommand) -> Result<()> {
     if switchy_env::var("BMUX_DEVICE_SEAL_SCOPE").is_ok_and(|scope| scope == "client") {
-        if let Ok(exe) = crate::platform::files::current_executable() {
-            command.env(
-                "SSHENV_DEVICE_SEAL_COMMAND",
-                format!("{} device-seal-broker", exe.display()),
-            );
-        }
-        return;
+        // Empty or missing tells sshenv to use local credentials instead.
+        anyhow::ensure!(
+            cfg!(feature = "device-seal"),
+            "client-scoped device-seal broker is disabled"
+        );
+        let exe = crate::platform::files::current_executable()
+            .context("locate device-seal broker executable")?;
+        let exe = exe
+            .to_str()
+            .filter(|path| !path.contains(char::is_whitespace))
+            .context("device-seal broker executable cannot be represented in the sshenv command")?;
+        command.env(
+            "SSHENV_DEVICE_SEAL_COMMAND",
+            format!("{exe} device-seal-broker"),
+        );
+    } else {
+        command.env("SSHENV_DEVICE_SEAL_COMMAND", "");
     }
-
-    command.env("SSHENV_DEVICE_SEAL_COMMAND", "");
+    Ok(())
 }
 
 fn configure_shell_integration_command(
@@ -7953,8 +7962,10 @@ impl SessionRuntimeManager {
                     .lock()
                     .ok()
                     .is_none_or(|env| env.is_none())
+                    && let Err(error) = configure_device_seal_broker_env(&mut command)
                 {
-                    configure_device_seal_broker_env(&mut command);
+                    fail_startup!(error.to_string());
+                    return;
                 }
                 if let Some(cwd) = launch.cwd.as_deref().or(initial_cwd.as_deref()) {
                     command.cwd(cwd);
@@ -7963,7 +7974,10 @@ impl SessionRuntimeManager {
             } else {
                 let mut command = SpawnCommand::new(&shell);
                 configure_pane_terminal_env(&mut command, &pane_term, pane_image_protocol);
-                configure_device_seal_broker_env(&mut command);
+                if let Err(error) = configure_device_seal_broker_env(&mut command) {
+                    fail_startup!(error.to_string());
+                    return;
+                }
                 if let Some(cwd) = initial_cwd.as_deref()
                     && !cwd.is_empty()
                 {

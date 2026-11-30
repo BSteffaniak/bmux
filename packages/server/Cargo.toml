@@ -51,6 +51,7 @@ tempfile = { workspace = true }
 
 
 [features]
+device-seal = []
 # Default features
 default = []
 

@@ -60,7 +60,13 @@ use bmux_plugin_sdk::{
     NativeLifecycleContext, NativeStreamingServiceContext, PluginError, PluginInvocationId, Result,
     ServiceCancellation, ServiceEvent, ServiceEventSink, ServiceEventSinkHandle,
 };
+#[cfg(not(target_os = "macos"))]
 use libloading::Library;
+#[cfg(target_os = "macos")]
+#[path = "scoped/macos_library.rs"]
+mod macos_library;
+#[cfg(target_os = "macos")]
+use macos_library::Library;
 use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -338,6 +344,9 @@ impl DefinitionArtifact {
     /// Loading, ABI validation, or metadata decoding fails.
     pub unsafe fn load(path: &Path) -> Result<Self> {
         let library = unsafe { Library::new(path) }.map_err(|e| failure(e.to_string()))?;
+        #[cfg(target_os = "macos")]
+        let pointer = unsafe { library.descriptor() }.map_err(failure)?;
+        #[cfg(not(target_os = "macos"))]
         let pointer = {
             let entry: libloading::Symbol<
                 '_,
@@ -346,6 +355,9 @@ impl DefinitionArtifact {
                 .map_err(|e| failure(e.to_string()))?;
             unsafe { entry() }
         };
+        #[cfg(target_os = "macos")]
+        let install = unsafe { library.install_symbol() };
+        #[cfg(not(target_os = "macos"))]
         let install = unsafe {
             library.get::<bmux_plugin_runtime::rt::abi::PlugRtInstallV1>(
                 bmux_plugin_runtime::rt::abi::INSTALL_SYMBOL.as_bytes(),
@@ -395,6 +407,9 @@ impl DefinitionArtifact {
     pub(super) unsafe fn from_process_descriptor(
         pointer: *const NativePluginDescriptor,
     ) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let library = Library::this();
+        #[cfg(not(target_os = "macos"))]
         let library = Library::from(libloading::os::unix::Library::this());
         unsafe { Self::from_descriptor(library, pointer) }
     }
@@ -1849,7 +1864,7 @@ impl LoadedExecution {
     /// # Errors
     /// Rejects unavailable/retiring activations or exhausted admission capacity.
     pub fn begin_invocation_scope(&self) -> Result<InvocationScope> {
-        let _control = self.operation_control()?;
+        let _control = self.invocation_control()?;
         self.ensure_capacity()?;
         self.activation()?.begin_invocation().map_err(scope_error)
     }
@@ -1995,7 +2010,7 @@ impl LoadedExecution {
         dispatch: Option<InvocationDispatch>,
     ) -> Result<u64> {
         reject_operation_executable_fields(&operation)?;
-        let _control = self.operation_control()?;
+        let _control = self.invocation_control()?;
         self.ensure_capacity()?;
         if cancellation.is_cancelled() {
             return Err(failure("parent invocation already cancelled"));
@@ -2146,7 +2161,7 @@ impl LoadedExecution {
         {
             return Err(failure("stream payload exceeds bound or deadline expired"));
         }
-        let _control = self.operation_control()?;
+        let _control = self.invocation_control()?;
         self.ensure_capacity()?;
         if cancellation.is_cancelled() || context.service.cancellation.is_cancelled() {
             return Err(failure("stream cancelled"));
@@ -2290,6 +2305,27 @@ impl LoadedExecution {
         drop(state);
         Ok(())
     }
+    fn invocation_control(&self) -> Result<OperationControlGuard<'_>> {
+        // Already-active consumers may call a registered provider before it is
+        // activated. A request that cannot run must not fence provider startup.
+        // This is only a preflight: scope admission under the guard still checks
+        // liveness if teardown races us.
+        if self.activation()?.state().map_err(scope_error)?
+            != bmux_plugin_runtime::LifecycleState::Active
+        {
+            return Err(scope_error(bmux_plugin_runtime::ScopeError::Closed));
+        }
+        // Polling the successful activation marks the scope active, but its
+        // lifecycle operation still needs exclusive acknowledgement. Do not
+        // let ordinary producers contend with that final startup transition.
+        if self.state.lock().map_err(|_| failure("execution state poisoned"))?
+            .calls.values().any(|call| call.lifecycle == Some(true))
+        {
+            return Err(failure("activation has not been acknowledged"));
+        }
+        self.operation_control()
+    }
+
     fn operation_control(&self) -> Result<OperationControlGuard<'_>> {
         // SeqCst orders the two counters: a lifecycle owner and an ordinary
         // admission can never both observe the other as absent.
@@ -3985,7 +4021,9 @@ mod tests {
         std::fs::copy(&source, &entry).unwrap();
         let bytes = std::fs::read(&entry).unwrap();
         let digest = hex_digest(&Sha256::digest(&bytes));
-        let bare = unsafe { DefinitionArtifact::load(&entry) }.unwrap();
+        // Inspect the fixture image, not the selected copy: the latter must
+        // remain replaceable even where a loaded DLL locks its backing file.
+        let bare = unsafe { DefinitionArtifact::load(&source) }.unwrap();
         assert!(bare.verified_selection.is_none());
         let embedded = bare.metadata().manifest_toml.as_ref().unwrap();
         let mut manifest = crate::PluginManifest::from_toml_str(embedded).unwrap();
@@ -4087,9 +4125,9 @@ mod tests {
         other.destroy().await.unwrap();
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
-    fn mismatched_selected_metadata_cannot_issue_artifact_receipt() {
+    async fn mismatched_selected_metadata_cannot_issue_artifact_receipt() {
         let (root, selected, _) = verified_native_fixture();
         let plugin = &selected.candidate().plugin;
         let mut manifest = plugin.manifest.clone();
@@ -4117,13 +4155,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires BMUX_VERIFIED_NATIVE_ARTIFACT with an embedded component manifest"]
     async fn bare_native_load_cannot_issue_verified_receipt() {
-        let (_root, selected, _) = verified_native_fixture();
-        let source = selected.candidate().plugin.manifest.entry.as_ref().unwrap();
-        let artifact = unsafe { DefinitionArtifact::load(source) }.unwrap();
+        // Load once: the installed plug-rt table deliberately pins this image.
+        let source = std::env::var_os("BMUX_VERIFIED_NATIVE_ARTIFACT").unwrap();
+        let artifact = unsafe { DefinitionArtifact::load(Path::new(&source)) }.unwrap();
         let execution = artifact
             .create(
                 PluginRuntimeScopeId::new(),
-                selected.role(),
+                artifact.metadata.roles[0],
                 &artifact.metadata.required_capabilities,
             )
             .unwrap();
@@ -4196,6 +4234,13 @@ mod tests {
         ));
         execution.acknowledge(cleanup).await.unwrap();
         execution.destroy().await.unwrap();
+    }
+
+    #[test]
+    fn pre_activation_invocation_cannot_hold_the_lifecycle_fence() {
+        let execution = fixture_unactivated();
+        assert!(execution.invocation_control().is_err());
+        let _lifecycle = execution.control().unwrap();
     }
 
     #[test]
@@ -5669,7 +5714,9 @@ mod tests {
             activation.state().unwrap(),
             bmux_plugin_runtime::LifecycleState::Active
         );
+        assert!(execution.invocation_control().is_err());
         execution.acknowledge(id).await.unwrap();
+        assert!(execution.invocation_control().is_ok());
         execution.cancel_background_tasks().unwrap();
         execution.drain_background_tasks().await.unwrap();
         let cleanup = activation

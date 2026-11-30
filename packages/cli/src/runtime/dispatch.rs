@@ -303,6 +303,9 @@ pub(super) async fn dispatch_built_in_command(
     command_state: Option<&super::plugin_runtime::RuntimeCommandState>,
 ) -> Result<u8> {
     startup_future_marker("dispatch.first_poll", 0);
+    if !cfg!(feature = "device-seal") && matches!(command, Command::DeviceSealBroker) {
+        anyhow::bail!("device-seal broker is disabled");
+    }
     let handler = built_in_handler_for_command(command);
     let _descriptor = built_in_command_by_handler(handler);
     match (handler, command) {

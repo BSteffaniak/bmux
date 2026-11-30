@@ -72,6 +72,7 @@ switchy_async_cargo       = { workspace = true }
 tempfile                 = { workspace = true }
 
 [features]
+device-seal = []
 # Package this crate as a dynamic library for one component. Only the
 # plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
 default          = []
