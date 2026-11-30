@@ -341,7 +341,7 @@ mod tests {
                 panic!("policy must use typed services")
             }
         }
-        #[tokio::test]
+        #[switchy_async::test]
         async fn optional_policy_requires_proven_absence_and_trusted_local_origin() {
             let client = Uuid::from_u128(1);
             let session = Uuid::from_u128(2);

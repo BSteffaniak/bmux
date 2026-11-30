@@ -550,9 +550,9 @@ impl sessions_commands::v1::SessionsCommands for SessionsPlugin {
     fn reconcile_client_membership(
         &self,
         _cx: &Call,
-        client_id: ::uuid::Uuid,
-        previous: Option<::uuid::Uuid>,
-        next: Option<::uuid::Uuid>,
+        client_id: ::switchy_uuid::Uuid,
+        previous: Option<::switchy_uuid::Uuid>,
+        next: Option<::switchy_uuid::Uuid>,
     ) -> impl Future<Output = author::Result<Result<SessionAck, ReconcileError>>> + Send {
         std::future::ready(Ok(reconcile_client_membership_local(
             &self.states(),
@@ -645,9 +645,9 @@ fn session_info_to_typed(info: bmux_session_models::SessionInfo) -> SessionSumma
 
 fn reconcile_client_membership_local(
     states: &PluginStateRegistry,
-    client_id: ::uuid::Uuid,
-    previous: Option<::uuid::Uuid>,
-    next: Option<::uuid::Uuid>,
+    client_id: ::switchy_uuid::Uuid,
+    previous: Option<::switchy_uuid::Uuid>,
+    next: Option<::switchy_uuid::Uuid>,
 ) -> Result<SessionAck, ReconcileError> {
     let Some(state) = states.get::<SessionManager>() else {
         return Err(ReconcileError::Failed {
@@ -1082,7 +1082,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn provided_state_round_trips_through_the_generated_providers() {
         use sessions_commands::v1::SessionsCommands;
         use sessions_state::v1::SessionsState;
@@ -1113,7 +1113,7 @@ mod tests {
             .unwrap();
         assert_eq!((summary.id, summary.client_count), (created.0, 0));
 
-        let client = ::uuid::Uuid::new_v4();
+        let client = ::switchy_uuid::Uuid::new_v4();
         let ack = plugin
             .reconcile_client_membership(&cx, client, None, Some(created.0))
             .await
@@ -1203,7 +1203,7 @@ mod tests {
     /// A call whose onward host calls are answered by `route`.
     fn routed_call(route: Route) -> Call {
         let instance = bmux_plugin_runtime::InstanceScope::new(
-            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::uuid::Uuid::new_v4()),
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(::switchy_uuid::Uuid::new_v4()),
         );
         let activation = instance
             .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
@@ -1266,7 +1266,7 @@ mod tests {
         )
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cli_new_session_dispatches_context_creation_without_local_state_or_preallocation() {
         use bmux_contexts_plugin_api::contexts_commands::ContextAck;
         let context_id = ::switchy_uuid::Uuid::from_u128(123);
@@ -1300,7 +1300,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn cli_context_creation_failure_has_no_preallocated_session_or_fallback() {
         use bmux_contexts_plugin_api::contexts_commands::CreateContextError;
         for transport_failure in [false, true] {
@@ -1328,7 +1328,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn context_creation_without_host_services_fails_without_fallback() {
         let error = new_session_with_context(&Call::detached(), None)
             .await
@@ -1362,7 +1362,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn fresh_session_forwards_generated_options_without_legacy_fallback() {
         let route: Route = Arc::new(
             // This mock preserves the host dispatch error ABI by value.

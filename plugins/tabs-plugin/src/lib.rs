@@ -8170,7 +8170,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    tokio::runtime::Builder::new_current_thread()
+                    switchy_async::runtime::Builder::new_current_thread()
                         .build()
                         .expect("contexts runtime")
                         .block_on(plugin.serve(context))

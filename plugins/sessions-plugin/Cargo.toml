@@ -29,7 +29,7 @@ serde_json                   = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -47,3 +47,11 @@ fail-on-warnings = [
     "bmux_sessions_plugin_api/fail-on-warnings",
     "bmux_snapshot_runtime/fail-on-warnings",
 ]
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dev-dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }

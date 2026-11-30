@@ -145,7 +145,7 @@ struct Handlers {
 
 impl Commands for Handlers {
     async fn greet(&self, cx: &Call, args: GreetArgs) -> Result<()> {
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         self.seen
             .store(self.live.load(Ordering::SeqCst), Ordering::SeqCst);
         cx.set_status_message(format!("hello {}", args.name));
@@ -153,7 +153,7 @@ impl Commands for Handlers {
     }
 
     async fn status(&self, cx: &Call, context: NativeCommandContext) -> Result<i32> {
-        tokio::task::yield_now().await;
+        switchy_async::task::yield_now().await;
         cx.capture_outcome(|| {
             crate::record_command_outcome_metadata("legacy", serde_json::json!(context.command));
         });
@@ -174,7 +174,7 @@ fn instance(live: Arc<AtomicUsize>) -> DeclaredInstance<Handlers> {
     };
     DeclaredInstance::new(plugin, MANIFEST, &[])
         .unwrap()
-        .for_instance(LoadedInstanceId::from_uuid(uuid::Uuid::from_u128(9)))
+        .for_instance(LoadedInstanceId::from_uuid(switchy_uuid::Uuid::from_u128(9)))
 }
 
 fn command(name: &str, arguments: &[&str]) -> NativeCommandContext {
@@ -214,7 +214,7 @@ fn a_handler_set_declares_every_manifest_command() {
     assert!(declarations.validate(&missing, &[]).is_err());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_entry() {
     let live = Arc::new(AtomicUsize::new(0));
     let instance = instance(live.clone());
@@ -243,7 +243,7 @@ async fn typed_handler_parses_arguments_and_records_outcome_metadata_outside_an_
     assert_ne!(invalid.exit_code, 0);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn hand_declared_handler_returns_its_exit_code_and_captured_metadata() {
     let outcome = instance(Arc::default())
         .command(call(None), command("status", &[]))

@@ -15,7 +15,7 @@ use bmux_sessions_plugin_api::sessions_commands::{
     SelectSessionError, SessionAck,
 };
 use bmux_sessions_plugin_api::sessions_state::SessionSelector;
-use uuid::Uuid;
+use switchy_uuid::Uuid;
 
 const CLIENT: Uuid = Uuid::from_u128(0xC1);
 
@@ -227,7 +227,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     host.shutdown().await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contexts_providers_keep_state_and_reach_dependencies_in_both_modes() {
     both_modes(contract).await.unwrap();
 }

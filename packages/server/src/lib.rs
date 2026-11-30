@@ -5899,9 +5899,9 @@ mod tests {
         /// lanes start concurrently, so a test that asserts their order must
         /// first see the earlier one start.
         async fn started(&self, entry: &str) {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            switchy_async::time::timeout(Duration::from_secs(5), async {
                 while !self.log().contains(&entry) {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    switchy_async::time::sleep(Duration::from_millis(1)).await;
                 }
             })
             .await

@@ -24,7 +24,6 @@ bmux_sessions_plugin_api        = { workspace = true }
 tracing                         = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

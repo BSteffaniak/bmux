@@ -2324,7 +2324,7 @@ impl LoadedExecution {
     /// Deactivation's wait, under lifecycle control, for callers to collect the
     /// outcomes of the ordinary work it cancelled and drained; their
     /// acknowledgements proceed while the window is open.
-    async fn await_collected_outcomes(&self, deadline: tokio::time::Instant) -> Result<()> {
+    async fn await_collected_outcomes(&self, deadline: switchy_async::time::Instant) -> Result<()> {
         self.acknowledgement_window.store(true, Ordering::SeqCst);
         let _window = ControlGuard(&self.acknowledgement_window);
         loop {
@@ -2348,13 +2348,13 @@ impl LoadedExecution {
             if !outstanding {
                 break;
             }
-            if tokio::time::Instant::now() >= deadline {
+            if switchy_async::time::Instant::now() >= deadline {
                 return Err(failure(format!(
                     "acknowledge outstanding outcomes before deactivation: {}",
                     self.outstanding_calls()?
                 )));
             }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         Ok(())
     }
@@ -2423,14 +2423,14 @@ impl LoadedExecution {
                 Ok(guard) => return Ok(Some(guard)),
                 Err(error) if !self.control.load(Ordering::SeqCst) => return Err(error),
                 Err(error) => {
-                    if tokio::time::Instant::now() >= deadline {
+                    if switchy_async::time::Instant::now() >= deadline {
                         return Err(error);
                     }
                 }
             }
             // Runtime-agnostic: synchronous observers drive this future with
             // their own waker, outside any timer-providing runtime.
-            tokio::task::yield_now().await;
+            switchy_async::task::yield_now().await;
         }
     }
 
@@ -4231,7 +4231,7 @@ mod tests {
     /// lifecycle control, waits for its callers to collect those outcomes; the
     /// caller's acknowledgement must not be refused by that same control.
     #[cfg(unix)]
-    #[tokio::test]
+    #[switchy_async::test]
     async fn deactivation_lets_callers_acknowledge_the_work_it_cancelled() {
         let execution = fixture();
         let invocation = execution.begin_invocation_scope().unwrap();
@@ -4249,7 +4249,7 @@ mod tests {
             )
             .unwrap();
         let deactivation = execution.begin_deactivation(lifecycle_fixture());
-        tokio::pin!(deactivation);
+        switchy_async::pin!(deactivation);
         // Deactivation claims lifecycle control before the caller observes.
         assert!(
             std::future::poll_fn(|cx| Poll::Ready(deactivation.as_mut().poll(cx)))
@@ -4261,7 +4261,7 @@ mod tests {
             observe_activation(&execution, operation).await;
             execution.acknowledge(operation).await
         };
-        let (cleanup, acknowledged) = tokio::join!(deactivation, caller);
+        let (cleanup, acknowledged) = switchy_async::join!(deactivation, caller);
         acknowledged.unwrap();
         let cleanup = cleanup.unwrap();
         assert!(execution.call(operation).is_err());

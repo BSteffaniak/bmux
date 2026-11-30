@@ -564,7 +564,7 @@ fn service_fixture_storage_uses_only_its_explicit_host_port() {
     assert_eq!(second.storage_get(&request).unwrap().value, None);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn provenance_fixture_queries_are_isolated_without_kernel_authority() {
     let local =
         install_authorization_router(Arc::new(Mutex::new(bmux_plugin::StreamOrigin::Local)));
@@ -607,7 +607,7 @@ fn service_test_data_dir() -> PathBuf {
     dir
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resolve_current_session_uses_selected_session_name() {
     let alpha_id = Uuid::new_v4();
     let beta_id = Uuid::new_v4();
@@ -632,7 +632,7 @@ async fn resolve_current_session_uses_selected_session_name() {
     assert_eq!(session, "beta");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resolve_current_session_falls_back_when_selected_session_missing() {
     let alpha_id = Uuid::new_v4();
     let host = MockHost::with_sessions_and_selected(
@@ -649,7 +649,7 @@ async fn resolve_current_session_falls_back_when_selected_session_missing() {
     assert_eq!(session, "alpha");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn resolve_current_session_requires_available_sessions() {
     let host = MockHost::with_sessions(Vec::new());
     let error = resolve_current_session(&host)
@@ -658,7 +658,7 @@ async fn resolve_current_session_requires_available_sessions() {
     assert!(error.contains("no active session"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn observer_role_denies_mutation_and_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -751,7 +751,7 @@ fn pane_mutation_actions_are_explicit_and_role_gated() {
     }
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn writer_role_allows_mutation_but_denies_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -803,7 +803,7 @@ async fn writer_role_allows_mutation_but_denies_admin() {
     assert!(!admin.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn owner_role_allows_admin() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -838,7 +838,7 @@ async fn owner_role_allows_admin() {
     assert!(admin.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn observer_role_denies_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -873,7 +873,7 @@ async fn observer_role_denies_granular_mutation_action() {
     assert!(!decision.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn writer_role_allows_granular_mutation_action() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -908,7 +908,7 @@ async fn writer_role_allows_granular_mutation_action() {
     assert!(decision.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn policy_rejects_legacy_alias_action_names() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -949,7 +949,7 @@ async fn policy_rejects_legacy_alias_action_names() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn missing_entry_defaults_to_allow() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -1007,7 +1007,7 @@ fn remote_policy_allowed(response: &ServiceResponse) -> bool {
 
 // One scenario walks the role lifecycle; splitting it would repeat the setup.
 #[allow(clippy::too_many_lines)]
-#[tokio::test]
+#[switchy_async::test]
 async fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
     use bmux_plugin::StreamOrigin as StreamProvenance;
@@ -1140,13 +1140,13 @@ async fn remote_roles_are_owner_local_persisted_and_drive_remote_policy() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn absent_host_provenance_is_never_local_owner() {
     let host = MockHost::with_session(Uuid::new_v4(), "alpha");
     assert!(require_local_owner(&host).await.is_err());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn revoke_preserves_explicit_denial_in_policy_state() {
     let session_id = Uuid::new_v4();
     let client_id = Uuid::new_v4();
@@ -1252,7 +1252,7 @@ fn selected_test_execution() -> bmux_plugin_sdk::PluginCallbackContext {
     )
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn checked_instance_mutation_is_validated_and_applied_once() {
     use bmux_plugin_sdk::definition::{PluginCallContext, PluginInstance};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1323,7 +1323,7 @@ async fn checked_instance_mutation_is_validated_and_applied_once() {
     assert!(ack.ok);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_grant_list_and_revoke_roundtrip() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1420,7 +1420,7 @@ async fn invoke_service_grant_list_and_revoke_roundtrip() {
     assert_eq!(relisted_payload[0].role, "revoked");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_policy_check_denies_observer_mutation() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1480,7 +1480,7 @@ async fn invoke_service_policy_check_denies_observer_mutation() {
     assert!(decision.reason.is_some());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_grant_rejects_invalid_role() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1506,7 +1506,7 @@ async fn invoke_service_grant_rejects_invalid_role() {
     assert!(error.message.contains("invalid role"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_rejects_invalid_grant_payload() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1526,7 +1526,7 @@ async fn invoke_service_rejects_invalid_grant_payload() {
     assert_eq!(error.code, "invalid_request");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_list_reports_missing_session() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1550,7 +1550,7 @@ async fn invoke_service_list_reports_missing_session() {
     assert!(error.message.contains("not found"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_policy_defaults_to_allow_without_entry() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1587,7 +1587,7 @@ async fn invoke_service_policy_defaults_to_allow_without_entry() {
     assert!(decision.reason.is_none());
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_rejects_invalid_policy_payload() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1607,7 +1607,7 @@ async fn invoke_service_rejects_invalid_policy_payload() {
     assert_eq!(error.code, "invalid_request");
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_rejects_unsupported_operation() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1650,7 +1650,7 @@ fn session_creation_uses_mutation_role_policy() {
     assert!(!evaluate_role_action("unknown-role", "session.create").allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn invoke_service_policy_denies_unknown_action() {
     let router = install_service_test_router();
     let plugin = PermissionsPlugin::default();
@@ -1715,7 +1715,7 @@ async fn invoke_service_policy_denies_unknown_action() {
     );
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn hot_path_execution_denies_interpreter_without_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
@@ -1738,7 +1738,7 @@ async fn hot_path_execution_denies_interpreter_without_override() {
     assert!(!decision.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn hot_path_execution_allows_with_scoped_override() {
     let session_id = Uuid::new_v4();
     let context_id = Uuid::from_u128(0xbbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb_bbbb);
@@ -1775,7 +1775,7 @@ async fn hot_path_execution_allows_with_scoped_override() {
     assert!(decision.allowed);
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn inspect_hot_path_decision_reports_precedence_scope() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");
@@ -1822,7 +1822,7 @@ async fn inspect_hot_path_decision_reports_precedence_scope() {
     assert_eq!(decision.matched_scope.as_deref(), Some("session"));
 }
 
-#[tokio::test]
+#[switchy_async::test]
 async fn inspect_hot_path_decision_allows_native_fast_without_override() {
     let session_id = Uuid::new_v4();
     let host = MockHost::with_session(session_id, "alpha");

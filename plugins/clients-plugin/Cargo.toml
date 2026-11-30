@@ -30,7 +30,6 @@ switchy_uuid                = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 bmux_plugin_test    = { workspace = true }
-tokio               = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

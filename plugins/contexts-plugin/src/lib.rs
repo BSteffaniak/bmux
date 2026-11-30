@@ -1920,7 +1920,7 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn fresh_context_missing_selection_compensates_exact_new_session_before_state_mutation() {
         let session = Uuid::new_v4();
         let cleanup = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2005,7 +2005,7 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn restored_non_default_context_activates_without_creating_replacement() {
         let client = ClientId::new();
         let session = SessionId::new();
@@ -2284,7 +2284,7 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn invocation_hosts_keep_generated_client_routes_isolated() {
         let first = Uuid::from_u128(501);
         let second = Uuid::from_u128(502);
@@ -2302,7 +2302,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn served_create_context_decodes_the_generated_request_for_the_service_caller() {
         let state_handle = Arc::new(RwLock::new(ContextState::default()));
         let states = Arc::new(PluginStateRegistry::new());
@@ -2473,7 +2473,7 @@ mod tests {
         InvocationTestHost(checked_test_router(router))
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn close_terminates_the_session_before_forgetting_and_keeps_the_tab_on_failure() {
         let client = ClientId::new();
         let first_session = SessionId::new();
@@ -2786,7 +2786,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn create_context_emits_created_selected_and_session_active_change_in_order() {
         // Ensure `ContextState` is registered for this test thread;
         // the plugin's `activate` normally does this during startup.

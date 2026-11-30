@@ -417,7 +417,7 @@ mod lifecycle_tests {
         plugin.stop_subscriber().unwrap();
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn snapshot_provider_reports_revision_and_disconnects() {
         let plugin = ControlCatalogPlugin::with_host(
             Arc::new(EventBus::new()),

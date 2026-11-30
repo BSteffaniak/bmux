@@ -170,7 +170,7 @@ mod tests {
 
     /// The generated provider answers for exactly the caller the host
     /// attributed to the invocation; nothing in the request chooses it.
-    #[tokio::test]
+    #[switchy_async::test]
     async fn generated_provider_resolves_only_the_host_attributed_caller() {
         use std::sync::{Arc, RwLock};
 
@@ -205,7 +205,7 @@ mod tests {
 
     /// Without host services the provenance query fails closed, as a
     /// missing kernel bridge does.
-    #[tokio::test]
+    #[switchy_async::test]
     async fn provenance_without_host_services_fails_closed() {
         use bmux_clients_plugin_api::clients_identity::v1::ClientsIdentity;
         let plugin = crate::ClientsPlugin::default();

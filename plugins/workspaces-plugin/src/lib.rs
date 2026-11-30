@@ -161,7 +161,7 @@ struct WorkspaceEvents {
     /// Serializes catalog mutations whose persistence is awaited, so two
     /// concurrent writers never persist lists that each miss the other's
     /// change. State queries never take it (they stay re-entrant).
-    writes: Arc<tokio::sync::Mutex<()>>,
+    writes: Arc<switchy_async::sync::Mutex<()>>,
 }
 
 impl Default for WorkspaceEvents {
@@ -1293,7 +1293,7 @@ bmux_plugin_sdk::plugin!(WorkspacesPlugin);
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
+    #[switchy_async::test]
     async fn catalog_write_failure_does_not_publish_new_workspace() {
         struct FailingStorage;
         impl bmux_plugin::ServiceCaller for FailingStorage {
@@ -1709,7 +1709,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn navigation_history_migration_preserves_legacy_and_rejects_unknown_versions() {
         let host = Transport(Arc::new(MockHost::new(Uuid::from_u128(1), Vec::new())));
         let original =
@@ -1832,7 +1832,7 @@ mod tests {
         assert_eq!(state.previous_by_client.get(&client), Some(&replacement));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn exact_activation_resolves_membership_without_fallback() {
         let client = Uuid::from_u128(1);
         let other = Uuid::from_u128(4);
@@ -1894,7 +1894,7 @@ mod tests {
         assert_eq!(*host.selected_contexts.lock().unwrap(), vec![target.id]);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn service_switches_remain_isolated_per_client() {
         let first_client = Uuid::from_u128(1);
         let second_client = Uuid::from_u128(2);
@@ -1970,7 +1970,7 @@ mod tests {
         assert_eq!(selected_contexts, vec![second_context.id, first_context.id]);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn deleting_viewed_workspace_repairs_every_client_and_moves_tabs() {
         let deleting_client = Uuid::from_u128(1);
         let viewing_client = Uuid::from_u128(2);

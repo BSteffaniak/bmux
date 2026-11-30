@@ -72,7 +72,7 @@ async fn contract(mode: Mode) -> author::Result<()> {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clients_contract_in_both_modes() {
     both_modes(contract).await.unwrap();
 }
