@@ -61,28 +61,27 @@ pub(super) fn key(style: &Style) -> u64 {
     fg | bg << 26 | flags << 52
 }
 
-/// A key's 32-bit fingerprint, odd so no occupied slot is zero. Its high bits pick the home
-/// slot, so growing the table never needs the keys again.
+/// A key's hash: fixed, so the same in every process and on every platform.
 #[inline]
-#[allow(clippy::cast_possible_truncation)] // Folding the product's halves, then its high half.
-const fn fingerprint(key: u64) -> u32 {
+#[allow(clippy::cast_possible_truncation)] // Folding the product's halves.
+const fn hash(key: u64) -> u64 {
     let product = (key ^ SEED) as u128 * MULTIPLIER as u128;
-    let hash = (product >> 64) as u64 ^ product as u64;
-    (hash >> 32) as u32 | 1
+    (product >> 64) as u64 ^ product as u64
 }
 
-/// An occupied slot: fingerprint above, id below. Zero is empty.
-#[inline]
-const fn slot(fingerprint: u32, id: u32) -> u64 {
-    (fingerprint as u64) << 32 | id as u64
-}
-
-/// A fingerprint's home in a table of `slots`, a power of two of at most 2^32: the
-/// fingerprint's top bits.
+/// A hash's home in a table of `slots`, a power of two: the hash's top bits.
 #[inline]
 #[allow(clippy::cast_possible_truncation)] // Below `slots`, a `usize`.
-const fn home(fingerprint: u32, slots: usize) -> usize {
-    ((fingerprint as u64) << 32 >> (64 - slots.trailing_zeros())) as usize
+const fn home(hash: u64, slots: usize) -> usize {
+    (hash >> (64 - slots.trailing_zeros())) as usize
+}
+
+/// A table slot: a style's key (plus one, so an empty slot is all zeros) and its first id.
+/// Holding the key, a probe confirms a match without reading the palette's styles.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    key: u64,
+    id: u32,
 }
 
 /// A lookup's answer in one register: the id found, or [`MISSING`] with the slot where the
@@ -101,13 +100,13 @@ const fn answer(lookup: u64) -> Result<u32, u64> {
     }
 }
 
-/// The first empty slot within [`PROBES`] of `fingerprint`'s home, for a key known absent.
-fn vacancy(table: &[u64], fingerprint: u32) -> Option<usize> {
+/// The first empty slot within [`PROBES`] of `hash`'s home, for a key known absent.
+fn vacancy(table: &[Slot], hash: u64) -> Option<usize> {
     let mask = table.len() - 1;
-    let home = home(fingerprint, table.len());
+    let home = home(hash, table.len());
     (home..home + PROBES)
         .map(|at| at & mask)
-        .find(|&at| table[at] == 0)
+        .find(|&at| table[at].key == 0)
 }
 
 /// Whether a table of `slots` holding `occupied` must grow before taking another.
@@ -125,7 +124,7 @@ pub(super) struct StyleIndex {
     /// since the first match wins. Unused once there is a table.
     small: [u64; SMALL],
     /// Open-addressing slots (a power of two), shared by clones until one inserts.
-    table: Option<Arc<[u64]>>,
+    table: Option<Arc<[Slot]>>,
     /// Occupied slots in `table`.
     occupied: usize,
     /// Keys whose probe found no room, with their ids.
@@ -159,13 +158,13 @@ impl std::fmt::Debug for StyleIndex {
 }
 
 impl StyleIndex {
-    /// The first id of the style with `key` among `styles`, the indexed ones, or where its
-    /// insertion would start: see [`MISSING`].
+    /// The first id of the style with `key`, or where its insertion would start: see
+    /// [`MISSING`].
     // Inlined into `intern` so its answer stays in registers: plain `#[inline]` left it a call
     // and cost about 12 instructions per lookup (measured with the palette benchmark).
-    #[allow(clippy::inline_always, clippy::cast_possible_truncation)] // A slot's halves.
+    #[allow(clippy::inline_always)]
     #[inline(always)]
-    pub(super) fn find(&self, styles: &[Style], key: u64) -> u64 {
+    pub(super) fn find(&self, key: u64) -> u64 {
         let Some(table) = &self.table else {
             // Compare every inline key at once; the first match is the first id.
             let small = &self.small;
@@ -183,23 +182,18 @@ impl StyleIndex {
                 u64::from(matches.trailing_zeros())
             };
         };
-        let fingerprint = fingerprint(key);
+        let stored = key + 1;
         let mask = table.len() - 1;
-        let home = home(fingerprint, table.len());
+        let home = home(hash(key), table.len());
         for at in home..home + PROBES {
             let at = at & mask;
             let slot = table[at];
-            if slot == 0 {
+            if slot.key == stored {
+                return u64::from(slot.id);
+            }
+            if slot.key == 0 {
                 // Tables hold at most 2^32 slots: an index fits below the vacancy sentinel.
                 return MISSING | at as u64;
-            }
-            // A matching fingerprint is confirmed against the style itself: packing it again is
-            // cheaper than comparing styles field by field.
-            if (slot >> 32) as u32 == fingerprint
-                && let Some(held) = styles.get(slot as u32 as usize)
-                && self::key(held) == key
-            {
-                return slot & u64::from(u32::MAX);
             }
         }
         match self.overflow.as_ref().and_then(|map| map.get(&key)) {
@@ -224,47 +218,50 @@ impl StyleIndex {
                 self.covered = id + 1;
                 continue;
             }
-            match answer(self.find(&styles[..id], key)) {
+            match answer(self.find(key)) {
                 Ok(_) => self.covered = id + 1,
-                Err(vacancy) => self.insert(&styles[..=id], key, vacancy),
+                Err(vacancy) => self.insert(id + 1, key, vacancy),
             }
         }
     }
 
-    /// Index the palette's last style, with `key`, which no earlier style has; `vacancy` is
-    /// where [`Self::find`] left it.
+    /// Index the palette's last style, with `key`, which no earlier style has, now that the
+    /// palette holds `len` styles; `vacancy` is where [`Self::find`] left it.
     #[inline]
-    pub(super) fn insert(&mut self, styles: &[Style], key: u64, vacancy: u64) {
-        let id = styles.len() - 1;
-        self.covered = styles.len();
+    pub(super) fn insert(&mut self, len: usize, key: u64, vacancy: u64) {
+        let id = len - 1;
+        self.covered = len;
         let id32 = u32::try_from(id).unwrap_or(u32::MAX);
         match &mut self.table {
             None => {
                 if let Some(small) = self.small.get_mut(id) {
                     *small = key;
                 } else {
-                    self.promote(styles);
-                    self.place(styles, key, id32);
+                    self.promote();
+                    self.place(key, id32);
                 }
             }
             Some(table) => match usize::try_from(vacancy) {
                 Ok(at) if vacancy != NO_VACANCY && !full(self.occupied, table.len()) => {
-                    Arc::make_mut(table)[at] = slot(fingerprint(key), id32);
+                    Arc::make_mut(table)[at] = Slot {
+                        key: key + 1,
+                        id: id32,
+                    };
                     self.occupied += 1;
                 }
-                _ => self.place(styles, key, id32),
+                _ => self.place(key, id32),
             },
         }
     }
 
     /// Move the inline keys into a first table.
     #[cold]
-    fn promote(&mut self, styles: &[Style]) {
-        self.table = Some(std::iter::repeat_n(0, FIRST_SLOTS).collect());
+    fn promote(&mut self) {
+        self.table = Some(std::iter::repeat_n(Slot::default(), FIRST_SLOTS).collect());
         for (id, key) in self.small.into_iter().enumerate() {
             // A deserialized palette's inline keys may repeat: keep the first.
-            if key != NO_KEY && answer(self.find(styles, key)).is_err() {
-                self.place(styles, key, u32::try_from(id).unwrap_or(u32::MAX));
+            if key != NO_KEY && answer(self.find(key)).is_err() {
+                self.place(key, u32::try_from(id).unwrap_or(u32::MAX));
             }
         }
     }
@@ -272,21 +269,21 @@ impl StyleIndex {
     /// Put `key`, absent from the index, in the table (grown first when it would pass the load
     /// limit) or the overflow.
     #[cold]
-    fn place(&mut self, styles: &[Style], key: u64, id: u32) {
+    fn place(&mut self, key: u64, id: u32) {
         if self
             .table
             .as_ref()
             .is_some_and(|table| full(self.occupied, table.len()))
         {
-            self.grow(styles);
+            self.grow();
         }
-        let fingerprint = fingerprint(key);
+        let hash = hash(key);
         loop {
             let Some(table) = &mut self.table else {
                 return;
             };
-            if let Some(at) = vacancy(table, fingerprint) {
-                Arc::make_mut(table)[at] = slot(fingerprint, id);
+            if let Some(at) = vacancy(table, hash) {
+                Arc::make_mut(table)[at] = Slot { key: key + 1, id };
                 self.occupied += 1;
                 return;
             }
@@ -296,35 +293,33 @@ impl StyleIndex {
                 Arc::make_mut(self.overflow.get_or_insert_default()).insert(key, id);
                 return;
             }
-            self.grow(styles);
+            self.grow();
         }
     }
 
-    /// Double the table, re-homing every slot by its fingerprint, and give overflowed keys
+    /// Double the table, re-homing every slot by its key's hash, and give overflowed keys
     /// another chance at a slot.
     #[cold]
-    #[allow(clippy::cast_possible_truncation)] // A slot's halves.
-    fn grow(&mut self, styles: &[Style]) {
+    fn grow(&mut self) {
         let Some(old) = self.table.take() else {
             return;
         };
-        let mut table: Arc<[u64]> = std::iter::repeat_n(0, old.len() * 2).collect();
+        let mut table: Arc<[Slot]> = std::iter::repeat_n(Slot::default(), old.len() * 2).collect();
         let slots = Arc::get_mut(&mut table).expect("a new table is unshared");
         let mut overflow = BTreeMap::new();
         let mut occupied = 0;
-        for &slot in old.iter().filter(|&&slot| slot != 0) {
-            let (fingerprint, id) = ((slot >> 32) as u32, slot as u32);
-            if let Some(at) = vacancy(slots, fingerprint) {
-                slots[at] = slot;
-                occupied += 1;
-            } else if let Some(style) = usize::try_from(id).ok().and_then(|id| styles.get(id)) {
-                overflow.insert(key(style), id);
-            }
-        }
-        for (&key, &id) in self.overflow.take().iter().flat_map(|map| map.iter()) {
-            let fingerprint = fingerprint(key);
-            if let Some(at) = vacancy(slots, fingerprint) {
-                slots[at] = slot(fingerprint, id);
+        let held = old
+            .iter()
+            .filter(|slot| slot.key != 0)
+            .map(|slot| (slot.key - 1, slot.id));
+        for (key, id) in held.chain(
+            self.overflow
+                .take()
+                .iter()
+                .flat_map(|map| map.iter().map(|(&key, &id)| (key, id))),
+        ) {
+            if let Some(at) = vacancy(slots, hash(key)) {
+                slots[at] = Slot { key: key + 1, id };
                 occupied += 1;
             } else {
                 overflow.insert(key, id);
@@ -384,40 +379,57 @@ mod tests {
         assert_eq!(seen.len(), colors.len() * colors.len() * 128);
     }
 
-    /// The hash is fixed: the same fingerprints in every process and on every platform.
+    /// The hash is fixed: the same in every process and on every platform.
     #[test]
-    fn fingerprints_are_fixed() {
-        let samples: Vec<u32> = [0, 1, 1 << 24, 2 << 24 | 0x00ff_00ff, (1 << 59) - 1]
+    fn hashes_are_fixed() {
+        let samples: Vec<u64> = [0, 1, 1 << 24, 2 << 24 | 0x00ff_00ff, (1 << 59) - 1]
             .into_iter()
-            .map(fingerprint)
+            .map(hash)
             .collect();
-        assert!(samples.iter().all(|fingerprint| fingerprint & 1 == 1));
         assert_eq!(
             samples,
             [
-                fingerprint(0),
-                fingerprint(1),
-                fingerprint(1 << 24),
-                fingerprint(2 << 24 | 0x00ff_00ff),
-                fingerprint((1 << 59) - 1)
+                0xe184_8576_4ba0_3644,
+                0x4fcd_fcac_ca5a_aa31,
+                0x2805_cff2_71c6_4edd,
+                0x6458_a5ab_bb2d_93a9,
+                0x47fe_91c3_90d8_8145,
             ]
         );
-        let expected = {
-            let product = u128::from(SEED) * u128::from(MULTIPLIER);
-            let hash = u64::try_from(product >> 64).unwrap()
-                ^ u64::try_from(product & u128::from(u64::MAX)).unwrap();
-            u32::try_from(hash >> 32).unwrap() | 1
-        };
-        assert_eq!(samples[0], expected);
     }
 
-    /// Styles whose fingerprints share their top 12 bits: one home in any table of up to 4096
-    /// slots.
+    /// A deserialized palette repeating a style among its first inline keys keeps one table
+    /// entry for it when the table is first built, holding the first id: a second entry
+    /// would take a slot and could be found first once growth re-homes a wrapped run.
+    #[test]
+    fn first_table_holds_each_inline_key_once() {
+        let style = |n: u8| Style {
+            fg: Some(Color::Indexed(n)),
+            ..Style::default()
+        };
+        let mut styles = vec![Style::default(), style(1), style(2), style(1), style(1)];
+        styles.extend((3..=6).map(style));
+        let mut index = StyleIndex::default();
+        index.cover(&styles);
+        assert!(index.table.is_some(), "{index:?}");
+        // Nine styles, two repeats: seven distinct entries.
+        assert_eq!(index.occupied, 7, "{index:?}");
+        assert_eq!(answer(index.find(key(&style(1)))), Ok(1));
+        // So through growth too.
+        for n in 7..=200 {
+            styles.push(style(n));
+            index.cover(&styles);
+        }
+        assert_eq!(index.occupied, styles.len() - 2, "{index:?}");
+        assert_eq!(answer(index.find(key(&style(1)))), Ok(1));
+    }
+
+    /// Styles whose hashes share their top 12 bits: one home in any table of up to 4096 slots.
     fn colliding(count: usize) -> Vec<Style> {
-        let target = fingerprint(key(&Style {
+        let target = hash(key(&Style {
             fg: rgb(0, 0, 0),
             ..Style::default()
-        })) >> 20;
+        })) >> 52;
         (0..1_u32 << 24)
             .map(|rgb24| {
                 let [_, r, g, b] = rgb24.to_be_bytes();
@@ -426,7 +438,7 @@ mod tests {
                     ..Style::default()
                 }
             })
-            .filter(|style| fingerprint(key(style)) >> 20 == target)
+            .filter(|style| hash(key(style)) >> 52 == target)
             .take(count)
             .collect()
     }
@@ -457,16 +469,13 @@ mod tests {
         for (n, style) in colliding.iter().enumerate() {
             for style in [*style, filler(u32::try_from(n).unwrap())] {
                 let key = key(&style);
-                let found = answer(index.find(&styles, key));
+                let found = answer(index.find(key));
                 assert_eq!(found.ok(), first(&styles, &style));
                 styles.push(style);
                 if let Err(vacancy) = found {
-                    index.insert(&styles, key, vacancy);
+                    index.insert(styles.len(), key, vacancy);
                 }
-                assert_eq!(
-                    answer(index.find(&styles, key)).ok(),
-                    first(&styles, &style)
-                );
+                assert_eq!(answer(index.find(key)).ok(), first(&styles, &style));
             }
         }
         assert!(
@@ -474,23 +483,17 @@ mod tests {
             "{index:?}"
         );
         for style in &styles {
-            assert_eq!(
-                answer(index.find(&styles, key(style))).ok(),
-                first(&styles, style)
-            );
+            assert_eq!(answer(index.find(key(style))).ok(), first(&styles, style));
         }
         // Rebuilt from the styles alone, as for a deserialized palette.
         let mut rebuilt = StyleIndex::default();
         rebuilt.cover(&styles);
         for style in &styles {
-            assert_eq!(
-                answer(rebuilt.find(&styles, key(style))).ok(),
-                first(&styles, style)
-            );
+            assert_eq!(answer(rebuilt.find(key(style))).ok(), first(&styles, style));
         }
         // Absent colliding styles are misses, not wrong ids.
         for style in absent {
-            assert_eq!(answer(index.find(&styles, key(style))).ok(), None);
+            assert_eq!(answer(index.find(key(style))).ok(), None);
         }
     }
 }

@@ -161,7 +161,7 @@ impl StylePalette {
             self.index.cover(&self.styles);
         }
         let key = index::key(&style);
-        let lookup = self.index.find(&self.styles, key);
+        let lookup = self.index.find(key);
         if lookup & index::MISSING == 0 {
             #[allow(clippy::cast_possible_truncation)] // A found id is a u32.
             return StyleId(lookup as u32);
@@ -169,7 +169,7 @@ impl StylePalette {
         let vacancy = lookup & !index::MISSING;
         let id = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
         std::sync::Arc::make_mut(&mut self.styles).push(style);
-        self.index.insert(&self.styles, key, vacancy);
+        self.index.insert(self.styles.len(), key, vacancy);
         StyleId(id)
     }
 
