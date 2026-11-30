@@ -584,6 +584,42 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
     );
 }
 
+/// An activation's cooperative tasks belong to the plugin-side owner that
+/// cancels them at deactivation: the host's drain, which runs before
+/// deactivation, must not abort them, yet they run inside the instance scope.
+#[switchy_async::test]
+async fn dynamic_owned_tasks_survive_the_host_drain_inside_the_scope() {
+    let (host, client) = dynamic(false);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(13, tasks.clone());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = DropFlag(dropped.clone());
+    let (release, released) = switchy_async::sync::oneshot::channel::<()>();
+    let handle = client.spawn_owned(13, "cooperative", async move {
+        let _flag = flag;
+        let scope = super::scope::current_remote();
+        released.await.unwrap();
+        scope
+    });
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        tasks.pending_names().is_empty(),
+        "owned work is not admitted into the host scope"
+    );
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "the host drain left owned work to its owner"
+    );
+    release.send(()).unwrap();
+    assert_eq!(
+        handle.await.unwrap(),
+        13,
+        "owned work runs inside the scope"
+    );
+    host.unbind_scope(13);
+}
+
 // ---- Pinning across the boundary --------------------------------------------
 
 /// How a [`PinWitness`] behaves once it has been polled.

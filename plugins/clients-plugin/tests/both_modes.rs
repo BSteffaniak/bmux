@@ -64,10 +64,11 @@ async fn contract(mode: Mode) -> author::Result<()> {
     );
     match mode {
         Mode::Bundled => host.shutdown().await,
-        // Known gap: deactivating a dylib activation that registered the
-        // follow-state snapshot participant (in the communal stateful-plugin
-        // registry) fails under `TestHost`; without that registration the
-        // dylib tears down cleanly. The clients plugin ships bundled.
+        // Known gap: as a dylib the follow observer's typed
+        // `subscribe_when_registered::<ContextEvent>` is refused by the
+        // remote event bus (it serves only the serialized JSON API), so the
+        // observer task ends with that error and deactivation reports it.
+        // The clients plugin ships bundled.
         Mode::Dylib => Ok(()),
     }
 }

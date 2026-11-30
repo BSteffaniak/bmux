@@ -248,6 +248,21 @@ where
     }
 }
 
+/// Spawn work its caller owns and tears down itself (an activation's
+/// cooperative tasks): the host runs it inside the current scope but does not
+/// admit it there, so host teardown leaves it to that owner.
+#[cfg(bmux_plugin_dylib)]
+pub(crate) fn spawn_owned_named<F>(name: &str, future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    super::guest::installed().map_or_else(
+        || JoinHandle::failed(JoinError::unavailable(super::guest::NOT_INSTALLED)),
+        |client| client.spawn_owned(super::scope::current_remote(), name, future),
+    )
+}
+
 /// Run blocking work on the host's blocking pool, owned by the current scope.
 pub fn spawn_blocking<F, T>(work: F) -> JoinHandle<T>
 where

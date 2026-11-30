@@ -138,6 +138,35 @@ impl Client {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        self.spawn_in(scope, scope, name, future)
+    }
+
+    /// Spawn work whose owner on this side cancels, drains and aborts it (an
+    /// activation's cooperative tasks, held by its own `BackgroundTasks`).
+    ///
+    /// The host does not admit it into scope `scope`, so host teardown
+    /// neither refuses it nor aborts it before its owner had the chance to
+    /// cancel it cooperatively, as in a bundled build. It still runs inside
+    /// `scope`, so work it spawns joins the activation as usual.
+    pub fn spawn_owned<F>(&'static self, scope: u64, name: &str, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn_in(0, scope, name, future)
+    }
+
+    fn spawn_in<F>(
+        &'static self,
+        owner: u64,
+        scope: u64,
+        name: &str,
+        future: F,
+    ) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         let slot = Arc::new(Slot::new());
         let data = Box::into_raw(Box::new(GuestTask {
             future: Some(future),
@@ -152,7 +181,7 @@ impl Client {
         let mut id = 0;
         // Ownership transfers even on refusal (the host drops it first).
         let status = unsafe {
-            (self.table.spawn)(self.table.host, scope, task, RtStr::new(name), &raw mut id)
+            (self.table.spawn)(self.table.host, owner, task, RtStr::new(name), &raw mut id)
         };
         if status != RT_READY {
             slot.overwrite(Err(refused(status)));

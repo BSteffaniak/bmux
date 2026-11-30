@@ -266,8 +266,14 @@ impl BackgroundTasks {
     where
         Fut: Future<Output = Result<(), String>> + Send + 'static,
     {
-        // Inside a dylib the host-side scope of the entered instance owns it.
-        Ok(rt::spawn_named(name, work))
+        // This scope owns it, as in a bundled build: it cancels the task
+        // cooperatively at deactivation, then drains or aborts it. Admitted
+        // into the host-side scope of the entered instance instead, it would
+        // be aborted as a raw task by the host's drain, which runs before
+        // deactivation and never reaches this scope's cancellation. It still
+        // runs inside the instance scope, so work it spawns joins the
+        // activation.
+        Ok(rt::spawn_owned_named(name, work))
     }
 
     /// Request cancellation without waiting, so the host can stop all producers

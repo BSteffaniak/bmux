@@ -38,6 +38,8 @@ pub mod time;
 mod waker;
 
 pub use scope::{ScopeGuard, current_instance, enter_instance};
+#[cfg(bmux_plugin_dylib)]
+pub(crate) use task::spawn_owned_named;
 pub use task::{
     JoinError, JoinHandle, spawn, spawn_blocking, spawn_blocking_for_operation,
     spawn_blocking_named, spawn_named, yield_now,
