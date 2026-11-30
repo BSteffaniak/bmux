@@ -583,3 +583,111 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
             .is_err()
     );
 }
+
+// ---- Pinning across the boundary --------------------------------------------
+
+/// How a [`PinWitness`] behaves once it has been polled.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// Stay pending until the host drops the task.
+    Pending,
+    /// Complete on the second poll.
+    Ready,
+    /// Panic on the second poll.
+    Panic,
+}
+
+type DropSite = Arc<std::sync::Mutex<Option<(usize, usize)>>>;
+
+/// Records where it was first polled and where it was dropped. A polled
+/// future must be dropped in place: intrusive waiter lists, such as the one
+/// in Tokio's `Notify`, hold its address until its destructor unlinks it.
+struct PinWitness {
+    ending: Ending,
+    polled_at: Option<usize>,
+    dropped: DropSite,
+    _pinned: std::marker::PhantomPinned,
+}
+impl Future for PinWitness {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // SAFETY: nothing is moved out; only plain fields are written.
+        let this = unsafe { self.get_unchecked_mut() };
+        let address = std::ptr::from_mut(this) as usize;
+        if this.polled_at.is_none() {
+            this.polled_at = Some(address);
+            if !matches!(this.ending, Ending::Pending) {
+                cx.waker().wake_by_ref();
+            }
+            return Poll::Pending;
+        }
+        match this.ending {
+            Ending::Pending => Poll::Pending,
+            Ending::Ready => Poll::Ready(()),
+            Ending::Panic => panic!("plugin bug after pinning"),
+        }
+    }
+}
+impl Drop for PinWitness {
+    fn drop(&mut self) {
+        if let Some(polled_at) = self.polled_at {
+            let address = std::ptr::from_mut(self) as usize;
+            *self.dropped.lock().unwrap() = Some((polled_at, address));
+        }
+    }
+}
+
+async fn dynamic_futures_are_dropped_where_they_were_polled(ending: Ending) {
+    let (host, client) = dynamic(false);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(11, tasks.clone());
+    let dropped = DropSite::default();
+    let handle = client.spawn(
+        11,
+        "pinned",
+        PinWitness {
+            ending,
+            polled_at: None,
+            dropped: dropped.clone(),
+            _pinned: std::marker::PhantomPinned,
+        },
+    );
+    if matches!(ending, Ending::Pending) {
+        // Let the host poll it (and so pin it) before cancelling it.
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+        handle.abort();
+    }
+    drop(handle.await);
+    // Wait for the drop itself, not only the join outcome.
+    let (polled_at, dropped_at) = switchy_async::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(sites) = *dropped.lock().unwrap() {
+                return sites;
+            }
+            switchy_async::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the plugin future is dropped");
+    assert_eq!(
+        polled_at, dropped_at,
+        "a polled plugin future was moved before it was dropped"
+    );
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+    host.unbind_scope(11);
+}
+
+#[switchy_async::test]
+async fn dynamic_cancelled_futures_are_dropped_in_place() {
+    dynamic_futures_are_dropped_where_they_were_polled(Ending::Pending).await;
+}
+
+#[switchy_async::test]
+async fn dynamic_completed_futures_are_dropped_in_place() {
+    dynamic_futures_are_dropped_where_they_were_polled(Ending::Ready).await;
+}
+
+#[switchy_async::test]
+async fn dynamic_panicked_futures_are_dropped_in_place() {
+    dynamic_futures_are_dropped_where_they_were_polled(Ending::Panic).await;
+}

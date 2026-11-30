@@ -314,6 +314,30 @@ fn contained_drop<T>(value: T) {
     let _ = catch_unwind(AssertUnwindSafe(move || drop(value)));
 }
 
+/// Drop a polled future where it lies, leaving `None`.
+///
+/// The future was pinned by its first poll, so it must not move before its
+/// destructor runs: pending registrations (a Tokio `Notify` waiter, a timer
+/// entry, a channel waiter) are linked into intrusive lists by address and
+/// unlink themselves from that address when dropped. Taking it out of the
+/// `Option` first would unlink a copy and leave the list pointing at freed
+/// memory.
+fn drop_pinned<F>(slot: &mut Option<F>) {
+    let Some(future) = slot.as_mut() else {
+        return;
+    };
+    let future: *mut F = future;
+    // A panicking destructor must not unwind across the boundary. Whether or
+    // not it panics, the value is dropped (unwinding drops the remaining
+    // fields), so the slot is overwritten without dropping it again.
+    // SAFETY: `future` points at the live value inside `slot`, dropped once.
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        std::ptr::drop_in_place(future);
+    }));
+    // SAFETY: the old value was dropped above; `write` does not drop it again.
+    unsafe { std::ptr::write(slot, None) };
+}
+
 unsafe extern "C" fn poll_task<F>(data: *mut c_void, cx: *const RtCx) -> RtStatus
 where
     F: Future + Send + 'static,
@@ -338,7 +362,7 @@ where
     match polled {
         Ok(Poll::Pending) => RT_PENDING,
         Ok(Poll::Ready(Some(value))) => {
-            contained_drop(task.future.take());
+            drop_pinned(&mut task.future);
             task.slot.complete(Ok(value));
             RT_READY
         }
@@ -346,7 +370,7 @@ where
         Err(payload) => {
             let message = panic_message(payload.as_ref());
             contained_drop(payload);
-            contained_drop(task.future.take());
+            drop_pinned(&mut task.future);
             task.slot.complete(Err(JoinError::panicked(message)));
             RT_PANICKED
         }
@@ -361,9 +385,9 @@ where
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the host calls drop exactly once with the box from `spawn`.
         let mut task = unsafe { Box::from_raw(data.cast::<GuestTask<F>>()) };
-        let future = task.future.take();
+        // Dropped in the box it was polled in, before the box is freed.
+        drop_pinned(&mut task.future);
         task.slot.complete(Err(JoinError::cancelled()));
-        contained_drop(future);
     }));
 }
 
