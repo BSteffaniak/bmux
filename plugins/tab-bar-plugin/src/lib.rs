@@ -38,9 +38,10 @@ use bmux_plugin::surface::{
 };
 use bmux_plugin::{
     AttachInputEvent, AttachInputResult, AttachInputServiceInvocation, ExtensionRect, RenderOp,
-    RenderStyle, ServiceCallerDispatchClient, block_on_typed_dispatch,
+    RenderStyle,
 };
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{TypedServiceEndpoint, prelude::*};
 use bmux_presentation_scene::scene::{HitTable, HitTables};
 use bmux_presentation_state::visibility::{
@@ -588,15 +589,164 @@ pub struct TabBarPlugin {
 
 impl Plugin for TabBarPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(|plugin, _| {
-                plugin.deactivate();
-                Ok(())
-            })
-            .blocking_services(Self::invoke_service, None);
-        for name in VisibilityCommand::NAMES {
-            d.blocking_command(name, |_, _| Err(presentation_only_command()));
-        }
+        d.provide::<dyn presentation_actions::v2::PresentationActions>()
+            .provide::<dyn contract::status_items::v1::StatusItems>()
+            .provide::<dyn contract::status_items_state::v1::StatusItemsState>()
+            .provide::<dyn contract::notifications::v1::Notifications>()
+            .commands::<dyn declaration::Commands>();
+    }
+
+    // Lifecycle hooks are `async fn` by signature; activation validates
+    // settings and binds the activation's bus, with nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        // Validate configuration up front. The backend owns no presentation:
+        // attach runtimes install their own `TabBarPresentation`.
+        Settings::parse(cx.settings())?;
+        // Retained channels for plugin-contributed status items and toasts;
+        // the server forwards them to attach clients (see `publish` in the BPDL world).
+        self.external.activate(bmux_plugin::activation_event_bus(
+            &cx.native_with_capabilities(),
+        ));
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.external.activate(None);
+        Ok(())
+    }
+}
+
+/// Every tab-bar command is answered by the presentation inside the attach
+/// client; reaching the plugin means none did.
+impl declaration::Commands for TabBarPlugin {
+    // Command handlers are `async fn` by signature; these only refuse.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn toggle(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn show(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn hide(&self, _cx: &Call, _context: NativeCommandContext) -> author::Result<i32> {
+        Err(presentation_only_command())
+    }
+}
+
+// Provider bodies run on the invocation that admitted them; onward calls use
+// the invocation's own host services, and contributions are namespaced by
+// the caller the host attributed to the call. Failures keep their messages
+// (the generic `provider_failed` code replaces the hand-picked codes, which
+// no caller inspects).
+
+impl presentation_actions::v2::PresentationActions for TabBarPlugin {
+    async fn move_selection(
+        &self,
+        cx: &Call,
+        action: String,
+        tabs: Vec<Uuid>,
+        workspace: Uuid,
+    ) -> author::Result<()> {
+        let host = cx.require_host("move-selection")?;
+        group_actions::execute(
+            menu::MoveSelectionRequest {
+                action,
+                tabs,
+                workspace,
+            },
+            host,
+        )
+        .await
+        .map_err(author::Error::failed)
+    }
+
+    async fn list_destinations(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Vec<workspaces_state::WorkspaceSummary>> {
+        let host = cx.require_host("list-destinations")?;
+        workspaces_state::v1::Client::remote(host.clone())
+            .list_workspaces()
+            .await
+    }
+}
+
+// The store operations are synchronous; provider methods are `async fn` by
+// signature, with nothing to await.
+impl contract::status_items::v1::StatusItems for TabBarPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn set_status_item(
+        &self,
+        cx: &Call,
+        id: String,
+        text: String,
+        severity: status_items_list::Severity,
+        priority: i32,
+        tooltip: Option<String>,
+    ) -> author::Result<Result<(), contract::status_items::StatusItemError>> {
+        self.external.set_status_item(
+            contract::status_items::client::SetStatusItemRequest {
+                id,
+                text,
+                severity,
+                priority,
+                tooltip,
+            },
+            cx,
+        )
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn clear_status_item(&self, cx: &Call, id: String) -> author::Result<bool> {
+        self.external.clear_status_item(&id, cx)
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn clear_status_items(&self, cx: &Call) -> author::Result<u32> {
+        self.external.clear_status_items(cx)
+    }
+}
+
+impl contract::status_items_state::v1::StatusItemsState for TabBarPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn list_status_items(
+        &self,
+        _cx: &Call,
+        owner: Option<String>,
+    ) -> author::Result<Vec<status_items_list::StatusItem>> {
+        self.external.list_status_items(owner.as_deref())
+    }
+}
+
+impl contract::notifications::v1::Notifications for TabBarPlugin {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn notify(
+        &self,
+        cx: &Call,
+        title: String,
+        body: Option<String>,
+        severity: status_items_list::Severity,
+        ttl_ms: Option<u64>,
+    ) -> author::Result<Result<Uuid, contract::notifications::NotificationError>> {
+        self.external.notify(
+            contract::notifications::client::NotifyRequest {
+                title,
+                body,
+                severity,
+                ttl_ms,
+            },
+            cx,
+        )
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn dismiss(&self, cx: &Call, id: Uuid) -> author::Result<bool> {
+        self.external.dismiss(id, cx)
     }
 }
 
@@ -606,64 +756,6 @@ fn presentation_only_command() -> PluginCommandError {
     PluginCommandError::unavailable(
         "tab bar visibility commands only apply inside an attach client showing the tab bar",
     )
-}
-
-impl TabBarPlugin {
-    fn activate(
-        &self,
-        context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        // Validate configuration up front. The backend owns no presentation:
-        // attach runtimes install their own `TabBarPresentation`.
-        Settings::parse(context.settings.as_ref())?;
-        // Retained channels for plugin-contributed status items and toasts;
-        // the server forwards them to attach clients (see `publish` in the BPDL world).
-        self.external
-            .activate(bmux_plugin::activation_event_bus(context));
-        Ok(())
-    }
-
-    fn deactivate(&self) {
-        self.external.activate(None);
-    }
-
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        self.service(context)
-    }
-}
-
-impl TabBarPlugin {
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        bmux_plugin_sdk::route_service!(context, {
-            "presentation-actions/v2", "move-selection" => |req: contract::presentation_actions::client::MoveSelectionRequest, ctx| {
-                group_actions::execute(req, ctx)
-            },
-            "presentation-actions/v2", "list-destinations" => |(): (), ctx| {
-                let mut client = ServiceCallerDispatchClient::new(ctx);
-                block_on_typed_dispatch(workspaces_state::client::list_workspaces(&mut client))
-                    .map_err(|error| ServiceResponse::error("workspaces_unavailable", error.to_string()))
-            },
-            "status-items", "set-status-item" => |req: contract::status_items::client::SetStatusItemRequest, ctx| {
-                self.external.set_status_item(req, ctx)
-            },
-            "status-items", "clear-status-item" => |req: contract::status_items::client::ClearStatusItemRequest, ctx| {
-                self.external.clear_status_item(&req.id, ctx)
-            },
-            "status-items", "clear-status-items" => |(): (), ctx| {
-                self.external.clear_status_items(ctx)
-            },
-            "status-items-state", "list-status-items" => |req: contract::status_items_state::client::ListStatusItemsRequest, _ctx| {
-                self.external.list_status_items(req.owner.as_deref())
-            },
-            "notifications", "notify" => |req: contract::notifications::client::NotifyRequest, ctx| {
-                self.external.notify(req, ctx)
-            },
-            "notifications", "dismiss" => |req: contract::notifications::client::DismissRequest, ctx| {
-                self.external.dismiss(req.id, ctx)
-            },
-        })
-    }
 }
 
 bmux_plugin_sdk::plugin!(TabBarPlugin);
@@ -940,7 +1032,7 @@ pub struct TabBarPresentation {
     layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
     surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
-    task: switchy_async::task::JoinHandle<()>,
+    task: rt::JoinHandle<()>,
 }
 
 /// Where a presentation reads semantic facts from.
@@ -1014,7 +1106,7 @@ impl TabBarPresentation {
         fact_registry: FactSource,
     ) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
-        let handle = switchy_async::runtime::Handle::try_current().map_err(|error| error.to_string())?;
+        require_runtime()?;
         let (tabs, mut tabs_rx) = resources
             .events
             .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
@@ -1067,7 +1159,7 @@ impl TabBarPresentation {
         let owner = std::sync::Arc::new(Mutex::new(Some(companion)));
         register_presentation_input(&resources.input, &owner);
         let task_owner = std::sync::Arc::downgrade(&owner);
-        let task = handle.spawn(async move {
+        let task = rt::spawn_named("tab-bar-presentation", async move {
             loop {
                 let update = switchy_async::select! {
                     update = external_feeds.next(&task_owner) => match update { Some(update) => update, None => break },
@@ -1113,6 +1205,16 @@ impl TabBarPresentation {
             surfaces: resources.surfaces.clone(),
             task,
         })
+    }
+}
+
+/// The presentation's task runs on the host runtime through plug-rt; refuse
+/// to install where there is none instead of never updating.
+fn require_runtime() -> Result<(), String> {
+    if rt::runtime_available() {
+        Ok(())
+    } else {
+        Err("tab-bar presentation requires an async runtime".to_string())
     }
 }
 
@@ -1216,7 +1318,7 @@ impl ExternalFeeds {
         switchy_async::select! {
             () = async {
                 match toast_wake {
-                    Some(delay) => switchy_async::time::sleep(delay).await,
+                    Some(delay) => rt::time::sleep(delay).await,
                     None => std::future::pending().await,
                 }
             } => Some(PresentationUpdate::ToastExpiry),

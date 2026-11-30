@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse};
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_tab_bar_plugin_api::{
     notifications::{NotificationError, client::NotifyRequest},
     notifications_list::{self, Notification, NotificationSnapshot},
@@ -278,12 +278,12 @@ pub struct ExternalPresentation {
 
 /// The host-authenticated caller id used to namespace contributions.
 ///
-/// The host fills `caller_plugin_id` from the calling plugin's bound host
+/// The host attributes the call to the calling plugin from its bound host
 /// context (dynamic plugins included, whose calls the host relays), never
-/// from the request payload. Host-originated calls arrive as `bmux.core`; an
-/// empty id is treated the same way.
-fn caller_owner(context: &NativeServiceContext) -> &str {
-    let owner = context.request.caller_plugin_id.trim();
+/// from the request payload. Host-originated calls arrive as `bmux.core`; a
+/// call with no or an empty caller id is treated the same way.
+fn caller_owner(cx: &Call) -> &str {
+    let owner = cx.caller_plugin_id().map_or("", str::trim);
     if owner.is_empty() { HOST_OWNER } else { owner }
 }
 
@@ -325,10 +325,11 @@ impl ExternalPresentation {
     fn mutate<T>(
         &self,
         apply: impl FnOnce(&mut ExternalPresentationStore) -> T,
-    ) -> Result<T, ServiceResponse> {
-        let mut store = self.store.lock().map_err(|_| {
-            ServiceResponse::error("unavailable", "tab-bar status store lock poisoned")
-        })?;
+    ) -> author::Result<T> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| author::Error::unavailable("tab-bar status store lock poisoned"))?;
         let item_revision = store.item_revision;
         let notification_revision = store.notification_revision;
         let result = apply(&mut store);
@@ -356,56 +357,40 @@ impl ExternalPresentation {
     pub fn set_status_item(
         &self,
         request: SetStatusItemRequest,
-        context: &NativeServiceContext,
-    ) -> Result<Result<(), StatusItemError>, ServiceResponse> {
-        let owner = caller_owner(context).to_string();
+        cx: &Call,
+    ) -> author::Result<Result<(), StatusItemError>> {
+        let owner = caller_owner(cx).to_string();
         self.mutate(|store| store.set_item(&owner, request))
     }
 
-    pub fn clear_status_item(
-        &self,
-        id: &str,
-        context: &NativeServiceContext,
-    ) -> Result<bool, ServiceResponse> {
-        let owner = caller_owner(context).to_string();
+    pub fn clear_status_item(&self, id: &str, cx: &Call) -> author::Result<bool> {
+        let owner = caller_owner(cx).to_string();
         self.mutate(|store| store.clear_item(&owner, id))
     }
 
-    pub fn clear_status_items(
-        &self,
-        context: &NativeServiceContext,
-    ) -> Result<u32, ServiceResponse> {
-        let owner = caller_owner(context).to_string();
+    pub fn clear_status_items(&self, cx: &Call) -> author::Result<u32> {
+        let owner = caller_owner(cx).to_string();
         self.mutate(|store| store.clear_owner(&owner))
     }
 
-    pub fn list_status_items(
-        &self,
-        owner: Option<&str>,
-    ) -> Result<Vec<StatusItem>, ServiceResponse> {
+    pub fn list_status_items(&self, owner: Option<&str>) -> author::Result<Vec<StatusItem>> {
         self.store
             .lock()
             .map(|store| store.list_items(owner))
-            .map_err(|_| {
-                ServiceResponse::error("unavailable", "tab-bar status store lock poisoned")
-            })
+            .map_err(|_| author::Error::unavailable("tab-bar status store lock poisoned"))
     }
 
     pub fn notify(
         &self,
         request: NotifyRequest,
-        context: &NativeServiceContext,
-    ) -> Result<Result<Uuid, NotificationError>, ServiceResponse> {
-        let owner = caller_owner(context).to_string();
+        cx: &Call,
+    ) -> author::Result<Result<Uuid, NotificationError>> {
+        let owner = caller_owner(cx).to_string();
         self.mutate(|store| store.notify(&owner, request, Uuid::new_v4(), now_unix_ms()))
     }
 
-    pub fn dismiss(
-        &self,
-        id: Uuid,
-        context: &NativeServiceContext,
-    ) -> Result<bool, ServiceResponse> {
-        let owner = caller_owner(context).to_string();
+    pub fn dismiss(&self, id: Uuid, cx: &Call) -> author::Result<bool> {
+        let owner = caller_owner(cx).to_string();
         self.mutate(|store| {
             let removed = store.dismiss(&owner, id);
             store.prune_expired(now_unix_ms());
@@ -417,6 +402,7 @@ impl ExternalPresentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_plugin_sdk::NativeServiceContext;
     use bmux_tab_bar_plugin_api::status_items_list::Severity;
 
     fn item(id: &str, text: &str, priority: i32) -> SetStatusItemRequest {
@@ -664,7 +650,22 @@ mod tests {
         (plugin, events)
     }
 
-    fn invoke<Request: serde::Serialize, Response: serde::de::DeserializeOwned>(
+    /// The host-built call a real invocation of `context` gets.
+    fn host_call(context: &NativeServiceContext) -> Call {
+        Call::from_service(
+            bmux_plugin_sdk::PluginCallContext {
+                callback_execution: None,
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: None,
+            },
+            context,
+        )
+    }
+
+    /// Serve one invocation through the generated dispatch of the interface
+    /// it names, as the host serves an activated instance.
+    async fn invoke<Request: serde::Serialize + Sync, Response: serde::de::DeserializeOwned>(
         plugin: &crate::TabBarPlugin,
         caller: &str,
         capability: &str,
@@ -672,16 +673,31 @@ mod tests {
         operation: &str,
         request: &Request,
     ) -> Response {
+        use bmux_tab_bar_plugin_api::{notifications, status_items, status_items_state};
         let payload = bmux_plugin_sdk::encode_service_message(request).unwrap();
-        let response = plugin.invoke_service(&service_context(
-            caller, capability, interface, operation, payload,
-        ));
+        let context = service_context(caller, capability, interface, operation, payload);
+        let call = host_call(&context);
+        let response = match interface {
+            id if id == status_items::INTERFACE_ID.as_str() => {
+                status_items::v1::dispatch(plugin, call, context).await
+            }
+            id if id == status_items_state::INTERFACE_ID.as_str() => {
+                status_items_state::v1::dispatch(plugin, call, context).await
+            }
+            id if id == notifications::INTERFACE_ID.as_str() => {
+                notifications::v1::dispatch(plugin, call, context).await
+            }
+            other => panic!("no generated provider for '{other}'"),
+        }
+        .unwrap();
         assert!(response.error.is_none(), "{:?}", response.error);
         bmux_plugin_sdk::decode_service_message(&response.payload).unwrap()
     }
 
-    #[test]
-    fn services_namespace_by_host_caller_id_and_publish_snapshots() {
+    // One scenario across all three caller-namespaced services.
+    #[allow(clippy::too_many_lines)]
+    #[switchy_async::test]
+    async fn services_namespace_by_host_caller_id_and_publish_snapshots() {
         use bmux_tab_bar_plugin_api::{notifications, status_items, status_items_state};
         let (plugin, events) = activated_plugin();
         let (_, mut items_rx) = events
@@ -696,7 +712,8 @@ mod tests {
                 status_items::INTERFACE_ID.as_str(),
                 "set-status-item",
                 &item("shared-id", caller, 1),
-            );
+            )
+            .await;
             result.unwrap();
         }
         assert!(items_rx.has_changed().unwrap());
@@ -718,7 +735,8 @@ mod tests {
             &status_items_state::client::ListStatusItemsRequest {
                 owner: Some("svc.beta".into()),
             },
-        );
+        )
+        .await;
         assert_eq!(listed.len(), 1);
 
         let removed: bool = invoke(
@@ -730,7 +748,8 @@ mod tests {
             &status_items::client::ClearStatusItemRequest {
                 id: "shared-id".into(),
             },
-        );
+        )
+        .await;
         assert!(removed);
         let cleared: u32 = invoke(
             &plugin,
@@ -739,7 +758,8 @@ mod tests {
             status_items::INTERFACE_ID.as_str(),
             "clear-status-items",
             &(),
-        );
+        )
+        .await;
         assert_eq!(cleared, 1);
         assert!(
             items_rx
@@ -756,7 +776,8 @@ mod tests {
             notifications::INTERFACE_ID.as_str(),
             "notify",
             &toast("Deploy finished", Some(10_000)),
-        );
+        )
+        .await;
         let id = id.unwrap();
         let (snapshot, _) = events
             .subscribe_state::<NotificationSnapshot>(&notifications_list::STATE_KIND)
@@ -774,7 +795,8 @@ mod tests {
             notifications::INTERFACE_ID.as_str(),
             "dismiss",
             &notifications::client::DismissRequest { id },
-        );
+        )
+        .await;
         assert!(!dismissed, "another plugin must not dismiss the toast");
         let dismissed: bool = invoke(
             &plugin,
@@ -783,7 +805,8 @@ mod tests {
             notifications::INTERFACE_ID.as_str(),
             "dismiss",
             &notifications::client::DismissRequest { id },
-        );
+        )
+        .await;
         assert!(dismissed);
     }
 
@@ -796,8 +819,9 @@ mod tests {
             "notify",
             Vec::new(),
         );
-        assert_eq!(caller_owner(&context), "example.native");
+        assert_eq!(caller_owner(&host_call(&context)), "example.native");
         context.request.caller_plugin_id = String::new();
-        assert_eq!(caller_owner(&context), HOST_OWNER);
+        assert_eq!(caller_owner(&host_call(&context)), HOST_OWNER);
+        assert_eq!(caller_owner(&Call::detached()), HOST_OWNER);
     }
 }

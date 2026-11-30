@@ -173,7 +173,6 @@ component {
     name "bmux Tab Strip";
     roles backend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 // Visibility commands are answered by the tab-bar presentation inside each

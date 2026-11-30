@@ -5,51 +5,45 @@
 //! attachment's personal view (the order the strip shows when it has one):
 //! the tabs plugin resolves the view from the invoking attachment.
 use super::{
-    block_on_typed_dispatch, menu::MoveSelectionRequest, tabs_commands, tabs_personal_actions,
-    workspaces_commands, workspaces_state,
+    menu::MoveSelectionRequest, tabs_commands, tabs_personal_actions, workspaces_commands,
+    workspaces_state,
 };
-use bmux_plugin::ServiceCallerDispatchClient;
-use bmux_plugin_sdk::{ServiceResponse, prelude::NativeServiceContext};
+use bmux_plugin_sdk::PluginHostServices;
 use bmux_tabs_plugin_api::{tabs_personal_attachment, tabs_personal_views};
 
-pub fn execute(
-    req: MoveSelectionRequest,
-    context: &NativeServiceContext,
-) -> Result<(), ServiceResponse> {
+/// Run one group action through generated clients over the invocation's
+/// host services. Failures are reported as text, with how many tabs the
+/// action completed before it stopped.
+pub async fn execute(req: MoveSelectionRequest, host: &PluginHostServices) -> Result<(), String> {
     if req.tabs.is_empty() || req.tabs.len() > 4096 {
-        return Err(ServiceResponse::error(
-            "invalid_selection",
-            "expected 1–4096 tabs",
-        ));
+        return Err("expected 1–4096 tabs".into());
     }
-    let mut client = ServiceCallerDispatchClient::new(context);
-    let fail = |reason: String| ServiceResponse::error("group_action_failed", reason);
+    let tabs = tabs_commands::v1::Client::remote(host.clone());
+    let workspaces = workspaces_commands::v1::Client::remote(host.clone());
     let destination = if req.action == "new" {
-        let ack = block_on_typed_dispatch(workspaces_commands::client::new_workspace(
-            &mut client,
-            None,
-        ))
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(format!("{e:?}")))?;
+        let ack = workspaces
+            .new_workspace(None)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?;
         ack.id
     } else {
         req.workspace
     };
     if matches!(req.action.as_str(), "view-left" | "view-right" | "remove") {
-        return personal(&req, &mut client);
+        return personal(&req, host).await;
     }
     let moves = if matches!(req.action.as_str(), "left" | "right") {
-        let snapshot = block_on_typed_dispatch(workspaces_state::client::get_workspace(
-            &mut client,
-            workspaces_state::WorkspaceSelector {
+        let snapshot = workspaces_state::v1::Client::remote(host.clone())
+            .get_workspace(workspaces_state::WorkspaceSelector {
                 id: Some(req.workspace),
                 name: None,
-            },
-        ))
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(format!("{e:?}")))?;
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?;
         if req.tabs.iter().any(|id| !snapshot.tab_ids.contains(id)) {
-            return Err(fail("Selection no longer belongs to this workspace".into()));
+            return Err("Selection no longer belongs to this workspace".into());
         }
         reorder_plan(snapshot.tab_ids, &req.tabs, req.action == "left")
     } else {
@@ -64,12 +58,7 @@ pub fn execute(
             } else {
                 tabs_commands::TabMovePlacement::After
             };
-            match block_on_typed_dispatch(tabs_commands::client::move_tab(
-                &mut client,
-                source,
-                target,
-                placement,
-            )) {
+            match tabs.move_tab(source, target, placement).await {
                 Ok(Ok(_)) => completed += 1,
                 error => {
                     errors.push(format!("{source}: {error:?}"));
@@ -80,24 +69,21 @@ pub fn execute(
     } else {
         for id in req.tabs {
             let outcome = match req.action.as_str() {
-                "close" => block_on_typed_dispatch(tabs_commands::client::kill_tab(
-                    &mut client,
-                    id.to_string(),
-                    false,
-                ))
-                .map(|r| r.map(|_| ()).map_err(|e| format!("{e:?}"))),
-                "move" | "new" => {
-                    block_on_typed_dispatch(workspaces_commands::client::move_tab_to_workspace(
-                        &mut client,
+                "close" => tabs
+                    .kill_tab(id.to_string(), false)
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(|e| format!("{e:?}"))),
+                "move" | "new" => workspaces
+                    .move_tab_to_workspace(
                         id,
                         workspaces_state::WorkspaceSelector {
                             id: Some(destination),
                             name: None,
                         },
-                    ))
-                    .map(|r| r.map(|_| ()).map_err(|e| format!("{e:?}")))
-                }
-                _ => return Err(fail("Unknown group action".into())),
+                    )
+                    .await
+                    .map(|r| r.map(|_| ()).map_err(|e| format!("{e:?}"))),
+                _ => return Err("Unknown group action".into()),
             };
             match outcome {
                 Ok(Ok(())) => completed += 1,
@@ -108,10 +94,10 @@ pub fn execute(
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(fail(format!(
+        Err(format!(
             "{}; completed {completed}; destination {destination}",
             errors.join("; ")
-        )))
+        ))
     }
 }
 
@@ -138,34 +124,30 @@ fn reorder_plan(
 }
 
 /// Group effects on the invoking attachment's personal view.
-fn personal(
-    req: &MoveSelectionRequest,
-    client: &mut ServiceCallerDispatchClient<'_, NativeServiceContext>,
-) -> Result<(), ServiceResponse> {
-    let fail = |reason: String| ServiceResponse::error("group_action_failed", reason);
+async fn personal(req: &MoveSelectionRequest, host: &PluginHostServices) -> Result<(), String> {
+    let actions = tabs_personal_actions::v1::Client::remote(host.clone());
     let moves = if req.action == "remove" {
         Vec::new()
     } else {
-        let binding =
-            block_on_typed_dispatch(tabs_personal_attachment::client::current_binding(client))
-                .map_err(|e| fail(e.to_string()))?
-                .map_err(|e| fail(format!("{e:?}")))?;
-        let view = block_on_typed_dispatch(tabs_personal_views::client::get_view(
-            client,
-            binding.view_id,
-        ))
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(format!("{e:?}")))?;
-        let live = block_on_typed_dispatch(workspaces_state::client::get_workspace(
-            client,
-            workspaces_state::WorkspaceSelector {
+        let binding = tabs_personal_attachment::v1::Client::remote(host.clone())
+            .current_binding()
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?;
+        let view = tabs_personal_views::v1::Client::remote(host.clone())
+            .get_view(binding.view_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?;
+        let live = workspaces_state::v1::Client::remote(host.clone())
+            .get_workspace(workspaces_state::WorkspaceSelector {
                 id: Some(req.workspace),
                 name: None,
-            },
-        ))
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(format!("{e:?}")))?
-        .tab_ids;
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?
+            .tab_ids;
         let order: Vec<switchy_uuid::Uuid> = view
             .workspaces
             .iter()
@@ -180,12 +162,12 @@ fn personal(
             })
             .unwrap_or_default();
         if req.tabs.iter().any(|id| !order.contains(id)) {
-            return Err(fail("Selection is no longer in this view".into()));
+            return Err("Selection is no longer in this view".into());
         }
         view_reorder_plan(order, &req.tabs, req.action == "view-left")
     };
     let mut completed = 0;
-    let outcome = |result: Result<Result<_, _>, _>| match result {
+    let outcome = |result: Result<Result<_, _>, bmux_plugin_sdk::PluginCommandError>| match result {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(format!("{error:?}")),
         Err(error) => Err(format!("{error}")),
@@ -193,9 +175,7 @@ fn personal(
     if req.action == "remove" {
         let mut errors = Vec::new();
         for id in &req.tabs {
-            match outcome(block_on_typed_dispatch(
-                tabs_personal_actions::client::remove_tab(client, *id),
-            )) {
+            match outcome(actions.remove_tab(*id).await) {
                 Ok(()) => completed += 1,
                 Err(error) => errors.push(format!("{error} (tab {id})")),
             }
@@ -203,17 +183,12 @@ fn personal(
         return if errors.is_empty() {
             Ok(())
         } else {
-            Err(fail(format!(
-                "{}; completed {completed}",
-                errors.join("; ")
-            )))
+            Err(format!("{}; completed {completed}", errors.join("; ")))
         };
     }
     for (source, before) in moves {
-        if let Err(error) = outcome(block_on_typed_dispatch(
-            tabs_personal_actions::client::move_tab(client, source, before),
-        )) {
-            return Err(fail(format!("{source}: {error}; completed {completed}")));
+        if let Err(error) = outcome(actions.move_tab(source, before).await) {
+            return Err(format!("{source}: {error}; completed {completed}"));
         }
         completed += 1;
     }
