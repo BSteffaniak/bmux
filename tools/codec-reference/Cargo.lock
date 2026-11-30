@@ -33,6 +33,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_deflate",
  "libm",
+ "png",
 ]
 
 [[package]]

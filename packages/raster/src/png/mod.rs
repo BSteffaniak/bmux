@@ -90,7 +90,32 @@ pub fn encode_png(width: u32, height: u32, channels: u8, bytes: &[u8]) -> Result
         color,
         sixteen_bit: false,
     };
-    encode(width, height, layout, bytes, Compression::Fast).map_err(|e| e.to_string())
+    encode_fast(width, height, layout, bytes)
+}
+
+/// Encode with the png crate's fast mode (fdeflate): the owned encoder ([`encode`]) is not
+/// yet as fast, so callers keep this one until it is.
+fn encode_fast(width: u32, height: u32, layout: Layout, samples: &[u8]) -> Result<Vec<u8>, String> {
+    let color = match layout.color {
+        ColorType::Gray | ColorType::Indexed => ::png::ColorType::Grayscale,
+        ColorType::GrayAlpha => ::png::ColorType::GrayscaleAlpha,
+        ColorType::Rgb => ::png::ColorType::Rgb,
+        ColorType::Rgba => ::png::ColorType::Rgba,
+    };
+    let mut output = Vec::new();
+    let mut encoder = ::png::Encoder::new(&mut output, width, height);
+    encoder.set_color(color);
+    encoder.set_depth(if layout.sixteen_bit {
+        ::png::BitDepth::Sixteen
+    } else {
+        ::png::BitDepth::Eight
+    });
+    encoder.set_compression(::png::Compression::Fast);
+    encoder.set_filter(::png::Filter::Adaptive);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(samples).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(output)
 }
 
 fn byte_len(width: u32, height: u32, channels: u8) -> Result<usize, String> {
@@ -142,8 +167,7 @@ pub(crate) fn transcode_native_png(
     let Header { width, height, .. } = *decoder.header();
     let layout = decoder.layout();
     let samples = read_frame(&decoder, max_alloc, 0)?;
-    encode(width, height, layout, &samples, Compression::Fast)
-        .map_err(|e| crate::TranscodeError::Encode(e.to_string()))
+    encode_fast(width, height, layout, &samples).map_err(crate::TranscodeError::Encode)
 }
 
 /// Decode into a buffer with room for at least `min_capacity` bytes, all within `max_alloc`.

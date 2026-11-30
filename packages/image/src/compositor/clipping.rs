@@ -2,15 +2,15 @@
 use crate::model::{ImagePayload, PixelBuffer, PixelFormat};
 use bmux_tui::geometry::Rect;
 
-/// Incremental RGBA PNG encoding: one row at a time, image data leaving in IDAT chunks of
-/// at most 16 KiB, cancellation checked between rows and before finalization (a cancelled
-/// encoding publishes nothing). Native PNG passthrough never calls this function.
+/// Incremental RGBA PNG encoding. Each compression/filter input is at most one
+/// validated row (16 KiB); cancellation is checked between rows and before
+/// finalization. Native PNG passthrough never calls this function.
 #[cfg(any(feature = "kitty", feature = "iterm2"))]
 pub(crate) fn encode_rgba_png_cancellable(
     pixels: &PixelBuffer,
     mut cancelled: impl FnMut() -> bool,
 ) -> std::io::Result<Vec<u8>> {
-    use bmux_raster::png::{ColorType, Compression, Layout, RowEncoder};
+    use std::io::Write;
     let interrupted =
         || std::io::Error::new(std::io::ErrorKind::Interrupted, "PNG encoding cancelled");
     if cancelled() {
@@ -25,32 +25,60 @@ pub(crate) fn encode_rgba_png_cancellable(
     {
         return Err(std::io::Error::other("invalid RGBA PNG dimensions"));
     }
-    let layout = Layout {
-        color: ColorType::Rgba,
-        sixteen_bit: false,
-    };
+    // A shared callback permits the output sink to reject publication during
+    // explicit finalization and the codec's Drop finalization paths as well.
+    let callback = std::cell::RefCell::new(&mut cancelled);
+    struct Sink<'a, F> {
+        bytes: &'a mut Vec<u8>,
+        cancelled: &'a std::cell::RefCell<F>,
+    }
+    impl<F: FnMut() -> bool> Write for Sink<'_, F> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if (self.cancelled.borrow_mut())() {
+                return Err(std::io::Error::other("PNG output cancelled"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if (self.cancelled.borrow_mut())() {
+                Err(std::io::Error::other("PNG flush cancelled"))
+            } else {
+                Ok(())
+            }
+        }
+    }
     let mut bytes = Vec::new();
-    let mut encoder = RowEncoder::new(
-        pixels.width,
-        pixels.height,
-        layout,
-        Compression::Fast,
-        16 * 1024,
-        &mut bytes,
-    )
-    .map_err(std::io::Error::other)?;
-    for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
-        if cancelled() {
+    {
+        let sink = Sink {
+            bytes: &mut bytes,
+            cancelled: &callback,
+        };
+        let mut encoder = png::Encoder::new(sink, pixels.width, pixels.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        // Fast selects the locked fdeflate streaming backend. Feed at most one
+        // row per call; output chunks are capped at 16 KiB. Finalization retains
+        // compressor state (not the whole raster). Cancellation on the sink also
+        // prevents trailer/IDAT publication during drop.
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::Adaptive);
+        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
+        let mut stream = writer
+            .stream_writer_with_size(16 * 1024)
+            .map_err(std::io::Error::other)?;
+        for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
+            if (callback.borrow_mut())() {
+                return Err(interrupted());
+            }
+            stream.write_all(row)?;
+        }
+        if (callback.borrow_mut())() {
             return Err(interrupted());
         }
-        encoder
-            .write_row(row, &mut bytes)
-            .map_err(std::io::Error::other)?;
+        stream.finish().map_err(std::io::Error::other)?;
+        writer.finish().map_err(std::io::Error::other)?;
     }
-    if cancelled() {
-        return Err(interrupted());
-    }
-    encoder.finish(&mut bytes).map_err(std::io::Error::other)?;
     Ok(bytes)
 }
 

@@ -21,7 +21,8 @@ switchy_async = { workspace = true, features = ["tokio"] }
 bmux_error = { workspace = true, optional = true }
 bmux_tui = { workspace = true, optional = true }
 bmux_web_renderer = { workspace = true, optional = true }
-bmux_deflate = { workspace = true }
+# gzip compression until bmux_deflate matches its speed on every payload.
+flate2 = { workspace = true }
 switchy_random = { workspace = true }
 libc = { workspace = true }
 rustls = { workspace = true }
@@ -66,3 +67,7 @@ presentation = ["dep:bmux_error", "dep:bmux_tui", "dep:bmux_web_renderer"]
 [package.metadata.cargo-machete]
 # switchy_async is linked only to select its Tokio backend (see [dependencies]).
 ignored = ["switchy_async"]
+
+[dev-dependencies]
+# Tests read the gzip responses back.
+bmux_deflate = { workspace = true }

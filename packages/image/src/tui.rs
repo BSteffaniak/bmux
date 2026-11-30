@@ -731,24 +731,29 @@ impl TuiImageCompositor {
 // output storage bounds even incompressible/adversarial input to the raster size.
 #[cfg(feature = "kitty")]
 fn encode_fitted_png(payload: &mut ImagePayload) {
-    encode_fitted_png_with_compression(payload, bmux_raster::png::Compression::Balanced);
+    encode_fitted_png_with_compression(payload, png::Compression::Balanced);
 }
 
 #[cfg(feature = "kitty")]
-fn encode_fitted_png_with_compression(
-    payload: &mut ImagePayload,
-    compression: bmux_raster::png::Compression,
-) {
+fn encode_fitted_png_with_compression(payload: &mut ImagePayload, compression: png::Compression) {
     let pixels = payload.pixels.as_ref().expect("fitted pixels");
-    let layout = bmux_raster::png::Layout {
-        color: bmux_raster::png::ColorType::Rgba,
-        sixteen_bit: false,
-    };
-    if let Ok(png) =
-        bmux_raster::png::encode(pixels.width, pixels.height, layout, &pixels.data, compression)
-        && png.len() < pixels.data.len()
+    let mut storage = vec![0; pixels.data.len()];
+    let mut output = std::io::Cursor::new(storage.as_mut_slice());
+    let mut encoder = png::Encoder::new(&mut output, pixels.width, pixels.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
+    encoder.set_filter(png::Filter::Adaptive);
+    if encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels.data))
+        .is_ok()
     {
-        payload.raw = Some(png);
+        let length = usize::try_from(output.position()).expect("bounded PNG length");
+        if length < pixels.data.len() {
+            storage.truncate(length);
+            payload.raw = Some(storage);
+        }
     }
 }
 
@@ -2770,10 +2775,7 @@ mod tests {
                 data: image.rgba,
             }),
         };
-        for compression in [
-            bmux_raster::png::Compression::Fast,
-            bmux_raster::png::Compression::Balanced,
-        ] {
+        for compression in [png::Compression::Fast, png::Compression::Balanced] {
             let mut times = Vec::new();
             let mut bytes = 0;
             for _ in 0..10 {

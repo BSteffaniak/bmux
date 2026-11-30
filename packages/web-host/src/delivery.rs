@@ -1,5 +1,8 @@
 //! Publication-local HTTP representations. No request performs compression.
+use std::io::{self, Write};
 use std::sync::Arc;
+
+use flate2::{Compression, write::GzEncoder};
 
 // Aggregate per-publication limits, independent of feed/resource budgets.
 const MIN_BYTES: usize = 1024;
@@ -40,6 +43,24 @@ impl Cache {
     }
 }
 
+struct LimitedBytes {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for LimitedBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other("gzip cache budget exceeded"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Budget {
     fn encode(&mut self, bytes: &[u8]) -> Option<Arc<[u8]>> {
         // PNG is already compressed, including opaque snapshot submissions.
@@ -52,10 +73,13 @@ impl Budget {
         }
         self.input -= bytes.len();
         let limit = self.output.min(bytes.len() - 1);
-        let bytes = bmux_deflate::compress(bmux_deflate::Format::Gzip, bmux_deflate::Level::Fast, bytes);
-        if bytes.len() > limit {
-            return None;
-        }
+        let writer = LimitedBytes {
+            bytes: Vec::with_capacity(limit),
+            limit,
+        };
+        let mut encoder = GzEncoder::new(writer, Compression::fast());
+        encoder.write_all(bytes).ok()?;
+        let bytes = encoder.finish().ok()?.bytes;
         self.output -= bytes.len();
         Some(bytes.into())
     }

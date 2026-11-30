@@ -6173,6 +6173,7 @@ dependencies = [
  "bmux_deflate",
  "gif",
  "libm",
+ "png",
  "sha2 0.11.1",
  "zune-core",
  "zune-jpeg",
