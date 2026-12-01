@@ -2,10 +2,10 @@
 //!
 //! The per-page renderers and the routing registry live in
 //! [`crate::doc_pages`]. This module retains only the logic that generates
-//! markdown from in-process data (clap CLI metadata and the config schema)
+//! markdown from in-process data (the declared CLI and the config schema)
 //! plus small helpers shared by those generators.
 
-use clap::CommandFactory;
+use bmux_cli_args::Parser as _;
 
 use bmux_config::{BmuxConfig, ENV_OVERRIDE_DOCS};
 
@@ -74,13 +74,13 @@ pub(crate) fn generate_config_reference() -> String {
         .render()
 }
 
-// ── CLI reference generation from clap Command tree ─────────────────────────
+// ── CLI reference generation from the declared command tree ─────────────────
 
-/// Generate the full CLI reference markdown by walking the clap `Command` tree
-/// from `bmux_cli_schema::Cli`. Descriptions come from `///` doc comments on
-/// the derive structs and are always in sync with the actual binary.
+/// Generate the full CLI reference markdown by walking the command tree of
+/// `bmux_cli_schema::Cli`. Descriptions come from `///` doc comments on the
+/// declarations and are always in sync with the actual binary.
 pub(crate) fn generate_cli_reference() -> String {
-    hyperchad_docs_site::CliReference::new("bmux", bmux_cli_schema::Cli::command()).render()
+    super::cli_reference::render("bmux", &bmux_cli_schema::Cli::command())
 }
 
 #[cfg(test)]
@@ -482,7 +482,7 @@ mod tests {
         }
     }
 
-    fn validate_cli_block(graph: &clap::Command, content: &str) -> Result<(), String> {
+    fn validate_cli_block(graph: &bmux_cli_args::Command, content: &str) -> Result<(), String> {
         for raw_line in content.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
