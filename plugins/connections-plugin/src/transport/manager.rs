@@ -16,10 +16,43 @@
 use super::{SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, erased, path_of};
 use crate::config::RelayPolicy;
 use bmux_error::{Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a host found without `bmux/session/2` is dialed on
+/// `bmux/session/1` before `bmux/session/2` is tried again.
+const LEGACY_RECHECK: Duration = Duration::from_mins(5);
+
+/// Hosts found not to speak `bmux/session/2`, each until its recheck.
+///
+/// The mark only saves a failed handshake per dial, so it expires: a host that
+/// upgrades is soon dialed on `bmux/session/2`, and a refusal forged on the
+/// path (the QUIC Initial packets that carry it are not authenticated) costs
+/// at most a few minutes of `bmux/session/1`, never the process lifetime.
+#[derive(Default)]
+struct LegacyHosts(Mutex<HashMap<iroh::PublicKey, Instant>>);
+
+impl LegacyHosts {
+    /// Whether `host` is to be dialed on `bmux/session/1` at `now`.
+    fn is_legacy(&self, host: &iroh::PublicKey, now: Instant) -> bool {
+        let mut hosts = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hosts.retain(|_, until| now < *until);
+        hosts.contains_key(host)
+    }
+
+    /// `host` refused `bmux/session/2` at `now`.
+    fn mark(&self, host: iroh::PublicKey, now: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(host, now + LEGACY_RECHECK);
+    }
+}
 
 /// Idle timeout of session connections.
 ///
@@ -60,7 +93,7 @@ pub struct ConnectionManager {
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     device_endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     /// Hosts found not to speak `bmux/session/2`.
-    legacy_hosts: Mutex<HashSet<iroh::PublicKey>>,
+    legacy_hosts: LegacyHosts,
     connections: tokio::sync::Mutex<HashMap<iroh::PublicKey, iroh::endpoint::Connection>>,
 }
 
@@ -108,7 +141,7 @@ impl ConnectionManager {
                 transport: transport.clone(),
                 endpoint: tokio::sync::OnceCell::new(),
                 device_endpoint: tokio::sync::OnceCell::new(),
-                legacy_hosts: Mutex::default(),
+                legacy_hosts: LegacyHosts::default(),
                 connections: tokio::sync::Mutex::default(),
             })
         }))
@@ -124,7 +157,7 @@ impl ConnectionManager {
             transport: transport.clone(),
             endpoint: tokio::sync::OnceCell::new(),
             device_endpoint: tokio::sync::OnceCell::new(),
-            legacy_hosts: Mutex::default(),
+            legacy_hosts: LegacyHosts::default(),
             connections: tokio::sync::Mutex::default(),
         })
     }
@@ -225,12 +258,7 @@ impl ConnectionManager {
                 .build();
             iroh::endpoint::ConnectOptions::new().with_transport_config(transport)
         };
-        let legacy = self
-            .legacy_hosts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&route.host_key);
-        if !legacy {
+        if !self.legacy_hosts.is_legacy(&route.host_key, Instant::now()) {
             let endpoint = self.endpoint().await?;
             match Self::dial_with(&endpoint, route, SESSION_V2_ALPN, timeout, options()).await {
                 Ok(connection) => {
@@ -254,10 +282,7 @@ impl ConnectionManager {
                 }
                 Err(error) if unsupported_protocol(&error) => {
                     tracing::info!(host = %route.host_key.fmt_short(), "connections.dial.legacy_host");
-                    self.legacy_hosts
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(route.host_key);
+                    self.legacy_hosts.mark(route.host_key, Instant::now());
                 }
                 Err(error) => return Err(error),
             }
@@ -405,6 +430,26 @@ pub fn refused(connection: &iroh::endpoint::Connection) -> Option<Refused> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_host_mark_expires() {
+        let hosts = LegacyHosts::default();
+        let host = iroh::SecretKey::generate().public();
+        let other = iroh::SecretKey::generate().public();
+        let start = Instant::now();
+        assert!(!hosts.is_legacy(&host, start));
+        hosts.mark(host, start);
+        assert!(hosts.is_legacy(&host, start));
+        assert!(
+            !hosts.is_legacy(&other, start),
+            "only the host that refused"
+        );
+        let almost = start + LEGACY_RECHECK.saturating_sub(Duration::from_secs(1));
+        assert!(hosts.is_legacy(&host, almost));
+        // Then `bmux/session/2` is tried again, and the mark is gone.
+        assert!(!hosts.is_legacy(&host, start + LEGACY_RECHECK));
+        assert!(!hosts.is_legacy(&host, almost));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_endpoint_key_is_the_process_own_and_the_device_endpoint_is_the_device() {

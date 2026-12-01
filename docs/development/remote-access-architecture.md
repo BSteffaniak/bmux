@@ -122,7 +122,10 @@ about pairing, devices or Iroh.
   sends a delegation on the connection's first stream, its device key's signature over
   the host key and that endpoint key (domain-separated), and the host admits the
   connection as that device. Pairing (`bmux/pair/1`) and hosts without `bmux/session/2`
-  see the device key as the endpoint key, on a second endpoint bound only for them.
+  see the device key as the endpoint key, on a second endpoint bound only for them. A
+  host that refuses `bmux/session/2` is dialed on `bmux/session/1` for five minutes,
+  then `bmux/session/2` is tried again, so a forged refusal costs minutes, not the
+  process.
   There is no challenge, ticket or lease: the signature is bound to an endpoint key whose
   secret never leaves the process.
 - **Principal.** Each approved device maps to a stable principal UUID on the host, issued
@@ -166,7 +169,7 @@ about pairing, devices or Iroh.
   - `bmux/pair/1` is accepted only while a `remote pair` session is open. It is bounded in
     frames, sizes and deadlines, and carries only the pairing exchange.
   - `bmux/session/2` is accepted only if a valid delegation from an `active` device
-    arrives within 10 s. Reading it counts as part of the handshake (the per-source
+    arrives within 3 s. Reading it counts as part of the handshake (the per-source
     handshake bounds), never as a live session. Otherwise the connection closes with
     the `bmux/session/1` refusal codes, before any bmux bytes are read.
   - `bmux/session/1` (devices from before `bmux/session/2`) is accepted only if the peer

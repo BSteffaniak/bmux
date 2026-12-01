@@ -28,8 +28,13 @@ const DOMAIN: &[u8] = b"bmux/session/2 delegation\0";
 const LENGTH: usize = 1 + 32 + 64;
 /// The host's answer to an admitted delegation.
 pub const ACCEPTED: u8 = 1;
-/// How long either side waits for the other's half of the exchange.
-pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the device waits to be admitted.
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the host waits for the delegation. A device sends it as soon as the
+/// handshake completes, so it arrives within a round trip or two; the wait holds
+/// one of the host's few handshake slots, so a peer that completes the QUIC
+/// handshake and then sends nothing is dropped soon.
+pub const RECEIVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The device key vouching for one connection's endpoint key, to one host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +133,7 @@ pub async fn present(
         ensure!(answer == [ACCEPTED], "the host did not admit the session");
         Ok(())
     };
-    tokio::time::timeout(TIMEOUT, exchange)
+    tokio::time::timeout(ADMISSION_TIMEOUT, exchange)
         .await
         .context("the host did not admit the session in time")?
 }
@@ -152,7 +157,7 @@ pub async fn receive(
         let device = Delegation::decode(&bytes)?.verify(host, &connection.remote_id())?;
         Ok((device, send))
     };
-    tokio::time::timeout(TIMEOUT, exchange)
+    tokio::time::timeout(RECEIVE_TIMEOUT, exchange)
         .await
         .context("session delegation timed out")?
 }

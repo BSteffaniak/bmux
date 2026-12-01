@@ -586,6 +586,54 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
     blocking(|| fixture.host.stop()).unwrap();
 }
 
+/// A peer that completes the `bmux/session/2` handshake and then sends no
+/// delegation is dropped within the delegation deadline, freeing its handshake
+/// slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
+    let fixture = hosting();
+    let route = route(&fixture);
+    let peer = crate::transport::builder(
+        &iroh::SecretKey::generate(),
+        &RelayPolicy::Disabled,
+        Some("127.0.0.1:0".parse().unwrap()),
+        &[],
+    )
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    let addr = crate::transport::endpoint_addr(route.host_key, &route.addrs, None).unwrap();
+    let connection = peer
+        .connect(addr, crate::transport::SESSION_V2_ALPN)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let closed = tokio::time::timeout(Duration::from_secs(10), connection.closed())
+        .await
+        .expect("the host keeps a silent peer");
+    let waited = started.elapsed();
+    assert!(
+        waited
+            >= crate::transport::delegation::RECEIVE_TIMEOUT
+                .saturating_sub(Duration::from_millis(500)),
+        "dropped before the deadline ({waited:?}): {closed:?}"
+    );
+    assert!(
+        waited < crate::transport::delegation::RECEIVE_TIMEOUT + Duration::from_secs(3),
+        "kept {waited:?} past the deadline"
+    );
+    let iroh::endpoint::ConnectionError::ApplicationClosed(close) = closed else {
+        panic!("expected the host to close the connection, got {closed:?}");
+    };
+    assert_eq!(
+        close.error_code.into_inner(),
+        u64::from(crate::transport::close::NOT_PAIRED)
+    );
+    peer.close().await;
+    blocking(|| fixture.host.stop()).unwrap();
+}
+
 /// A host from before `bmux/session/2` is dialed on `bmux/session/1` as the
 /// device itself.
 #[tokio::test(flavor = "multi_thread")]
