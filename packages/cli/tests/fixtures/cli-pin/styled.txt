@@ -1,0 +1,176 @@
+$ inspect --help
+exit 0 stdout
+--- plain
+Inspect fixture data.
+
+Shows every field of the target.
+
+Usage: inspect [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+          What to inspect
+
+Options:
+  -m, --mode <MODE>
+          How to inspect
+          
+          [possible values: normal, quick]
+
+      --lines <LINES>
+          Lines to show
+          
+          [default: 50]
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+--- styled
+Inspect fixture data.
+
+Shows every field of the target.
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m [OPTIONS] <TARGET>
+
+\x1b[1m\x1b[4mArguments:\x1b[0m
+  <TARGET>
+          What to inspect
+
+\x1b[1m\x1b[4mOptions:\x1b[0m
+  \x1b[1m-m\x1b[0m, \x1b[1m--mode\x1b[0m <MODE>
+          How to inspect
+          
+          [possible values: normal, quick]
+
+      \x1b[1m--lines\x1b[0m <LINES>
+          Lines to show
+          
+          [default: 50]
+
+      \x1b[1m--json\x1b[0m
+          Print JSON
+
+  \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m
+          Print help (see a summary with '-h')
+
+$ inspect -h
+exit 0 stdout
+--- plain
+Inspect fixture data
+
+Usage: inspect [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  What to inspect
+
+Options:
+  -m, --mode <MODE>    How to inspect [possible values: normal, quick]
+      --lines <LINES>  Lines to show [default: 50]
+      --json           Print JSON
+  -h, --help           Print help (see more with '--help')
+--- styled
+Inspect fixture data
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m [OPTIONS] <TARGET>
+
+\x1b[1m\x1b[4mArguments:\x1b[0m
+  <TARGET>  What to inspect
+
+\x1b[1m\x1b[4mOptions:\x1b[0m
+  \x1b[1m-m\x1b[0m, \x1b[1m--mode\x1b[0m <MODE>    How to inspect [possible values: normal, quick]
+      \x1b[1m--lines\x1b[0m <LINES>  Lines to show [default: 50]
+      \x1b[1m--json\x1b[0m           Print JSON
+  \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m           Print help (see more with '--help')
+
+$ inspect --mode slow x
+exit 2 stderr
+--- plain
+error: invalid value 'slow' for '--mode <MODE>'
+  [possible values: normal, quick]
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m invalid value '\x1b[33mslow\x1b[0m' for '\x1b[1m--mode <MODE>\x1b[0m'
+  [possible values: \x1b[32mnormal\x1b[0m, \x1b[32mquick\x1b[0m]
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+
+$ inspect --mod quick x
+exit 2 stderr
+--- plain
+error: unexpected argument '--mod' found
+
+  tip: a similar argument exists: '--mode'
+
+Usage: inspect --mode <MODE> <TARGET>
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m unexpected argument '\x1b[33m--mod\x1b[0m' found
+
+  \x1b[32mtip:\x1b[0m a similar argument exists: '\x1b[32m--mode\x1b[0m'
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m \x1b[1m--mode\x1b[0m <MODE> <TARGET>
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+
+$ inspect --json
+exit 2 stderr
+--- plain
+error: the following required arguments were not provided:
+  <TARGET>
+
+Usage: inspect --json <TARGET>
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m the following required arguments were not provided:
+  \x1b[32m<TARGET>\x1b[0m
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m \x1b[1m--json\x1b[0m <TARGET>
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+
+$ inspect x --lines many
+exit 2 stderr
+--- plain
+error: invalid value 'many' for '--lines <LINES>': invalid digit found in string
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m invalid value '\x1b[33mmany\x1b[0m' for '\x1b[1m--lines <LINES>\x1b[0m': invalid digit found in string
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+
+$ inspect x --json --json
+exit 2 stderr
+--- plain
+error: the argument '--json' cannot be used multiple times
+
+Usage: inspect [OPTIONS] <TARGET>
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m the argument '\x1b[33m--json\x1b[0m' cannot be used multiple times
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m [OPTIONS] <TARGET>
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+
+$ inspect x extra
+exit 2 stderr
+--- plain
+error: unexpected argument 'extra' found
+
+Usage: inspect [OPTIONS] <TARGET>
+
+For more information, try '--help'.
+--- styled
+\x1b[1m\x1b[31merror:\x1b[0m unexpected argument '\x1b[33mextra\x1b[0m' found
+
+\x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1minspect\x1b[0m [OPTIONS] <TARGET>
+
+For more information, try '\x1b[1m--help\x1b[0m'.
+

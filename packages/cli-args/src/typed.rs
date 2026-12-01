@@ -221,10 +221,8 @@ fn decode_error(id: &str, rejection: Rejection) -> Error {
         Rejection::Reason(reason) => reason,
         Rejection::Missing => "missing value".to_owned(),
     };
-    Error::display(
-        ErrorKind::ValueValidation,
-        format!("error: argument '{id}' did not decode: {reason}\n"),
-    )
+    let message = format!("error: argument '{id}' did not decode: {reason}\n");
+    Error::render(ErrorKind::ValueValidation, |_| message.clone())
 }
 
 fn decode_one<T: Value>(matches: &Matches, id: &str) -> Result<Option<T>, Error> {
@@ -337,10 +335,9 @@ impl<T: Subcommand> SubcommandField for T {
 
     fn decode(matches: &Matches) -> Result<Self, Error> {
         selected(matches)?.ok_or_else(|| {
-            Error::display(
-                ErrorKind::MissingSubcommand,
-                "error: a subcommand is required\n".to_owned(),
-            )
+            Error::render(ErrorKind::MissingSubcommand, |_| {
+                "error: a subcommand is required\n".to_owned()
+            })
         })
     }
 }

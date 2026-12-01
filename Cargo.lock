@@ -4841,6 +4841,9 @@ dependencies = [
 [[package]]
 name = "bmux_cli_args"
 version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_terminal",
+]
 
 [[package]]
 name = "bmux_cli_output"

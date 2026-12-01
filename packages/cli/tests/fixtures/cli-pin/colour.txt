@@ -1,0 +1,496 @@
+$ none bmux --bogus
+exit 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ CLICOLOR_FORCE=1 bmux --bogus
+exit 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ CLICOLOR_FORCE=1 NO_COLOR=1 bmux --bogus
+exit 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ CLICOLOR=0 bmux --bogus
+exit 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ none bmux attach --help
+exit 0
+--- stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR_FORCE=1 bmux attach --help
+exit 0
+--- stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR_FORCE=1 NO_COLOR=1 bmux attach --help
+exit 0
+--- stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR=0 bmux attach --help
+exit 0
+--- stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ none bmux server start -h
+exit 0
+--- stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR_FORCE=1 bmux server start -h
+exit 0
+--- stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR_FORCE=1 NO_COLOR=1 bmux server start -h
+exit 0
+--- stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ CLICOLOR=0 bmux server start -h
+exit 0
+--- stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+--- stderr
+
+$ none bmux --version
+exit 0
+--- stdout
+bmux 0.0.1-alpha.4
+--- stderr
+
+$ CLICOLOR_FORCE=1 bmux --version
+exit 0
+--- stdout
+bmux 0.0.1-alpha.4
+--- stderr
+
+$ CLICOLOR_FORCE=1 NO_COLOR=1 bmux --version
+exit 0
+--- stdout
+bmux 0.0.1-alpha.4
+--- stderr
+
+$ CLICOLOR=0 bmux --version
+exit 0
+--- stdout
+bmux 0.0.1-alpha.4
+--- stderr
+
+$ none bmux --log-level loud
+exit 2
+--- stdout
+--- stderr
+error: invalid value 'loud' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ CLICOLOR_FORCE=1 bmux --log-level loud
+exit 2
+--- stdout
+--- stderr
+error: invalid value 'loud' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ CLICOLOR_FORCE=1 NO_COLOR=1 bmux --log-level loud
+exit 2
+--- stdout
+--- stderr
+error: invalid value 'loud' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ CLICOLOR=0 bmux --log-level loud
+exit 2
+--- stdout
+--- stderr
+error: invalid value 'loud' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+

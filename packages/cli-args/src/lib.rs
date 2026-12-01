@@ -16,6 +16,7 @@ mod help;
 mod macros;
 mod matches;
 mod parse;
+mod style;
 mod suggest;
 mod typed;
 mod usage;
@@ -24,6 +25,7 @@ pub use command::{Action, Arg, Command, PossibleValue, Rejection, Str, ValueChec
 pub use error::{Error, ErrorKind};
 pub use matches::{Matches, ValueSource};
 pub use parse::EXTERNAL_ID;
+pub use style::{Paint, colour_wanted};
 pub use typed::{
     Args, Field, Parser, Subcommand, SubcommandField, Value, ValueEnum, kebab_case, kebab_eq,
 };

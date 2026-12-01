@@ -10,5 +10,8 @@ readme      = "README.md"
 repository  = { workspace = true }
 version     = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+bmux_terminal = { workspace = true }
+
 [features]
 fail-on-warnings = []

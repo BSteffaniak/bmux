@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::command::{Action, Arg, Command, Rejection, Values};
 use crate::error::{Error, ErrorKind, Report, values_list};
 use crate::matches::{Matched, Matches, ValueSource};
+use crate::style::Paint;
 use crate::suggest::similar;
 
 /// How an argument was named on the command line.
@@ -68,12 +69,10 @@ impl Command {
             .collect::<Result<Vec<_>, _>>();
         self.prepare();
         let Ok(arguments) = decoded else {
-            return Err(Report::new(
-                &self,
-                ErrorKind::InvalidUtf8,
-                "invalid UTF-8 was detected in one or more arguments",
-            )
-            .usage(self.usage_with_title(&[]))
+            return Err(Report::new(&self, ErrorKind::InvalidUtf8, |_| {
+                "invalid UTF-8 was detected in one or more arguments".to_owned()
+            })
+            .usage(|paint| self.usage_with_title(&[], paint))
             .finish());
         };
         let mut matches = Matches::default();
@@ -85,7 +84,18 @@ impl Command {
 
     /// Help as `--help` (`long`) or `-h` shows it, for the command at `path`.
     #[must_use]
-    pub fn render_help_at(mut self, path: &[&str], long: bool) -> Option<String> {
+    pub fn render_help_at(self, path: &[&str], long: bool) -> Option<String> {
+        self.render_help_at_painted(path, long, Paint::PLAIN)
+    }
+
+    /// [`Self::render_help_at`] with terminal styling when `paint` says so.
+    #[must_use]
+    pub fn render_help_at_painted(
+        mut self,
+        path: &[&str],
+        long: bool,
+        paint: Paint,
+    ) -> Option<String> {
         self.prepare();
         let mut current = &mut self;
         for name in path {
@@ -96,7 +106,7 @@ impl Command {
             current = &mut current.subcommands[index];
             current.prepare();
         }
-        Some(current.render_help(long))
+        Some(current.render_help(long, paint))
     }
 }
 
@@ -214,7 +224,7 @@ impl Level<'_> {
                                 &unknown,
                                 None,
                                 suggest_trailing,
-                                cmd.usage_with_title(&[]),
+                                |paint| cmd.usage_with_title(&[], paint),
                             ));
                         }
                         Ok(
@@ -261,13 +271,9 @@ impl Level<'_> {
                 if arg.last && !trailing {
                     // The unknown argument is the error to report, not an open option.
                     let _ = self.resolve_pending();
-                    return Err(unknown_argument(
-                        cmd,
-                        raw,
-                        None,
-                        false,
-                        cmd.usage_with_title(&[]),
-                    ));
+                    return Err(unknown_argument(cmd, raw, None, false, |paint| {
+                        cmd.usage_with_title(&[], paint)
+                    }));
                 }
                 if arg.trailing {
                     trailing = true;
@@ -365,15 +371,14 @@ impl Level<'_> {
                     })
                     .collect::<Vec<_>>();
                 used.push(arg.id.to_string());
-                return Err(Report::new(
-                    cmd,
-                    ErrorKind::TooManyValues,
+                return Err(Report::new(cmd, ErrorKind::TooManyValues, |paint| {
                     format!(
-                        "unexpected value '{rest}' for '{}' found; no more were expected",
-                        arg.render(None)
-                    ),
-                )
-                .usage(cmd.usage_with_title(&used))
+                        "unexpected value '{}' for '{}' found; no more were expected",
+                        paint.invalid(rest),
+                        paint.literal(&arg.plain())
+                    )
+                })
+                .usage(move |paint| cmd.usage_with_title(&used, paint))
                 .finish());
             }
             return self.react(Some(Ident::Long), ValueSource::CommandLine, arg, Vec::new());
@@ -451,15 +456,14 @@ impl Level<'_> {
                     Step::Done
                 });
             }
-            return Err(Report::new(
-                self.cmd,
-                ErrorKind::NoEquals,
+            let cmd = self.cmd;
+            return Err(Report::new(cmd, ErrorKind::NoEquals, |paint| {
                 format!(
                     "equal sign is needed when assigning values to '{}'",
-                    arg.render(None)
-                ),
-            )
-            .usage(self.cmd.usage_with_title(&[]))
+                    paint.invalid(&arg.plain())
+                )
+            })
+            .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish());
         }
         if let Some(value) = attached {
@@ -526,13 +530,13 @@ impl Level<'_> {
                 .collect();
         }
         let multiple_error = || {
-            let rendered = arg.render(None);
-            Report::new(
-                cmd,
-                ErrorKind::ArgumentConflict,
-                format!("the argument '{rendered}' cannot be used multiple times"),
-            )
-            .usage(cmd.usage_with_title(&[]))
+            Report::new(cmd, ErrorKind::ArgumentConflict, |paint| {
+                format!(
+                    "the argument '{}' cannot be used multiple times",
+                    paint.invalid(&arg.plain())
+                )
+            })
+            .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish()
         };
         match arg.action_kind() {
@@ -553,16 +557,15 @@ impl Level<'_> {
                 self.push_values(arg, values, source)?;
             }
             Action::Help => {
-                return Err(Error::display(
-                    ErrorKind::DisplayHelp,
-                    cmd.render_help(ident != Some(Ident::Short)),
-                ));
+                let long = ident != Some(Ident::Short);
+                return Err(Error::render(ErrorKind::DisplayHelp, |paint| {
+                    cmd.render_help(long, paint)
+                }));
             }
             Action::Version => {
-                return Err(Error::display(
-                    ErrorKind::DisplayVersion,
-                    cmd.render_version(),
-                ));
+                return Err(Error::render(ErrorKind::DisplayVersion, |_| {
+                    cmd.render_version()
+                }));
             }
         }
         Ok(Step::Done)
@@ -572,7 +575,7 @@ impl Level<'_> {
         let cmd = self.cmd;
         let arity = arg.arity();
         let actual = values.len();
-        let rendered = arg.render(None);
+        let rendered = arg.plain();
         let provided = if actual > 1 {
             " were provided"
         } else {
@@ -583,36 +586,38 @@ impl Level<'_> {
         }
         if arity.min == arity.max {
             if arity.min != actual {
-                return Err(Report::new(
-                    cmd,
-                    ErrorKind::WrongNumberOfValues,
+                return Err(Report::new(cmd, ErrorKind::WrongNumberOfValues, |paint| {
                     format!(
-                        "{} values required for '{rendered}' but {actual}{provided}",
-                        arity.min
-                    ),
-                )
-                .usage(cmd.usage_with_title(&[]))
+                        "{} values required for '{}' but {}{provided}",
+                        paint.valid(&arity.min.to_string()),
+                        paint.literal(&rendered),
+                        paint.invalid(&actual.to_string())
+                    )
+                })
+                .usage(|paint| cmd.usage_with_title(&[], paint))
                 .finish());
             }
         } else if actual < arity.min {
-            return Err(Report::new(
-                cmd,
-                ErrorKind::TooFewValues,
+            return Err(Report::new(cmd, ErrorKind::TooFewValues, |paint| {
                 format!(
-                    "{} values required by '{rendered}'; only {actual}{provided}",
-                    arity.min
-                ),
-            )
-            .usage(cmd.usage_with_title(&[]))
+                    "{} values required by '{}'; only {}{provided}",
+                    paint.valid(&arity.min.to_string()),
+                    paint.literal(&rendered),
+                    paint.invalid(&actual.to_string())
+                )
+            })
+            .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish());
         } else if arity.max < actual {
             let last = values.last().map(String::as_str).unwrap_or_default();
-            return Err(Report::new(
-                cmd,
-                ErrorKind::TooManyValues,
-                format!("unexpected value '{last}' for '{rendered}' found; no more were expected"),
-            )
-            .usage(cmd.usage_with_title(&[]))
+            return Err(Report::new(cmd, ErrorKind::TooManyValues, |paint| {
+                format!(
+                    "unexpected value '{}' for '{}' found; no more were expected",
+                    paint.invalid(last),
+                    paint.literal(&rendered)
+                )
+            })
+            .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish());
         }
         Ok(())
@@ -672,15 +677,17 @@ impl Level<'_> {
     fn unmatched_error(&self, raw: &str, trailing: bool) -> Error {
         let cmd = self.cmd;
         if trailing && cmd.subcommands.iter().any(|sub| sub.answers_to(raw)) {
-            return Report::new(
-                cmd,
-                ErrorKind::UnknownArgument,
-                format!("unexpected argument '{raw}' found"),
-            )
-            .tip(format!(
-                "subcommand '{raw}' exists; to use it, remove the '--' before it"
-            ))
-            .usage(cmd.usage_with_title(&[]))
+            return Report::new(cmd, ErrorKind::UnknownArgument, |paint| {
+                format!("unexpected argument '{}' found", paint.invalid(raw))
+            })
+            .tip(|paint| {
+                format!(
+                    "subcommand '{}' exists; to use it, remove the '{}' before it",
+                    paint.valid(raw),
+                    paint.invalid("--")
+                )
+            })
+            .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish();
         }
         let has_positionals = cmd.positionals().next().is_some();
@@ -692,31 +699,34 @@ impl Level<'_> {
             });
             let candidates = similar(raw, names);
             if !candidates.is_empty() {
-                let mut report = Report::new(
-                    cmd,
-                    ErrorKind::InvalidSubcommand,
-                    format!("unrecognized subcommand '{raw}'"),
-                )
+                let mut report = Report::new(cmd, ErrorKind::InvalidSubcommand, |paint| {
+                    format!("unrecognized subcommand '{}'", paint.invalid(raw))
+                })
                 .similar("subcommand", candidates);
                 if suggest_trailing {
-                    report = report.tip(format!(
-                        "to pass '{raw}' as a value, use '{} -- {raw}'",
-                        cmd.usage_name()
-                    ));
+                    report = report.tip(|paint| {
+                        format!(
+                            "to pass '{}' as a value, use '{}'",
+                            paint.invalid(raw),
+                            paint.valid(&format!("{} -- {raw}", cmd.usage_name()))
+                        )
+                    });
                 }
-                return report.usage(cmd.usage_with_title(&[])).finish();
+                return report
+                    .usage(|paint| cmd.usage_with_title(&[], paint))
+                    .finish();
             }
             if !has_positionals {
-                return Report::new(
-                    cmd,
-                    ErrorKind::InvalidSubcommand,
-                    format!("unrecognized subcommand '{raw}'"),
-                )
-                .usage(cmd.usage_with_title(&[]))
+                return Report::new(cmd, ErrorKind::InvalidSubcommand, |paint| {
+                    format!("unrecognized subcommand '{}'", paint.invalid(raw))
+                })
+                .usage(|paint| cmd.usage_with_title(&[], paint))
                 .finish();
             }
         }
-        unknown_argument(cmd, raw, None, suggest_trailing, cmd.usage_with_title(&[]))
+        unknown_argument(cmd, raw, None, suggest_trailing, |paint| {
+            cmd.usage_with_title(&[], paint)
+        })
     }
 
     fn did_you_mean_error(&mut self, name: &str, remaining: &[String], trailing: bool) -> Error {
@@ -780,7 +790,7 @@ impl Level<'_> {
             &format!("--{name}"),
             suggestion,
             suggest_trailing,
-            cmd.usage_with_title(&used),
+            move |paint| cmd.usage_with_title(&used, paint),
         )
     }
 
@@ -789,16 +799,12 @@ impl Level<'_> {
         let has_subcommand = self.matches.subcommand.is_some();
         let explicit = self.explicit_ids();
         if !has_subcommand && cmd.arg_required_else_help && explicit.is_empty() {
-            return Err(Error::display(
+            return Err(Error::render(
                 ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
-                cmd.render_help(false),
+                |paint| cmd.render_help(false, paint),
             ));
         }
         if !has_subcommand && cmd.subcommand_required {
-            let mut text = format!(
-                "'{}' requires a subcommand but one was not provided",
-                cmd.usage_name()
-            );
             let names = cmd
                 .subcommands
                 .iter()
@@ -807,10 +813,18 @@ impl Level<'_> {
                         .chain(sub.aliases.iter().map(ToString::to_string))
                 })
                 .collect::<Vec<_>>();
-            values_list(&mut text, "subcommands", &names);
-            return Err(Report::new(cmd, ErrorKind::MissingSubcommand, text)
-                .usage(cmd.usage_with_title(&[]))
-                .finish());
+            return Err(
+                Report::new(cmd, ErrorKind::MissingSubcommand, move |paint| {
+                    let mut text = format!(
+                        "'{}' requires a subcommand but one was not provided",
+                        paint.invalid(cmd.usage_name())
+                    );
+                    values_list(&mut text, "subcommands", &names, paint);
+                    text
+                })
+                .usage(|paint| cmd.usage_with_title(&[], paint))
+                .finish(),
+            );
         }
         self.validate_conflicts(&explicit)?;
         self.validate_required(&explicit)
@@ -843,25 +857,27 @@ impl Level<'_> {
             if conflicts.is_empty() {
                 continue;
             }
-            let former = cmd
-                .find_arg(id)
-                .map(|arg| arg.render(None))
-                .unwrap_or_default();
-            let mut rendered = conflicts
+            let former = cmd.find_arg(id).map(Arg::plain).unwrap_or_default();
+            let rendered = conflicts
                 .iter()
                 .filter_map(|conflict| cmd.find_arg(conflict))
-                .map(|arg| arg.render(None))
+                .map(Arg::plain)
                 .collect::<Vec<_>>();
-            let mut text = format!("the argument '{former}' cannot be used with");
-            if rendered.len() == 1 {
-                let only = rendered.pop().unwrap_or_default();
-                let _ = write!(text, " '{only}'");
-            } else {
-                text.push(':');
-                for conflict in rendered {
-                    let _ = write!(text, "\n  {conflict}");
+            let text = move |paint: Paint| {
+                let mut text = format!(
+                    "the argument '{}' cannot be used with",
+                    paint.invalid(&former)
+                );
+                if let [only] = rendered.as_slice() {
+                    let _ = write!(text, " '{}'", paint.invalid(only));
+                } else {
+                    text.push(':');
+                    for conflict in &rendered {
+                        let _ = write!(text, "\n  {}", paint.invalid(conflict));
+                    }
                 }
-            }
+                text
+            };
             let used = self
                 .visible_explicit_ids()
                 .into_iter()
@@ -875,7 +891,7 @@ impl Level<'_> {
                 .collect::<Vec<_>>();
             usage_ids.extend(used);
             return Err(Report::new(cmd, ErrorKind::ArgumentConflict, text)
-                .usage(cmd.usage_with_title(&usage_ids))
+                .usage(move |paint| cmd.usage_with_title(&usage_ids, paint))
                 .finish());
         }
         Ok(())
@@ -924,14 +940,17 @@ impl Level<'_> {
         let mut entries = cmd.unroll_requirements(&required);
         entries.extend(missing.iter().cloned());
         let listed = cmd.missing_usage(&entries, &present);
-        let mut text = String::from("the following required arguments were not provided:");
-        for entry in &listed {
-            let _ = write!(text, "\n  {entry}");
-        }
+        let text = move |paint: Paint| {
+            let mut text = String::from("the following required arguments were not provided:");
+            for entry in &listed {
+                let _ = write!(text, "\n  {}", paint.valid(entry));
+            }
+            text
+        };
         let mut used = self.visible_explicit_ids();
         used.extend(missing);
         Err(Report::new(cmd, ErrorKind::MissingRequiredArgument, text)
-            .usage(cmd.usage_with_title_requiring(&used, &required))
+            .usage(move |paint| cmd.usage_with_title_requiring(&used, &required, paint))
             .finish())
     }
 }
@@ -940,23 +959,32 @@ fn is_new_arg(next: &str, current: &Arg) -> bool {
     !current.allow_hyphen_values && next.starts_with('-') && next.len() > 1
 }
 
-fn unknown_argument(
-    cmd: &Command,
+fn unknown_argument<'cmd>(
+    cmd: &'cmd Command,
     given: &str,
     suggestion: Option<(String, Option<String>)>,
     suggest_trailing: bool,
-    usage: String,
+    usage: impl Fn(Paint) -> String + 'cmd,
 ) -> Error {
-    let mut report = Report::new(
-        cmd,
-        ErrorKind::UnknownArgument,
-        format!("unexpected argument '{given}' found"),
-    );
+    let quoted = given.to_owned();
+    let mut report = Report::new(cmd, ErrorKind::UnknownArgument, move |paint| {
+        format!("unexpected argument '{}' found", paint.invalid(&quoted))
+    });
     if suggest_trailing {
-        report = report.tip(format!("to pass '{given}' as a value, use '-- {given}'"));
+        let given = given.to_owned();
+        report = report.tip(move |paint| {
+            format!(
+                "to pass '{}' as a value, use '{}'",
+                paint.invalid(&given),
+                paint.valid(&format!("-- {given}"))
+            )
+        });
     }
     match suggestion {
-        Some((flag, Some(sub))) => report = report.tip(format!("'{sub} {flag}' exists")),
+        Some((flag, Some(sub))) => {
+            report = report
+                .tip(move |paint| format!("'{}' exists", paint.valid(&format!("{sub} {flag}"))));
+        }
         Some((flag, None)) => report = report.similar("argument", vec![flag]),
         None => {}
     }
@@ -969,31 +997,40 @@ fn invalid_value(cmd: &Command, arg: &Arg, value: &str) -> Error {
         .iter()
         .map(|possible| possible.name.to_string())
         .collect::<Vec<_>>();
-    let rendered = arg.render(None);
-    let mut text = if value.is_empty() {
-        format!("a value is required for '{rendered}' but none was supplied")
-    } else {
-        format!("invalid value '{value}' for '{rendered}'")
-    };
-    values_list(&mut text, "possible values", &names);
+    let rendered = arg.plain();
     let suggestion = similar(value, names.iter().map(String::as_str)).pop();
-    Report::new(cmd, ErrorKind::InvalidValue, text)
-        .similar("value", suggestion.into_iter().collect())
-        .finish()
+    let value = value.to_owned();
+    Report::new(cmd, ErrorKind::InvalidValue, move |paint| {
+        let mut text = if value.is_empty() {
+            format!(
+                "a value is required for '{}' but none was supplied",
+                paint.invalid(&rendered)
+            )
+        } else {
+            format!(
+                "invalid value '{}' for '{}'",
+                paint.invalid(&value),
+                paint.literal(&rendered)
+            )
+        };
+        values_list(&mut text, "possible values", &names, paint);
+        text
+    })
+    .similar("value", suggestion.into_iter().collect())
+    .finish()
 }
 
 /// Checks a value, returning a replacement when the argument normalizes values.
 fn check_value(cmd: &Command, arg: &Arg, value: &str) -> Result<Option<String>, Error> {
     let rejected = |rejection| match rejection {
         Rejection::Missing => invalid_value(cmd, arg, ""),
-        Rejection::Reason(reason) => Report::new(
-            cmd,
-            ErrorKind::ValueValidation,
+        Rejection::Reason(reason) => Report::new(cmd, ErrorKind::ValueValidation, move |paint| {
             format!(
-                "invalid value '{value}' for '{}': {reason}",
-                arg.render(None)
-            ),
-        )
+                "invalid value '{}' for '{}': {reason}",
+                paint.invalid(value),
+                paint.literal(&arg.plain())
+            )
+        })
         .finish(),
     };
     match &arg.values {
@@ -1019,19 +1056,19 @@ fn help_subcommand(cmd: &Command, names: &[String]) -> Error {
             .iter()
             .position(|sub| sub.answers_to(name))
         else {
-            return Report::new(
-                &current,
-                ErrorKind::InvalidSubcommand,
-                format!("unrecognized subcommand '{name}'"),
-            )
-            .usage(current.usage_with_title(&[]))
+            return Report::new(&current, ErrorKind::InvalidSubcommand, |paint| {
+                format!("unrecognized subcommand '{}'", paint.invalid(name))
+            })
+            .usage(|paint| current.usage_with_title(&[], paint))
             .finish();
         };
         let mut next = current.subcommands.swap_remove(index);
         next.prepare();
         current = next;
     }
-    Error::display(ErrorKind::DisplayHelp, current.render_help(true))
+    Error::render(ErrorKind::DisplayHelp, |paint| {
+        current.render_help(true, paint)
+    })
 }
 
 /// Shares global arguments across every level: the deepest value given on

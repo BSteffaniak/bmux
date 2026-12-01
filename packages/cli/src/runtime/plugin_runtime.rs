@@ -3427,6 +3427,24 @@ pub(super) fn format_plugin_argument_validation_error(
     }
 }
 
+/// What `run_external_plugin_command` prints when plugin arguments ask for
+/// help or are refused: the exit code, whether it goes to standard error,
+/// and the bytes written without and with colour.
+#[cfg(test)]
+pub(super) fn plugin_argument_output(
+    schema: &bmux_plugin_sdk::PluginCommand,
+    arguments: &[String],
+) -> Option<(u8, bool, String, String)> {
+    let error = PluginCommandRegistry::validate_arguments(schema, arguments).err()?;
+    let error = error.downcast_ref::<bmux_cli_args::Error>()?;
+    Some((
+        error.exit_code(),
+        error.use_stderr(),
+        error.to_string(),
+        error.styled().to_owned(),
+    ))
+}
+
 pub(super) async fn run_external_plugin_command(args: &[String]) -> Result<u8> {
     let total_started = Instant::now();
     let config_started = Instant::now();

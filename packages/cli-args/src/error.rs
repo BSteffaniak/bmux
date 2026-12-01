@@ -3,6 +3,7 @@
 use std::fmt::{self, Display, Formatter, Write as _};
 
 use crate::command::Command;
+use crate::style::Paint;
 
 /// Why parsing stopped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,16 +29,22 @@ pub enum ErrorKind {
 }
 
 /// A parse outcome to print instead of running: help, the version, or a
-/// usage error, already rendered.
+/// usage error, rendered plain and with terminal styling.
 #[derive(Clone, Debug)]
 pub struct Error {
     kind: ErrorKind,
-    message: String,
+    plain: String,
+    styled: String,
 }
 
 impl Error {
-    pub(crate) const fn display(kind: ErrorKind, message: String) -> Self {
-        Self { kind, message }
+    /// An outcome whose text `render` paints.
+    pub(crate) fn render(kind: ErrorKind, render: impl Fn(Paint) -> String) -> Self {
+        Self {
+            kind,
+            plain: render(Paint::PLAIN),
+            styled: render(Paint::STYLED),
+        }
     }
 
     #[must_use]
@@ -60,51 +67,77 @@ impl Error {
         if self.use_stderr() { 2 } else { 0 }
     }
 
-    /// Prints the message to the stream it belongs on.
+    /// The message with terminal styling.
+    #[must_use]
+    pub fn styled(&self) -> &str {
+        &self.styled
+    }
+
+    /// Prints the message to the stream it belongs on, styled when that
+    /// stream wants colour (see [`colour_wanted`](crate::colour_wanted)).
     ///
     /// # Errors
     /// Returns an error when the stream cannot be written.
     pub fn print(&self) -> std::io::Result<()> {
-        use std::io::Write as _;
+        use std::io::{IsTerminal as _, Write as _};
         if self.use_stderr() {
-            std::io::stderr().write_all(self.message.as_bytes())
+            let stream = std::io::stderr();
+            let text = self.text_for(stream.is_terminal());
+            stream.lock().write_all(text.as_bytes())
         } else {
-            std::io::stdout().write_all(self.message.as_bytes())
+            let stream = std::io::stdout();
+            let text = self.text_for(stream.is_terminal());
+            stream.lock().write_all(text.as_bytes())
+        }
+    }
+
+    fn text_for(&self, is_terminal: bool) -> &str {
+        if crate::style::colour_wanted(is_terminal, |name| std::env::var_os(name))
+            && crate::style::terminal_accepts_styling(is_terminal)
+        {
+            &self.styled
+        } else {
+            &self.plain
         }
     }
 
     /// Prints the message and exits with [`Self::exit_code`].
     pub fn exit(&self) -> ! {
+        use std::io::Write as _;
         let _ = self.print();
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
         std::process::exit(i32::from(self.exit_code()))
     }
 }
 
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.plain)
     }
 }
 
 impl std::error::Error for Error {}
+
+type Render<'cmd> = Box<dyn Fn(Paint) -> String + 'cmd>;
 
 /// Assembles a usage error: the problem, tips, the usage line and where to
 /// find more help.
 pub struct Report<'cmd> {
     cmd: &'cmd Command,
     kind: ErrorKind,
-    text: String,
+    text: Render<'cmd>,
     similar: Option<(&'static str, Vec<String>)>,
-    tips: Vec<String>,
-    usage: Option<String>,
+    tips: Vec<Render<'cmd>>,
+    usage: Option<Render<'cmd>>,
 }
 
 impl<'cmd> Report<'cmd> {
-    pub(crate) fn new(cmd: &'cmd Command, kind: ErrorKind, text: impl Into<String>) -> Self {
+    pub fn new(cmd: &'cmd Command, kind: ErrorKind, text: impl Fn(Paint) -> String + 'cmd) -> Self {
         Self {
             cmd,
             kind,
-            text: text.into(),
+            text: Box::new(text),
             similar: None,
             tips: Vec::new(),
             usage: None,
@@ -112,31 +145,37 @@ impl<'cmd> Report<'cmd> {
     }
 
     /// Names similar to what was given, of a kind such as "argument".
-    pub(crate) fn similar(mut self, what: &'static str, names: Vec<String>) -> Self {
+    pub fn similar(mut self, what: &'static str, names: Vec<String>) -> Self {
         if !names.is_empty() {
             self.similar = Some((what, names));
         }
         self
     }
 
-    pub(crate) fn tip(mut self, tip: String) -> Self {
-        self.tips.push(tip);
+    pub fn tip(mut self, tip: impl Fn(Paint) -> String + 'cmd) -> Self {
+        self.tips.push(Box::new(tip));
         self
     }
 
-    pub(crate) fn usage(mut self, usage: String) -> Self {
-        self.usage = Some(usage);
+    /// The usage line, painted by `usage`.
+    pub fn usage(mut self, usage: impl Fn(Paint) -> String + 'cmd) -> Self {
+        self.usage = Some(Box::new(usage));
         self
     }
 
-    pub(crate) fn finish(self) -> Error {
-        let mut out = String::from("error: ");
-        out.push_str(&self.text);
+    pub fn finish(self) -> Error {
+        Error::render(self.kind, |paint| self.render(paint))
+    }
+
+    fn render(&self, paint: Paint) -> String {
+        let mut out = paint.error("error:");
+        out.push(' ');
+        out.push_str(&(self.text)(paint));
         let mut suggested = false;
         if let Some((what, names)) = &self.similar {
             out.push_str("\n\n");
             suggested = true;
-            let _ = write!(out, "  tip:");
+            let _ = write!(out, "  {}", paint.valid("tip:"));
             if names.len() == 1 {
                 let _ = write!(out, " a similar {what} exists: ");
             } else {
@@ -144,7 +183,7 @@ impl<'cmd> Report<'cmd> {
             }
             let quoted = names
                 .iter()
-                .map(|name| format!("'{name}'"))
+                .map(|name| format!("'{}'", paint.valid(name)))
                 .collect::<Vec<_>>();
             out.push_str(&quoted.join(", "));
         }
@@ -153,26 +192,35 @@ impl<'cmd> Report<'cmd> {
                 out.push('\n');
             }
             for tip in &self.tips {
-                let _ = write!(out, "\n  tip: {tip}");
+                let _ = write!(out, "\n  {} {}", paint.valid("tip:"), tip(paint));
             }
         }
         if let Some(usage) = &self.usage {
             out.push_str("\n\n");
-            out.push_str(usage);
+            out.push_str(&usage(paint));
         }
         match self.cmd.help_hint() {
             Some(hint) => {
-                let _ = write!(out, "\n\nFor more information, try '{hint}'.\n");
+                let _ = write!(
+                    out,
+                    "\n\nFor more information, try '{}'.\n",
+                    paint.literal(hint)
+                );
             }
             None => out.push('\n'),
         }
-        Error::display(self.kind, out)
+        out
     }
 }
 
-/// Appends `\n  [name: a, b]` when there are values to list.
-pub fn values_list(text: &mut String, name: &str, values: &[String]) {
+/// Appends `\n  [name: a, b]`, each value painted as valid, when there are
+/// values to list.
+pub fn values_list(text: &mut String, name: &str, values: &[String], paint: Paint) {
     if !values.is_empty() {
-        let _ = write!(text, "\n  [{name}: {}]", values.join(", "));
+        let listed = values
+            .iter()
+            .map(|value| paint.valid(value))
+            .collect::<Vec<_>>();
+        let _ = write!(text, "\n  [{name}: {}]", listed.join(", "));
     }
 }

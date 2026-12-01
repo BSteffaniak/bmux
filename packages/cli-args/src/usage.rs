@@ -3,40 +3,46 @@
 use std::fmt::Write as _;
 
 use crate::command::{Action, Arg, Command};
+use crate::style::Paint;
 
 impl Arg {
     /// The argument as users write it: `--name <VALUE>`, `-n` or `<NAME>`.
     /// `required` overrides whether a positional renders as required.
-    pub(crate) fn render(&self, required: Option<bool>) -> String {
+    pub(crate) fn render(&self, required: Option<bool>, paint: Paint) -> String {
         let mut out = String::new();
         if let Some(long) = &self.long {
-            let _ = write!(out, "--{long}");
+            out.push_str(&paint.literal(&format!("--{long}")));
         } else if let Some(short) = self.short {
-            let _ = write!(out, "-{short}");
+            out.push_str(&paint.literal(&format!("-{short}")));
         }
-        out.push_str(&self.render_suffix(required));
+        out.push_str(&self.render_suffix(required, paint));
         out
     }
 
+    /// [`Self::render`] without styling, as messages quote arguments.
+    pub(crate) fn plain(&self) -> String {
+        self.render(None, Paint::PLAIN)
+    }
+
     /// What follows the flag: ` <VALUE>`, `=<VALUE>`, or a positional's name.
-    pub(crate) fn render_suffix(&self, required: Option<bool>) -> String {
+    pub(crate) fn render_suffix(&self, required: Option<bool>, paint: Paint) -> String {
         let mut out = String::new();
         let takes_values = self.takes_values();
         let mut closing = false;
         if takes_values && !self.is_positional() {
             let optional_value = self.arity().min == 0;
-            out.push_str(match (self.require_equals, optional_value) {
+            match (self.require_equals, optional_value) {
                 (true, true) => {
                     closing = true;
-                    "[="
+                    out.push_str("[=");
                 }
-                (true, false) => "=",
+                (true, false) => out.push_str(&paint.literal("=")),
                 (false, true) => {
                     closing = true;
-                    " ["
+                    out.push_str(" [");
                 }
-                (false, false) => " ",
-            });
+                (false, false) => out.push(' '),
+            }
         }
         if takes_values || self.is_positional() {
             out.push_str(&self.render_value(required.unwrap_or(self.required)));
@@ -76,12 +82,12 @@ impl Arg {
 
 impl Command {
     /// The usage line shown in help, without its `Usage:` title.
-    pub(crate) fn usage(&self) -> String {
-        self.usage_requiring(&self.required_ids())
+    pub(crate) fn usage(&self, paint: Paint) -> String {
+        self.usage_requiring(&self.required_ids(), paint)
     }
 
-    fn usage_requiring(&self, required: &[String]) -> String {
-        let mut out = self.arg_usage(&[], required);
+    fn usage_requiring(&self, required: &[String], paint: Paint) -> String {
+        let mut out = self.arg_usage(&[], required, paint);
         if self.has_visible_subcommands() || self.external_subcommands {
             out.push_str(if self.subcommand_required {
                 "<COMMAND>"
@@ -93,8 +99,8 @@ impl Command {
     }
 
     /// The usage line of an error, naming the arguments it involves.
-    pub(crate) fn usage_with_title(&self, used: &[String]) -> String {
-        self.usage_with_title_requiring(used, &self.required_ids())
+    pub(crate) fn usage_with_title(&self, used: &[String], paint: Paint) -> String {
+        self.usage_with_title_requiring(used, &self.required_ids(), paint)
     }
 
     /// As [`Self::usage_with_title`], with arguments a parse made required.
@@ -102,12 +108,14 @@ impl Command {
         &self,
         used: &[String],
         required: &[String],
+        paint: Paint,
     ) -> String {
-        let mut out = String::from("Usage: ");
+        let mut out = paint.usage("Usage:");
+        out.push(' ');
         if used.is_empty() {
-            out.push_str(&self.usage_requiring(required));
+            out.push_str(&self.usage_requiring(required, paint));
         } else {
-            out.push_str(&self.arg_usage(used, required));
+            out.push_str(&self.arg_usage(used, required, paint));
             if self.subcommand_required {
                 out.push_str("<COMMAND>");
             }
@@ -115,11 +123,11 @@ impl Command {
         out.trim_end().to_owned()
     }
 
-    fn arg_usage(&self, used: &[String], required: &[String]) -> String {
+    fn arg_usage(&self, used: &[String], required: &[String], paint: Paint) -> String {
         let mut out = String::new();
         let name = self.usage_name();
         if !name.is_empty() {
-            let _ = write!(out, "{name} ");
+            let _ = write!(out, "{} ", paint.literal(name));
         }
         if used.is_empty() && self.needs_options_tag() {
             out.push_str("[OPTIONS] ");
@@ -136,7 +144,7 @@ impl Command {
             let Some(arg) = self.find_arg(id) else {
                 continue;
             };
-            let text = arg.render(Some(true));
+            let text = arg.render(Some(true), paint);
             match arg.index {
                 Some(index) if arg.is_positional() => place(&mut positionals, index, text),
                 _ => {
@@ -155,13 +163,18 @@ impl Command {
                 if arg.last
                     && let Some(text) = positionals[index].take()
                 {
-                    positionals[index] = Some(format!("-- {text}"));
+                    positionals[index] = Some(format!("{} {text}", paint.literal("--")));
                 }
             } else {
                 let text = if arg.last {
-                    format!("[-- {}]", arg.render(Some(true)))
+                    format!(
+                        "{} {}{}",
+                        paint.literal("[--"),
+                        arg.render(Some(true), paint),
+                        paint.literal("]")
+                    )
                 } else {
-                    arg.render(Some(false))
+                    arg.render(Some(false), paint)
                 };
                 place(&mut positionals, index, text);
             }
@@ -235,7 +248,7 @@ impl Command {
             if present(id) {
                 continue;
             }
-            let text = arg.render(Some(true));
+            let text = arg.render(Some(true), Paint::PLAIN);
             match arg.index {
                 Some(index) if arg.is_positional() => {
                     if positionals.len() <= index {

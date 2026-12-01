@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::command::{Arg, Command};
+use crate::style::Paint;
 
 /// Width help is laid out for.
 const WIDTH: usize = 100;
@@ -17,7 +18,7 @@ const SHORT_SIZE: usize = 4;
 
 impl Command {
     /// Renders help: the full text for `--help` when it differs, else the summary.
-    pub(crate) fn render_help(&self, long: bool) -> String {
+    pub(crate) fn render_help(&self, long: bool, paint: Paint) -> String {
         let long = long && self.long_help_exists();
         let mut out = String::new();
         if let Some(about) = if long {
@@ -28,7 +29,7 @@ impl Command {
             out.push_str(&about);
             out.push('\n');
         }
-        let _ = write!(out, "\nUsage: {}", self.usage());
+        let _ = write!(out, "\n{} {}", paint.usage("Usage:"), self.usage(paint));
         let shows = |arg: &&Arg| !arg.hide;
         let positionals = self.positionals().filter(shows).collect::<Vec<_>>();
         let options = self.options().filter(shows).collect::<Vec<_>>();
@@ -36,16 +37,25 @@ impl Command {
             out.push_str("\n\n");
             let mut sections = Vec::new();
             if self.has_visible_subcommands() {
-                sections.push(format!("Commands:\n{}", self.render_subcommands()));
+                sections.push(format!(
+                    "{}\n{}",
+                    paint.header("Commands:"),
+                    self.render_subcommands(paint)
+                ));
             }
             if !positionals.is_empty() {
                 sections.push(format!(
-                    "Arguments:\n{}",
-                    render_args(&positionals, long, true)
+                    "{}\n{}",
+                    paint.header("Arguments:"),
+                    render_args(&positionals, long, true, paint)
                 ));
             }
             if !options.is_empty() {
-                sections.push(format!("Options:\n{}", render_args(&options, long, false)));
+                sections.push(format!(
+                    "{}\n{}",
+                    paint.header("Options:"),
+                    render_args(&options, long, false, paint)
+                ));
             }
             out.push_str(&sections.join("\n\n"));
         }
@@ -71,7 +81,7 @@ impl Command {
         )
     }
 
-    fn render_subcommands(&self) -> String {
+    fn render_subcommands(&self, paint: Paint) -> String {
         let mut ordered = BTreeMap::new();
         for sub in self.visible_subcommands() {
             ordered.insert((sub.get_display_order(), sub.name.to_string()), sub);
@@ -86,7 +96,7 @@ impl Command {
         });
         let mut lines = Vec::new();
         for ((_, name), sub) in &ordered {
-            let mut line = format!("{TAB}{name}");
+            let mut line = format!("{TAB}{}", paint.literal(name));
             let about = sub.about.short_or_long().unwrap_or_default();
             if !next_line {
                 let padding = longest + TAB_WIDTH - name.chars().count();
@@ -141,11 +151,11 @@ fn sort_key(arg: &Arg, positional: bool) -> (usize, String) {
     (arg.get_display_order(), key)
 }
 
-fn render_args(args: &[&Arg], long: bool, positional: bool) -> String {
+fn render_args(args: &[&Arg], long: bool, positional: bool, paint: Paint) -> String {
     let mut longest = 2;
     let mut ordered = BTreeMap::new();
     for arg in args {
-        let width = arg.render(None).chars().count();
+        let width = arg.plain().chars().count();
         let width = if arg.long.is_some() {
             width + SHORT_SIZE
         } else {
@@ -170,15 +180,22 @@ fn render_args(args: &[&Arg], long: bool, positional: bool) -> String {
                 out.push('\n');
             }
         }
-        render_arg(&mut out, arg, long, next_line, longest);
+        render_arg(&mut out, arg, long, next_line, longest, paint);
     }
     out
 }
 
-fn render_arg(out: &mut String, arg: &Arg, long: bool, next_line: bool, longest: usize) {
+fn render_arg(
+    out: &mut String,
+    arg: &Arg,
+    long: bool,
+    next_line: bool,
+    longest: usize,
+    paint: Paint,
+) {
     out.push_str(TAB);
     if let Some(short) = arg.short {
-        let _ = write!(out, "-{short}");
+        out.push_str(&paint.literal(&format!("-{short}")));
     } else if arg.long.is_some() {
         out.push_str("    ");
     }
@@ -186,11 +203,11 @@ fn render_arg(out: &mut String, arg: &Arg, long: bool, next_line: bool, longest:
         if arg.short.is_some() {
             out.push_str(", ");
         }
-        let _ = write!(out, "--{name}");
+        out.push_str(&paint.literal(&format!("--{name}")));
     }
-    out.push_str(&arg.render_suffix(None));
+    out.push_str(&arg.render_suffix(None, paint));
     if !(long || next_line) {
-        let rendered = arg.render(None).chars().count();
+        let rendered = arg.plain().chars().count();
         let padding = if arg.is_positional() {
             longest + TAB_WIDTH - rendered
         } else {
@@ -251,7 +268,7 @@ fn render_arg(out: &mut String, arg: &Arg, long: bool, next_line: bool, longest:
         }
         out.push_str("Possible values:");
         for value in values {
-            let mut entry = value.name.to_string();
+            let mut entry = paint.literal(&value.name);
             if let Some(help) = value.help.short() {
                 let padding = widest - value.name.chars().count();
                 let _ = write!(entry, ": {:padding$}", "");

@@ -27,6 +27,8 @@ mod cli_parse;
     not(feature = "bench")
 ))]
 mod cli_pin_tests;
+#[cfg(test)]
+mod cli_styled_output_tests;
 mod config_cli;
 mod device_seal_broker;
 mod diagnostics_layer;
