@@ -1740,6 +1740,11 @@ macro_rules! __plugin_dylib_export {
 }
 
 /// Restrict a definition to the component a dynamic library packages.
+///
+/// The artifact declares that one role everywhere: in its metadata and in its
+/// embedded manifest, which the packager publishes verbatim as the artifact's
+/// declaration. A manifest that does not declare `role` is left as it is, so
+/// validation still refuses it.
 #[doc(hidden)]
 #[must_use]
 pub fn packaged(
@@ -1750,5 +1755,27 @@ pub fn packaged(
         .metadata
         .roles
         .retain(|candidate| *candidate == role);
+    if let Some(restricted) = definition
+        .metadata
+        .manifest_toml
+        .as_deref()
+        .and_then(|manifest| manifest_declaring_only(manifest, role))
+    {
+        definition.metadata.manifest_toml = Some(restricted);
+    }
     definition
+}
+
+/// `manifest` declaring only `role`, when it declares `role` among others.
+fn manifest_declaring_only(manifest: &str, role: crate::ComponentRole) -> Option<String> {
+    let mut table: toml::Table = toml::from_str(manifest).ok()?;
+    let roles: Vec<crate::ComponentRole> = table.get("component_roles")?.clone().try_into().ok()?;
+    if !roles.contains(&role) || roles.iter().all(|candidate| *candidate == role) {
+        return None;
+    }
+    table.insert(
+        "component_roles".to_owned(),
+        toml::Value::try_from([role]).ok()?,
+    );
+    toml::to_string(&table).ok()
 }

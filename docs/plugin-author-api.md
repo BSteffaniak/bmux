@@ -504,7 +504,9 @@ A plugin crate builds its own dynamic library; nothing is generated.
 
 - `plugin!` emits the single C entry symbol only under
   `--cfg bmux_plugin_dylib` plus exactly one role feature (enabling both is a
-  compile error), and restricts the packaged definition to that role. The cfg
+  compile error), and restricts the packaged definition to that role: its
+  metadata and its embedded manifest's `component_roles` (published as the
+  artifact's declaration) both name only the packaged role. The cfg
   is evaluated inside the SDK's own macro definitions, so plugin crates never
   name it. The packager's build label (`BMUX_PLUGIN_ARTIFACT_ID`) is retained
   in the artifact bytes.

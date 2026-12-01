@@ -1197,6 +1197,47 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &b));
         assert_eq!(created.load(Ordering::SeqCst), 2);
     }
+    fn two_role_definition(manifest_roles: &str) -> PluginDefinition {
+        let mut metadata = metadata();
+        metadata.roles = vec![ComponentRole::Backend, ComponentRole::Frontend];
+        metadata.manifest_toml = Some(format!(
+            "id = \"example.plugin\"\nversion = \"1\"\ncomponent_roles = {manifest_roles}\n"
+        ));
+        PluginDefinition::new(metadata, |_context| {
+            Ok(Arc::new(Instance) as Arc<dyn PluginInstance>)
+        })
+    }
+    fn embedded_roles(definition: &PluginDefinition) -> Vec<ComponentRole> {
+        let manifest: toml::Table =
+            toml::from_str(definition.metadata.manifest_toml.as_deref().unwrap()).unwrap();
+        manifest["component_roles"].clone().try_into().unwrap()
+    }
+    #[test]
+    fn packaging_one_of_two_roles_declares_only_that_role() {
+        let definition = two_role_definition("['backend', 'frontend']");
+        definition.validate().unwrap();
+        for role in [ComponentRole::Backend, ComponentRole::Frontend] {
+            let packaged = crate::author::packaged(definition.clone(), role);
+            assert_eq!(packaged.metadata.roles, vec![role]);
+            assert_eq!(embedded_roles(&packaged), vec![role]);
+            packaged.validate().unwrap();
+            let mut context = scope();
+            context.role = role;
+            packaged.create(context).unwrap();
+        }
+    }
+    #[test]
+    fn packaging_keeps_refusing_mismatched_embedded_roles() {
+        // Metadata provides both roles but the manifest only the frontend:
+        // a backend package must still be refused, not repaired.
+        let packaged =
+            crate::author::packaged(two_role_definition("['frontend']"), ComponentRole::Backend);
+        assert_eq!(embedded_roles(&packaged), vec![ComponentRole::Frontend]);
+        assert!(packaged.validate().is_err());
+        assert!(packaged.create(scope()).is_err());
+        // An unpackaged definition whose manifest disagrees is refused too.
+        assert!(two_role_definition("['backend']").validate().is_err());
+    }
     #[test]
     fn unsupported_role_never_calls_factory() {
         let definition = PluginDefinition::new(
