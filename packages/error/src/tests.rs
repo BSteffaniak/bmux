@@ -6,7 +6,12 @@
 use std::backtrace::Backtrace;
 use std::fmt;
 
-use super::{Below, Context, Error, Failure, Layer, Object, Source};
+use std::any::Any;
+
+use super::{
+    Absent, BoxedSource, Context, ContextRepr, Contextual, Error, Failure, Message, SourceLayer,
+    SourceObject, Text, ThinBox,
+};
 
 #[derive(Debug)]
 struct Leaf;
@@ -336,12 +341,10 @@ fn result_debug_through_context_matches_unwrap_output() {
 #[test]
 fn captured_backtrace_follows_the_causes() {
     let error = Error {
-        layer: Box::new(Layer {
+        layer: ThinBox::new(SourceLayer {
             context: None,
-            below: Below::Source(Source {
-                object: Object::Boxed(Box::new(Failure(Leaf))),
-                backtrace: Backtrace::force_capture(),
-            }),
+            backtrace: Backtrace::force_capture(),
+            object: Failure(Leaf),
         }),
     }
     .context("outer");
@@ -378,4 +381,67 @@ fn as_ref_is_the_outermost_layer_with_its_causes() {
         as_std.source().map(ToString::to_string).as_deref(),
         Some("leaf failure")
     );
+}
+
+/// A context value that is not text, so it is kept as its own type.
+#[derive(Debug, PartialEq, Eq)]
+struct Step(u8);
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "step {}", self.0)
+    }
+}
+
+/// Every way into a stack of layers (the source's own and context layers
+/// above it): finding, changing and taking out values at each depth, and
+/// moving the error to another thread.
+#[test]
+fn every_layer_is_reached_found_and_taken_apart() {
+    let stack = || {
+        Error::new(Leaf)
+            .context(Step(1))
+            .context("two")
+            .context(Step(3))
+            .context(String::from("four"))
+    };
+
+    let mut error = stack();
+    assert_eq!(error.downcast_ref::<Step>(), Some(&Step(3)));
+    error.downcast_mut::<Step>().unwrap().0 = 30;
+    assert_eq!(
+        format!("{error:#}"),
+        "four: step 30: two: step 1: leaf failure"
+    );
+    let error = std::thread::spawn(move || error).join().unwrap();
+    assert_eq!(error.downcast::<Step>().ok(), Some(Step(30)));
+
+    assert_eq!(stack().downcast::<&str>().ok(), Some("two"));
+    assert_eq!(stack().downcast::<String>().ok().as_deref(), Some("four"));
+    assert!(stack().downcast::<Leaf>().is_ok());
+    let unchanged = stack().downcast::<u8>().unwrap_err();
+    assert_eq!(unchanged.chain().count(), 5);
+}
+
+/// Each kind's `value_type` (used to find values without a virtual call) is
+/// the type of the value it hands out.
+#[test]
+fn value_types_match_the_values() {
+    fn check(object: &impl SourceObject) {
+        assert_eq!(object.value_type(), Any::type_id(object.value()));
+    }
+    check(&Failure(Leaf));
+    check(&BoxedSource(Box::new(Leaf)));
+    check(&Message("text"));
+    check(&Message(String::from("text")));
+    check(&Message(7_u8));
+    check(&Absent("text"));
+    check(&Absent(Step(1)));
+    for context in [
+        ContextRepr::Text(Text::Static("text")),
+        ContextRepr::Text(Text::Owned(String::from("text"))),
+        ContextRepr::Boxed(Box::new(Contextual(Step(1)))),
+    ] {
+        assert_eq!(context.value_type(), Any::type_id(context.value()));
+    }
 }

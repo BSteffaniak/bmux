@@ -19,10 +19,14 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display, Write as _};
+
+use thin::ThinBox;
+
+mod thin;
 
 /// `Result` whose error defaults to [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -32,24 +36,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// `Error` deliberately does not implement [`std::error::Error`], so `?`
 /// converts any standard error into it.
 pub struct Error {
-    layer: Box<Layer>,
-}
-
-/// One allocation: a context (absent only on a bare source) over the layer
-/// below. The first context added to a source shares its layer.
-struct Layer {
-    context: Option<ContextRepr>,
-    below: Below,
-}
-
-enum Below {
-    Source(Source),
-    Layer(Error),
-}
-
-struct Source {
-    object: Object,
-    backtrace: Backtrace,
+    layer: ThinBox,
 }
 
 impl Error {
@@ -59,7 +46,7 @@ impl Error {
     where
         E: StdError + Send + Sync + 'static,
     {
-        Self::from_object(Object::Boxed(Box::new(Failure(error))))
+        Self::from_source(Failure(error))
     }
 
     /// Wraps a standard error that arrives already boxed (from code that hands
@@ -68,7 +55,7 @@ impl Error {
     /// [`Error::chain`] does.
     #[must_use]
     pub fn from_boxed(error: Box<dyn StdError + Send + Sync + 'static>) -> Self {
-        Self::from_object(Object::Boxed(Box::new(BoxedSource(error))))
+        Self::from_source(BoxedSource(error))
     }
 
     /// Creates an error from a message, displayed as is.
@@ -77,20 +64,17 @@ impl Error {
     where
         M: Display + Debug + Send + Sync + 'static,
     {
-        Self::from_object(match Text::of(message) {
-            Ok(text) => Object::Message(Message(text)),
-            Err(message) => Object::Boxed(Box::new(Message(message))),
-        })
+        Self::from_source(Message(message))
     }
 
     /// Creates an error from `format_args!` output, without allocating for a
     /// message that has no arguments. [`err!`] calls this.
     #[must_use]
     pub fn from_args(args: fmt::Arguments<'_>) -> Self {
-        let text = args
-            .as_str()
-            .map_or_else(|| Text::Owned(fmt::format(args)), Text::Static);
-        Self::from_object(Object::Message(Message(text)))
+        args.as_str().map_or_else(
+            || Self::from_source(Message(fmt::format(args))),
+            |text| Self::from_source(Message(text)),
+        )
     }
 
     /// Adds a context layer above this error.
@@ -99,32 +83,33 @@ impl Error {
     where
         C: Display + Send + Sync + 'static,
     {
-        let context = match Text::of(context) {
-            Ok(text) => ContextRepr::Text(text),
-            Err(context) => ContextRepr::Boxed(Box::new(Contextual(context))),
-        };
-        if self.layer.context.is_none() {
-            self.layer.context = Some(context);
+        let context = ContextRepr::of(context);
+        if let Some(free) = self.layer.get_mut().free_context() {
+            *free = Some(context);
             return self;
         }
         Self {
-            layer: Box::new(Layer {
-                context: Some(context),
-                below: Below::Layer(self),
+            layer: ThinBox::new(ContextLayer {
+                context,
+                below: self,
             }),
         }
     }
 
-    fn from_object(object: Object) -> Self {
+    fn from_source<O: SourceObject>(object: O) -> Self {
+        Self::from_source_under(object, None)
+    }
+
+    /// A source with its first context already set: one allocation, the same
+    /// as adding the context afterwards.
+    fn from_source_under<O: SourceObject>(object: O, context: Option<ContextRepr>) -> Self {
         Self {
-            layer: Box::new(Layer {
-                context: None,
-                below: Below::Source(Source {
-                    object,
-                    // simulation-safe: reads RUST_LIB_BACKTRACE/RUST_BACKTRACE once per process and
-                    // captures nothing unless a developer enables it.
-                    backtrace: Backtrace::capture(),
-                }),
+            layer: ThinBox::new(SourceLayer {
+                context,
+                // simulation-safe: reads RUST_LIB_BACKTRACE/RUST_BACKTRACE once per process and
+                // captures nothing unless a developer enables it.
+                backtrace: Backtrace::capture(),
+                object,
             }),
         }
     }
@@ -134,29 +119,12 @@ impl Error {
     where
         C: Display + Send + Sync + 'static,
     {
-        Self::from_object(match Text::of(context) {
-            Ok(text) => Object::Absent(Absent(text)),
-            Err(context) => Object::Boxed(Box::new(Absent(context))),
-        })
+        Self::from_source(Absent(context))
     }
 
     /// The outermost layer as a standard error.
     fn head(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        if self.layer.context.is_some() {
-            &*self.layer
-        } else {
-            self.layer.below_head()
-        }
-    }
-
-    fn source_layer(&self) -> &Source {
-        let mut layer = &*self.layer;
-        loop {
-            match &layer.below {
-                Below::Source(source) => return source,
-                Below::Layer(error) => layer = &error.layer,
-            }
-        }
+        self.layer.get().head()
     }
 
     /// Every cause, outermost first: each context layer, the source, and the
@@ -182,7 +150,7 @@ impl Error {
     /// environment asked for one.
     #[must_use]
     pub fn backtrace(&self) -> &Backtrace {
-        &self.source_layer().backtrace
+        self.layer.get().backtrace()
     }
 
     /// Whether a context value or the source is a `T`.
@@ -195,37 +163,16 @@ impl Error {
     /// error's own `source()` chain are reached through [`Error::chain`].
     #[must_use]
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        let mut layer = &*self.layer;
-        loop {
-            if let Some(value) = layer
-                .context
-                .as_ref()
-                .and_then(|context| context.value().downcast_ref())
-            {
-                return Some(value);
-            }
-            match &layer.below {
-                Below::Source(source) => return source.object.value().downcast_ref(),
-                Below::Layer(error) => layer = &error.layer,
-            }
-        }
+        self.layer.get().find(TypeId::of::<T>())?.downcast_ref()
     }
 
     /// Mutable access to what [`Error::downcast_ref`] finds.
     #[must_use]
     pub fn downcast_mut<T: 'static>(&mut self) -> Option<&mut T> {
-        let layer = &mut *self.layer;
-        if let Some(context) = layer
-            .context
-            .as_mut()
-            .filter(|context| context.value().is::<T>())
-        {
-            return context.value_mut().downcast_mut();
-        }
-        match &mut layer.below {
-            Below::Source(source) => source.object.value_mut().downcast_mut(),
-            Below::Layer(error) => error.downcast_mut(),
-        }
+        self.layer
+            .get_mut()
+            .find_mut(TypeId::of::<T>())?
+            .downcast_mut()
     }
 
     /// Takes out what [`Error::downcast_ref`] finds, dropping the other
@@ -238,20 +185,14 @@ impl Error {
         if !self.is::<T>() {
             return Err(self);
         }
-        let mut layer = self.layer;
-        let value = loop {
-            let Layer { context, below } = *layer;
-            if let Some(context) = context.filter(|context| context.value().is::<T>()) {
-                break context.into_value();
-            }
-            match below {
-                Below::Source(source) => break source.object.into_value(),
-                Below::Layer(error) => layer = error.layer,
-            }
-        };
+        let value = self
+            .layer
+            .take()
+            .take(TypeId::of::<T>())
+            .unwrap_or_else(|| unreachable!("checked by Error::is"));
         Ok(*value
             .downcast::<T>()
-            .unwrap_or_else(|_| unreachable!("checked by Error::is")))
+            .unwrap_or_else(|_| unreachable!("found by its type")))
     }
 }
 
@@ -314,7 +255,7 @@ impl Debug for Error {
 
 impl Error {
     fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.layer.fmt_structure(f)
+        self.layer.get().fmt_structure(f)
     }
 }
 
@@ -412,7 +353,7 @@ where
     where
         C: Display + Send + Sync + 'static,
     {
-        self.map_err(|error| error.into_error().context(context))
+        self.map_err(|error| error.into_error_under(context))
     }
 
     fn with_context<C, F>(self, context: F) -> Result<T>
@@ -420,7 +361,7 @@ where
         C: Display + Send + Sync + 'static,
         F: FnOnce() -> C,
     {
-        self.map_err(|error| error.into_error().context(context()))
+        self.map_err(|error| error.into_error_under(context()))
     }
 }
 
@@ -445,6 +386,12 @@ impl<T> Context<T> for Option<T> {
 pub trait IntoError: sealed::SealedError {
     #[doc(hidden)]
     fn into_error(self) -> Error;
+
+    /// `self` under `context`, built in one step for a standard error.
+    #[doc(hidden)]
+    fn into_error_under<C>(self, context: C) -> Error
+    where
+        C: Display + Send + Sync + 'static;
 }
 
 impl<E> IntoError for E
@@ -454,11 +401,25 @@ where
     fn into_error(self) -> Error {
         Error::new(self)
     }
+
+    fn into_error_under<C>(self, context: C) -> Error
+    where
+        C: Display + Send + Sync + 'static,
+    {
+        Error::from_source_under(Failure(self), Some(ContextRepr::of(context)))
+    }
 }
 
 impl IntoError for Error {
     fn into_error(self) -> Error {
         self
+    }
+
+    fn into_error_under<C>(self, context: C) -> Error
+    where
+        C: Display + Send + Sync + 'static,
+    {
+        self.context(context)
     }
 }
 
@@ -478,56 +439,8 @@ mod sealed {
     impl SealedError for Error {}
 }
 
-/// An error's source. Text messages are stored in the layer itself; any
-/// other source is boxed.
-enum Object {
-    Message(Message<Text>),
-    Absent(Absent<Text>),
-    Boxed(Box<dyn SourceObject>),
-}
-
-impl Object {
-    fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        match self {
-            Self::Message(message) => message,
-            Self::Absent(absent) => absent,
-            Self::Boxed(object) => object.as_error(),
-        }
-    }
-
-    fn value(&self) -> &dyn Any {
-        match self {
-            Self::Message(Message(text)) | Self::Absent(Absent(text)) => text.value(),
-            Self::Boxed(object) => object.value(),
-        }
-    }
-
-    fn value_mut(&mut self) -> &mut dyn Any {
-        match self {
-            Self::Message(Message(text)) | Self::Absent(Absent(text)) => text.value_mut(),
-            Self::Boxed(object) => object.value_mut(),
-        }
-    }
-
-    fn into_value(self) -> Box<dyn Any> {
-        match self {
-            Self::Message(Message(text)) | Self::Absent(Absent(text)) => text.into_value(),
-            Self::Boxed(object) => object.into_value(),
-        }
-    }
-
-    fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Message(message) => Debug::fmt(&message.0, f),
-            Self::Absent(absent) => Display::fmt(&absent.0, f),
-            Self::Boxed(object) => object.fmt_structure(f),
-        }
-    }
-}
-
-/// A message or context that is a `&'static str` or a `String`, the common
-/// cases, kept without an allocation of its own. Downcasts find the original
-/// type.
+/// A context that is a `&'static str` or a `String`, the common cases, kept
+/// without an allocation of its own. Downcasts find the original type.
 enum Text {
     Static(&'static str),
     Owned(String),
@@ -558,6 +471,15 @@ impl Text {
         match self {
             Self::Static(text) => text,
             Self::Owned(text) => text.as_str(),
+        }
+    }
+}
+
+impl Text {
+    const fn value_type(&self) -> TypeId {
+        match self {
+            Self::Static(_) => TypeId::of::<&'static str>(),
+            Self::Owned(_) => TypeId::of::<String>(),
         }
     }
 
@@ -602,6 +524,23 @@ enum ContextRepr {
 }
 
 impl ContextRepr {
+    fn of<C>(context: C) -> Self
+    where
+        C: Display + Send + Sync + 'static,
+    {
+        match Text::of(context) {
+            Ok(text) => Self::Text(text),
+            Err(context) => Self::Boxed(Box::new(Contextual(context))),
+        }
+    }
+
+    fn value_type(&self) -> TypeId {
+        match self {
+            Self::Text(text) => text.value_type(),
+            Self::Boxed(context) => context.value_type(),
+        }
+    }
+
     fn value(&self) -> &dyn Any {
         match self {
             Self::Text(text) => text.value(),
@@ -633,14 +572,16 @@ impl Display for ContextRepr {
     }
 }
 
-/// What a boxed source is made of: a standard error, a message, or the
-/// context of a `None`.
+/// What a source is made of: a standard error, a message, or the context of a
+/// `None`. Each kind is stored in its layer's allocation.
 trait SourceObject: Send + Sync + 'static {
     fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static);
+    /// The type of [`SourceObject::value`], known without a virtual call.
+    fn value_type(&self) -> TypeId;
     /// The value `downcast` finds: the wrapped error or message.
     fn value(&self) -> &dyn Any;
     fn value_mut(&mut self) -> &mut dyn Any;
-    fn into_value(self: Box<Self>) -> Box<dyn Any>;
+    fn into_value(self) -> Box<dyn Any>;
     fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
 }
 
@@ -654,6 +595,10 @@ where
         &self.0
     }
 
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<E>()
+    }
+
     fn value(&self) -> &dyn Any {
         &self.0
     }
@@ -662,7 +607,7 @@ where
         &mut self.0
     }
 
-    fn into_value(self: Box<Self>) -> Box<dyn Any> {
+    fn into_value(self) -> Box<dyn Any> {
         Box::new(self.0)
     }
 
@@ -678,6 +623,10 @@ impl SourceObject for BoxedSource {
         &*self.0
     }
 
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<Box<dyn StdError + Send + Sync + 'static>>()
+    }
+
     fn value(&self) -> &dyn Any {
         &self.0
     }
@@ -686,7 +635,7 @@ impl SourceObject for BoxedSource {
         &mut self.0
     }
 
-    fn into_value(self: Box<Self>) -> Box<dyn Any> {
+    fn into_value(self) -> Box<dyn Any> {
         Box::new(self.0)
     }
 
@@ -719,6 +668,10 @@ where
         self
     }
 
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<M>()
+    }
+
     fn value(&self) -> &dyn Any {
         &self.0
     }
@@ -727,7 +680,7 @@ where
         &mut self.0
     }
 
-    fn into_value(self: Box<Self>) -> Box<dyn Any> {
+    fn into_value(self) -> Box<dyn Any> {
         Box::new(self.0)
     }
 
@@ -761,6 +714,10 @@ where
         self
     }
 
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<C>()
+    }
+
     fn value(&self) -> &dyn Any {
         &self.0
     }
@@ -769,7 +726,7 @@ where
         &mut self.0
     }
 
-    fn into_value(self: Box<Self>) -> Box<dyn Any> {
+    fn into_value(self) -> Box<dyn Any> {
         Box::new(self.0)
     }
 
@@ -780,6 +737,7 @@ where
 
 /// A context value, kept as its own type so `downcast` finds it.
 trait ContextValue: Display + Send + Sync + 'static {
+    fn value_type(&self) -> TypeId;
     fn value(&self) -> &dyn Any;
     fn value_mut(&mut self) -> &mut dyn Any;
     fn into_value(self: Box<Self>) -> Box<dyn Any>;
@@ -797,6 +755,10 @@ impl<C> ContextValue for Contextual<C>
 where
     C: Display + Send + Sync + 'static,
 {
+    fn value_type(&self) -> TypeId {
+        TypeId::of::<C>()
+    }
+
     fn value(&self) -> &dyn Any {
         &self.0
     }
@@ -810,67 +772,211 @@ where
     }
 }
 
-impl Layer {
-    /// The layer below as a standard error.
-    fn below_head(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        match &self.below {
-            Below::Source(source) => source.object.as_error(),
-            Below::Layer(error) => error.head(),
+/// One allocation of an [`Error`], reached through [`ThinBox`]: the source
+/// with the first context added to it ([`SourceLayer`]), or each later context
+/// over the error below ([`ContextLayer`]).
+trait Layer: Send + Sync + 'static {
+    /// The outermost cause in this layer.
+    fn head(&self) -> &(dyn StdError + Send + Sync + 'static);
+
+    /// The empty context slot a new context fills instead of adding a layer.
+    fn free_context(&mut self) -> Option<&mut Option<ContextRepr>>;
+
+    fn backtrace(&self) -> &Backtrace;
+
+    /// The outermost context value or source whose type is `target`.
+    fn find(&self, target: TypeId) -> Option<&dyn Any>;
+
+    fn find_mut(&mut self, target: TypeId) -> Option<&mut dyn Any>;
+
+    /// Takes out what [`Layer::find`] finds, dropping the rest.
+    fn take(self: Box<Self>, target: TypeId) -> Option<Box<dyn Any>>;
+
+    /// `{:#?}`: each context over the structure below it, down to the source.
+    fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+/// A source and the first context added to it.
+struct SourceLayer<O> {
+    context: Option<ContextRepr>,
+    backtrace: Backtrace,
+    object: O,
+}
+
+impl<O: SourceObject> Layer for SourceLayer<O> {
+    fn head(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        if self.context.is_some() {
+            self
+        } else {
+            self.object.as_error()
         }
+    }
+
+    fn free_context(&mut self) -> Option<&mut Option<ContextRepr>> {
+        self.context.is_none().then_some(&mut self.context)
+    }
+
+    fn backtrace(&self) -> &Backtrace {
+        &self.backtrace
+    }
+
+    fn find(&self, target: TypeId) -> Option<&dyn Any> {
+        if let Some(context) = self
+            .context
+            .as_ref()
+            .filter(|context| context.value_type() == target)
+        {
+            return Some(context.value());
+        }
+        (self.object.value_type() == target).then(|| self.object.value())
+    }
+
+    fn find_mut(&mut self, target: TypeId) -> Option<&mut dyn Any> {
+        if let Some(context) = self
+            .context
+            .as_mut()
+            .filter(|context| context.value_type() == target)
+        {
+            return Some(context.value_mut());
+        }
+        (self.object.value_type() == target).then(|| self.object.value_mut())
+    }
+
+    fn take(self: Box<Self>, target: TypeId) -> Option<Box<dyn Any>> {
+        let Self {
+            context, object, ..
+        } = *self;
+        if let Some(context) = context.filter(|context| context.value_type() == target) {
+            return Some(context.into_value());
+        }
+        (object.value_type() == target).then(|| object.into_value())
     }
 
     fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Some(context) = &self.context else {
-            return self.fmt_below_structure(f);
+            return self.object.fmt_structure(f);
         };
         f.debug_struct("Error")
             .field("context", &Quoted(context))
-            .field("source", &Structure(self))
+            .field(
+                "source",
+                &Structure(|f: &mut fmt::Formatter<'_>| self.object.fmt_structure(f)),
+            )
             .finish()
-    }
-
-    fn fmt_below_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.below {
-            Below::Source(source) => source.object.fmt_structure(f),
-            Below::Layer(error) => error.fmt_structure(f),
-        }
     }
 }
 
-/// A layer with a context is the chain item for that context; its `source()`
-/// is the layer below. ([`Error::head`] never hands out a bare source's layer.)
-impl Display for Layer {
+/// The chain item for the layer's context, whose `source()` is the source.
+/// ([`Layer::head`] hands it out only when the context is set.)
+impl<O: SourceObject> Display for SourceLayer<O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.context {
             Some(context) => Display::fmt(context, f),
-            None => Display::fmt(self.below_head(), f),
+            None => Display::fmt(self.object.as_error(), f),
         }
     }
 }
 
-impl Debug for Layer {
+impl<O: SourceObject> Debug for SourceLayer<O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_structure(f)
     }
 }
 
-impl StdError for Layer {
+impl<O: SourceObject> StdError for SourceLayer<O> {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         if self.context.is_some() {
-            Some(self.below_head())
+            Some(self.object.as_error())
         } else {
-            self.below_head().source()
+            self.object.as_error().source()
         }
+    }
+}
+
+/// A context added over an error that already has one.
+struct ContextLayer {
+    context: ContextRepr,
+    below: Error,
+}
+
+impl Layer for ContextLayer {
+    fn head(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        self
+    }
+
+    fn free_context(&mut self) -> Option<&mut Option<ContextRepr>> {
+        None
+    }
+
+    fn backtrace(&self) -> &Backtrace {
+        self.below.backtrace()
+    }
+
+    fn find(&self, target: TypeId) -> Option<&dyn Any> {
+        if self.context.value_type() == target {
+            Some(self.context.value())
+        } else {
+            self.below.layer.get().find(target)
+        }
+    }
+
+    fn find_mut(&mut self, target: TypeId) -> Option<&mut dyn Any> {
+        if self.context.value_type() == target {
+            Some(self.context.value_mut())
+        } else {
+            self.below.layer.get_mut().find_mut(target)
+        }
+    }
+
+    fn take(self: Box<Self>, target: TypeId) -> Option<Box<dyn Any>> {
+        let Self { context, below } = *self;
+        if context.value_type() == target {
+            Some(context.into_value())
+        } else {
+            below.layer.take().take(target)
+        }
+    }
+
+    fn fmt_structure(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Error")
+            .field("context", &Quoted(&self.context))
+            .field(
+                "source",
+                &Structure(|f: &mut fmt::Formatter<'_>| self.below.fmt_structure(f)),
+            )
+            .finish()
+    }
+}
+
+/// The chain item for this context, whose `source()` is the layer below.
+impl Display for ContextLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.context, f)
+    }
+}
+
+impl Debug for ContextLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_structure(f)
+    }
+}
+
+impl StdError for ContextLayer {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self.below.head())
     }
 }
 
 /// What lies below a layer's context, rendered as its structure whatever the
 /// formatter's flags.
-struct Structure<'a>(&'a Layer);
+struct Structure<F>(F);
 
-impl Debug for Structure<'_> {
+impl<F> Debug for Structure<F>
+where
+    F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt_below_structure(f)
+        (self.0)(f)
     }
 }
 
