@@ -2,7 +2,6 @@
 use super::*;
 use crate::{BinaryPresentation, DocumentPublication};
 use std::collections::BTreeMap;
-use std::io::Read;
 
 async fn fetch(host: &HostHandle, path: &str, encoding: &str) -> (String, Vec<u8>) {
     let request = request(host.address(), "GET", path, &token(host), encoding);
@@ -33,11 +32,7 @@ async fn fetch(host: &HostHandle, path: &str, encoding: &str) -> (String, Vec<u8
 fn decoded(headers: &str, body: &[u8]) -> Vec<u8> {
     assert!(headers.contains("Vary: Accept-Encoding\r\n"));
     assert!(headers.contains("Content-Encoding: gzip\r\n"));
-    let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(body)
-        .read_to_end(&mut bytes)
-        .unwrap();
-    bytes
+    bmux_deflate::decompress(bmux_deflate::Format::Gzip, body, usize::MAX).unwrap()
 }
 
 #[tokio::test]

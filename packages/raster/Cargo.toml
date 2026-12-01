@@ -12,10 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_deflate = { workspace = true }
-gif       = { workspace = true, optional = true }
-libm      = { workspace = true }
-zune-core = { workspace = true, optional = true }
-zune-jpeg = { workspace = true, optional = true }
+libm         = { workspace = true }
 
 [dev-dependencies]
 # Fixtures record decoded pixels as SHA-256 digests.
@@ -24,7 +21,7 @@ sha2 = { workspace = true }
 [features]
 default          = []
 fail-on-warnings = []
-formats          = ["dep:gif", "dep:zune-core", "dep:zune-jpeg"]
+formats          = ["gif", "jpeg"]
 # GIF decoding (every frame, with its placement and disposal) and encoding.
 gif = []
 # Baseline and progressive JPEG decoding.

@@ -1220,12 +1220,11 @@ mod kitty_intake {
 
     #[test]
     fn compressed_transmissions_are_inflated() {
-        use std::io::Write;
-        let mut compressed = Vec::new();
-        let mut encoder =
-            flate2::write::ZlibEncoder::new(&mut compressed, flate2::Compression::default());
-        encoder.write_all(&[9_u8; 2 * 2 * 4]).unwrap();
-        encoder.finish().unwrap();
+        let compressed = bmux_deflate::compress(
+            bmux_deflate::Format::Zlib,
+            bmux_deflate::Level::Balanced,
+            &[9_u8; 2 * 2 * 4],
+        );
         let mut registry = ImageRegistry::default();
         let replies = intake(
             &mut registry,

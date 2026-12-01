@@ -1228,12 +1228,13 @@ fn finite_launch_status_before_wait_reports_drain() {
     for line in events.lines() {
         serde_json::from_str::<Value>(line).expect("finite event JSON");
     }
-    let mut decoder = gif::DecodeOptions::new()
-        .read_info(File::open(path.join("output.gif")).expect("finite GIF"))
-        .expect("finite GIF header");
+    let gif_bytes = std::fs::read(path.join("output.gif")).expect("finite GIF");
+    let mut decoder =
+        bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+            .expect("finite GIF header");
     let mut frames = 0;
     while decoder
-        .read_next_frame()
+        .next_frame()
         .expect("finite GIF frame")
         .is_some()
     {
@@ -1585,11 +1586,10 @@ fn gif_export_decodes_every_frame_and_animates() {
         .filter(|path| path.extension().is_some_and(|extension| extension == "gif"))
         .collect();
     assert_eq!(gifs.len(), 1, "one GIF expected in {path:?}");
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(File::open(&gifs[0]).expect("GIF artifact"))
-        .expect("valid GIF header and palette");
+    let gif_bytes = std::fs::read(&gifs[0]).expect("GIF artifact");
+    let mut decoder =
+        bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+            .expect("valid GIF header and palette");
     let width = decoder.width();
     let height = decoder.height();
     assert!(width > 0 && height > 0);
@@ -1599,26 +1599,26 @@ fn gif_export_decodes_every_frame_and_animates() {
     let mut first = None;
     let mut changed = false;
     while let Some(frame) = decoder
-        .read_next_frame()
+        .next_frame()
         .expect("decode complete GIF frame stream")
     {
-        assert!(u32::from(frame.left) + u32::from(frame.width) <= u32::from(width));
-        assert!(u32::from(frame.top) + u32::from(frame.height) <= u32::from(height));
+        assert!(u32::from(frame.info.left) + u32::from(frame.info.width) <= u32::from(width));
+        assert!(u32::from(frame.info.top) + u32::from(frame.info.height) <= u32::from(height));
         assert_eq!(
-            frame.buffer.len(),
-            usize::from(frame.width) * usize::from(frame.height) * 4
+            frame.rgba.len(),
+            usize::from(frame.info.width) * usize::from(frame.info.height) * 4
         );
         let previous_canvas = canvas.clone();
-        for row in 0..usize::from(frame.height) {
-            for column in 0..usize::from(frame.width) {
-                let source = (row * usize::from(frame.width) + column) * 4;
-                let destination = ((row + usize::from(frame.top)) * usize::from(width)
+        for row in 0..usize::from(frame.info.height) {
+            for column in 0..usize::from(frame.info.width) {
+                let source = (row * usize::from(frame.info.width) + column) * 4;
+                let destination = ((row + usize::from(frame.info.top)) * usize::from(width)
                     + column
-                    + usize::from(frame.left))
+                    + usize::from(frame.info.left))
                     * 4;
-                if frame.buffer[source + 3] != 0 {
+                if frame.rgba[source + 3] != 0 {
                     canvas[destination..destination + 4]
-                        .copy_from_slice(&frame.buffer[source..source + 4]);
+                        .copy_from_slice(&frame.rgba[source..source + 4]);
                 }
             }
         }
@@ -1627,18 +1627,18 @@ fn gif_export_decodes_every_frame_and_animates() {
         } else {
             first = Some(canvas.clone());
         }
-        duration += u64::from(frame.delay);
-        match frame.dispose {
-            gif::DisposalMethod::Previous => canvas = previous_canvas,
-            gif::DisposalMethod::Background => {
-                for row in 0..usize::from(frame.height) {
-                    let start = ((row + usize::from(frame.top)) * usize::from(width)
-                        + usize::from(frame.left))
+        duration += u64::from(frame.info.delay);
+        match frame.info.dispose {
+            bmux_raster::gif::Disposal::Previous => canvas = previous_canvas,
+            bmux_raster::gif::Disposal::Background => {
+                for row in 0..usize::from(frame.info.height) {
+                    let start = ((row + usize::from(frame.info.top)) * usize::from(width)
+                        + usize::from(frame.info.left))
                         * 4;
-                    canvas[start..start + usize::from(frame.width) * 4].fill(0);
+                    canvas[start..start + usize::from(frame.info.width) * 4].fill(0);
                 }
             }
-            gif::DisposalMethod::Any | gif::DisposalMethod::Keep => {}
+            bmux_raster::gif::Disposal::Any | bmux_raster::gif::Disposal::Keep => {}
         }
         frames += 1;
         assert!(frames <= 1000, "GIF exceeds fixture frame budget");
@@ -1872,15 +1872,14 @@ fn immediate_output_is_replayed_into_gif_without_screen_polling() {
     let status = env.wait_exit(&id);
     assert_eq!(status["output_drained"], true);
     let artifacts = env.finish(&id, "immediate-gif", &["gif"]);
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(File::open(artifacts.join("output.gif")).expect("immediate GIF"))
-        .expect("decode GIF");
+    let gif_bytes = std::fs::read(artifacts.join("output.gif")).expect("immediate GIF");
+    let mut decoder =
+        bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+            .expect("decode GIF");
     let mut has_red_output = false;
     let mut frames = 0;
-    while let Some(frame) = decoder.read_next_frame().expect("decode immediate frame") {
-        has_red_output |= frame.buffer.as_chunks::<4>().0.iter().any(|pixel| {
+    while let Some(frame) = decoder.next_frame().expect("decode immediate frame") {
+        has_red_output |= frame.rgba.as_chunks::<4>().0.iter().any(|pixel| {
             pixel[3] != 0
                 && pixel[0] > 80
                 && u16::from(pixel[0]) > u16::from(pixel[1]) * 2
@@ -1939,19 +1938,18 @@ fn animated_gif_preserves_ordered_output_and_final_exit_frame() {
 }
 
 fn gif_dominant_colors(path: &Path) -> Vec<usize> {
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(File::open(path).expect("animation GIF"))
-        .expect("GIF decoder");
+    let gif_bytes = std::fs::read(path).expect("animation GIF");
+    let mut decoder =
+        bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+            .expect("GIF decoder");
     let mut colors = Vec::new();
     let mut frames = 0;
-    while let Some(frame) = decoder.read_next_frame().expect("decode animation frame") {
+    while let Some(frame) = decoder.next_frame().expect("decode animation frame") {
         frames += 1;
         assert!(frames <= 1000, "unbounded animation");
         let mut counts = [0_usize; 3];
         for pixel in frame
-            .buffer
+            .rgba
             .as_chunks::<4>()
             .0
             .iter()

@@ -1,8 +1,16 @@
 # bmux_raster
 
-Neutral, bounded pixel operations for BMUX. PNG support is always available;
-`formats` adds JPEG, GIF (first displayed frame) and BMP input. Callers supply
-image dimension and allocation limits; surface-wide budgets, placement,
-clipboard policy and terminal protocol negotiation stay in their owners.
-Rendered samples use tightly packed straight-alpha RGBA8. PNG validation
-consumes the image data; reading dimensions alone does not establish validity.
+Neutral, bounded pixel operations for BMUX, with BMUX's own image codecs. PNG
+decoding and encoding is always available (`png`); `gif` adds GIF decoding
+(every frame, with placement and disposal) and encoding, `jpeg` adds baseline
+and progressive JPEG decoding, and `formats` enables both plus BMP input for
+`decode`. Callers supply image dimension and allocation limits; surface-wide
+budgets, placement, clipboard policy and terminal protocol negotiation stay in
+their owners. Rendered samples use tightly packed straight-alpha RGBA8. PNG
+validation consumes the image data; reading dimensions alone does not
+establish validity.
+
+The codecs are checked against outputs frozen from the crates they replaced
+(png 0.18.1, gif 0.14.2, zune-jpeg 0.5.15) by `tools/codec-reference`, over
+PngSuite, encoder-made and hand-built corpora and deterministic corruptions of
+each.

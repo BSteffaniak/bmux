@@ -6,7 +6,7 @@ use bmux_recording_protocol::{
     RECORDING_FORMAT_VERSION, read_frames,
 };
 use font8x8::UnicodeFonts;
-use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat};
+use bmux_raster::gif::{Encoder as GifEncoder, IndexedFrame as GifFrame, Repeat};
 use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -1424,7 +1424,7 @@ fn export_recording_gif(
     let mut current_rows = max_rows;
     let mut emitted_frames = 0_u32;
     let mut processed_frame_events = 0_u32;
-    let mut pending_frame = None::<(GifFrame<'static>, u64)>;
+    let mut pending_frame = None::<(GifFrame, u64)>;
     let mut previous_pixels = Vec::new();
     let mut cursor_state = CursorReplayState::default();
     let mut snapshot_cursor_state = None::<RecordedCursorSnapshot>;
@@ -1739,7 +1739,8 @@ fn export_recording_gif(
         }
         previous_pixels.clone_from(&pixels);
         let mut frame =
-            GifFrame::from_rgba_speed(width, height, &mut pixels, GIF_QUANTIZATION_SAMPLE_FACTOR);
+            GifFrame::from_rgba(width, height, &mut pixels, GIF_QUANTIZATION_SAMPLE_FACTOR)
+                .context("failed quantizing gif frame")?;
         let start_cs = gif_centiseconds(frame_time_ns);
         if let Some((mut previous, previous_cs)) = pending_frame.take() {
             write_gif_hold(
@@ -1748,7 +1749,7 @@ fn export_recording_gif(
                 start_cs.saturating_sub(previous_cs),
             )?;
         }
-        frame.delay = 0;
+        frame.info.delay = 0;
         pending_frame = Some((frame, start_cs));
         profiler.record_encode(encode_started_at);
         previous_visual_state = Some(visual_state);
@@ -1766,6 +1767,7 @@ fn export_recording_gif(
                 .max(2),
         )?;
     }
+    encoder.finish().context("failed finishing gif")?;
     progress.finish(processed_frame_events, emitted_frames);
     profiler.finish(processed_frame_events, emitted_frames);
 
@@ -1868,7 +1870,7 @@ fn gif_centiseconds(nanoseconds: u64) -> u64 {
 /// one-centisecond remainder, which common viewers would play as 100ms.
 fn write_gif_hold(
     encoder: &mut GifEncoder<impl Write>,
-    frame: &mut GifFrame<'_>,
+    frame: &mut GifFrame,
     mut centiseconds: u64,
 ) -> Result<()> {
     while centiseconds > 0 {
@@ -1876,7 +1878,7 @@ fn write_gif_hold(
         if centiseconds - delay == 1 {
             delay -= 1;
         }
-        frame.delay = u16::try_from(delay).expect("bounded GIF delay");
+        frame.info.delay = u16::try_from(delay).expect("bounded GIF delay");
         encoder
             .write_frame(frame)
             .context("failed writing gif frame")?;
@@ -3640,14 +3642,13 @@ mod tests {
     #[ignore = "requires two explicitly owned export probe paths"]
     fn decoded_export_probe_matches_every_frame_and_delay() {
         fn decode(path: &str) -> Vec<(Vec<u8>, u16)> {
-            let mut options = gif::DecodeOptions::new();
-            options.set_color_output(gif::ColorOutput::RGBA);
-            let mut decoder = options
-                .read_info(std::fs::File::open(path).unwrap())
-                .unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let mut decoder =
+                bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+                    .unwrap();
             let mut frames = Vec::new();
-            while let Some(frame) = decoder.read_next_frame().unwrap() {
-                frames.push((frame.buffer.to_vec(), frame.delay));
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                frames.push((frame.rgba, frame.info.delay));
             }
             frames
         }
@@ -3740,14 +3741,13 @@ mod tests {
             10,
         )
         .expect("export test GIF");
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut decoder = options
-            .read_info(std::fs::File::open(&output).expect("GIF file"))
-            .expect("decode GIF header");
+        let bytes = std::fs::read(&output).expect("GIF file");
+        let mut decoder =
+            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+                .expect("decode GIF header");
         let mut final_pixels = None;
-        while let Some(frame) = decoder.read_next_frame().expect("decode GIF frame") {
-            final_pixels = Some(frame.buffer.to_vec());
+        while let Some(frame) = decoder.next_frame().expect("decode GIF frame") {
+            final_pixels = Some(frame.rgba);
         }
         drop(decoder);
         std::fs::remove_dir_all(directory).expect("test cleanup");
@@ -3833,14 +3833,12 @@ mod tests {
             false,
         )
         .unwrap();
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut decoder = options
-            .read_info(std::fs::File::open(output).unwrap())
-            .unwrap();
+        let bytes = std::fs::read(output).unwrap();
+        let mut decoder =
+            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
         let mut frames = Vec::new();
-        while let Some(frame) = decoder.read_next_frame().unwrap() {
-            frames.push((frame.delay, frame.buffer.to_vec()));
+        while let Some(frame) = decoder.next_frame().unwrap() {
+            frames.push((frame.info.delay, frame.rgba));
         }
         drop(decoder);
         std::fs::remove_dir_all(directory).unwrap();
@@ -3914,16 +3912,16 @@ mod tests {
         {
             let mut encoder = GifEncoder::new(&mut bytes, 1, 1, &[]).unwrap();
             let mut pixel = [0, 0, 0, 255];
-            let mut frame = GifFrame::from_rgba_speed(1, 1, &mut pixel, 1);
+            let mut frame = GifFrame::from_rgba(1, 1, &mut pixel, 1).unwrap();
             write_gif_hold(&mut encoder, &mut frame, 65_536).unwrap();
+            encoder.finish().unwrap();
         }
-        let mut decoder = gif::DecodeOptions::new()
-            .read_info(bytes.as_slice())
-            .unwrap();
+        let mut decoder =
+            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
         let mut total = 0;
-        while let Some(frame) = decoder.read_next_frame().unwrap() {
-            assert!(frame.delay >= 2);
-            total += u64::from(frame.delay);
+        while let Some(frame) = decoder.next_frame().unwrap() {
+            assert!(frame.info.delay >= 2);
+            total += u64::from(frame.info.delay);
         }
         assert_eq!(total, 65_536);
     }
@@ -3985,17 +3983,15 @@ mod tests {
             24,
         )
         .unwrap();
-        let mut options = gif::DecodeOptions::new();
-        options.set_color_output(gif::ColorOutput::RGBA);
-        let mut decoder = options
-            .read_info(std::fs::File::open(output).unwrap())
-            .unwrap();
+        let bytes = std::fs::read(output).unwrap();
+        let mut decoder =
+            bmux_raster::gif::Decoder::new(&bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT).unwrap();
         let (mut red, mut green) = (false, false);
         let mut duration_cs = 0_u64;
-        while let Some(frame) = decoder.read_next_frame().unwrap() {
-            duration_cs += u64::from(frame.delay);
+        while let Some(frame) = decoder.next_frame().unwrap() {
+            duration_cs += u64::from(frame.info.delay);
             for pixel in frame
-                .buffer
+                .rgba
                 .as_chunks::<4>()
                 .0
                 .iter()

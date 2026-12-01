@@ -929,19 +929,18 @@ fn interactive_gif_preserves_output_and_resize() {
     let (report, transcript) = fixture.interactive("gif");
     assert_eq!(report["restored"], true);
     assert_complete(&fixture, &transcript, 0);
-    let mut options = gif::DecodeOptions::new();
-    options.set_color_output(gif::ColorOutput::RGBA);
-    let mut decoder = options
-        .read_info(fs::File::open(fixture.root.join("animation.gif")).expect("explicit GIF"))
-        .expect("decode real recording GIF");
+    let gif_bytes = std::fs::read(fixture.root.join("animation.gif")).expect("explicit GIF");
+    let mut decoder =
+        bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
+            .expect("decode real recording GIF");
     let mut red = false;
     let mut green = false;
     let mut frames = 0;
-    while let Some(frame) = decoder.read_next_frame().expect("GIF frame") {
+    while let Some(frame) = decoder.next_frame().expect("GIF frame") {
         frames += 1;
         assert!(frames <= 1000);
         for pixel in frame
-            .buffer
+            .rgba
             .as_chunks::<4>()
             .0
             .iter()

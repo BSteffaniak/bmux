@@ -2,15 +2,15 @@
 use crate::model::{ImagePayload, PixelBuffer, PixelFormat};
 use bmux_tui::geometry::Rect;
 
-/// Incremental RGBA PNG encoding. Each compression/filter input is at most one
-/// validated row (16 KiB); cancellation is checked between rows and before
-/// finalization. Native PNG passthrough never calls this function.
+/// Incremental RGBA PNG encoding: one row at a time, image data leaving in IDAT chunks of
+/// at most 16 KiB, cancellation checked between rows and before finalization (a cancelled
+/// encoding publishes nothing). Native PNG passthrough never calls this function.
 #[cfg(any(feature = "kitty", feature = "iterm2"))]
 pub(crate) fn encode_rgba_png_cancellable(
     pixels: &PixelBuffer,
     mut cancelled: impl FnMut() -> bool,
 ) -> std::io::Result<Vec<u8>> {
-    use std::io::Write;
+    use bmux_raster::png::{ColorType, Compression, Layout, RowEncoder};
     let interrupted =
         || std::io::Error::new(std::io::ErrorKind::Interrupted, "PNG encoding cancelled");
     if cancelled() {
@@ -25,66 +25,61 @@ pub(crate) fn encode_rgba_png_cancellable(
     {
         return Err(std::io::Error::other("invalid RGBA PNG dimensions"));
     }
-    // A shared callback permits the output sink to reject publication during
-    // explicit finalization and the codec's Drop finalization paths as well.
-    let callback = std::cell::RefCell::new(&mut cancelled);
-    struct Sink<'a, F> {
-        bytes: &'a mut Vec<u8>,
-        cancelled: &'a std::cell::RefCell<F>,
-    }
-    impl<F: FnMut() -> bool> Write for Sink<'_, F> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if (self.cancelled.borrow_mut())() {
-                return Err(std::io::Error::other("PNG output cancelled"));
-            }
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            if (self.cancelled.borrow_mut())() {
-                Err(std::io::Error::other("PNG flush cancelled"))
-            } else {
-                Ok(())
-            }
-        }
-    }
+    let layout = Layout {
+        color: ColorType::Rgba,
+        sixteen_bit: false,
+    };
     let mut bytes = Vec::new();
-    {
-        let sink = Sink {
-            bytes: &mut bytes,
-            cancelled: &callback,
-        };
-        let mut encoder = png::Encoder::new(sink, pixels.width, pixels.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        // Fast selects the locked fdeflate streaming backend. Feed at most one
-        // row per call; output chunks are capped at 16 KiB. Finalization retains
-        // compressor state (not the whole raster). Cancellation on the sink also
-        // prevents trailer/IDAT publication during drop.
-        encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::Filter::Adaptive);
-        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-        let mut stream = writer
-            .stream_writer_with_size(16 * 1024)
-            .map_err(std::io::Error::other)?;
-        for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
-            if (callback.borrow_mut())() {
-                return Err(interrupted());
-            }
-            stream.write_all(row)?;
-        }
-        if (callback.borrow_mut())() {
+    let mut encoder = RowEncoder::new(
+        pixels.width,
+        pixels.height,
+        layout,
+        Compression::Fast,
+        16 * 1024,
+        &mut bytes,
+    )
+    .map_err(std::io::Error::other)?;
+    for row in pixels.data.chunks_exact(pixels.width as usize * 4) {
+        if cancelled() {
             return Err(interrupted());
         }
-        stream.finish().map_err(std::io::Error::other)?;
-        writer.finish().map_err(std::io::Error::other)?;
+        encoder
+            .write_row(row, &mut bytes)
+            .map_err(std::io::Error::other)?;
     }
+    if cancelled() {
+        return Err(interrupted());
+    }
+    encoder.finish(&mut bytes).map_err(std::io::Error::other)?;
     Ok(bytes)
 }
 
 #[cfg(all(test, any(feature = "kitty", feature = "iterm2")))]
 mod png_cancellation_tests {
     use super::*;
+
+    /// A 3x1 eight-bit indexed PNG with a three-entry palette and partial transparency.
+    fn indexed_png() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            png.extend_from_slice(&body);
+            png.extend_from_slice(&bmux_deflate::checksum::crc32(&body).to_be_bytes());
+        };
+        chunk(b"IHDR", &[0, 0, 0, 3, 0, 0, 0, 1, 8, 3, 0, 0, 0]);
+        chunk(b"PLTE", &[255, 0, 0, 0, 255, 0, 0, 0, 255]);
+        chunk(b"tRNS", &[0, 127, 255]);
+        let image_data = bmux_deflate::compress(
+            bmux_deflate::Format::Zlib,
+            bmux_deflate::Level::Balanced,
+            &[0, 0, 1, 2],
+        );
+        chunk(b"IDAT", &image_data);
+        chunk(b"IEND", &[]);
+        png
+    }
 
     #[test]
     fn incremental_decode_matches_pixels_and_stops_during_rows() {
@@ -107,7 +102,7 @@ mod png_cancellation_tests {
                 .unwrap()
                 .rgba
         );
-        for stop in [1, 3, 12, 26, count] {
+        for stop in [1, 2, 3, 12, count] {
             let mut steps = 0;
             let error = decode_png_cancellable(&png, 64 * 1024 * 1024, || {
                 steps += 1;
@@ -131,43 +126,29 @@ mod png_cancellation_tests {
             174, 66, 96, 130,
         ];
         let mut cases = vec![adam7.to_vec()];
-        for (color, depth, data) in [
+        let layouts = |color, sixteen_bit| bmux_raster::png::Layout { color, sixteen_bit };
+        for (layout, data) in [
             (
-                png::ColorType::Grayscale,
-                png::BitDepth::Eight,
+                layouts(bmux_raster::png::ColorType::Gray, false),
                 vec![0, 127, 255],
             ),
             (
-                png::ColorType::GrayscaleAlpha,
-                png::BitDepth::Eight,
+                layouts(bmux_raster::png::ColorType::GrayAlpha, false),
                 vec![0, 255, 127, 83, 255, 0],
             ),
             (
-                png::ColorType::Rgb,
-                png::BitDepth::Sixteen,
+                layouts(bmux_raster::png::ColorType::Rgb, true),
                 vec![
                     0, 0, 0, 128, 255, 255, 128, 0, 1, 0, 127, 255, 13, 17, 211, 91, 42, 198,
                 ],
             ),
-            (png::ColorType::Indexed, png::BitDepth::Eight, vec![0, 1, 2]),
         ] {
-            let mut bytes = Vec::new();
-            {
-                let mut encoder = png::Encoder::new(&mut bytes, 3, 1);
-                encoder.set_color(color);
-                encoder.set_depth(depth);
-                if color == png::ColorType::Indexed {
-                    encoder.set_palette(vec![255, 0, 0, 0, 255, 0, 0, 0, 255]);
-                    encoder.set_trns(vec![0, 127, 255]);
-                }
-                encoder
-                    .write_header()
-                    .unwrap()
-                    .write_image_data(&data)
-                    .unwrap();
-            }
-            cases.push(bytes);
+            cases.push(
+                bmux_raster::png::encode(3, 1, layout, &data, bmux_raster::png::Compression::Fast)
+                    .unwrap(),
+            );
         }
+        cases.push(indexed_png());
         for bytes in cases {
             let actual = decode_png_cancellable(&bytes, 64 * 1024 * 1024, || false).unwrap();
             assert_eq!(
@@ -304,90 +285,42 @@ pub(super) fn pixels(payload: &ImagePayload) -> std::io::Result<PixelBuffer> {
     Ok(pixels.clone())
 }
 
-/// Decode PNG rows with the locked codec's expansion/interlace implementation.
-/// Limit metadata allocations as well as dimensions before raster allocation.
+/// Decode PNG rows (palettes, low bit depths and transparency expanded, interlacing
+/// undone) to RGBA8, polling for cancellation before each row. Metadata allocations are
+/// limited as well as dimensions before raster allocation; textual metadata and color
+/// profiles are skipped unread.
 pub(crate) fn decode_png_cancellable(
     data: &[u8],
     max_bytes: usize,
     mut cancelled: impl FnMut() -> bool,
 ) -> std::io::Result<PixelBuffer> {
-    let callback = std::cell::RefCell::new(&mut cancelled);
-    let check = || {
-        if (callback.borrow_mut())() {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "PNG decoding cancelled",
-            ))
-        } else {
-            Ok(())
-        }
+    use bmux_raster::png::{Decoder, Error, Options};
+    let interrupted =
+        || std::io::Error::new(std::io::ErrorKind::Interrupted, "PNG decoding cancelled");
+    let failed = |error: Error| match error {
+        Error::Cancelled => interrupted(),
+        error => std::io::Error::other(error),
     };
-    check()?;
+    if cancelled() {
+        return Err(interrupted());
+    }
     if data.len() > max_bytes {
         return Err(std::io::Error::other("PNG input exceeds budget"));
     }
-    // Cap each codec input observation, including read_info metadata parsing.
-    // Terminal errors (not Interrupted) prevent read_exact retry loops.
-    struct Input<'a, F> {
-        cursor: std::io::Cursor<&'a [u8]>,
-        callback: &'a std::cell::RefCell<F>,
-    }
-    impl<F: FnMut() -> bool> std::io::Read for Input<'_, F> {
-        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-            if (self.callback.borrow_mut())() {
-                return Err(std::io::Error::other("PNG input cancelled"));
-            }
-            let size = bytes.len().min(4096);
-            std::io::Read::read(&mut self.cursor, &mut bytes[..size])
-        }
-    }
-    impl<F: FnMut() -> bool> std::io::BufRead for Input<'_, F> {
-        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            if (self.callback.borrow_mut())() {
-                return Err(std::io::Error::other("PNG input cancelled"));
-            }
-            let bytes = std::io::BufRead::fill_buf(&mut self.cursor)?;
-            Ok(&bytes[..bytes.len().min(4096)])
-        }
-        fn consume(&mut self, amount: usize) {
-            std::io::BufRead::consume(&mut self.cursor, amount);
-        }
-    }
-    impl<F: FnMut() -> bool> std::io::Seek for Input<'_, F> {
-        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-            if (self.callback.borrow_mut())() {
-                return Err(std::io::Error::other("PNG input cancelled"));
-            }
-            std::io::Seek::seek(&mut self.cursor, pos)
-        }
-    }
-    let input = Input {
-        cursor: std::io::Cursor::new(data),
-        callback: &callback,
+    let options = Options {
+        max_width: u32::MAX,
+        max_height: u32::MAX,
+        budget: max_bytes as u64,
+        text: false,
+        icc_profile: false,
     };
-    let mut decoder = png::Decoder::new_with_limits(input, png::Limits { bytes: max_bytes });
-    // Ancillary compressed metadata is not needed for the existing raw-pixel
-    // result. Avoid uninterruptible metadata decompression inside read_info.
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(|error| {
-        check()
-            .err()
-            .unwrap_or_else(|| std::io::Error::other(error))
-    })?;
-    check()?;
-    let (width, height) = (reader.info().width, reader.info().height);
-    let (color, depth) = reader.output_color_type();
-    let channels = color.samples();
-    let sample_bytes = if depth == png::BitDepth::Sixteen {
-        2
-    } else {
-        1
-    };
-    let stride = width as usize * channels * sample_bytes;
-    let length = stride
-        .checked_mul(height as usize)
+    let decoder = Decoder::new(data, &options).map_err(failed)?;
+    if cancelled() {
+        return Err(interrupted());
+    }
+    let (width, height) = (decoder.header().width, decoder.header().height);
+    let length = decoder
+        .output_len()
         .ok_or_else(|| std::io::Error::other("PNG size overflow"))?;
     if width == 0
         || height == 0
@@ -398,63 +331,32 @@ pub(crate) fn decode_png_cancellable(
     {
         return Err(std::io::Error::other("PNG dimensions exceed budget"));
     }
-    let mut decoded = vec![0; length];
-    let mut line = 0;
-    loop {
-        check()?;
-        let Some(row) = reader.next_interlaced_row().map_err(|error| {
-            check()
-                .err()
-                .unwrap_or_else(|| std::io::Error::other(error))
-        })?
-        else {
-            break;
-        };
-        match row.interlace() {
-            png::InterlaceInfo::Null(_) => {
-                decoded[line * stride..(line + 1) * stride].copy_from_slice(row.data());
-                line += 1;
-            }
-            png::InterlaceInfo::Adam7(info) => png::expand_interlaced_row(
-                &mut decoded,
-                stride,
-                row.data(),
-                info,
-                (channels * sample_bytes * 8) as u8,
-            ),
-        }
-    }
-    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-    for row in decoded.chunks_exact(stride) {
-        check()?;
-        for pixel in row.chunks_exact(channels * sample_bytes) {
-            let channel = |i: usize| {
-                if sample_bytes == 1 {
-                    pixel[i]
-                } else {
-                    // image's u16 -> u8 conversion rounds a full-range sample.
-                    let value = u32::from(u16::from_be_bytes([pixel[i * 2], pixel[i * 2 + 1]]));
-                    ((value + 128) / 257) as u8
-                }
+    let mut rgba = vec![0; width as usize * height as usize * 4];
+    if decoder.layout().sixteen_bit {
+        let mut samples = vec![0; length];
+        decoder
+            .decode_into(&mut samples, &mut cancelled)
+            .map_err(failed)?;
+        // A full-range sixteen-bit sample rounds to the nearest eight-bit one.
+        let narrow = |pair: &[u8]| ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) + 128) / 257) as u8;
+        let channels = decoder.layout().color.channels();
+        for (from, to) in samples
+            .chunks_exact(2 * channels)
+            .zip(rgba.as_chunks_mut::<4>().0)
+        {
+            let first = narrow(&from[..2]);
+            let channel = |c: usize| narrow(&from[2 * c..2 * c + 2]);
+            *to = match channels {
+                1 => [first, first, first, 255],
+                2 => [first, first, first, channel(1)],
+                3 => [first, channel(1), channel(2), 255],
+                _ => [first, channel(1), channel(2), channel(3)],
             };
-            match color {
-                png::ColorType::Grayscale => {
-                    rgba.extend_from_slice(&[channel(0), channel(0), channel(0), 255])
-                }
-                png::ColorType::GrayscaleAlpha => {
-                    rgba.extend_from_slice(&[channel(0), channel(0), channel(0), channel(1)])
-                }
-                png::ColorType::Rgb => {
-                    rgba.extend_from_slice(&[channel(0), channel(1), channel(2), 255])
-                }
-                png::ColorType::Rgba => {
-                    rgba.extend_from_slice(&[channel(0), channel(1), channel(2), channel(3)])
-                }
-                png::ColorType::Indexed => {
-                    return Err(std::io::Error::other("unexpanded PNG palette"));
-                }
-            }
         }
+    } else {
+        decoder
+            .decode_rgba8_into(&mut rgba, &mut cancelled)
+            .map_err(failed)?;
     }
     Ok(PixelBuffer {
         width,

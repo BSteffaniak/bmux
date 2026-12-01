@@ -34,12 +34,6 @@ forbid = [
 # as it is, to audit later; none are left).
 
 [[audit]]
-name = "adler2"
-version = "^2"
-verdict = "pure"
-reason = "Adler-32."
-
-[[audit]]
 name = "ahash"
 version = "^0.8"
 verdict = "restricted"
@@ -148,12 +142,6 @@ verdict = "pure"
 reason = "CPU feature detection (fixed per host)."
 
 [[audit]]
-name = "crc32fast"
-version = "^1"
-verdict = "pure"
-reason = "CRC-32."
-
-[[audit]]
 name = "crypto-common"
 version = "^0.2"
 verdict = "pure"
@@ -218,18 +206,6 @@ name = "fastrand"
 version = "^2"
 verdict = "restricted"
 reason = "Thread-local generator seeded from the OS. No scanned crate may call it (rand-like entry points are forbidden); reached only inside other dependencies."
-
-[[audit]]
-name = "fdeflate"
-version = "=0.3.7"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
-
-[[audit]]
-name = "flate2"
-version = "^1"
-verdict = "not-run"
-reason = "Linked through png; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
 name = "flume"
@@ -634,18 +610,6 @@ verdict = "pure"
 reason = "Byte searching."
 
 [[audit]]
-name = "miniz_oxide"
-version = "=0.8.9"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
-
-[[audit]]
-name = "miniz_oxide"
-version = "=0.9.1"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
-
-[[audit]]
 name = "mio"
 version = "^1"
 verdict = "not-run"
@@ -776,12 +740,6 @@ name = "pin-utils"
 version = "^0.1"
 verdict = "pure"
 reason = "Pin helpers."
-
-[[audit]]
-name = "png"
-version = "=0.18.1"
-verdict = "pure"
-reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
 name = "potential_utf"
@@ -1004,12 +962,6 @@ name = "signal-hook-registry"
 version = "^1"
 verdict = "not-run"
 reason = "Linked through tokio; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
-
-[[audit]]
-name = "simd-adler32"
-version = "^0.3"
-verdict = "pure"
-reason = "Adler-32."
 
 [[audit]]
 name = "simvar"
@@ -1502,12 +1454,6 @@ name = "zerovec"
 version = "^0.11"
 verdict = "not-run"
 reason = "Linked through icu_collections, icu_locale_core, icu_normalizer and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
-
-[[audit]]
-name = "zlib-rs"
-version = "^0.6"
-verdict = "not-run"
-reason = "Linked through flate2; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
 name = "zmij"

@@ -433,8 +433,9 @@ bmux_mobile_core            = { workspace = true }
 bmux_plugin_schema          = { workspace = true }
 # Remote-access acceptance tests drive real terminals and run a loopback relay.
 bmux_pty                   = { workspace = true, features = ["native"] }
+# Recording tests decode the GIFs they export.
+bmux_raster                = { workspace = true, features = ["gif"] }
 bmux_workspaces_plugin_api = { workspace = true }
-gif                        = { workspace = true }
 iroh                       = { workspace = true }
 iroh-relay                 = { workspace = true, features = ["server"] }
 serde_json                 = { workspace = true }

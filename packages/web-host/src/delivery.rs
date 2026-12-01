@@ -1,8 +1,5 @@
 //! Publication-local HTTP representations. No request performs compression.
-use std::io::{self, Write};
 use std::sync::Arc;
-
-use flate2::{Compression, write::GzEncoder};
 
 // Aggregate per-publication limits, independent of feed/resource budgets.
 const MIN_BYTES: usize = 1024;
@@ -43,24 +40,6 @@ impl Cache {
     }
 }
 
-struct LimitedBytes {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Write for LimitedBytes {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > self.limit - self.bytes.len() {
-            return Err(io::Error::other("gzip cache budget exceeded"));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 impl Budget {
     fn encode(&mut self, bytes: &[u8]) -> Option<Arc<[u8]>> {
         // PNG is already compressed, including opaque snapshot submissions.
@@ -73,13 +52,10 @@ impl Budget {
         }
         self.input -= bytes.len();
         let limit = self.output.min(bytes.len() - 1);
-        let writer = LimitedBytes {
-            bytes: Vec::with_capacity(limit),
-            limit,
-        };
-        let mut encoder = GzEncoder::new(writer, Compression::fast());
-        encoder.write_all(bytes).ok()?;
-        let bytes = encoder.finish().ok()?.bytes;
+        let bytes = bmux_deflate::compress(bmux_deflate::Format::Gzip, bmux_deflate::Level::Fast, bytes);
+        if bytes.len() > limit {
+            return None;
+        }
         self.output -= bytes.len();
         Some(bytes.into())
     }
@@ -192,7 +168,6 @@ pub(crate) struct Selected<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
     fn negotiated_gzip_decodes_to_identical_bytes_and_reuses_cache() {
@@ -202,10 +177,8 @@ mod tests {
             .select(&bytes, cache.json.as_ref())
             .unwrap();
         assert!(selected.gzip);
-        let mut decoded = Vec::new();
-        flate2::read::GzDecoder::new(selected.bytes)
-            .read_to_end(&mut decoded)
-            .unwrap();
+        let decoded =
+            bmux_deflate::decompress(bmux_deflate::Format::Gzip, selected.bytes, usize::MAX).unwrap();
         assert_eq!(decoded, bytes);
         let cloned = cache.clone();
         assert!(Arc::ptr_eq(

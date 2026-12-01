@@ -456,14 +456,10 @@ ab_glyph = { version = "0.2.32" }
 anyhow = { version = "1.0.104", default-features = false }
 chrono = { version = "0.4.45", default-features = false }
 clap = { version = "4.6.9", default-features = false }
-flate2 = { version = "1", default-features = false, features = [
-    "rust_backend",
-] }
 font8x8 = { version = "0.3.1", features = ["unicode"] }
 fontdb = { version = "0.24.0" }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
-gif = { version = "0.14.2" }
 iroh = { version = "1.5.0", default-features = true }
 iroh-relay = { version = "1.5.0", default-features = false }
 js-sys = { version = "0.3.107" }
@@ -474,7 +470,6 @@ libm = { version = "0.2.16", default-features = false }
 log = { version = "0.4.35", default-features = false }
 lz4_flex = { version = "0.14", default-features = false }
 memchr = { version = "2.8.3", default-features = false, features = ["std"] }
-png = { version = "0.18.1", default-features = false }
 proc-macro2 = { version = "1.0.107", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
@@ -527,8 +522,6 @@ web-sys = { version = "0.3.107" }
 web-time = { version = "1.1.0", default-features = false }
 webpki-roots = { version = "1.0.12", default-features = false }
 windows-sys = { version = "0.61.2" }
-zune-core = { version = "0.5.3", default-features = false }
-zune-jpeg = { version = "0.5.15" }
 # Dev-only: validates BPDL-to-WIT lowering against the reference WIT parser.
 wit-parser = { version = "0.263.0", default-features = false }
 x11rb      = { version = "0.14.0", default-features = false }

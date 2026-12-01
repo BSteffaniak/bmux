@@ -15,9 +15,8 @@ bmux_attach_image_protocol = { workspace = true }
 bmux_ipc                   = { workspace = true }
 bmux_raster                = { workspace = true, features = ["formats"] }
 bmux_tui                   = { workspace = true }
-flate2                     = { workspace = true, optional = true }
+bmux_deflate               = { workspace = true, optional = true }
 memchr                     = { workspace = true }
-png                        = { workspace = true }
 serde                      = { workspace = true, features = ["derive", "std"] }
 switchy_uuid               = { workspace = true }
 
@@ -44,5 +43,5 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
 ]
 iterm2 = []
-kitty = ["dep:flate2"]
+kitty = ["dep:bmux_deflate"]
 sixel = []

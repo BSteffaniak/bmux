@@ -155,22 +155,16 @@ fn read_shared_memory(
 
 /// Decompress zlib `bytes`, at most `limit` bytes of output.
 fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, &'static str> {
-    let mut output = Vec::new();
-    flate2::read::ZlibDecoder::new(bytes)
-        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
-        .read_to_end(&mut output)
-        .map_err(|_| "EINVAL: bad zlib data")?;
-    if output.len() > limit {
-        return Err("EFBIG: image data too large");
-    }
-    Ok(output)
+    bmux_deflate::decompress(bmux_deflate::Format::Zlib, bytes, limit).map_err(|error| match error {
+        bmux_deflate::InflateError::Limit => "EFBIG: image data too large",
+        _ => "EINVAL: bad zlib data",
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::load;
     use crate::model::{KittyMedium, KittyTransmitDetails};
-    use std::io::Write;
 
     fn details(medium: KittyMedium) -> KittyTransmitDetails {
         KittyTransmitDetails {
@@ -195,11 +189,11 @@ mod tests {
             Ok(b"abc".to_vec())
         );
         assert!(load(b"abcd".to_vec(), &details(KittyMedium::Direct), 3).is_err());
-        let mut compressed = Vec::new();
-        let mut encoder =
-            flate2::write::ZlibEncoder::new(&mut compressed, flate2::Compression::default());
-        encoder.write_all(&[7; 100]).unwrap();
-        encoder.finish().unwrap();
+        let compressed = bmux_deflate::compress(
+            bmux_deflate::Format::Zlib,
+            bmux_deflate::Level::Balanced,
+            &[7; 100],
+        );
         let zlib = KittyTransmitDetails {
             compressed: true,
             ..details(KittyMedium::Direct)
