@@ -24,7 +24,6 @@ moosicbox_log_watch = { workspace = true, features = [
 ] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
-time = { workspace = true, features = ["formatting", "parsing", "std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

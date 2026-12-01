@@ -501,7 +501,6 @@ sshenv_vault = { version = "0.0.1-alpha.6", features = ["macos-keychain"] }
 syn = { version = "3.0.10", default-features = false }
 sysinfo = { version = "0.40.4" }
 thiserror = { version = "2.0.21", default-features = false }
-time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 toml = { version = "1.2.2", default-features = false, features = [
     "display",
