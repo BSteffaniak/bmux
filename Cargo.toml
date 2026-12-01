@@ -333,9 +333,9 @@ bmux_tui_runtime = { version = "0.0.1-alpha.4", default-features = false, path =
 bmux_unicode_segmentation = { version = "0.0.1-alpha.4", default-features = false, path = "packages/unicode-segmentation" }
 bmux_web_host = { version = "0.0.1-alpha.4", default-features = false, path = "packages/web-host" }
 bmux_web_renderer = { version = "0.0.1-alpha.4", default-features = false, path = "packages/web-renderer" }
-hyperchad_docs_config = { version = "0.5.0", default-features = false }
-hyperchad_docs_config_derive = { version = "0.5.0", default-features = false }
-hyperchad_docs_site = { version = "0.5.0", default-features = false }
+hyperchad_docs_config = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+hyperchad_docs_config_derive = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+hyperchad_docs_site = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 # Bundled plugin crates (used as optional rlib deps in bmux_cli)
 bmux_agents_plugin                       = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/agents-plugin" }
@@ -389,14 +389,14 @@ bmux_workspaces_plugin_api               = { version = "0.0.1-alpha.4", default-
 # Docs site crates
 bmux_docs_site_ui = { version = "0.0.1-alpha.4", default-features = false, path = "packages/docs-site/ui" }
 
-hyperchad                    = { version = "0.5.0", package = "hyperchad", default-features = false }
-hyperchad_color              = { version = "0.5.0", package = "hyperchad_color", default-features = false }
-hyperchad_renderer           = { version = "0.5.0", package = "hyperchad_renderer", default-features = false }
-hyperchad_template           = { version = "0.5.0", package = "hyperchad_template", default-features = false }
-hyperchad_transformer        = { version = "0.5.0", package = "hyperchad_transformer", default-features = false }
-hyperchad_transformer_models = { version = "0.5.0", package = "hyperchad_transformer_models", default-features = false }
+hyperchad                    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad", default-features = false }
+hyperchad_color              = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad_color", default-features = false }
+hyperchad_renderer           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad_renderer", default-features = false }
+hyperchad_template           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad_template", default-features = false }
+hyperchad_transformer        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad_transformer", default-features = false }
+hyperchad_transformer_models = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "hyperchad_transformer_models", default-features = false }
 
-hyperchad_markdown = { version = "0.5.0", default-features = false, features = [
+hyperchad_markdown = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false, features = [
     "xss-protection",
 ] }
 insta = { version = "1.49.0", default-features = false }
@@ -413,7 +413,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
 two-face = { version = "0.5.2", default-features = false }
 url = { version = "2.5.9", default-features = false }
 
-switchy = { version = "0.5.0", package = "switchy", default-features = false }
+switchy               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 moosicbox_log_runtime = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 moosicbox_log_watch   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
