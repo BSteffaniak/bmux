@@ -1,4 +1,4 @@
-use crate::types::{PaneRect, PaneRenderBuffer};
+use crate::types::{ExtensionRetainedLayerCacheKey, PaneRect, PaneRenderBuffer};
 use bmux_plugin::{
     AttachRenderExtension, ExtensionRect, RenderDamage, RenderExtensionContext,
     RenderExtensionLayer, RenderLayerItem,
@@ -150,7 +150,7 @@ pub(super) fn build_before_content_surface_output_plan(
 #[derive(Clone)]
 pub(super) struct BeforeContentExtensionOutputPlan {
     pub(super) snapshot: ExtensionLayerSnapshot,
-    pub(super) cache_key: (String, Uuid),
+    pub(super) cache_key: ExtensionRetainedLayerCacheKey,
     pub(super) damage_rects: Vec<DamageRect>,
     pub(super) output: RetainedLayerOutput,
 }
@@ -171,7 +171,7 @@ pub(super) struct RetainedLayerOutput {
 
 /// A retained-scene layer planned against what it emitted last.
 struct RetainedLayerPlan {
-    cache_key: (String, Uuid),
+    cache_key: ExtensionRetainedLayerCacheKey,
     scene: Arc<PluginRenderLayerScene>,
     snapshot: Arc<ExtensionRetainedLayerSnapshot>,
     diff_plan: ExtensionLayerDiffPlan,
@@ -191,7 +191,6 @@ fn retained_layer_plan(
     pane_buffers: &BTreeMap<Uuid, PaneRenderBuffer>,
 ) -> Option<RetainedLayerPlan> {
     let cache_key = retained_layer_cache_key(
-        snapshot.extension.name(),
         snapshot.surface_id,
         snapshot.layer,
         render_context.capabilities,
@@ -202,7 +201,11 @@ fn retained_layer_plan(
         snapshot.layer,
         render_context,
     )?;
-    let previous = load_retained_layer_snapshot(pane_buffers.get(&snapshot.pane_id), &cache_key);
+    let previous = load_retained_layer_snapshot(
+        pane_buffers.get(&snapshot.pane_id),
+        cache_key,
+        snapshot.extension.name(),
+    );
     let reusable = previous.filter(|previous| {
         previous.snapshot.surface_rect == snapshot.surface_rect
             && previous
@@ -317,7 +320,7 @@ pub(super) struct AfterContentSurfaceOutputPlan {
 pub(super) struct AfterContentExtensionOutputPlan {
     pub(super) surface_index: usize,
     pub(super) snapshot: ExtensionLayerSnapshot,
-    pub(super) cache_key: (String, Uuid),
+    pub(super) cache_key: ExtensionRetainedLayerCacheKey,
     pub(super) output: RetainedLayerOutput,
 }
 

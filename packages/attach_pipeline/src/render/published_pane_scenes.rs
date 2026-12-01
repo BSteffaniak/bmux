@@ -30,6 +30,13 @@ struct PaneLayer {
     surfaces: Vec<Arc<PluginSurface>>,
 }
 
+struct CachedLayerScene {
+    revision: u64,
+    surface_rect: ExtensionRect,
+    occluders: Vec<ExtensionRect>,
+    scene: Arc<RenderLayerScene>,
+}
+
 /// Adapter from a surface registry to the retained extension pipeline. Hosts
 /// keep one per registry for the life of the view: the pipeline reuses what an
 /// extension sampled by its identity.
@@ -39,6 +46,9 @@ pub struct PublishedPaneScenes {
     /// while it stands still.
     changes: std::sync::Mutex<switchy_async::sync::watch::Receiver<u64>>,
     layers: RwLock<BTreeMap<(Uuid, bool), Arc<PaneLayer>>>,
+    /// Cached built `RenderLayerScene` per `(surface_id, is_under)` so repeated
+    /// samples at the same revision, rect, and occluders share one `Arc`.
+    scene_cache: RwLock<BTreeMap<(Uuid, bool), CachedLayerScene>>,
     /// Source of layer revisions: a layer keeps its revision while its content
     /// is unchanged, so the pipeline reuses its sample.
     next_revision: std::sync::atomic::AtomicU64,
@@ -54,6 +64,7 @@ impl PublishedPaneScenes {
             registry,
             changes: std::sync::Mutex::new(changes),
             layers: RwLock::new(BTreeMap::new()),
+            scene_cache: RwLock::new(BTreeMap::new()),
             next_revision: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -149,6 +160,13 @@ impl AttachRenderExtension for PublishedPaneScenes {
             layers.insert(key, layer);
         }
         *current = layers;
+        if let Ok(mut cache) = self.scene_cache.write() {
+            cache.retain(|key, cached| {
+                current
+                    .get(key)
+                    .is_some_and(|layer| layer.revision == cached.revision)
+            });
+        }
     }
 
     fn render_layer_revision(&self, surface_id: Uuid, layer: RenderExtensionLayer) -> Option<u64> {
@@ -167,16 +185,28 @@ impl AttachRenderExtension for PublishedPaneScenes {
         layer: RenderExtensionLayer,
         context: &RenderExtensionContext,
     ) -> Option<RenderLayerScene> {
+        self.render_layer_scene_shared(surface_id, surface_rect, layer, context)
+            .map(|scene| scene.as_ref().clone())
+    }
+
+    fn render_layer_scene_shared(
+        &self,
+        surface_id: Uuid,
+        surface_rect: &ExtensionRect,
+        layer: RenderExtensionLayer,
+        context: &RenderExtensionContext,
+    ) -> Option<Arc<RenderLayerScene>> {
         if context.surface_role != RenderSurfaceRole::Content {
             return None;
         }
+        let layer_key = Self::layer_key(surface_id, layer);
         // Copy out the layer's surfaces (cheap `Arc`s) so the lock is released
         // before the scene is built.
         let (revision, surfaces) = self
             .layers
             .read()
             .ok()?
-            .get(&Self::layer_key(surface_id, layer))
+            .get(&layer_key)
             .map(|published| (published.revision, published.surfaces.clone()))?;
         let occluders = if layer == RenderExtensionLayer::AfterPaneContent {
             context.opaque_occluders.as_slice()
@@ -184,6 +214,14 @@ impl AttachRenderExtension for PublishedPaneScenes {
             // Under-content cells are only shown through the pane's own cells.
             &[]
         };
+        if let Ok(cache) = self.scene_cache.read()
+            && let Some(cached) = cache.get(&layer_key)
+            && cached.revision == revision
+            && cached.surface_rect == *surface_rect
+            && cached.occluders.as_slice() == occluders
+        {
+            return Some(cached.scene.clone());
+        }
         let mut builder = RenderLayerScene::builder().revision(revision);
         for surface in &surfaces {
             let prefix = format!("{}/{}", surface.id.owner_plugin_id, surface.id.local_id);
@@ -223,7 +261,19 @@ impl AttachRenderExtension for PublishedPaneScenes {
                 }
             }
         }
-        Some(builder.build())
+        let scene = Arc::new(builder.build());
+        if let Ok(mut cache) = self.scene_cache.write() {
+            cache.insert(
+                layer_key,
+                CachedLayerScene {
+                    revision,
+                    surface_rect: *surface_rect,
+                    occluders: occluders.to_vec(),
+                    scene: scene.clone(),
+                },
+            );
+        }
+        Some(scene)
     }
 }
 

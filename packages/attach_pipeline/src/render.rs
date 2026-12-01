@@ -3298,7 +3298,8 @@ fn execute_after_content_extension_output_plan(
         commit_retained_layer_snapshot(
             pane_buffers,
             snapshot.pane_id,
-            plan.cache_key.clone(),
+            plan.cache_key,
+            snapshot.extension.name(),
             snapshot.surface_id,
             snapshot.layer,
             &output.snapshot,
@@ -3946,7 +3947,8 @@ fn commit_before_content_surface_output_plan(
             commit_retained_layer_snapshot(
                 pane_buffers,
                 plan.pane_id,
-                extension_plan.cache_key.clone(),
+                extension_plan.cache_key,
+                extension_plan.snapshot.extension.name(),
                 plan.surface_id,
                 RenderExtensionLayer::BeforePaneContent,
                 &output.snapshot,

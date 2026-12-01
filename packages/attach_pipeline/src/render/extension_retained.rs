@@ -1,4 +1,6 @@
-use crate::types::{ExtensionRetainedLayerCacheEntry, PaneRect, PaneRenderBuffer};
+use crate::types::{
+    ExtensionRetainedLayerCacheEntry, ExtensionRetainedLayerCacheKey, PaneRect, PaneRenderBuffer,
+};
 use bmux_plugin::{
     ExtensionRect, RenderDamage, RenderLayerItem, RenderLayerScene as PluginRenderLayerScene,
     RenderOp, RenderSceneItem as PluginRenderSceneItem, TerminalRenderCapabilities,
@@ -11,10 +13,10 @@ use std::sync::Arc;
 use super::{DamageCoalescingPolicy, DamageRect, coalesce_render_damage};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct RenderSceneItemKey(String);
+pub(super) struct RenderSceneItemKey(Arc<str>);
 
 impl RenderSceneItemKey {
-    pub(super) fn new(key: impl Into<String>) -> Self {
+    pub(super) fn new(key: impl Into<Arc<str>>) -> Self {
         Self(key.into())
     }
 }
@@ -45,7 +47,7 @@ pub(super) struct RenderSceneItem {
 impl RenderSceneItem {
     /// Retain `item` under `key`; a terminal graphic's protocol key is derived from `key`, so
     /// one item keeps one terminal image across frames.
-    pub(super) fn new(key: impl Into<String>, z: i16, mut item: RenderLayerItem) -> Self {
+    pub(super) fn new(key: impl Into<Arc<str>>, z: i16, mut item: RenderLayerItem) -> Self {
         let key = RenderSceneItemKey::new(key);
         if let RenderLayerItem::Graphic(graphic) = &mut item {
             graphic.key = retained_graphic_key_from_item_key(&key);
@@ -214,7 +216,7 @@ pub(super) fn retained_scene_item_damage_for_render_damage(
 }
 
 fn retained_item_from_plugin_item(item: &PluginRenderSceneItem) -> RenderSceneItem {
-    RenderSceneItem::new(item.key.0.clone(), item.z, item.item.clone())
+    RenderSceneItem::new(item.key.0.as_str(), item.z, item.item.clone())
 }
 
 /// The rectangle that bounds what `item` paints.
@@ -262,34 +264,37 @@ pub(super) fn retained_graphic_key_from_item_key(key: &RenderSceneItemKey) -> u6
 }
 
 pub(super) fn retained_layer_cache_key(
-    extension_name: &str,
     surface_id: switchy_uuid::Uuid,
     layer: bmux_plugin::RenderExtensionLayer,
     capabilities: TerminalRenderCapabilities,
-) -> (String, switchy_uuid::Uuid) {
-    (
-        format!(
-            "{}::{:?}::retained::caps={}",
-            extension_name,
-            layer,
-            capabilities.cache_key()
-        ),
+) -> ExtensionRetainedLayerCacheKey {
+    ExtensionRetainedLayerCacheKey {
         surface_id,
-    )
+        layer,
+        capabilities_key: capabilities.cache_key(),
+    }
 }
 
 pub(super) fn load_retained_layer_snapshot<'a>(
     pane_buffer: Option<&'a PaneRenderBuffer>,
-    key: &(String, switchy_uuid::Uuid),
+    key: ExtensionRetainedLayerCacheKey,
+    extension_name: &str,
 ) -> Option<&'a ExtensionRetainedLayerCacheEntry> {
-    pane_buffer?.extension_retained_layer_cache.get(key)
+    pane_buffer?
+        .extension_retained_layer_cache
+        .get(&key)?
+        .get(extension_name)
 }
 
 /// Retain `snapshot`, built from the extension's `scene`, as what the layer last emitted.
+#[allow(
+    clippy::too_many_arguments, // Commits one layer snapshot under its surface/layer/extension key.
+)]
 pub(super) fn commit_retained_layer_snapshot(
     pane_buffers: &mut BTreeMap<switchy_uuid::Uuid, PaneRenderBuffer>,
     pane_id: switchy_uuid::Uuid,
-    key: (String, switchy_uuid::Uuid),
+    key: ExtensionRetainedLayerCacheKey,
+    extension_name: &str,
     surface_id: switchy_uuid::Uuid,
     layer: bmux_plugin::RenderExtensionLayer,
     snapshot: &Arc<ExtensionRetainedLayerSnapshot>,
@@ -298,15 +303,21 @@ pub(super) fn commit_retained_layer_snapshot(
     let Some(buffer) = pane_buffers.get_mut(&pane_id) else {
         return;
     };
-    buffer.extension_retained_layer_cache.insert(
-        key,
-        ExtensionRetainedLayerCacheEntry {
-            surface_id,
-            layer,
-            scene: scene.cloned(),
-            snapshot: snapshot.clone(),
-        },
-    );
+    let entry = ExtensionRetainedLayerCacheEntry {
+        surface_id,
+        layer,
+        scene: scene.cloned(),
+        snapshot: snapshot.clone(),
+    };
+    let by_extension = buffer
+        .extension_retained_layer_cache
+        .entry(key)
+        .or_default();
+    if let Some(existing) = by_extension.get_mut(extension_name) {
+        *existing = entry;
+    } else {
+        by_extension.insert(Arc::from(extension_name), entry);
+    }
 }
 
 pub(super) fn evict_retained_layer_snapshots_for_surface(
@@ -319,7 +330,7 @@ pub(super) fn evict_retained_layer_snapshots_for_surface(
     };
     buffer
         .extension_retained_layer_cache
-        .retain(|_, entry| entry.surface_id != surface_id);
+        .retain(|key, _| key.surface_id != surface_id);
 }
 
 // Borders paint a perimeter, not their interior bounding box. Preserve that
@@ -602,8 +613,8 @@ mod tests {
     fn retained_layer_cache_inserts_loads_updates_and_evicts_snapshots() {
         let pane_id = switchy_uuid::Uuid::from_u128(1);
         let surface_id = switchy_uuid::Uuid::from_u128(2);
+        let extension_name = "test.extension";
         let key = retained_layer_cache_key(
-            "test.extension",
             surface_id,
             bmux_plugin::RenderExtensionLayer::AfterPaneContent,
             TerminalRenderCapabilities::default(),
@@ -614,13 +625,14 @@ mod tests {
         commit_retained_layer_snapshot(
             &mut pane_buffers,
             pane_id,
-            key.clone(),
+            key,
+            extension_name,
             surface_id,
             bmux_plugin::RenderExtensionLayer::AfterPaneContent,
             &Arc::new(initial.clone()),
             None,
         );
-        let loaded = &load_retained_layer_snapshot(pane_buffers.get(&pane_id), &key)
+        let loaded = &load_retained_layer_snapshot(pane_buffers.get(&pane_id), key, extension_name)
             .expect("retained snapshot should load from cache")
             .snapshot;
         assert_eq!(loaded.surface_rect, initial.surface_rect);
@@ -637,20 +649,23 @@ mod tests {
         commit_retained_layer_snapshot(
             &mut pane_buffers,
             pane_id,
-            key.clone(),
+            key,
+            extension_name,
             surface_id,
             bmux_plugin::RenderExtensionLayer::AfterPaneContent,
             &Arc::new(updated),
             None,
         );
-        let loaded = &load_retained_layer_snapshot(pane_buffers.get(&pane_id), &key)
+        let loaded = &load_retained_layer_snapshot(pane_buffers.get(&pane_id), key, extension_name)
             .expect("updated retained snapshot should load from cache")
             .snapshot;
         assert_eq!(loaded.revision, Some(2));
         assert_eq!(loaded.items[0].bounds, ExtensionRect::new(1, 0, 6, 1));
 
         evict_retained_layer_snapshots_for_surface(&mut pane_buffers, pane_id, surface_id);
-        assert!(load_retained_layer_snapshot(pane_buffers.get(&pane_id), &key).is_none());
+        assert!(
+            load_retained_layer_snapshot(pane_buffers.get(&pane_id), key, extension_name).is_none()
+        );
     }
 
     #[test]

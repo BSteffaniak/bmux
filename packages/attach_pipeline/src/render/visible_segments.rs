@@ -223,8 +223,9 @@ impl RenderVisibleCellPlan {
             return;
         }
         if rect.h == 1 {
-            let row = glyphs.horizontal.to_string().repeat(usize::from(rect.w));
-            self.paint_text(surface_rect, layer, rect.x, rect.y, &row, style);
+            for x in rect.x..rect.right() {
+                self.paint_cell(surface_rect, layer, x, rect.y, glyphs.horizontal, style);
+            }
             return;
         }
         if rect.w == 1 {
@@ -233,37 +234,34 @@ impl RenderVisibleCellPlan {
             }
             return;
         }
-        let inner_width = usize::from(rect.w.saturating_sub(2));
-        let top = format!(
-            "{}{}{}",
-            glyphs.top_left,
-            glyphs.horizontal.to_string().repeat(inner_width),
-            glyphs.top_right
-        );
-        let bottom = format!(
-            "{}{}{}",
-            glyphs.bottom_left,
-            glyphs.horizontal.to_string().repeat(inner_width),
-            glyphs.bottom_right
-        );
-        self.paint_text(surface_rect, layer, rect.x, rect.y, &top, style);
-        for y in rect.y.saturating_add(1)..rect.bottom().saturating_sub(1) {
-            self.paint_cell(surface_rect, layer, rect.x, y, glyphs.vertical, style);
-            self.paint_cell(
-                surface_rect,
-                layer,
-                rect.right().saturating_sub(1),
-                y,
-                glyphs.vertical,
-                style,
-            );
+        let right = rect.right().saturating_sub(1);
+        let bottom = rect.bottom().saturating_sub(1);
+        self.paint_cell(surface_rect, layer, rect.x, rect.y, glyphs.top_left, style);
+        for x in rect.x.saturating_add(1)..right {
+            self.paint_cell(surface_rect, layer, x, rect.y, glyphs.horizontal, style);
         }
-        self.paint_text(
+        self.paint_cell(surface_rect, layer, right, rect.y, glyphs.top_right, style);
+        for y in rect.y.saturating_add(1)..bottom {
+            self.paint_cell(surface_rect, layer, rect.x, y, glyphs.vertical, style);
+            self.paint_cell(surface_rect, layer, right, y, glyphs.vertical, style);
+        }
+        self.paint_cell(
             surface_rect,
             layer,
             rect.x,
-            rect.bottom().saturating_sub(1),
-            &bottom,
+            bottom,
+            glyphs.bottom_left,
+            style,
+        );
+        for x in rect.x.saturating_add(1)..right {
+            self.paint_cell(surface_rect, layer, x, bottom, glyphs.horizontal, style);
+        }
+        self.paint_cell(
+            surface_rect,
+            layer,
+            right,
+            bottom,
+            glyphs.bottom_right,
             style,
         );
     }

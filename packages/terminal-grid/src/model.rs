@@ -941,6 +941,18 @@ impl ViewportScroll {
     }
 }
 
+/// Minimum palette size before automatic dead-style compaction triggers.
+const PALETTE_COMPACT_THRESHOLD: usize = 4096;
+
+const fn next_palette_compact_after(len: usize) -> usize {
+    let doubled = len.saturating_mul(2);
+    if doubled > PALETTE_COMPACT_THRESHOLD {
+        doubled
+    } else {
+        PALETTE_COMPACT_THRESHOLD
+    }
+}
+
 /// Structured terminal state with bounded main-screen scrollback and isolated
 /// alternate-screen viewport.
 #[derive(Debug, Clone)]
@@ -975,6 +987,8 @@ pub struct TerminalGrid {
     current_style: Style,
     pub(crate) terminal_state: TerminalStateSnapshot,
     palette: StylePalette,
+    /// Palette length threshold at which automatic compaction next runs.
+    palette_compact_after: usize,
     revision: u64,
     content_revision: u64,
     /// Monotonic invalidation counter for full display erasures.
@@ -1109,6 +1123,36 @@ impl CompactCells {
             .0
             .iter()
             .map(|word| u32::from_le_bytes(*word))
+    }
+
+    /// Mark every style id referenced by this line as used.
+    fn mark_used_styles(&self, used: &mut [bool]) {
+        if let Some(slot) = used.get_mut(self.style.0 as usize) {
+            *slot = true;
+        }
+        let runs = self.runs as usize;
+        let start = self.text_len as usize;
+        for chunk in self.bytes[start..start + runs * 8].as_chunks::<8>().0 {
+            let style_id = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+            if let Some(slot) = used.get_mut(style_id) {
+                *slot = true;
+            }
+        }
+    }
+
+    /// Remap every style id referenced by this line in place without decoding.
+    fn remap_styles(&mut self, remap: &[u32]) {
+        if let Some(&new_id) = remap.get(self.style.0 as usize) {
+            self.style = StyleId(new_id);
+        }
+        let runs = self.runs as usize;
+        let start = self.text_len as usize;
+        for chunk in self.bytes[start..start + runs * 8].as_chunks_mut::<8>().0 {
+            let old_id = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+            if let Some(&new_id) = remap.get(old_id) {
+                chunk[4..8].copy_from_slice(&new_id.to_le_bytes());
+            }
+        }
     }
 
     /// The cells stored.
@@ -1348,6 +1392,7 @@ impl TerminalGrid {
             terminal_state: TerminalStateSnapshot::default(),
             current_style: Style::default(),
             palette: StylePalette::default(),
+            palette_compact_after: PALETTE_COMPACT_THRESHOLD,
             revision: 0,
             content_revision: 0,
             display_erase_revision: 0,
@@ -1455,6 +1500,7 @@ impl TerminalGrid {
             saved_characters: snapshot.saved_characters,
             terminal_state: snapshot.terminal_state.clone(),
             current_style: snapshot.current_style,
+            palette_compact_after: next_palette_compact_after(palette.len()),
             palette,
             revision: snapshot.revision,
             content_revision: snapshot.content_revision,
@@ -2006,7 +2052,7 @@ impl TerminalGrid {
             let style = match self.interned_style {
                 Some((style, id)) if style == self.current_style => id,
                 _ => {
-                    let id = self.palette.intern(self.current_style);
+                    let id = self.intern_style(self.current_style);
                     self.interned_style = Some((self.current_style, id));
                     id
                 }
@@ -2046,7 +2092,7 @@ impl TerminalGrid {
         let style = match self.interned_style {
             Some((style, id)) if style == self.current_style => id,
             _ => {
-                let id = self.palette.intern(self.current_style);
+                let id = self.intern_style(self.current_style);
                 self.interned_style = Some((self.current_style, id));
                 id
             }
@@ -2566,7 +2612,100 @@ impl TerminalGrid {
         if fill == Style::default() {
             return StyleId::DEFAULT;
         }
-        self.palette.intern(fill)
+        self.intern_style(fill)
+    }
+
+    fn intern_style(&mut self, style: Style) -> StyleId {
+        if self.palette.len() >= self.palette_compact_after {
+            let _ = self.compact_palette();
+        }
+        self.palette.intern(style)
+    }
+
+    /// Reclaim styles from the palette that are no longer referenced by any live cell
+    /// on the main screen, alternate screen, or retained scrollback history.
+    ///
+    /// Returns the number of dead styles removed. When any style is removed, all live
+    /// cell style ids are remapped in place and downstream replicas are scheduled for a
+    /// reset frame so their palettes remain consistent.
+    pub fn compact_palette(&mut self) -> usize {
+        let old_len = self.palette.len();
+        if old_len <= 1 {
+            self.palette_compact_after = PALETTE_COMPACT_THRESHOLD;
+            return 0;
+        }
+        let mut used = vec![false; old_len];
+        used[0] = true; // StyleId::DEFAULT is always id 0.
+        for row in self.main_rows.iter().chain(self.alt_rows.iter()) {
+            for cell in &row.cells {
+                if let Some(slot) = used.get_mut(cell.style.0 as usize) {
+                    *slot = true;
+                }
+            }
+        }
+        for cell in &self.pending_history_cells {
+            if let Some(slot) = used.get_mut(cell.style.0 as usize) {
+                *slot = true;
+            }
+        }
+        for line in &self.main_history {
+            match &line.cells {
+                LineCells::Compact(compact) => compact.mark_used_styles(&mut used),
+                LineCells::Cells(cells) => {
+                    for cell in cells {
+                        if let Some(slot) = used.get_mut(cell.style.0 as usize) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+        let live_count = used.iter().filter(|&&is_used| is_used).count();
+        self.palette_compact_after = live_count.saturating_mul(2).max(PALETTE_COMPACT_THRESHOLD);
+        if live_count == old_len {
+            return 0;
+        }
+
+        let old_styles = self.palette.styles();
+        let mut new_styles = Vec::with_capacity(live_count);
+        let mut remap = vec![0_u32; old_len];
+        for (old_id, &is_used) in used.iter().enumerate() {
+            if is_used {
+                let new_id = u32::try_from(new_styles.len()).unwrap_or(u32::MAX);
+                remap[old_id] = new_id;
+                new_styles.push(old_styles[old_id]);
+            }
+        }
+
+        for row in self.main_rows.iter_mut().chain(self.alt_rows.iter_mut()) {
+            for cell in &mut row.cells {
+                if let Some(&new_id) = remap.get(cell.style.0 as usize) {
+                    cell.style = StyleId(new_id);
+                }
+            }
+        }
+        for cell in &mut self.pending_history_cells {
+            if let Some(&new_id) = remap.get(cell.style.0 as usize) {
+                cell.style = StyleId(new_id);
+            }
+        }
+        for line in &mut self.main_history {
+            match &mut line.cells {
+                LineCells::Compact(compact) => compact.remap_styles(&remap),
+                LineCells::Cells(cells) => {
+                    for cell in cells {
+                        if let Some(&new_id) = remap.get(cell.style.0 as usize) {
+                            cell.style = StyleId(new_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        self.palette = StylePalette::from_styles(new_styles);
+        self.interned_style = None;
+        self.log_reset();
+        old_len - live_count
     }
 
     fn fill_viewport_row(&mut self, row: usize, style: StyleId) {
@@ -4123,6 +4262,7 @@ impl TerminalGrid {
             saved_characters: self.saved_characters,
             terminal_state,
             current_style: self.current_style,
+            palette_compact_after: next_palette_compact_after(styles.len()),
             palette: StylePalette::from_styles(styles),
             revision: self.revision,
             content_revision: self.content_revision,
@@ -5558,6 +5698,124 @@ mod tests {
         assert!(grid.main_history.len() <= 500);
         let wide_text = crate::visible_text(&grid, 0, 40);
         assert!(wide_text.contains("line-1499 payload payload payload"));
+    }
+
+    #[test]
+    fn compact_palette_reclaims_dead_styles_and_syncs_replicas() {
+        let limits = GridLimits {
+            scrollback_rows: 10,
+        };
+        let mut source = TerminalGrid::new(20, 4, limits).unwrap();
+        let mut replica = TerminalGrid::new(20, 4, limits).unwrap();
+        let mut cursor = crate::ReplicaCursor::default();
+        let mut frame = Vec::new();
+
+        // Emit 120 lines with distinct 24-bit foreground colors so earlier lines
+        // are evicted from scrollback, leaving their styles unreferenced.
+        for index in 0..120_u32 {
+            let r = u8::try_from(index % 250).unwrap();
+            let g = u8::try_from((index * 3) % 250).unwrap();
+            let b = u8::try_from((index * 7) % 250).unwrap();
+            source.process(format!("\x1b[38;2;{r};{g};{b}mL{index:03}\x1b[0m\r\n").as_bytes());
+        }
+        let summary = source.write_frame_since(cursor, usize::MAX, &mut frame);
+        assert!(replica.apply_frame(&frame, &mut cursor).is_ok());
+        assert_eq!(cursor, summary.next);
+
+        let before_len = source.palette().len();
+        assert!(before_len > 100);
+
+        // Snapshot live resolved styles before compaction.
+        let before_viewport: Vec<Vec<(String, Style)>> = (0..source.height())
+            .map(|row| {
+                source
+                    .viewport_row_ref(row)
+                    .unwrap()
+                    .cells()
+                    .iter()
+                    .map(|c| (c.text().to_owned(), source.palette().get(c.style())))
+                    .collect()
+            })
+            .collect();
+        let before_history: Vec<Vec<(String, Style)>> = source
+            .main_history
+            .iter()
+            .map(|line| {
+                line.cells()
+                    .iter()
+                    .map(|c| (c.text().to_owned(), source.palette().get(c.style())))
+                    .collect()
+            })
+            .collect();
+
+        let removed = source.compact_palette();
+        assert!(
+            removed > 80,
+            "expected dead styles to be reclaimed, removed={removed}"
+        );
+        assert!(source.palette().len() < 30);
+
+        // Verify every live cell (viewport + CompactCells history) resolves to the exact same Style.
+        let after_viewport: Vec<Vec<(String, Style)>> = (0..source.height())
+            .map(|row| {
+                source
+                    .viewport_row_ref(row)
+                    .unwrap()
+                    .cells()
+                    .iter()
+                    .map(|c| (c.text().to_owned(), source.palette().get(c.style())))
+                    .collect()
+            })
+            .collect();
+        let after_history: Vec<Vec<(String, Style)>> = source
+            .main_history
+            .iter()
+            .map(|line| {
+                line.cells()
+                    .iter()
+                    .map(|c| (c.text().to_owned(), source.palette().get(c.style())))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(before_viewport, after_viewport);
+        assert_eq!(before_history, after_history);
+
+        // Downstream replica receives a reset frame and matches source exactly.
+        let summary = source.write_frame_since(cursor, usize::MAX, &mut frame);
+        assert!(
+            summary.reset,
+            "compaction must trigger a replica reset frame"
+        );
+        assert!(replica.apply_frame(&frame, &mut cursor).is_ok());
+        assert_eq!(replica.palette().len(), source.palette().len());
+        let replica_viewport: Vec<Vec<(String, Style)>> = (0..replica.height())
+            .map(|row| {
+                replica
+                    .viewport_row_ref(row)
+                    .unwrap()
+                    .cells()
+                    .iter()
+                    .map(|c| (c.text().to_owned(), replica.palette().get(c.style())))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(after_viewport, replica_viewport);
+    }
+
+    #[test]
+    fn automatic_palette_compaction_bounds_long_running_truecolor_stream() {
+        let mut grid = TerminalGrid::new(16, 4, GridLimits { scrollback_rows: 8 }).unwrap();
+        for index in 0..(PALETTE_COMPACT_THRESHOLD + 200) {
+            let r = u8::try_from(index & 0xff).unwrap();
+            let g = u8::try_from((index >> 8) & 0xff).unwrap();
+            let b = u8::try_from((index * 5) & 0xff).unwrap();
+            grid.process(format!("\x1b[38;2;{r};{g};{b}mX\r\n").as_bytes());
+        }
+        assert!(
+            grid.palette().len() < 512,
+            "automatic compaction should keep palette bounded, got {}",
+            grid.palette().len()
+        );
     }
 
     fn row_text(row: &PhysicalRow) -> String {

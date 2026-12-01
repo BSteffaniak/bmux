@@ -204,6 +204,14 @@ impl PaneScrollbackView {
 /// A pane is in scrollback if and only if it has an entry here.
 pub type PaneScrollbackViews = BTreeMap<Uuid, PaneScrollbackView>;
 
+/// Surface/layer/capabilities key for retained extension layer snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ExtensionRetainedLayerCacheKey {
+    pub surface_id: Uuid,
+    pub layer: RenderExtensionLayer,
+    pub capabilities_key: u64,
+}
+
 /// The retained scene of one extension layer last emitted on a surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionRetainedLayerCacheEntry {
@@ -260,7 +268,10 @@ pub struct PaneRenderBuffer {
     /// A caller-owned screen copy, independent of live geometry and history.
     pub retained_screen_copy: bool,
     pub scrollback_window: Option<PaneScrollbackWindow>,
-    pub extension_retained_layer_cache: BTreeMap<(String, Uuid), ExtensionRetainedLayerCacheEntry>,
+    pub extension_retained_layer_cache: BTreeMap<
+        ExtensionRetainedLayerCacheKey,
+        BTreeMap<std::sync::Arc<str>, ExtensionRetainedLayerCacheEntry>,
+    >,
     pub visual_row_fingerprints: PaneVisualRowFingerprintCache,
 }
 

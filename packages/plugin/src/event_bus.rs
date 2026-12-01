@@ -240,6 +240,7 @@ enum ChannelKind {
 
 type JsonEventEncoder =
     Arc<dyn Fn(&(dyn Any + Send + Sync)) -> Option<JsonValue> + Send + Sync + 'static>;
+type JsonBroadcastDispatch = (JsonEventEncoder, broadcast::Sender<Arc<JsonPluginEvent>>);
 type JsonStateEncoder = Arc<dyn Fn(&ChannelKind) -> Option<JsonValue> + Send + Sync + 'static>;
 
 struct JsonProjection {
@@ -924,16 +925,25 @@ impl EventBus {
     {
         self.typed_on_remote(interface)?;
         let _admission = self.admit()?;
-        let sender = self.broadcast_sender::<E>(interface)?;
-        let event = Arc::new(event);
-        let json_payload = if self.json_projection_observed(interface, DeliveryMode::Broadcast) {
-            self.project_json_event(interface, event.as_ref())
+        let (sender, json_dispatch) = self.broadcast_dispatch::<E>(interface)?;
+        let has_typed_receivers = sender.receiver_count() > 0;
+        if !has_typed_receivers && json_dispatch.is_none() {
+            return Ok(0);
+        }
+        let json_payload = json_dispatch
+            .as_ref()
+            .and_then(|(encoder, _)| encoder(&event));
+        let count = if has_typed_receivers {
+            sender.send(Arc::new(event)).unwrap_or(0)
         } else {
-            None
+            0
         };
-        let count = sender.send(event).unwrap_or(0);
-        if let Some(payload) = json_payload {
-            self.publish_json_projection(interface, DeliveryMode::Broadcast, payload);
+        if let (Some(payload), Some((_, json_sender))) = (json_payload, json_dispatch) {
+            let _ = json_sender.send(Arc::new(JsonPluginEvent {
+                interface: interface.clone(),
+                delivery: DeliveryMode::Broadcast,
+                payload,
+            }));
         }
         Ok(count)
     }
@@ -1141,6 +1151,69 @@ impl EventBus {
     // `guard.get(...)` reference is what extends the guard's
     // lifetime; the scoped clone-out pattern here is intentional.
     #[allow(clippy::significant_drop_tightening)]
+    fn broadcast_dispatch<E>(
+        &self,
+        interface: &PluginEventKind,
+    ) -> EventBusResult<(broadcast::Sender<Arc<E>>, Option<JsonBroadcastDispatch>)>
+    where
+        E: Any + Send + Sync + 'static,
+    {
+        let (sender_arc, payload_type_id, payload_type_name, json_dispatch) = {
+            let guard = self.core.entries.read().expect("event bus lock poisoned");
+            let entry =
+                guard
+                    .get(interface)
+                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
+                        interface: interface.as_str().to_string(),
+                    })?;
+            match &entry.kind {
+                ChannelKind::Broadcast(sender) => {
+                    let json_dispatch = entry.json.as_ref().and_then(|json| {
+                        (json.broadcast.receiver_count() > 0)
+                            .then(|| {
+                                json.event_encoder
+                                    .clone()
+                                    .map(|encoder| (encoder, json.broadcast.clone()))
+                            })
+                            .flatten()
+                    });
+                    (
+                        sender.clone(),
+                        entry.payload_type_id,
+                        entry.payload_type_name,
+                        json_dispatch,
+                    )
+                }
+                ChannelKind::State(_) => {
+                    return Err(EventBusError::ChannelDeliveryMismatch {
+                        interface: interface.as_str().to_string(),
+                        expected: DeliveryMode::Broadcast,
+                        actual: DeliveryMode::State,
+                    });
+                }
+            }
+        };
+        if payload_type_id != TypeId::of::<E>() {
+            return Err(EventBusError::PayloadTypeMismatch {
+                interface: interface.as_str().to_string(),
+                expected: payload_type_name,
+                actual: std::any::type_name::<E>(),
+            });
+        }
+        let downcast = sender_arc
+            .downcast::<broadcast::Sender<Arc<E>>>()
+            .map_err(|_| EventBusError::PayloadTypeMismatch {
+                interface: interface.as_str().to_string(),
+                expected: payload_type_name,
+                actual: std::any::type_name::<E>(),
+            })?;
+        Ok(((*downcast).clone(), json_dispatch))
+    }
+
+    // clippy's `significant_drop_tightening` cannot see that the
+    // `guard.get(...)` reference is what extends the guard's
+    // lifetime; the scoped clone-out pattern here is intentional.
+    #[allow(clippy::significant_drop_tightening)]
     fn broadcast_sender<E>(
         &self,
         interface: &PluginEventKind,
@@ -1217,40 +1290,6 @@ impl EventBus {
         };
         self.insert_entry(interface, entry);
         sender
-    }
-
-    fn json_projection_observed(
-        &self,
-        interface: &PluginEventKind,
-        delivery: DeliveryMode,
-    ) -> bool {
-        self.core.entries.read().is_ok_and(|guard| {
-            let Some(json) = guard.get(interface).and_then(|entry| entry.json.as_ref()) else {
-                return false;
-            };
-            match delivery {
-                DeliveryMode::Broadcast => json.broadcast.receiver_count() > 0,
-                DeliveryMode::State => {
-                    json.broadcast.receiver_count() > 0
-                        || json
-                            .state
-                            .as_ref()
-                            .is_some_and(|sender| sender.receiver_count() > 0)
-                }
-            }
-        })
-    }
-
-    fn project_json_event(
-        &self,
-        interface: &PluginEventKind,
-        event: &(dyn Any + Send + Sync),
-    ) -> Option<JsonValue> {
-        let encoder = {
-            let guard = self.core.entries.read().ok()?;
-            guard.get(interface)?.json.as_ref()?.event_encoder.clone()?
-        };
-        encoder(event)
     }
 
     fn publish_json_projection_from_state_if_observed(&self, interface: &PluginEventKind) {
