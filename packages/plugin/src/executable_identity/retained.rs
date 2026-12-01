@@ -1,7 +1,7 @@
 //! Content-addressed executable images survive replacement of their source package.
 //! There is deliberately no automatic pruning: activation lifetime does not prove
 //! that a process launched from an image (or its recovery work) has finished.
-use super::open_verified_executable;
+use super::{digest_cache, open_verified_executable};
 
 #[cfg(all(test, unix))]
 #[path = "retained/tests.rs"]
@@ -26,20 +26,16 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
         let filename = source
             .file_name()
             .ok_or("executable image has no filename")?;
-        let directory = owner_directory.join(expected);
-        private_directory(&directory)?;
-        let destination = directory.join(filename);
-        match std::fs::symlink_metadata(&destination) {
-            Ok(_) => {
-                verify(&destination, expected)?;
-                return Ok(destination);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+        if let Some(image) = reuse(&owner_directory, filename, expected)? {
+            return Ok(image);
         }
+        let directory = owner_directory.join(expected);
+        let destination = directory.join(filename);
         let (mut input, _) = open_verified_executable(source)?;
-        let mut staging = stage(&mut input, &directory)?;
-        verify_file(staging.as_file_mut(), expected)?;
+        let (staging, digest) = stage(&mut input, &directory)?;
+        if digest != expected {
+            return Err("executable image checksum mismatch".into());
+        }
         publish(staging, &directory, &destination, expected)
     })();
     result.map_err(|error: String| {
@@ -73,7 +69,14 @@ pub fn retain_snapshot(
             .file_name()
             .ok_or("executable image has no filename")?;
         let (mut input, opened) = open_verified_executable(source)?;
-        let mut staging = stage(&mut input, &owner_directory)?;
+        // A source whose bytes are already known needs no copy when an image of
+        // them exists here or elsewhere on this file system.
+        if let Some(digest) = digest_cache::recorded(&input)
+            && let Some(image) = reuse(&owner_directory, filename, &digest)?
+        {
+            return Ok((image, digest));
+        }
+        let (staging, digest) = stage(&mut input, &owner_directory)?;
         let after = input.metadata().map_err(|error| error.to_string())?;
         let unchanged =
             after.len() == opened.len() && after.modified().ok() == opened.modified().ok();
@@ -85,18 +88,11 @@ pub fn retain_snapshot(
         if !unchanged {
             return Err("executable modified while it was retained".into());
         }
-        let digest = file_digest(staging.as_file_mut())?;
-        let directory = owner_directory.join(&digest);
-        private_directory(&directory)?;
-        let destination = directory.join(filename);
-        match std::fs::symlink_metadata(&destination) {
-            Ok(_) => {
-                verify(&destination, &digest)?;
-                return Ok((destination, digest));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+        if let Some(image) = reuse(&owner_directory, filename, &digest)? {
+            return Ok((image, digest));
         }
+        let directory = owner_directory.join(&digest);
+        let destination = directory.join(filename);
         publish(staging, &directory, &destination, &digest).map(|path| (path, digest))
     })();
     result.map_err(|error: String| {
@@ -106,6 +102,81 @@ pub fn retain_snapshot(
             root.display()
         )
     })
+}
+
+/// The image of `digest` named `filename` in `owner_directory`: verified when it
+/// already exists, otherwise hard-linked from a verified image of the same bytes
+/// published elsewhere on this file system. `None` when a copy is needed.
+fn reuse(
+    owner_directory: &Path,
+    filename: &std::ffi::OsStr,
+    digest: &str,
+) -> Result<Option<PathBuf>, String> {
+    let directory = owner_directory.join(digest);
+    private_directory(&directory)?;
+    let destination = directory.join(filename);
+    match std::fs::symlink_metadata(&destination) {
+        Ok(_) => {
+            verify(&destination, digest)?;
+            return Ok(Some(destination));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    link_known(&directory, &destination, digest)
+}
+
+/// Hard-link `destination` to a remembered image of `digest`: a read-only file of
+/// this user's whose identity still matches its verified digest. Retained images
+/// are never written, so the link shares bytes nobody changes (build output, which
+/// is rewritten, is never linked). Images on another file system, removed, or
+/// changed since are skipped.
+fn link_known(
+    directory: &Path,
+    destination: &Path,
+    digest: &str,
+) -> Result<Option<PathBuf>, String> {
+    for candidate in digest_cache::known_images(digest) {
+        if candidate == destination {
+            continue;
+        }
+        let Ok((file, metadata)) = open_verified_executable(&candidate) else {
+            continue;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            // SAFETY: geteuid only reads the effective user identity.
+            let user = unsafe { libc::geteuid() };
+            if metadata.mode() & 0o222 != 0 || metadata.uid() != user {
+                continue;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = metadata;
+        match digest_cache::link_verified(&file, digest, || {
+            std::fs::hard_link(&candidate, destination)
+        }) {
+            Ok(true) => {
+                #[cfg(unix)]
+                File::open(directory)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|error| error.to_string())?;
+                #[cfg(not(unix))]
+                let _ = directory;
+                digest_cache::anchor(&file, destination, digest);
+                digest_cache::remember_image(digest, destination);
+                return Ok(Some(destination.to_path_buf()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A concurrent publisher won. Never overwrite even a corrupt image.
+                verify(destination, digest)?;
+                return Ok(Some(destination.to_path_buf()));
+            }
+            Ok(false) | Err(_) => {}
+        }
+    }
+    Ok(None)
 }
 
 /// The private, canonical directory holding `owner`'s images under `root`.
@@ -143,10 +214,10 @@ fn publish(
     // The rename keeps the staged inode verified above; only an image
     // published concurrently by someone else still needs checking.
     let published = match staging.persist_noclobber(destination) {
-        Ok(_) => true,
+        Ok(file) => Some(file),
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             // A concurrent publisher won. Never overwrite even a corrupt image.
-            false
+            None
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -158,35 +229,103 @@ fn publish(
     // journals the rename itself.
     #[cfg(not(unix))]
     let _ = directory;
-    if !published {
-        verify(destination, expected)?;
+    match published {
+        // Its bytes were hashed as they were written: later servers of this
+        // build trust them without reading them again.
+        Some(file) => {
+            digest_cache::record_published(&file, expected);
+            digest_cache::anchor(&file, destination, expected);
+        }
+        None => verify(destination, expected)?,
     }
+    digest_cache::remember_image(expected, destination);
     Ok(destination.to_path_buf())
 }
 
 /// Stage a private copy of the opened source, never a hard link to mutable
-/// build output. On APFS a clone shares the source's blocks instead of
-/// rewriting and syncing a whole (possibly very large) executable.
+/// build output, and return it with the digest of its bytes. Where the file
+/// system can, a copy-on-write clone shares the source's blocks instead of
+/// rewriting and syncing a whole (possibly very large) executable; otherwise the
+/// bytes are hashed as they are copied, so the source is read once.
 fn stage(
     input: &mut File,
     directory: &Path,
-) -> Result<switchy_fs::standard::temp_dir::NamedTempFile, String> {
+) -> Result<(switchy_fs::standard::temp_dir::NamedTempFile, String), String> {
     #[cfg(target_os = "macos")]
-    if let Ok(staging) =
-        switchy_fs::standard::temp_dir::Builder::new().make_in(directory, |path| clone(input, path))
     {
-        return Ok(staging);
+        let known = digest_cache::recorded(input);
+        if let Ok(mut staging) = switchy_fs::standard::temp_dir::Builder::new()
+            .make_in(directory, |path| clone(input, path))
+        {
+            let digest = cloned_digest(input, known, staging.as_file_mut())?;
+            return Ok((staging, digest));
+        }
     }
     let mut staging = switchy_fs::standard::temp_dir::NamedTempFile::new_in(directory)
         .map_err(|error| error.to_string())?;
-    std::io::copy(input, staging.as_file_mut()).map_err(|error| error.to_string())?;
-    Ok(staging)
+    #[cfg(target_os = "linux")]
+    {
+        let known = digest_cache::recorded(input);
+        if clone_into(input, staging.as_file()).is_ok() {
+            let digest = cloned_digest(input, known, staging.as_file_mut())?;
+            return Ok((staging, digest));
+        }
+    }
+    let digest = digest_cache::computed(input, |input| copy_hashing(input, staging.as_file_mut()))?;
+    Ok((staging, digest))
+}
+
+/// The digest of `clone`, a copy-on-write clone of `input`: the source's recorded
+/// digest when its identity matched the same entry before and after cloning,
+/// otherwise a read of the clone's own bytes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cloned_digest(input: &File, known: Option<String>, clone: &mut File) -> Result<String, String> {
+    match known {
+        Some(digest) if digest_cache::recorded(input).as_ref() == Some(&digest) => Ok(digest),
+        _ => file_digest(clone),
+    }
+}
+
+/// Clone `input`'s blocks into the empty `staging` file (Btrfs, XFS, bcachefs and
+/// other reflink-capable file systems); fails elsewhere, such as on ext4.
+#[cfg(target_os = "linux")]
+fn clone_into(input: &File, staging: &File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd as _;
+    // SAFETY: both descriptors stay open for the call; FICLONE takes the source
+    // descriptor as its argument and writes nothing through user memory.
+    if unsafe { libc::ioctl(staging.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy all of `input` into `output`, returning the digest of the bytes copied.
+fn copy_hashing(input: &mut File, output: &mut File) -> Result<String, String> {
+    use std::io::Write as _;
+    input.rewind().map_err(|error| error.to_string())?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+        output
+            .write_all(&buffer[..count])
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(hex(&digest.finalize()))
 }
 
 /// Clone the already-opened source (not its path) to `path`. Clones inherit
 /// file flags, so an immutable source must not yield an immutable staging file.
 #[cfg(target_os = "macos")]
-pub(super) fn clone(input: &File, path: &Path) -> std::io::Result<File> {
+fn clone(input: &File, path: &Path) -> std::io::Result<File> {
     use std::os::unix::{ffi::OsStrExt as _, io::AsRawFd as _};
     let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
     let parent = File::open(path.parent().ok_or_else(invalid)?)?;
@@ -209,7 +348,7 @@ pub(super) fn clone(input: &File, path: &Path) -> std::io::Result<File> {
     cloned
 }
 
-fn private_directory(path: &Path) -> Result<(), String> {
+pub(super) fn private_directory(path: &Path) -> Result<(), String> {
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     let builder = {
@@ -260,7 +399,7 @@ fn verify(path: &Path, expected: &str) -> Result<(), String> {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut value = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -269,8 +408,10 @@ fn hex(bytes: &[u8]) -> String {
     value
 }
 
+/// Check `file` against `expected`, through the digest cache: an image whose
+/// identity is unchanged since it was last verified is not read again.
 fn verify_file(file: &mut File, expected: &str) -> Result<(), String> {
-    if file_digest(file)? != expected {
+    if digest_cache::image_digest(file, file_digest)? != expected {
         return Err("executable image checksum mismatch".into());
     }
     Ok(())

@@ -3,7 +3,10 @@ pub mod scoped;
 
 #[path = "executable_identity.rs"]
 mod executable_identity;
-pub use executable_identity::{executable_sha256, retain_executable, retain_executable_snapshot};
+pub use executable_identity::{
+    EXECUTABLE_DIGEST_CACHE_ENV, executable_sha256, opened_executable_sha256, retain_executable,
+    retain_executable_snapshot,
+};
 
 use crate::{
     CapabilityProvider, PluginDeclaration, PluginEntrypoint, PluginRegistry, RegisteredPlugin,

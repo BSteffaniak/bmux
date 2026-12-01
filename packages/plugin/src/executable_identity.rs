@@ -5,23 +5,13 @@ use std::io::Read;
 use std::path::Path;
 use switchy_digest::Sha256;
 
+#[path = "executable_identity/digest_cache.rs"]
+mod digest_cache;
 #[path = "executable_identity/retained.rs"]
 mod retained;
 
+pub use digest_cache::DIGEST_CACHE_ENV as EXECUTABLE_DIGEST_CACHE_ENV;
 pub use retained::{retain as retain_executable, retain_snapshot as retain_executable_snapshot};
-
-/// An anonymous copy-on-write snapshot of the opened file, never a hard link.
-#[cfg(target_os = "macos")]
-pub(super) fn try_clone_snapshot(input: &File) -> std::io::Result<File> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let directory = switchy_fs::standard::temp_dir::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()?;
-    let path = directory.path().join("snapshot");
-    let file = retained::clone(input, &path)?;
-    std::fs::remove_file(path)?;
-    Ok(file)
-}
 
 /// Hash an exact executable while checking for replacement and modification.
 ///
@@ -36,17 +26,7 @@ fn executable_identity(path: &Path) -> Result<(File, String), String> {
     let (mut file, opened) = open_verified_executable(path)?;
     #[cfg(windows)]
     let identity = windows_file_identity(&file)?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| format!("executable checksum failed: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
+    let artifact_sha256 = digest_cache::digest(&mut file, sha256_from_start)?;
     let after = file.metadata().map_err(|error| error.to_string())?;
     if after.len() != opened.len() || after.modified().ok() != opened.modified().ok() {
         return Err("executable modified during checksum".into());
@@ -74,12 +54,47 @@ fn executable_identity(path: &Path) -> Result<(File, String), String> {
             return Err("executable changed identity during checksum".into());
         }
     }
-    let mut artifact_sha256 = String::with_capacity(64);
-    for byte in hash.finalize() {
-        use std::fmt::Write as _;
-        write!(&mut artifact_sha256, "{byte:02x}").map_err(|error| error.to_string())?;
-    }
     Ok((file, artifact_sha256))
+}
+
+/// The SHA-256 of an already-open executable's bytes, such as this process's own
+/// mapped image, remembered while the file's identity is unchanged.
+///
+/// # Errors
+/// When the file cannot be read, or changes while it is read.
+pub fn opened_executable_sha256(file: &mut File) -> Result<String, String> {
+    digest_cache::digest(file, |file| {
+        let before = file.metadata().map_err(|error| error.to_string())?;
+        let digest = sha256_from_start(file)?;
+        let after = file.metadata().map_err(|error| error.to_string())?;
+        if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
+            return Err("executable modified during checksum".into());
+        }
+        Ok(digest)
+    })
+}
+
+/// The SHA-256 of all of `file`'s bytes, read from its start.
+fn sha256_from_start(file: &mut File) -> Result<String, String> {
+    use std::io::Seek as _;
+    file.rewind()
+        .map_err(|error| format!("executable checksum failed: {error}"))?;
+    let mut hash = Sha256::new();
+    // Debug executables exceed a gigabyte: large reads amortize syscalls, and the
+    // buffer is on the heap so callers on small stacks can hash.
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        let count = match file.read(&mut buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("executable checksum failed: {error}")),
+        };
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(retained::hex(&hash.finalize()))
 }
 
 /// Validate the leaf and keep its verified read handle alive through checksum

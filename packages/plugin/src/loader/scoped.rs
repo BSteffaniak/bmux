@@ -128,19 +128,21 @@ pub(super) struct BundledExecutableCache {
 }
 #[derive(Debug)]
 struct BundledExecutableArtifact {
-    // Private anonymous snapshot: no caller can mutate these retained bytes.
-    // Held open for the lifetime of this observation.
-    snapshot: std::fs::File,
-    /// The snapshot's SHA-256, computed when first needed: hashing a debug
-    /// executable (over a gigabyte) is the dominant cost of loading bundled
-    /// plugins, and only a manifest that pins its artifact identity needs it.
-    /// The snapshot fixes the bytes at observation, so the digest is the same
-    /// whenever it is computed.
+    /// The observed executable, held open for the lifetime of this observation:
+    /// on Linux this process's own mapped image, which stays readable after the
+    /// build output is replaced or removed. Its bytes are never copied: only a
+    /// manifest that pins its artifact identity needs them, and then only once.
+    file: std::fs::File,
+    /// The file's metadata when observed. A digest is only ever reported for
+    /// the observed bytes: a file changed since then fails instead.
+    observed: std::fs::Metadata,
+    /// The observed bytes' SHA-256, computed when first needed (remembered across
+    /// processes by the executable digest cache while the file is unchanged).
     identity: std::sync::OnceLock<std::result::Result<String, String>>,
 }
 impl BundledExecutableCache {
     fn observe(&self) -> Result<Arc<BundledExecutableArtifact>> {
-        self.observe_with(|| BundledExecutableArtifact::capture(&std::env::current_exe()?))
+        self.observe_with(|| BundledExecutableArtifact::capture(&running_executable()?))
     }
 
     fn observe_with(
@@ -160,78 +162,61 @@ impl BundledExecutableCache {
         Ok(artifact)
     }
 }
+
+/// The executable bundled plugins were loaded from: on Linux the mapped image
+/// itself, which `current_exe()` stops naming once a rebuild replaces it.
+fn running_executable() -> std::io::Result<std::path::PathBuf> {
+    if cfg!(target_os = "linux") {
+        Ok(std::path::PathBuf::from("/proc/self/exe"))
+    } else {
+        std::env::current_exe()
+    }
+}
+
 impl BundledExecutableArtifact {
     fn capture(path: &Path) -> Result<Self> {
-        use std::io::{Read, Write};
-        use switchy_digest::Sha256;
-        let mut input = std::fs::File::open(path)?;
-        let before = input.metadata()?;
-        if !before.is_file() {
+        let file = std::fs::File::open(path)?;
+        let observed = file.metadata()?;
+        if !observed.is_file() {
             return Err(failure("bundled executable is not a regular file"));
         }
-        // Hash the retained inode on clone-capable volumes. If cloning fails
-        // (e.g. TMPDIR is on another volume), copy and hash in a single pass.
-        #[cfg(target_os = "macos")]
-        let cloned = super::executable_identity::try_clone_snapshot(&input).ok();
-        #[cfg(not(target_os = "macos"))]
-        let cloned: Option<std::fs::File> = None;
-        let identity = std::sync::OnceLock::new();
-        let snapshot = if let Some(snapshot) = cloned {
-            snapshot
-        } else {
-            // Copying reads every byte anyway: hash them in the same pass.
-            let mut snapshot = switchy_fs::standard::temp_dir::tempfile()?;
-            let mut hash = Sha256::new();
-            let mut buffer = vec![0; 65536];
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                snapshot.write_all(&buffer[..count])?;
-                hash.update(&buffer[..count]);
-            }
-            let _ = identity.set(Ok(hex_digest(&hash.finalize())));
-            snapshot
+        Ok(Self {
+            file,
+            observed,
+            identity: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Whether the observed file is unchanged since observation.
+    fn unchanged(&self) -> std::io::Result<bool> {
+        let current = self.file.metadata()?;
+        let same = current.len() == self.observed.len()
+            && current.modified()? == self.observed.modified()?;
+        #[cfg(unix)]
+        let same = same && {
+            use std::os::unix::fs::MetadataExt as _;
+            current.ctime() == self.observed.ctime()
+                && current.ctime_nsec() == self.observed.ctime_nsec()
         };
-        let after = input.metadata()?;
-        if before.len() != after.len()
-            || before.modified()? != after.modified()?
-            || snapshot.metadata()?.len() != after.len()
-        {
-            return Err(failure("bundled executable changed during observation"));
-        }
-        let mut permissions = snapshot.metadata()?.permissions();
-        permissions.set_readonly(true);
-        snapshot.set_permissions(permissions)?;
-        Ok(Self { snapshot, identity })
+        Ok(same)
     }
 
     /// The SHA-256 of the observed bytes.
     fn identity(&self) -> Result<&str> {
         self.identity
             .get_or_init(|| {
-                use std::io::{Read, Seek};
-                use switchy_digest::Sha256;
-                // A separate handle on the same snapshot: its offset is shared,
-                // and only this initializer reads it.
-                let mut snapshot = self
-                    .snapshot
-                    .try_clone()
-                    .map_err(|error| error.to_string())?;
-                snapshot.rewind().map_err(|error| error.to_string())?;
-                let mut hash = Sha256::new();
-                let mut buffer = vec![0; 1024 * 1024];
-                loop {
-                    let count = snapshot
-                        .read(&mut buffer)
-                        .map_err(|error| error.to_string())?;
-                    if count == 0 {
-                        break;
-                    }
-                    hash.update(&buffer[..count]);
+                let changed = || "bundled executable changed since it was observed".to_owned();
+                if !self.unchanged().map_err(|error| error.to_string())? {
+                    return Err(changed());
                 }
-                Ok(hex_digest(&hash.finalize()))
+                // A separate handle on the same file; the digest reads from its start.
+                let mut file = self.file.try_clone().map_err(|error| error.to_string())?;
+                let digest = super::executable_identity::opened_executable_sha256(&mut file)?;
+                // The digest names the observed bytes only if nothing changed them.
+                if !self.unchanged().map_err(|error| error.to_string())? {
+                    return Err(changed());
+                }
+                Ok(digest)
             })
             .as_deref()
             .map_err(|error| failure(format!("bundled executable identity: {error}")))
@@ -4899,8 +4884,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_owner_reuses_retained_content_not_replacement_path() {
-        use std::io::{Read as _, Seek as _};
+    fn bundled_owner_identity_names_only_the_observed_bytes() {
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = directory.path().join("executable");
         std::fs::write(&path, b"first executable").unwrap();
@@ -4908,22 +4892,36 @@ mod tests {
         let first = owner
             .observe_with(|| BundledExecutableArtifact::capture(&path))
             .unwrap();
-        std::fs::write(&path, b"rebuilt executable").unwrap();
+
+        // A rebuild replaces the file: the observation keeps the bytes it saw.
+        let rebuilt_path = directory.path().join("rebuilt");
+        std::fs::write(&rebuilt_path, b"rebuilt executable").unwrap();
+        std::fs::rename(&rebuilt_path, &path).unwrap();
         let repeated = owner
             .observe_with(|| panic!("must observe only once per owner"))
             .unwrap();
         assert!(Arc::ptr_eq(&first, &repeated));
-        let mut retained = first.snapshot.try_clone().unwrap();
-        retained.rewind().unwrap();
-        let mut bytes = Vec::new();
-        retained.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"first executable");
+        assert_eq!(
+            first.identity().unwrap(),
+            hex_digest(&switchy_digest::sha256(b"first executable"))
+        );
         let new_owner = BundledExecutableCache::default();
         let rebuilt = new_owner
             .observe_with(|| BundledExecutableArtifact::capture(&path))
             .unwrap();
-        assert_ne!(first.identity().unwrap(), rebuilt.identity().unwrap());
-        assert_eq!(first.identity().unwrap().len(), 64);
+        assert_eq!(
+            rebuilt.identity().unwrap(),
+            hex_digest(&switchy_digest::sha256(b"rebuilt executable"))
+        );
+
+        // Bytes rewritten in place after observation are never reported as observed.
+        let rewritten_owner = BundledExecutableCache::default();
+        let rewritten = rewritten_owner
+            .observe_with(|| BundledExecutableArtifact::capture(&path))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&path, b"rewritten in place").unwrap();
+        assert!(rewritten.identity().is_err());
     }
 
     #[test]

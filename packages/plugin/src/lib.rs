@@ -99,8 +99,8 @@ pub use loader::scoped::{
     OperationSignal, VerifiedArtifact, WeakCallbackEntryLease,
 };
 pub use loader::{
-    LoadedPlugin, NativePluginLoader, executable_sha256, load_process_plugin, retain_executable,
-    retain_executable_snapshot,
+    EXECUTABLE_DIGEST_CACHE_ENV, LoadedPlugin, NativePluginLoader, executable_sha256,
+    load_process_plugin, opened_executable_sha256, retain_executable, retain_executable_snapshot,
 };
 pub use manifest::{
     PluginManifest, PluginManifestCompatibility, PluginManifestExtension,
