@@ -1,11 +1,11 @@
 use crate::connection::CliAttachEndpointConnector;
-use bmux_error::{Context, Result};
 use bmux_cli_schema::LogLevel;
 use bmux_client::{BmuxClient, ClientError};
 use bmux_clients_plugin_api::clients_state;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_contexts_plugin_api::contexts_commands::{self, ContextAck as ContextAckRecord};
 use bmux_diagnostic_log::{DiagnosticLogConfig, DiagnosticLogMode, DiagnosticLogWriter};
+use bmux_error::{Context, Result};
 use bmux_recording_bootstrap::recording_plugin_config;
 use bmux_recording_plugin_api::ManualRecordingStartOptions;
 use bmux_recording_protocol::{RecordingEventKind, RecordingRollingStartOptions};
@@ -1686,6 +1686,245 @@ mod tests {
         assert!(log_level_requested(args(&["bmux", "-v", "list"]), None));
         assert!(log_level_requested(args(&["bmux", "--verbose"]), None));
     }
+
+    /// The records BMUX writes in each logging setup, as the pinned output below expects.
+    fn emit_pinned_records() {
+        let error = std::io::Error::other("disk on fire");
+        tracing::info!(target: "bmux", "pin plain");
+        tracing::debug!(
+            count = 3_usize,
+            name = "quoted",
+            shown = %"display",
+            list = ?vec![1, 2],
+            flag = true,
+            "pin fields {}",
+            1
+        );
+        tracing::trace!("pin trace");
+        tracing::warn!(%error, "pin warned");
+        tracing::error!(error = %error, bmux.component = "pin.component", "pin error");
+        tracing::warn!(target: "attach.image", "pin custom target");
+        tracing::warn!(target: "iroh::net", "pin third party");
+        let span = tracing::info_span!("pin_op", id = 7, late = tracing::field::Empty);
+        let entered = span.enter();
+        tracing::warn!("pin in span");
+        span.record("late", "recorded");
+        tracing::info!(step = 2, "pin after record");
+        let inner = tracing::trace_span!("pin_inner", depth = 1);
+        inner.in_scope(|| tracing::error!("pin inner"));
+        let debug_span = tracing::debug_span!("pin_debug_span", k = "v");
+        debug_span.in_scope(|| tracing::warn!("pin in debug span"));
+        drop(entered);
+        tracing::info!("pin control \x1b[31m red");
+    }
+
+    /// Logs `emit_pinned_records` in a fresh process with `env`; what reached stderr, the
+    /// log files and the diagnostics file, timestamps removed.
+    fn pinned_output(scope: &str, env: &[(&str, &str)]) -> String {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "runtime::bootstrap::tests::logging_output_is_pinned",
+                "--nocapture",
+            ])
+            .env("BMUX_TEST_PINNED_LOG_CHILD", scope)
+            .env("BMUX_CONFIG_DIR", root.path().join("config"))
+            .env("BMUX_STATE_DIR", root.path().join("state"))
+            .env("BMUX_LOG_DIR", root.path().join("logs"))
+            .env_remove("RUST_LOG")
+            .env_remove("MOOSICBOX_LOG")
+            .env_remove("BMUX_LOG_LEVEL")
+            .env_remove("NO_COLOR");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let pinned = |text: &str| {
+            text.lines()
+                .filter(|line| line.contains("pin "))
+                .map(|line| {
+                    let line = line.split_once(' ').map_or(line, |(timestamp, rest)| {
+                        if timestamp.ends_with('Z') { rest } else { line }
+                    });
+                    let mut line = line.to_owned();
+                    if let Some(start) = line.find("\"timestamp_ms\":") {
+                        let end = start + line[start..].find(',').unwrap();
+                        line.replace_range(start..end, "\"timestamp_ms\":_");
+                    }
+                    line
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut sections = vec![format!(
+            "stderr:\n{}",
+            pinned(&String::from_utf8(output.stderr).unwrap())
+        )];
+        let mut files = Vec::new();
+        let mut pending = vec![root.path().to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            if text.contains("pin ") {
+                let name = file.strip_prefix(root.path()).unwrap().to_string_lossy();
+                // Run directories and segment names carry the process id and a fresh UUID.
+                let mut name = name.split('_').next().unwrap().to_owned();
+                if let Some(start) = name.find("runs/") {
+                    let end = start + 5 + name[start + 5..].find('/').unwrap();
+                    name.replace_range(start + 5..end, "<run>");
+                }
+                sections.push(format!("{name}:\n{}", pinned(&text)));
+            }
+        }
+        sections.join("\n")
+    }
+
+    #[test]
+    fn logging_output_is_pinned() {
+        if let Some(scope) = std::env::var_os("BMUX_TEST_PINNED_LOG_CHILD") {
+            let (level, file_only, scope) = match scope.to_str().unwrap() {
+                "command" => (LogLevel::Info, false, LogProcessScope::Command),
+                "server" => (LogLevel::Debug, true, LogProcessScope::Server),
+                other => panic!("unknown scope {other}"),
+            };
+            let _logging_guard =
+                init_logging(false, Some(level), file_only, scope).expect("initialize logging");
+            emit_pinned_records();
+            return;
+        }
+        let actual = [
+            ("command", &[][..]),
+            ("command", &[("BMUX_LOG_LEVEL", "debug")][..]),
+            ("command", &[("RUST_LOG", "warn,bmux_cli=trace")][..]),
+            ("server", &[][..]),
+        ]
+        .map(|(scope, env)| format!("=== {scope} {env:?}\n{}", pinned_output(scope, env)))
+        .join("\n");
+        if let Some(path) = std::env::var_os("BMUX_TEST_PINNED_LOG_WRITE") {
+            std::fs::write(path, &actual).unwrap();
+        }
+        assert_eq!(actual, PINNED_LOG_OUTPUT);
+    }
+
+    /// Written by tracing-subscriber 0.3.23, before BMUX logged through switchy_log.
+    const PINNED_LOG_OUTPUT: &str = r#"=== command []
+stderr:
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN bmux_cli::runtime::bootstrap::tests: pin in span
+ERROR bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN bmux_cli::runtime::bootstrap::tests: pin in debug span
+logs/bmux.log:
+ INFO pin plain
+ WARN pin warned error=disk on fire
+ERROR pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: pin in span
+ INFO pin_op{id=7 late="recorded"}: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}: pin inner
+ WARN pin_op{id=7 late="recorded"}: pin in debug span
+ INFO pin control \x1b[31m red
+=== command [("BMUX_LOG_LEVEL", "debug")]
+stderr:
+ INFO bmux: pin plain
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: bmux_cli::runtime::bootstrap::tests: pin in span
+ INFO pin_op{id=7 late="recorded" late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin after record step=2
+ERROR pin_op{id=7 late="recorded" late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN pin_op{id=7 late="recorded" late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin in debug span
+ INFO bmux_cli::runtime::bootstrap::tests: pin control \x1b[31m red
+logs/bmux.log:
+ INFO pin plain
+ WARN pin warned error=disk on fire
+ERROR pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: pin in span
+ INFO pin_op{id=7 late="recorded" late="recorded"}: pin after record step=2
+ERROR pin_op{id=7 late="recorded" late="recorded"}: pin inner
+ WARN pin_op{id=7 late="recorded" late="recorded"}: pin in debug span
+ INFO pin control \x1b[31m red
+=== command [("RUST_LOG", "warn,bmux_cli=trace")]
+stderr:
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN attach.image: pin custom target
+ WARN iroh::net: pin third party
+ WARN bmux_cli::runtime::bootstrap::tests: pin in span
+ERROR bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN bmux_cli::runtime::bootstrap::tests: pin in debug span
+logs/bmux.log:
+DEBUG pin fields 1 count=3 name="quoted" shown=display list=[1, 2] flag=true
+TRACE pin trace
+ WARN pin warned error=disk on fire
+ERROR pin error error=disk on fire bmux.component="pin.component"
+ WARN pin custom target
+ WARN pin third party
+ WARN pin_op{id=7}: pin in span
+ INFO pin_op{id=7 late="recorded"}: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}:pin_inner{depth=1}: pin inner
+ WARN pin_op{id=7 late="recorded"}:pin_debug_span{k="v"}: pin in debug span
+ INFO pin control \x1b[31m red
+=== server []
+stderr:
+
+logs/server/latest/latest.log:
+ INFO bmux: pin plain
+DEBUG bmux_cli::runtime::bootstrap::tests: pin fields 1 count=3 name="quoted" shown=display list=[1, 2] flag=true
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: bmux_cli::runtime::bootstrap::tests: pin in span
+ INFO pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN pin_op{id=7 late="recorded"}:pin_debug_span{k="v"}: bmux_cli::runtime::bootstrap::tests: pin in debug span
+ INFO bmux_cli::runtime::bootstrap::tests: pin control \x1b[31m red
+logs/server/latest/server:
+ INFO bmux: pin plain
+DEBUG bmux_cli::runtime::bootstrap::tests: pin fields 1 count=3 name="quoted" shown=display list=[1, 2] flag=true
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: bmux_cli::runtime::bootstrap::tests: pin in span
+ INFO pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN pin_op{id=7 late="recorded"}:pin_debug_span{k="v"}: bmux_cli::runtime::bootstrap::tests: pin in debug span
+ INFO bmux_cli::runtime::bootstrap::tests: pin control \x1b[31m red
+logs/server/runs/<run>/latest.log:
+ INFO bmux: pin plain
+DEBUG bmux_cli::runtime::bootstrap::tests: pin fields 1 count=3 name="quoted" shown=display list=[1, 2] flag=true
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: bmux_cli::runtime::bootstrap::tests: pin in span
+ INFO pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN pin_op{id=7 late="recorded"}:pin_debug_span{k="v"}: bmux_cli::runtime::bootstrap::tests: pin in debug span
+ INFO bmux_cli::runtime::bootstrap::tests: pin control \x1b[31m red
+logs/server/runs/<run>/server:
+ INFO bmux: pin plain
+DEBUG bmux_cli::runtime::bootstrap::tests: pin fields 1 count=3 name="quoted" shown=display list=[1, 2] flag=true
+ WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
+ERROR bmux_cli::runtime::bootstrap::tests: pin error error=disk on fire bmux.component="pin.component"
+ WARN pin_op{id=7}: bmux_cli::runtime::bootstrap::tests: pin in span
+ INFO pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin after record step=2
+ERROR pin_op{id=7 late="recorded"}: bmux_cli::runtime::bootstrap::tests: pin inner
+ WARN pin_op{id=7 late="recorded"}:pin_debug_span{k="v"}: bmux_cli::runtime::bootstrap::tests: pin in debug span
+ INFO bmux_cli::runtime::bootstrap::tests: pin control \x1b[31m red
+state/diagnostics/events.jsonl:
+{"timestamp_ms":_,"level":"WARN","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin warned","fields":{"error":"disk on fire","message":"pin warned"}}
+{"timestamp_ms":_,"level":"ERROR","target":"bmux_cli::runtime::bootstrap::tests","component":"pin.component","message":"pin error","fields":{"bmux.component":"pin.component","error":"disk on fire","message":"pin error"}}
+{"timestamp_ms":_,"level":"WARN","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin in span","fields":{"id":"7","message":"pin in span"}}
+{"timestamp_ms":_,"level":"ERROR","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin inner","fields":{"id":"7","message":"pin inner"}}
+{"timestamp_ms":_,"level":"WARN","target":"bmux_cli::runtime::bootstrap::tests","component":"bmux_cli::runtime::bootstrap::tests","message":"pin in debug span","fields":{"id":"7","k":"v","message":"pin in debug span"}}"#;
 
     #[test]
     fn command_logging_flushes_final_record_on_return() {
