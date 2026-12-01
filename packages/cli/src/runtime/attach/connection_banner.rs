@@ -28,10 +28,13 @@ pub enum ConnectionBanner {
     /// Requests keep timing out; the connection is still up.
     Degraded,
     /// The connection was lost; attempt `attempt` reconnects in `next_in`
-    /// (`None`: it is running now).
+    /// (`None`: it is running now). `refused`: the last attempt reached the
+    /// host, which refuses this device (revoked or never paired); attempts
+    /// go on so pairing it again resumes the attachment.
     Reconnecting {
         attempt: u32,
         next_in: Option<Duration>,
+        refused: bool,
     },
     /// The server refused to resync the view too many times in a row; no more
     /// are tried until the user asks.
@@ -164,15 +167,26 @@ impl ConnectionBanner {
     pub fn text(&self) -> String {
         let mut text = match self {
             Self::Degraded => "server not responding — retrying…".to_owned(),
-            Self::Reconnecting { attempt, next_in } => next_in.map_or_else(
-                || format!("connection lost — reconnecting (attempt {attempt}…)"),
-                |next_in| {
-                    format!(
-                        "connection lost — reconnecting (attempt {attempt}, next in {}s)",
-                        next_in.as_millis().div_ceil(1000).max(1)
-                    )
-                },
-            ),
+            Self::Reconnecting {
+                attempt,
+                next_in,
+                refused,
+            } => {
+                let lead = if *refused {
+                    "host refuses this device (pair it again)"
+                } else {
+                    "connection lost"
+                };
+                next_in.map_or_else(
+                    || format!("{lead} — reconnecting (attempt {attempt}…)"),
+                    |next_in| {
+                        format!(
+                            "{lead} — reconnecting (attempt {attempt}, next in {}s)",
+                            next_in.as_millis().div_ceil(1000).max(1)
+                        )
+                    },
+                )
+            }
             Self::Stalled { reason } => format!("view out of sync with the server: {reason}"),
             Self::Gone => GONE_MESSAGE.to_owned(),
         };
@@ -281,6 +295,7 @@ mod tests {
         let reconnecting = ConnectionBanner::Reconnecting {
             attempt: 1,
             next_in: None,
+            refused: false,
         };
         assert!(reconnecting.modal());
         assert_eq!(reconnecting.action_for('q'), Some(BannerAction::Quit));
@@ -306,9 +321,19 @@ mod tests {
             ConnectionBanner::Reconnecting {
                 attempt: 3,
                 next_in: Some(Duration::from_millis(2_300)),
+                refused: false,
             }
             .text(),
             "connection lost — reconnecting (attempt 3, next in 3s) · q quit · d detach-local"
+        );
+        assert_eq!(
+            ConnectionBanner::Reconnecting {
+                attempt: 4,
+                next_in: None,
+                refused: true,
+            }
+            .text(),
+            "host refuses this device (pair it again) — reconnecting (attempt 4…) · q quit · d detach-local"
         );
         assert_eq!(
             ConnectionBanner::Stalled {

@@ -1,5 +1,6 @@
 //! Iroh (QUIC) transport: one endpoint per process for connecting, one
-//! listener per hosting runtime, and the two ALPNs.
+//! listener per hosting runtime, and the ALPNs.
+pub mod delegation;
 pub mod listener;
 pub mod manager;
 
@@ -8,8 +9,13 @@ use bmux_error::Result;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-/// Paired devices' bmux streams. The peer key must be an active device.
+/// Paired devices' bmux streams. The peer's endpoint key must be an active
+/// device. Kept for devices from before `bmux/session/2`.
 pub const SESSION_ALPN: &[u8] = b"bmux/session/1";
+/// Paired devices' bmux streams from an endpoint key of the connecting
+/// process's own, which an active device vouches for first (see
+/// [`delegation`]).
+pub const SESSION_V2_ALPN: &[u8] = b"bmux/session/2";
 /// The pairing exchange, accepted only while a pairing session is open.
 pub const PAIR_ALPN: &[u8] = b"bmux/pair/1";
 

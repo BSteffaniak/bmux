@@ -34,22 +34,23 @@ pub struct AttachReconnectAttempt {
     pub server_stopped: bool,
 }
 
-/// Marks a connector failure that retrying cannot fix (attach it with
-/// `error.context(ReconnectGiveUp)`): reconnecting stops, the attachment ends
-/// as [`AttachExitReason::ConnectionLost`].
+/// Marks a connector failure where the host itself refused this device
+/// (revoked, never paired; attach it with `error.context(ReconnectRefused)`).
+/// Reconnecting goes on (pairing the device again from elsewhere resumes the
+/// attachment); the banner says why the attempts fail.
 #[derive(Clone, Copy, Debug)]
-pub struct ReconnectGiveUp;
+pub struct ReconnectRefused;
 
-impl std::fmt::Display for ReconnectGiveUp {
+impl std::fmt::Display for ReconnectRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("reconnecting cannot succeed")
+        f.write_str("the host refuses this device")
     }
 }
 
 /// A connector's connect failure as the reconnect loop sees it: marked
-/// [`ReconnectGiveUp`] when the host refused this device itself (the
+/// [`ReconnectRefused`] when the host refused this device itself (the
 /// saved-host connector reports a revoked or unpaired device as an I/O
-/// `PermissionDenied`), since no retry can succeed.
+/// `PermissionDenied`).
 #[must_use]
 pub fn connector_connect_error(error: bmux_client::ClientError) -> bmux_error::Error {
     let refused = matches!(
@@ -59,17 +60,11 @@ pub fn connector_connect_error(error: bmux_client::ClientError) -> bmux_error::E
     );
     let error = crate::connection::map_client_connect_error(error);
     if refused {
-        error.context(ReconnectGiveUp)
+        error.context(ReconnectRefused)
     } else {
         error
     }
 }
-
-/// Reconnect attempts of a connector-backed (remote) attachment before it
-/// gives up: with the attach backoff, at least two minutes of trying (longer
-/// while dials to an unreachable host wait out their own timeouts), which
-/// outlasts a typical network change.
-pub const CONNECTOR_RECONNECT_MAX_ATTEMPTS: u32 = 34;
 
 /// A new connection for the attachment.
 pub struct AttachConnection {
@@ -92,11 +87,10 @@ pub type AttachConnectFuture =
     Pin<Box<dyn Future<Output = bmux_error::Result<AttachConnection>> + Send>>;
 type AttachConnector = Arc<dyn Fn(AttachReconnectAttempt) -> AttachConnectFuture + Send + Sync>;
 
-/// When reconnect attempts run, and how many.
+/// When reconnect attempts run. They never run out: reconnecting ends only
+/// when the attachment is back, its session is gone, or the user leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
-    /// `None`: until the user quits.
-    pub max_attempts: Option<u32>,
     pub backoff: ReconnectBackoff,
     /// The other side asked to wait this long before the first attempt
     /// (instead of the first backoff).
@@ -110,7 +104,6 @@ pub struct ReconnectPolicy {
 impl ReconnectPolicy {
     /// Attempts until the user quits, on the attach backoff.
     pub const UNTIL_QUIT: Self = Self {
-        max_attempts: None,
         backoff: ReconnectBackoff::INTERACTIVE,
         first_delay: None,
         gone_confirmations: bmux_client::reconnect::GONE_CONFIRMATIONS,
@@ -143,13 +136,6 @@ impl AttachReconnect {
             connect: Arc::new(move |attempt| Box::pin(connect(attempt))),
             policy: ReconnectPolicy::UNTIL_QUIT,
         }
-    }
-
-    /// Give up after `max_attempts` failed attempts (`None`: never).
-    #[must_use]
-    pub const fn with_max_attempts(mut self, max_attempts: Option<u32>) -> Self {
-        self.policy.max_attempts = max_attempts;
-        self
     }
 
     #[cfg(test)]
@@ -220,8 +206,7 @@ impl ProviderReopen {
 pub enum ReconnectEnd<T> {
     /// The attachment is back, re-admitted as `T`.
     Reattached(T),
-    /// The attachment ends this way (the user left, the session is gone, or
-    /// the attempts ran out).
+    /// The attachment ends this way (the user left, or the session is gone).
     Exit(AttachExitReason),
 }
 
@@ -298,7 +283,8 @@ fn next_countdown_change(now: Instant, due: Instant) -> Instant {
 
 /// Reconnect a lost attachment in place: wait out the backoff, then run
 /// `attempt_once` (connect and re-admit the attachment), until that
-/// succeeds, the session is gone, the attempts run out, or the user leaves.
+/// succeeds, the session is gone, or the user leaves: never because attempts
+/// keep failing.
 /// The banner says which attempt is next and when; keys it does not answer
 /// are dropped.
 ///
@@ -320,14 +306,9 @@ where
     let mut attempt = 0_u32;
     // Attempts in a row that found the session gone.
     let mut gone_answers = 0_u32;
+    // The last attempt reached a host that refuses this device.
+    let mut refused = false;
     loop {
-        if policy
-            .max_attempts
-            .is_some_and(|max_attempts| attempt >= max_attempts)
-        {
-            tracing::warn!(attempts = attempt, "attach.reconnect.gave_up");
-            return Ok(ReconnectEnd::Exit(AttachExitReason::ConnectionLost));
-        }
         attempt = attempt.saturating_add(1);
         let backoff = policy.delay(attempt, seed);
         let due = Instant::now() + backoff;
@@ -339,6 +320,7 @@ where
             let banner = ConnectionBanner::Reconnecting {
                 attempt,
                 next_in: Some(due - now),
+                refused,
             };
             host.show(&banner)?;
             switchy_async::select! {
@@ -354,6 +336,7 @@ where
         let banner = ConnectionBanner::Reconnecting {
             attempt,
             next_in: None,
+            refused,
         };
         host.show(&banner)?;
         let reattached = attempt_once(AttachReconnectAttempt {
@@ -396,15 +379,14 @@ where
                 host.show(&ConnectionBanner::Gone)?;
                 return Ok(ReconnectEnd::Exit(AttachExitReason::SessionGone));
             }
-            Err(ReattachFailure::Retry(error))
-                if error.downcast_ref::<ReconnectGiveUp>().is_some() =>
-            {
-                tracing::warn!(attempt, error = %format!("{error:#}"), "attach.reconnect.gave_up");
-                return Ok(ReconnectEnd::Exit(AttachExitReason::ConnectionLost));
-            }
             Err(ReattachFailure::Retry(error)) => {
                 gone_answers = 0;
-                tracing::info!(attempt, error = %format!("{error:#}"), "attach.reconnect.attempt_failed");
+                refused = error.downcast_ref::<ReconnectRefused>().is_some();
+                if refused {
+                    tracing::warn!(attempt, error = %format!("{error:#}"), "attach.reconnect.refused");
+                } else {
+                    tracing::info!(attempt, error = %format!("{error:#}"), "attach.reconnect.attempt_failed");
+                }
             }
         }
     }

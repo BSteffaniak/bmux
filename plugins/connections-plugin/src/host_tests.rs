@@ -4,8 +4,8 @@ use super::*;
 use crate::link::PairingLink;
 use crate::pairing::client::pair;
 use crate::roles::memory::MemoryGrants;
+use crate::transport::PAIR_ALPN;
 use crate::transport::manager::{ConnectionManager, HostRoute, refusal};
-use crate::transport::{PAIR_ALPN, close};
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
@@ -121,7 +121,7 @@ async fn pair_named(
     })
     .unwrap();
     let link = PairingLink::decode(&opened.link).unwrap();
-    let device_key = manager.endpoint().await.unwrap().id();
+    let device_key = manager.device_endpoint().await.unwrap().id();
     let shown = Arc::new(Mutex::new(None));
     let client = {
         let manager = Arc::clone(manager);
@@ -233,15 +233,17 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
         .unwrap();
     assert!(refusal(&connection).unwrap().contains("revoked"));
     assert_eq!(fixture.grants.get(paired.principal).unwrap(), None);
-    let reconnect = manager
+    // The host refuses the reconnect's delegation. A revoked device is told
+    // so (it knows its own key), not "not paired".
+    let error = manager
         .connection(&route(&fixture), Duration::from_secs(5))
         .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), reconnect.closed())
-        .await
-        .unwrap();
-    // A revoked device is told so (it knows its own key), not "not paired".
-    assert!(refusal(&reconnect).unwrap().contains("revoked"));
+        .unwrap_err();
+    let refused = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+    assert!(refused.is_revoked(), "{refused}");
     assert!(fixture.accepted.try_recv().is_err());
 
     // The audit log saw the whole story, oldest first, without secrets.
@@ -281,19 +283,16 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
 async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session() {
     let mut fixture = hosting();
     let stranger = device();
-    let connection = stranger
+    // The host closes the connection instead of admitting its delegation.
+    let error = stranger
         .connection(&route(&fixture), Duration::from_secs(10))
         .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), connection.closed())
-        .await
-        .unwrap();
-    let iroh::endpoint::ConnectionError::ApplicationClosed(closed) =
-        connection.close_reason().unwrap()
-    else {
-        panic!("expected an application close");
-    };
-    assert_eq!(closed.error_code.into_inner(), u64::from(close::NOT_PAIRED));
+        .unwrap_err();
+    let refused = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+    assert!(refused.is_permanent() && !refused.is_revoked(), "{refused}");
     assert!(fixture.accepted.try_recv().is_err());
     // Without an open pairing session the pairing ALPN is not offered.
     assert!(
@@ -320,7 +319,7 @@ async fn rejected_and_failed_approvals_leave_no_device() {
     })
     .unwrap();
     let link = PairingLink::decode(&opened.link).unwrap();
-    let device_key = manager.endpoint().await.unwrap().id();
+    let device_key = manager.device_endpoint().await.unwrap().id();
     let client = {
         let manager = Arc::clone(&manager);
         tokio::spawn(
@@ -511,4 +510,129 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
     assert_eq!(stream.recv_envelope().await.unwrap().payload, b"x");
     drop(clients);
     blocking(|| fixture.host.stop()).unwrap();
+}
+
+fn loopback_transport() -> crate::transport::manager::ClientTransport {
+    crate::transport::manager::ClientTransport {
+        relay: RelayPolicy::Disabled,
+        bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+    }
+}
+
+/// Two processes of one device (two attaches, to one host or two) connect at
+/// once, each from an endpoint key of its own (a relay serves one connection
+/// per endpoint id, so a shared one would evict the other), and the host
+/// admits both as the device.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_processes_of_one_device_connect_at_once_as_that_device() {
+    let mut fixture = hosting();
+    let device_key = iroh::SecretKey::generate();
+    let first = ConnectionManager::separate_process(&device_key, &loopback_transport());
+    let second = ConnectionManager::separate_process(&device_key, &loopback_transport());
+    let paired = pair_device(&fixture, &first, true).await.unwrap();
+    let first_binding = echo_once(&first, &mut fixture).await;
+    let second_binding = echo_once(&second, &mut fixture).await;
+    assert_eq!(first_binding.subject_id(), paired.principal);
+    assert_eq!(second_binding.subject_id(), paired.principal);
+    let first_id = first.endpoint().await.unwrap().id();
+    let second_id = second.endpoint().await.unwrap().id();
+    assert_ne!(first_id, second_id);
+    assert_ne!(first_id, device_key.public());
+    assert_ne!(second_id, device_key.public());
+    // Both stay connected, both counted as the one device.
+    assert_eq!(first.live_connections().await, 1);
+    assert_eq!(second.live_connections().await, 1);
+    let live = fixture.host.live_connections();
+    assert_eq!(live.len(), 2);
+    assert!(
+        live.iter()
+            .all(|summary| summary.device_key == device_key.public().to_string())
+    );
+    // Revoking the device ends both.
+    fixture.host.revoke("laptop", &fixture.grants).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), second_binding.revoked())
+        .await
+        .unwrap();
+    for manager in [&first, &second] {
+        let error = manager
+            .open_stream(&route(&fixture), Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        let refused = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+            .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+        assert!(refused.is_permanent());
+    }
+    blocking(|| fixture.host.stop()).unwrap();
+}
+
+/// A device that is not paired is refused on `bmux/session/2` as on
+/// `bmux/session/1`, with the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unpaired_device_is_refused_on_session_v2() {
+    let fixture = hosting();
+    let manager = device();
+    let error = manager
+        .open_stream(&route(&fixture), Duration::from_secs(10))
+        .await
+        .unwrap_err();
+    let refused = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
+        .unwrap_or_else(|| panic!("expected a refusal, got {error:#}"));
+    assert!(refused.is_permanent());
+    assert!(!refused.is_revoked());
+    blocking(|| fixture.host.stop()).unwrap();
+}
+
+/// A host from before `bmux/session/2` is dialed on `bmux/session/1` as the
+/// device itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_session_v2_is_dialed_as_the_device() {
+    let host_key = iroh::SecretKey::generate();
+    let endpoint = crate::transport::builder(
+        &host_key,
+        &RelayPolicy::Disabled,
+        Some("127.0.0.1:0".parse().unwrap()),
+        &[],
+    )
+    .unwrap()
+    .alpns(vec![crate::transport::SESSION_ALPN.to_vec()])
+    .bind()
+    .await
+    .unwrap();
+    let route = HostRoute {
+        host_key: host_key.public(),
+        addrs: endpoint.bound_sockets(),
+        relay: None,
+    };
+    let accepted = tokio::spawn({
+        let endpoint = endpoint.clone();
+        async move {
+            loop {
+                let incoming = endpoint.accept().await.unwrap();
+                // The `bmux/session/2` attempt fails its handshake here.
+                if let Ok(connection) = incoming.await {
+                    return connection;
+                }
+            }
+        }
+    });
+    let device_key = iroh::SecretKey::generate();
+    let manager = ConnectionManager::separate_process(&device_key, &loopback_transport());
+    let connection = manager
+        .connection(&route, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(connection.alpn(), crate::transport::SESSION_ALPN);
+    let served = tokio::time::timeout(Duration::from_secs(10), accepted)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(served.remote_id(), device_key.public());
+    // Later dials go straight to `bmux/session/1`.
+    manager.forget(&route, &connection).await;
+    connection.close(0u32.into(), b"done");
+    endpoint.close().await;
 }

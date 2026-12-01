@@ -30,6 +30,7 @@ impl ScriptedHost {
                 ConnectionBanner::Reconnecting {
                     attempt,
                     next_in: None,
+                    ..
                 } => Some((*attempt, *at)),
                 _ => None,
             })
@@ -57,9 +58,8 @@ impl ReconnectHost for ScriptedHost {
     }
 }
 
-const fn policy(max_attempts: Option<u32>) -> ReconnectPolicy {
+const fn policy() -> ReconnectPolicy {
     ReconnectPolicy {
-        max_attempts,
         backoff: ReconnectBackoff::fixed(Duration::from_millis(100), Duration::from_millis(400)),
         first_delay: None,
         gone_confirmations: 2,
@@ -82,17 +82,7 @@ fn failing_then_ok(
 }
 
 #[test]
-fn a_connector_tries_for_at_least_two_minutes() {
-    for seed in [0, 1, 42, u64::MAX] {
-        let budget: Duration = (1..=CONNECTOR_RECONNECT_MAX_ATTEMPTS)
-            .map(|attempt| ReconnectBackoff::INTERACTIVE.delay(attempt, seed))
-            .sum();
-        assert!(budget >= Duration::from_secs(120), "{budget:?}");
-    }
-}
-
-#[test]
-fn a_refused_device_gives_up_and_other_failures_retry() {
+fn a_refused_device_is_marked_as_refused() {
     let failure = |kind: std::io::ErrorKind| {
         bmux_client::ClientError::Transport(bmux_ipc::transport::IpcTransportError::Io(
             std::io::Error::new(kind, "desktop"),
@@ -100,12 +90,12 @@ fn a_refused_device_gives_up_and_other_failures_retry() {
     };
     assert!(
         connector_connect_error(failure(std::io::ErrorKind::PermissionDenied))
-            .downcast_ref::<ReconnectGiveUp>()
+            .downcast_ref::<ReconnectRefused>()
             .is_some()
     );
     assert!(
         connector_connect_error(failure(std::io::ErrorKind::Other))
-            .downcast_ref::<ReconnectGiveUp>()
+            .downcast_ref::<ReconnectRefused>()
             .is_none()
     );
 }
@@ -113,7 +103,7 @@ fn a_refused_device_gives_up_and_other_failures_retry() {
 #[switchy_async::test(start_paused = true)]
 async fn attempts_wait_out_the_backoff_and_count_in_the_banner() {
     let mut host = ScriptedHost::new([]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, failing_then_ok(3))
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, failing_then_ok(3))
         .await
         .unwrap();
     assert!(matches!(end, ReconnectEnd::Reattached(4)));
@@ -133,6 +123,7 @@ async fn attempts_wait_out_the_backoff_and_count_in_the_banner() {
         Some(ConnectionBanner::Reconnecting {
             attempt: 1,
             next_in: Some(Duration::from_millis(100)),
+            refused: false,
         })
     );
 }
@@ -141,9 +132,8 @@ async fn attempts_wait_out_the_backoff_and_count_in_the_banner() {
 async fn the_countdown_is_repainted_as_whole_seconds_pass() {
     let mut host = ScriptedHost::new([]);
     let policy = ReconnectPolicy {
-        max_attempts: None,
         backoff: ReconnectBackoff::fixed(Duration::from_millis(2_500), Duration::from_secs(5)),
-        ..policy(None)
+        ..policy()
     };
     let end = reconnect_in_place(&mut host, &policy, false, 0, failing_then_ok(0))
         .await
@@ -188,7 +178,7 @@ async fn q_while_waiting_quits_and_other_keys_are_dropped() {
         (150, ReconnectInput::Key('q')),
     ]);
     let mut attempts = 0;
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, |attempt| {
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, |attempt| {
         attempts += 1;
         failing_then_ok(u32::MAX)(attempt)
     })
@@ -201,7 +191,7 @@ async fn q_while_waiting_quits_and_other_keys_are_dropped() {
 #[switchy_async::test(start_paused = true)]
 async fn d_during_a_running_attempt_detaches_locally() {
     let mut host = ScriptedHost::new([(500, ReconnectInput::Key('d'))]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, |_| {
         std::future::pending::<Result<(), ReattachFailure>>()
     })
     .await
@@ -216,7 +206,7 @@ async fn d_during_a_running_attempt_detaches_locally() {
 async fn a_closed_terminal_ends_reconnecting_its_way() {
     let mut host =
         ScriptedHost::new([(10, ReconnectInput::Closed(AttachExitReason::StreamClosed))]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, failing_then_ok(0))
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, failing_then_ok(0))
         .await
         .unwrap();
     assert!(matches!(
@@ -228,7 +218,7 @@ async fn a_closed_terminal_ends_reconnecting_its_way() {
 #[switchy_async::test(start_paused = true)]
 async fn a_session_gone_after_reconnecting_ends_with_the_gone_banner() {
     let mut host = ScriptedHost::new([]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, |_| {
         std::future::ready(Err::<(), _>(ReattachFailure::Gone))
     })
     .await
@@ -256,7 +246,7 @@ async fn a_session_gone_after_reconnecting_ends_with_the_gone_banner() {
 #[switchy_async::test(start_paused = true)]
 async fn one_gone_answer_is_not_proof_the_session_is_gone() {
     let mut host = ScriptedHost::new([]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, |attempt| {
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, |attempt| {
         // Gone, refused, gone, then back: a failure between gone answers
         // starts the count again.
         std::future::ready(match attempt.number {
@@ -277,40 +267,51 @@ async fn one_gone_answer_is_not_proof_the_session_is_gone() {
     );
 }
 
+/// Reconnecting never runs out of attempts: only the user (or the session
+/// ending) stops it.
 #[switchy_async::test(start_paused = true)]
-async fn a_bounded_policy_gives_up_as_connection_lost() {
+async fn attempts_never_run_out() {
     let mut host = ScriptedHost::new([]);
-    let end = reconnect_in_place(
-        &mut host,
-        &policy(Some(2)),
-        false,
-        0,
-        failing_then_ok(u32::MAX),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        end,
-        ReconnectEnd::Exit(AttachExitReason::ConnectionLost)
-    ));
-    assert_eq!(host.attempts_started().len(), 2);
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, failing_then_ok(500))
+        .await
+        .unwrap();
+    assert!(matches!(end, ReconnectEnd::Reattached(501)));
+    assert_eq!(host.attempts_started().len(), 501);
 }
 
+/// A host that refuses this device is retried (pairing it again resumes the
+/// attachment), and the banner says why the attempts fail.
 #[switchy_async::test(start_paused = true)]
-async fn a_failure_retrying_cannot_fix_gives_up_at_once() {
+async fn a_refused_device_keeps_retrying_and_says_so() {
     let mut host = ScriptedHost::new([]);
-    let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
-        std::future::ready(Err::<(), _>(ReattachFailure::Retry(
-            bmux_error::err!("auth rejected").context(ReconnectGiveUp),
-        )))
+    let end = reconnect_in_place(&mut host, &policy(), false, 0, |attempt| {
+        std::future::ready(if attempt.number <= 3 {
+            Err(ReattachFailure::Retry(
+                bmux_error::err!("device revoked").context(ReconnectRefused),
+            ))
+        } else {
+            Ok(attempt.number)
+        })
     })
     .await
     .unwrap();
-    assert!(matches!(
-        end,
-        ReconnectEnd::Exit(AttachExitReason::ConnectionLost)
-    ));
-    assert_eq!(host.attempts_started().len(), 1);
+    assert!(matches!(end, ReconnectEnd::Reattached(4)));
+    let refused_attempts: Vec<_> = host
+        .shown
+        .iter()
+        .filter_map(|(_, banner)| match banner {
+            ConnectionBanner::Reconnecting {
+                attempt,
+                next_in: None,
+                refused,
+            } => Some((*attempt, *refused)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refused_attempts,
+        [(1, false), (2, true), (3, true), (4, true)]
+    );
 }
 
 #[switchy_async::test(start_paused = true)]
@@ -318,7 +319,7 @@ async fn the_first_attempt_waits_as_long_as_the_other_side_asked() {
     let mut host = ScriptedHost::new([]);
     let policy = ReconnectPolicy {
         first_delay: Some(Duration::from_millis(1_234)),
-        ..policy(None)
+        ..policy()
     };
     let mut seen = Vec::new();
     let end = reconnect_in_place(&mut host, &policy, true, 0, |attempt| {

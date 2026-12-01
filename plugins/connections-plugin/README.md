@@ -14,9 +14,11 @@ design.
   and relay hints, principal).
 - `link`, `pairing`: the `bmux-pair:` link and the `bmux/pair/1` exchange
   (transcript, proof, phrase, bounded sessions).
-- `transport`: the listener (`bmux/session/1` streams handed to the server
-  through `StreamIngressHandle` with a revocable binding per connection) and
-  the connection manager (one endpoint per process, one connection per host).
+- `transport`: the listener (`bmux/session/2` and `bmux/session/1` streams
+  handed to the server through `StreamIngressHandle` with a revocable binding
+  per connection), the session delegation (each process's own endpoint key,
+  vouched for by the device key), and the connection manager (one endpoint per
+  process, one connection per host).
 - `host`: hosting policy, pairing approval (pending -> role -> active), revoke
   and role changes.
 - `connector`: the saved-host `TransportConnector` for `--target <alias>`.

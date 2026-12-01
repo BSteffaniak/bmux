@@ -143,8 +143,9 @@ fn step_failures_keep_their_class_through_wrapping() {
         AttachIpcFailure::ConnectionLost
     );
     assert!(readable_lost.to_string().contains("connection lost"));
-    let labelled: bmux_error::Result<()> = Err(server_error(bmux_ipc::ErrorCode::Unavailable, "busy"))
-        .context(AttachOp::ContextSwitch);
+    let labelled: bmux_error::Result<()> =
+        Err(server_error(bmux_ipc::ErrorCode::Unavailable, "busy"))
+            .context(AttachOp::ContextSwitch);
     assert_eq!(
         classify_attach_error(&labelled.unwrap_err()),
         AttachIpcFailure::Transient
@@ -450,7 +451,8 @@ async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
 }
 
 fn rejected_resync(state: &mut AttachViewState) {
-    let error = bmux_error::Error::from(server_error(bmux_ipc::ErrorCode::InvalidRequest, "denied"));
+    let error =
+        bmux_error::Error::from(server_error(bmux_ipc::ErrorCode::InvalidRequest, "denied"));
     assert!(matches!(
         absorb_attach_failure(state, AttachOp::Resync, error),
         AttachFailureDisposition::Continue
@@ -1332,7 +1334,6 @@ async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
 
 fn fast_reconnect_policy() -> super::super::reconnect::ReconnectPolicy {
     super::super::reconnect::ReconnectPolicy {
-        max_attempts: None,
         backoff: super::super::reconnect::ReconnectBackoff::fixed(
             Duration::from_millis(20),
             Duration::from_millis(40),
@@ -1593,8 +1594,14 @@ impl AttachSession for ScriptedProviderSession {
 }
 
 /// The resume states a provider was asked to reopen from, and when.
-type ReopenRequests =
-    Arc<Mutex<Vec<(Option<bmux_client::AttachResumeState>, switchy_async::time::Instant)>>>;
+type ReopenRequests = Arc<
+    Mutex<
+        Vec<(
+            Option<bmux_client::AttachResumeState>,
+            switchy_async::time::Instant,
+        )>,
+    >,
+>;
 
 /// Reopens with each scripted session in turn, recording the resume state
 /// it was asked to resume from and when.

@@ -1,6 +1,6 @@
 //! `bmux remote doctor <host> [--json] [--timeout SECS]`: diagnose the path to
 //! a saved host step by step (resolve, endpoint, relay, dial, handshake,
-//! hello, a typed round trip, the settled path, round-trip latency), timing
+//! delegate, hello, a typed round trip, the settled path, round-trip latency), timing
 //! each, and name the first failure:
 //! unknown host, host offline, device revoked or not paired, host key
 //! changed, relay unreachable, or incompatible version. Runs without a
@@ -9,10 +9,11 @@ use super::{CLIENT_PROFILE, flag, option, positional};
 use crate::config::RelayPolicy;
 use crate::identity::DeviceKey;
 use crate::transport::manager::{
-    ClientTransport, ConnectionManager, SESSION_IDLE_TIMEOUT, refused,
+    ClientTransport, ConnectionManager, SESSION_IDLE_TIMEOUT, refused, unsupported_protocol,
 };
 use crate::transport::{
-    PathInfo, SESSION_ALPN, close, describe_paths, endpoint_addr, erased, path_of, paths_of,
+    PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, describe_paths, endpoint_addr,
+    erased, path_of, paths_of,
 };
 use bmux_client::{BmuxClient, ClientError};
 use bmux_connections_plugin_api::hosting_state;
@@ -214,7 +215,8 @@ fn classify_connect(alias: &str, error: &str, relay_ok: Option<bool>) -> (Failur
         return (
             Failure::IncompatibleVersion,
             format!(
-                "{alias} does not speak this device's remote protocol ({}); update bmux on both machines",
+                "{alias} does not speak this device's remote protocol ({} or {}); update bmux on both machines",
+                String::from_utf8_lossy(SESSION_V2_ALPN),
                 String::from_utf8_lossy(SESSION_ALPN)
             ),
         );
@@ -381,10 +383,61 @@ async fn relay(
     Some(online)
 }
 
-/// Steps 4 and 5, dial and handshake (QUIC and TLS: proves the pinned host key).
+/// Steps 4 and 5, dial and handshake (QUIC and TLS: proves the pinned host
+/// key), then on `bmux/session/2` the delegation (the host admits this
+/// process's endpoint as this device).
 async fn handshake(
     resolved: &Resolved,
     endpoint: &iroh::Endpoint,
+    relay_ok: Option<bool>,
+    timeout: Duration,
+    report: &mut Report,
+) -> std::result::Result<iroh::endpoint::Connection, Stop> {
+    let connection = handshake_with(
+        resolved,
+        endpoint,
+        SESSION_V2_ALPN,
+        relay_ok,
+        timeout,
+        report,
+    )
+    .await?;
+    if connection.alpn() != SESSION_V2_ALPN {
+        return Ok(connection);
+    }
+    let started = Instant::now();
+    let presented = delegation::present(
+        &connection,
+        resolved.device.secret(),
+        &resolved.host_key,
+        &endpoint.id(),
+    )
+    .await;
+    if let Err(error) = presented {
+        let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+        let alias = report.host.clone();
+        let (failure, message) = refusal(&alias, &connection).unwrap_or_else(|| {
+            (
+                Failure::Failed,
+                format!("{alias}: session delegation failed: {error:#}"),
+            )
+        });
+        return Err(report.fail("delegate", started, failure, message));
+    }
+    report.pass(
+        "delegate",
+        started,
+        "host admitted this process for the device",
+    );
+    Ok(connection)
+}
+
+/// Dial and handshake on `alpn` from `endpoint`; a host without
+/// `bmux/session/2` is dialed again on `bmux/session/1` as the device.
+async fn handshake_with(
+    resolved: &Resolved,
+    endpoint: &iroh::Endpoint,
+    alpn: &'static [u8],
     relay_ok: Option<bool>,
     timeout: Duration,
     report: &mut Report,
@@ -406,7 +459,7 @@ async fn handshake(
     );
     let connecting = match tokio::time::timeout(
         timeout,
-        endpoint.connect_with_opts(addr, SESSION_ALPN, options),
+        endpoint.connect_with_opts(addr, alpn, options),
     )
     .await
     {
@@ -430,7 +483,38 @@ async fn handshake(
     let connection = match tokio::time::timeout(remaining, connecting).await {
         Ok(Ok(connection)) => connection,
         Ok(Err(error)) => {
-            let text = format!("{:#}", bmux_error::Error::new(error));
+            let error = bmux_error::Error::new(error);
+            if alpn == SESSION_V2_ALPN && unsupported_protocol(&error) {
+                report.pass(
+                    "handshake",
+                    started,
+                    "host predates bmux/session/2; dialing bmux/session/1 as the device",
+                );
+                let manager =
+                    ConnectionManager::shared(resolved.device.secret(), &resolved.transport);
+                let endpoint = match manager.device_endpoint().await {
+                    Ok(endpoint) => endpoint,
+                    Err(error) => {
+                        return Err(report.fail(
+                            "endpoint",
+                            started,
+                            Failure::Failed,
+                            format!("{error:#}"),
+                        ));
+                    }
+                };
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                return Box::pin(handshake_with(
+                    resolved,
+                    &endpoint,
+                    SESSION_ALPN,
+                    relay_ok,
+                    remaining,
+                    report,
+                ))
+                .await;
+            }
+            let text = format!("{error:#}");
             let (failure, message) = classify_connect(&alias, &text, relay_ok);
             let message = if failure == Failure::HostOffline {
                 format!("{message} ({text})")

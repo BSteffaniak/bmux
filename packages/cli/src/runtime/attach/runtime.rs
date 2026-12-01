@@ -4416,7 +4416,8 @@ pub async fn run_session_attach_with_client_options(
     if let Some(origin) = &origin
         && outcome.exit_reason == AttachExitReason::ConnectionLost
     {
-        // Reconnecting gave up: say how to come back to where the user was.
+        // The attachment ended with its connection lost: say how to come
+        // back to where the user was.
         let resume = outcome
             .attached_session_id
             .map_or_else(String::new, |session| format!(" attach {session}"));
@@ -4445,9 +4446,9 @@ pub fn connector_kernel_client_factory(
 }
 
 /// Reconnect a connector-backed attachment through the connector that opened
-/// it, preparing each new client like the first. A device the host refuses
-/// (revoked, never paired) ends reconnecting at once; otherwise attempts stop
-/// after [`super::reconnect::CONNECTOR_RECONNECT_MAX_ATTEMPTS`].
+/// it, preparing each new client like the first, until it is back or the
+/// user leaves. A host that refuses this device (revoked, never paired) is
+/// retried too (pairing again from elsewhere resumes); the banner says so.
 pub fn connector_attach_reconnect(
     origin: &bmux_client::TransportOrigin,
     prepare: Option<ReconnectPrepare>,
@@ -4474,7 +4475,6 @@ pub fn connector_attach_reconnect(
             Ok(client.into())
         }
     })
-    .with_max_attempts(Some(super::reconnect::CONNECTOR_RECONNECT_MAX_ATTEMPTS))
 }
 
 /// Run an independent output-only local view through the authorized attach path.
@@ -15433,8 +15433,8 @@ async fn sync_remote_clipboard(
         images_enabled = sync.images,
         "remote clipboard local payload read starting"
     );
-    let read_result = bmux_clipboard::read_payload_detailed(sync.images)
-        .map_err(bmux_error::Error::new)?;
+    let read_result =
+        bmux_clipboard::read_payload_detailed(sync.images).map_err(bmux_error::Error::new)?;
     let source = read_result.source.as_str();
     let attempts = read_result.report.attempts_summary();
     let payload = read_result.payload;

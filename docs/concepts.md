@@ -163,9 +163,10 @@ says what is wrong until it is resolved:
   the server again if none runs (unless it was stopped on purpose); an explicit
   `bmux attach` waits for one. `q` quits, `d` detaches locally; other keys are
   dropped (there is nothing to send them to). A paired remote host
-  (`--target`) is tried for at least two minutes, and not at all once it has
-  revoked this device; the client then exits with the command that resumes
-  the session.
+  (`--target`) is retried until it answers or you quit; the client never
+  gives up on its own. If the host refuses this device (it was revoked), the
+  banner says "host refuses this device (pair it again)" and retrying goes on,
+  so pairing again resumes the session in place.
 - "view out of sync with the server: … press r to retry": the server refused
   to resync the view several times in a row; it is not retried again until
   you press `r`.

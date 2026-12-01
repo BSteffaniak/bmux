@@ -2,14 +2,21 @@
 //! (per device key) and one QUIC connection per host, shared by every client in
 //! the process. Each `BmuxClient` is one bidirectional stream on it.
 //!
+//! The endpoint's key is the process's own, never the device key: a relay
+//! serves one connection per endpoint id, so processes sharing one (two
+//! attaches to two hosts) would displace each other. The device key vouches
+//! for each connection instead (`bmux/session/2`, see [`super::delegation`]).
+//! Only pairing, and hosts from before `bmux/session/2`, see the device key as
+//! the endpoint key, on a second endpoint bound when one of them needs it.
+//!
 //! Iroh runs an endpoint's tasks on the runtime that binds it, and the shared
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
 //! saved-host connector, runs there.
-use super::{SESSION_ALPN, close, endpoint_addr, erased, path_of};
+use super::{SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, erased, path_of};
 use crate::config::RelayPolicy;
 use bmux_error::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -44,18 +51,44 @@ pub struct ClientTransport {
 }
 
 pub struct ConnectionManager {
-    secret: iroh::SecretKey,
+    /// The device key: vouches for this process's connections, and is the
+    /// endpoint key only for pairing and hosts without `bmux/session/2`.
+    device: iroh::SecretKey,
+    /// This process's own endpoint key.
+    session: iroh::SecretKey,
     transport: ClientTransport,
     endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
+    device_endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
+    /// Hosts found not to speak `bmux/session/2`.
+    legacy_hosts: Mutex<HashSet<iroh::PublicKey>>,
     connections: tokio::sync::Mutex<HashMap<iroh::PublicKey, iroh::endpoint::Connection>>,
 }
 
 impl std::fmt::Debug for ConnectionManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectionManager")
-            .field("device", &self.secret.public())
+            .field("device", &self.device.public())
+            .field("endpoint", &self.session.public())
             .finish_non_exhaustive()
     }
+}
+
+/// Whether a dial failed because the host offers none of the ALPNs dialed (a
+/// host from before `bmux/session/2`): TLS's `no_application_protocol`.
+pub fn unsupported_protocol(error: &bmux_error::Error) -> bool {
+    const NO_APPLICATION_PROTOCOL: u8 = 120;
+    error.chain().any(|cause| {
+        let closed = match cause.downcast_ref::<iroh::endpoint::ConnectingError>() {
+            Some(iroh::endpoint::ConnectingError::ConnectionError { source, .. }) => Some(source),
+            _ => cause.downcast_ref::<iroh::endpoint::ConnectionError>(),
+        };
+        matches!(
+            closed,
+            Some(iroh::endpoint::ConnectionError::ConnectionClosed(close))
+                if close.error_code
+                    == iroh::endpoint::TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
+        )
+    })
 }
 
 type Shared = Mutex<HashMap<iroh::PublicKey, Arc<ConnectionManager>>>;
@@ -70,62 +103,100 @@ impl ConnectionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(managers.entry(secret.public()).or_insert_with(|| {
             Arc::new(Self {
-                secret: secret.clone(),
+                device: secret.clone(),
+                session: iroh::SecretKey::generate(),
                 transport: transport.clone(),
                 endpoint: tokio::sync::OnceCell::new(),
+                device_endpoint: tokio::sync::OnceCell::new(),
+                legacy_hosts: Mutex::default(),
                 connections: tokio::sync::Mutex::default(),
             })
         }))
     }
 
-    /// The single endpoint, bound on first use.
-    pub async fn endpoint(&self) -> Result<iroh::Endpoint> {
-        let secret = self.secret.clone();
-        let transport = self.transport.clone();
-        self.endpoint
-            .get_or_try_init(|| async move {
-                let bind = |addr| {
-                    let secret = secret.clone();
-                    let relay = transport.relay.clone();
-                    async move {
-                        super::builder(&secret, &relay, addr, &[])?
-                            .bind()
-                            .await
-                            .map_err(bmux_error::Error::new)
-                    }
-                };
-                match transport.bind_addr {
-                    Some(addr) if addr.port() != 0 => match bind(Some(addr)).await {
-                        Ok(endpoint) => Ok(endpoint),
-                        Err(_) => bind(Some(SocketAddr::new(addr.ip(), 0))).await,
-                    },
-                    addr => bind(addr).await,
-                }
-                .context("start the connecting endpoint")
-            })
-            .await
-            .cloned()
+    /// A manager of its own for `secret`, as another process of the same
+    /// device has.
+    #[cfg(test)]
+    pub fn separate_process(secret: &iroh::SecretKey, transport: &ClientTransport) -> Arc<Self> {
+        Arc::new(Self {
+            device: secret.clone(),
+            session: iroh::SecretKey::generate(),
+            transport: transport.clone(),
+            endpoint: tokio::sync::OnceCell::new(),
+            device_endpoint: tokio::sync::OnceCell::new(),
+            legacy_hosts: Mutex::default(),
+            connections: tokio::sync::Mutex::default(),
+        })
     }
 
-    /// Dial `route` on `alpn` without caching (pairing uses this).
+    /// This process's endpoint (its own key), bound on first use.
+    pub async fn endpoint(&self) -> Result<iroh::Endpoint> {
+        Self::bind_once(&self.endpoint, &self.session, &self.transport).await
+    }
+
+    /// The endpoint whose key is the device key (pairing, and hosts without
+    /// `bmux/session/2`), bound on first use.
+    pub async fn device_endpoint(&self) -> Result<iroh::Endpoint> {
+        Self::bind_once(&self.device_endpoint, &self.device, &self.transport).await
+    }
+
+    async fn bind_once(
+        cell: &tokio::sync::OnceCell<iroh::Endpoint>,
+        secret: &iroh::SecretKey,
+        transport: &ClientTransport,
+    ) -> Result<iroh::Endpoint> {
+        let secret = secret.clone();
+        let transport = transport.clone();
+        cell.get_or_try_init(|| async move {
+            let bind = |addr| {
+                let secret = secret.clone();
+                let relay = transport.relay.clone();
+                async move {
+                    super::builder(&secret, &relay, addr, &[])?
+                        .bind()
+                        .await
+                        .map_err(bmux_error::Error::new)
+                }
+            };
+            match transport.bind_addr {
+                Some(addr) if addr.port() != 0 => match bind(Some(addr)).await {
+                    Ok(endpoint) => Ok(endpoint),
+                    Err(_) => bind(Some(SocketAddr::new(addr.ip(), 0))).await,
+                },
+                addr => bind(addr).await,
+            }
+            .context("start the connecting endpoint")
+        })
+        .await
+        .cloned()
+    }
+
+    /// Dial `route` on `alpn` as the device itself, without caching (pairing
+    /// uses this: the host pairs the key it reads from the connection).
     pub async fn dial(
         &self,
         route: &HostRoute,
         alpn: &'static [u8],
         timeout: Duration,
     ) -> Result<iroh::endpoint::Connection> {
-        self.dial_with(route, alpn, timeout, iroh::endpoint::ConnectOptions::new())
-            .await
+        let endpoint = self.device_endpoint().await?;
+        Self::dial_with(
+            &endpoint,
+            route,
+            alpn,
+            timeout,
+            iroh::endpoint::ConnectOptions::new(),
+        )
+        .await
     }
 
     async fn dial_with(
-        &self,
+        endpoint: &iroh::Endpoint,
         route: &HostRoute,
         alpn: &'static [u8],
         timeout: Duration,
         options: iroh::endpoint::ConnectOptions,
     ) -> Result<iroh::endpoint::Connection> {
-        let endpoint = self.endpoint().await?;
         let addr = endpoint_addr(route.host_key, &route.addrs, route.relay.as_deref())?;
         let connect = async {
             let connecting = endpoint
@@ -138,6 +209,61 @@ impl ConnectionManager {
             .await
             .map_err(|_| bmux_error::err!("the host did not answer within {}s", timeout.as_secs()))?
             .map_err(|error| error.context("could not reach the host"))
+    }
+
+    /// A new session connection to `route`, admitted as this device:
+    /// `bmux/session/2` from this process's endpoint, or `bmux/session/1` from
+    /// the device endpoint for a host without it.
+    async fn dial_session(
+        &self,
+        route: &HostRoute,
+        timeout: Duration,
+    ) -> Result<iroh::endpoint::Connection> {
+        let options = || {
+            let transport = iroh::endpoint::QuicTransportConfig::builder()
+                .max_idle_timeout(SESSION_IDLE_TIMEOUT.try_into().ok())
+                .build();
+            iroh::endpoint::ConnectOptions::new().with_transport_config(transport)
+        };
+        let legacy = self
+            .legacy_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&route.host_key);
+        if !legacy {
+            let endpoint = self.endpoint().await?;
+            match Self::dial_with(&endpoint, route, SESSION_V2_ALPN, timeout, options()).await {
+                Ok(connection) => {
+                    return match delegation::present(
+                        &connection,
+                        &self.device,
+                        &route.host_key,
+                        &endpoint.id(),
+                    )
+                    .await
+                    {
+                        Ok(()) => Ok(connection),
+                        Err(error) => {
+                            // A refused device's connection closes with the reason.
+                            let _ =
+                                tokio::time::timeout(Duration::from_secs(1), connection.closed())
+                                    .await;
+                            Err(refused(&connection).map_or(error, Into::into))
+                        }
+                    };
+                }
+                Err(error) if unsupported_protocol(&error) => {
+                    tracing::info!(host = %route.host_key.fmt_short(), "connections.dial.legacy_host");
+                    self.legacy_hosts
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(route.host_key);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let endpoint = self.device_endpoint().await?;
+        Self::dial_with(&endpoint, route, SESSION_ALPN, timeout, options()).await
     }
 
     /// The shared session connection to `route`, dialing when there is none.
@@ -154,17 +280,7 @@ impl ConnectionManager {
             // Dead: never hand it out again, even if the redial below fails.
             connections.remove(&route.host_key);
         }
-        let transport = iroh::endpoint::QuicTransportConfig::builder()
-            .max_idle_timeout(Some(SESSION_IDLE_TIMEOUT.try_into()?))
-            .build();
-        let connection = self
-            .dial_with(
-                route,
-                SESSION_ALPN,
-                timeout,
-                iroh::endpoint::ConnectOptions::new().with_transport_config(transport),
-            )
-            .await?;
+        let connection = self.dial_session(route, timeout).await?;
         connections.insert(route.host_key, connection.clone());
         drop(connections);
         Ok(connection)
@@ -291,6 +407,20 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_endpoint_key_is_the_process_own_and_the_device_endpoint_is_the_device() {
+        let secret = iroh::SecretKey::generate();
+        let transport = ClientTransport {
+            relay: RelayPolicy::Disabled,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        };
+        let manager = ConnectionManager::shared(&secret, &transport);
+        let endpoint = manager.endpoint().await.unwrap();
+        assert_ne!(endpoint.id(), secret.public());
+        let device = manager.device_endpoint().await.unwrap();
+        assert_eq!(device.id(), secret.public());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn one_manager_and_endpoint_per_device_key() {
         let secret = iroh::SecretKey::generate();
         let transport = ClientTransport {
@@ -301,7 +431,6 @@ mod tests {
         let second = ConnectionManager::shared(&secret, &transport);
         assert!(Arc::ptr_eq(&first, &second));
         let endpoint = first.endpoint().await.unwrap();
-        assert_eq!(endpoint.id(), secret.public());
         assert!(
             endpoint
                 .bound_sockets()

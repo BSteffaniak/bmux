@@ -1,13 +1,18 @@
 # Remote access architecture
 
-The end state for reaching a bmux host from another computer over the internet: pair once,
-then `bmux connect desktop` gives the same attach as running `bmux` on the desktop (every
+The end state for reaching a bmux host from another computer over the internet:
+pair once,
+then `bmux connect desktop` gives the same attach as running `bmux` on the
+desktop (every
 session, tab, pane, the sidebar, mouse, images, scrollback). No account, no port
-forwarding, and no server on the connecting machine. This document is both the plan and
-the record of why. It replaces the current paired-terminal design rather than extending
+forwarding, and no server on the connecting machine. This document is both the
+plan and
+the record of why. It replaces the current paired-terminal design rather than
+extending
 it.
 
-Status: **planned**. Nothing here is implemented yet unless the phase table says so.
+Status: **planned**. Nothing here is implemented yet unless the phase table says
+so.
 
 ## Decisions
 
@@ -74,15 +79,18 @@ Measured or read on `a6adfab0`:
 ## Principle
 
 **A paired device is a principal, and remote attach is local attach over another
-stream.** Local and remote use the same attach code. Only three things are remote-specific,
+stream.** Local and remote use the same attach code. Only three things are
+remote-specific,
 each owned by one component:
 
 1. how the stream is established: the connections plugin;
 2. who the principal is: the stream's provenance binding;
 3. what that principal may do: the permissions plugin, through per-route access classes.
 
-Core stays domain-agnostic. It gains generic primitives (stream ingress with a provenance
-binding, route access classes, a transport connector registry), and none of them knows
+Core stays domain-agnostic. It gains generic primitives (stream ingress with a
+provenance
+binding, route access classes, a transport connector registry), and none of them
+knows
 about pairing, devices or Iroh.
 
 ## Target architecture
@@ -91,8 +99,8 @@ about pairing, devices or Iroh.
  connecting machine (no server)                     host machine
  ┌──────────────────────────────┐                   ┌─────────────────────────────────────┐
  │ bmux connect desktop         │                   │ connections plugin                  │
- │  └ transport connector ──────┼── QUIC (Iroh) ───▶│  listener: ALPN bmux/session/1      │
- │     (connections frontend)   │  direct or relay  │   peer key ∈ active devices?        │
+ │  └ transport connector ──────┼── QUIC (Iroh) ───▶│  listener: ALPN bmux/session/2      │
+ │     (connections frontend)   │  direct or relay  │   delegating key ∈ active devices?  │
  │     one endpoint/process     │                   │   └ hand stream + binding to server │
  │     one connection/host      │                   │ server: handle_connection(stream,   │
  │  └ normal attach loop        │◀─ frames pushed ──│          provenance = subject)       │
@@ -105,10 +113,18 @@ about pairing, devices or Iroh.
 - **Host key.** One Iroh secret key per machine, under the user state directory
   (`state_dir/connections/host.key`). It does not depend on the runtime path, so moving or
   renaming a runtime directory keeps the pairing.
-- **Device key.** One per client profile (`state_dir/connections/devices/<profile>.key`),
-  used directly as that client's Iroh endpoint key. The QUIC/TLS handshake proves the host
-  key (the client dials by endpoint id) and the device key (the host reads
-  `Connection::remote_id()`). There is no challenge, ticket or lease.
+- **Device key.** One per client profile (`state_dir/connections/devices/<profile>.key`).
+  It is not a process's Iroh endpoint key: each connecting process generates an endpoint
+  key of its own, because a relay serves one connection per endpoint id, and two
+  processes of one device sharing it (two attaches, to one host or two) would keep
+  displacing each other there. On `bmux/session/2` the QUIC/TLS handshake proves the host
+  key (the client dials by endpoint id) and the process's endpoint key; the device then
+  sends a delegation on the connection's first stream, its device key's signature over
+  the host key and that endpoint key (domain-separated), and the host admits the
+  connection as that device. Pairing (`bmux/pair/1`) and hosts without `bmux/session/2`
+  see the device key as the endpoint key, on a second endpoint bound only for them.
+  There is no challenge, ticket or lease: the signature is bound to an endpoint key whose
+  secret never leaves the process.
 - **Principal.** Each approved device maps to a stable principal UUID on the host, issued
   at approval. The permissions plugin holds its role. Device names are untrusted labels.
 - **Key purposes stay separate.** A cluster node key is never a device key (the existing
@@ -139,18 +155,23 @@ about pairing, devices or Iroh.
 
 ### 3. Transport (connections plugin)
 
-- **Connection manager.** There is one Iroh endpoint per process, and one QUIC connection
-  per host, shared by every user in the process: the attach client, extra clients, and
+- **Connection manager.** There is one Iroh endpoint per process (its own key, see the
+  device key above), and one QUIC connection per host, shared by every user in the process: the attach client, extra clients, and
   cluster RPC.
 - **Separate streams per job.** Each `BmuxClient` is one QUIC bidirectional stream on the
   shared connection. Attach opens three: control, push (frames and events), and input.
   The server handles one connection's requests in order, so input never waits behind a
   slow read.
-- **Two ALPNs.**
+- **Three ALPNs.**
   - `bmux/pair/1` is accepted only while a `remote pair` session is open. It is bounded in
     frames, sizes and deadlines, and carries only the pairing exchange.
-  - `bmux/session/1` is accepted only if the peer key is an `active` device. Otherwise the
-    connection closes during the handshake, before any bmux bytes are read.
+  - `bmux/session/2` is accepted only if a valid delegation from an `active` device
+    arrives within 10 s. Reading it counts as part of the handshake (the per-source
+    handshake bounds), never as a live session. Otherwise the connection closes with
+    the `bmux/session/1` refusal codes, before any bmux bytes are read.
+  - `bmux/session/1` (devices from before `bmux/session/2`) is accepted only if the peer
+    key is an `active` device. Otherwise the connection closes during the handshake,
+    before any bmux bytes are read.
   - The only code an unpaired internet peer can reach is QUIC/TLS (Iroh, noq, rustls)
     and, during a pairing window, the pairing decoder.
 - **Direct handoff to the server.** Core's `handle_connection` accepts any
@@ -166,8 +187,10 @@ about pairing, devices or Iroh.
 - **Resilience.**
   - QUIC connection migration keeps the session across address changes (for example,
     switching Wi-Fi).
-  - On a real drop: reconnect with capped backoff, authenticate again through the
-    handshake, and resume the attach from a snapshot.
+  - On a real drop: reconnect with capped backoff until the attach is back or the user
+    leaves (never giving up on its own), authenticate again through the handshake, and
+    resume the attach from a snapshot. A host refusing the device is retried too, with
+    the banner saying so: pairing again resumes the attach.
   - Input whose delivery is uncertain is never replayed; the client shows a reconnecting
     overlay and accepts no input until it resumes.
 - **Compression.** zstd is negotiated per connection on the push stream (the transport
@@ -353,34 +376,42 @@ Kiosk, the local-IPC hardening, and the hosting policy remain.
 
 ## Phases and lanes
 
-Each phase lands as reviewed commits that keep `master` working. Lanes in the same row
-can run in parallel; one writer owns each file, and the coordinator owns root manifests,
+Each phase lands as reviewed commits that keep `master` working. Lanes in the
+same row
+can run in parallel; one writer owns each file, and the coordinator owns root
+manifests,
 `Cargo.lock`, `plugins/connections-plugin/src/lib.rs` and cross-lane wiring.
 
-The connections plugin is rewritten by one lane: its transport, trust store and pairing
-share types too closely for two writers. Each lane deletes the legacy code in the files
+The connections plugin is rewritten by one lane: its transport, trust store and
+pairing
+share types too closely for two writers. Each lane deletes the legacy code in
+the files
 it owns, so the deletion sweep is folded into the owning lanes.
 
-| Phase | Lane | Owns | Delivers |
-| --- | --- | --- | --- |
-| 0 | T: guardrails | `packages/cli/tests/remote_access.rs` and `packages/cli/tests/remote_access/**` (new), the `[dev-dependencies]` table of `packages/cli/Cargo.toml`, `.github/workflows/**`, `flake.nix`/`flake.lock` (cargo-deny only), `scripts/smoke-remote-pairing.py` (deleted) | The acceptance tests below, `#[ignore]`d with a reason until the lane that makes each pass removes the ignore; a local relay fixture; Linux and macOS CI jobs; a `cargo-deny` that parses the current advisory database |
-| 1 | B: core ingress + authorization | `packages/server/**`, `packages/plugin/src/stream_admission.rs`, `packages/plugin-sdk/**`, `packages/plugin-schema*/**`, `packages/ipc/**`, `packages/cli/src/runtime/bootstrap.rs`, `packages/cli/src/runtime/plugin_kernel.rs`, `packages/cli/src/runtime/server_commands.rs`, every `plugins/*-api/bpdl/*.bpdl` except connections and permissions, provenance call sites in `plugins/pane-runtime-plugin/src/handlers/**`, `plugins/clients-plugin/src/identity.rs`, `plugins/cluster-plugin/src/{lib,admission}.rs` | Contracts B1–B3 below; every interface annotated with an access class; request-kind gate, admitted-route lists, ticket preamble, serialized provider bridge and lease monitor deleted; refused gateways deleted |
-| 1 | A: connections | `plugins/connections-plugin/**`, `plugins/connections-plugin-api/**`, `plugins/permissions-plugin/**`, `plugins/permissions-plugin-api/**`, `docs/remote-pairing.md` | Identity, trust store, known hosts, transport and listener on B1, pairing, roles, B2 authorizer in permissions, D1 connector for saved hosts, host commands; `hosted/`, SSH/TLS transports, `access`/`trust`, `iroh://`, invitation redeem, admission, and the paired-terminal adapter deleted |
-| 1 | D: client integration | `packages/client/**`, `packages/cli/src/connection.rs`, `packages/cli/src/runtime/remote_cli.rs` (deleted), `packages/cli/src/runtime/attach/**`, `packages/cli/src/runtime/attach_selected.rs`, the attach display-capture code | Contract D1; attach runs over any connector-provided client; local-only assumptions removed; legacy CLI TLS/SSH/Iroh dialing deleted |
-| 2 | Coordinator | root manifests, `Cargo.lock`, cross-lane wiring | Integration, ignores removed as tests pass, full validation |
-| 3 | F: cluster and mobile | `plugins/cluster-plugin*/**`, mobile FFI docs and crates | Cluster on the connection manager, cross-host cluster attach test, mobile target model |
-| 3 | G: operations | connections status and doctor commands, status item | Status, doctor, path indicator, host picker, reconnect overlay, audit log |
-| 4 | Acceptance | — | Security review, fuzzing, performance budgets, two-network trial |
+| Phase | Lane                            | Owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Delivers                                                                                                                                                                                                                                                                                       |
+| ----- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | T: guardrails                   | `packages/cli/tests/remote_access.rs` and `packages/cli/tests/remote_access/**` (new), the `[dev-dependencies]` table of `packages/cli/Cargo.toml`, `.github/workflows/**`, `flake.nix`/`flake.lock` (cargo-deny only), `scripts/smoke-remote-pairing.py` (deleted)                                                                                                                                                                                                                                                      | The acceptance tests below, `#[ignore]`d with a reason until the lane that makes each pass removes the ignore; a local relay fixture; Linux and macOS CI jobs; a `cargo-deny` that parses the current advisory database                                                                        |
+| 1     | B: core ingress + authorization | `packages/server/**`, `packages/plugin/src/stream_admission.rs`, `packages/plugin-sdk/**`, `packages/plugin-schema*/**`, `packages/ipc/**`, `packages/cli/src/runtime/bootstrap.rs`, `packages/cli/src/runtime/plugin_kernel.rs`, `packages/cli/src/runtime/server_commands.rs`, every `plugins/*-api/bpdl/*.bpdl` except connections and permissions, provenance call sites in `plugins/pane-runtime-plugin/src/handlers/**`, `plugins/clients-plugin/src/identity.rs`, `plugins/cluster-plugin/src/{lib,admission}.rs` | Contracts B1–B3 below; every interface annotated with an access class; request-kind gate, admitted-route lists, ticket preamble, serialized provider bridge and lease monitor deleted; refused gateways deleted                                                                                |
+| 1     | A: connections                  | `plugins/connections-plugin/**`, `plugins/connections-plugin-api/**`, `plugins/permissions-plugin/**`, `plugins/permissions-plugin-api/**`, `docs/remote-pairing.md`                                                                                                                                                                                                                                                                                                                                                     | Identity, trust store, known hosts, transport and listener on B1, pairing, roles, B2 authorizer in permissions, D1 connector for saved hosts, host commands; `hosted/`, SSH/TLS transports, `access`/`trust`, `iroh://`, invitation redeem, admission, and the paired-terminal adapter deleted |
+| 1     | D: client integration           | `packages/client/**`, `packages/cli/src/connection.rs`, `packages/cli/src/runtime/remote_cli.rs` (deleted), `packages/cli/src/runtime/attach/**`, `packages/cli/src/runtime/attach_selected.rs`, the attach display-capture code                                                                                                                                                                                                                                                                                         | Contract D1; attach runs over any connector-provided client; local-only assumptions removed; legacy CLI TLS/SSH/Iroh dialing deleted                                                                                                                                                           |
+| 2     | Coordinator                     | root manifests, `Cargo.lock`, cross-lane wiring                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Integration, ignores removed as tests pass, full validation                                                                                                                                                                                                                                    |
+| 3     | F: cluster and mobile           | `plugins/cluster-plugin*/**`, mobile FFI docs and crates                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Cluster on the connection manager, cross-host cluster attach test, mobile target model                                                                                                                                                                                                         |
+| 3     | G: operations                   | connections status and doctor commands, status item                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Status, doctor, path indicator, host picker, reconnect overlay, audit log                                                                                                                                                                                                                      |
+| 4     | Acceptance                      | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Security review, fuzzing, performance budgets, two-network trial                                                                                                                                                                                                                               |
 
-Phase 2 is where remote access becomes usable end to end; phases 3 and 4 finish it.
+Phase 2 is where remote access becomes usable end to end; phases 3 and 4 finish
+it.
 
 ### Wave 0 contracts
 
-These signatures are fixed before the phase 1 lanes start. A lane that needs one changed
-asks the coordinator; it does not change another lane's side. Names are binding; bodies
+These signatures are fixed before the phase 1 lanes start. A lane that needs one
+changed
+asks the coordinator; it does not change another lane's side. Names are binding;
+bodies
 and private helpers are the owning lane's choice.
 
-**B1. Stream ingress** (`packages/plugin/src/stream_admission.rs`, owned by B). The
+**B1. Stream ingress** (`packages/plugin/src/stream_admission.rs`, owned by B).
+The
 ticket, authority and provider-codec types are replaced by:
 
 ```rust
@@ -411,8 +442,10 @@ impl StreamIngressHandle {
 ```
 
 `StreamProvenance::{Local, Admitted(Arc<StreamAdmissionBinding>), Invalid}` and
-`StreamProvenanceRegistry` keep their names and meaning; a revoked binding looks up as
-`Invalid`. The `Hello` principal on an admitted stream must equal `subject_id`, as today.
+`StreamProvenanceRegistry` keep their names and meaning; a revoked binding looks
+up as
+`Invalid`. The `Hello` principal on an admitted stream must equal `subject_id`,
+as today.
 `Request::AdmitStream` is deleted.
 
 **B2. Route access classes** (`packages/plugin-sdk`, BPDL; owned by B).
@@ -427,15 +460,21 @@ pub trait RemoteAccessAuthorizer: Send + Sync {
 #[derive(Clone)] pub struct RemoteAccessAuthorizerHandle(Arc<dyn RemoteAccessAuthorizer>);
 ```
 
-In BPDL, `@access(observe|input|manage|owner-local)` on an interface sets its class, and
-the same annotation on an operation overrides it. The class travels in the generated
-declared contract, so the server knows each route's class. A route with no class, or
-with no authorizer registered, is denied on admitted streams. `OwnerLocal` is denied on
+In BPDL, `@access(observe|input|manage|owner-local)` on an interface sets its
+class, and
+the same annotation on an operation overrides it. The class travels in the
+generated
+declared contract, so the server knows each route's class. A route with no
+class, or
+with no authorizer registered, is denied on admitted streams. `OwnerLocal` is
+denied on
 admitted streams whatever the authorizer says. Local streams are not checked.
 
-**B3. Kernel requests on admitted streams.** All requests are accepted. Kernel-level
+**B3. Kernel requests on admitted streams.** All requests are accepted.
+Kernel-level
 requests that are not service routes take fixed classes. `Hello`, `Ping`,
-`SubscribeEvents`, `PollEvents` and `EnableEventPush` are `Observe`. `EmitOnPluginBus`
+`SubscribeEvents`, `PollEvents` and `EnableEventPush` are `Observe`.
+`EmitOnPluginBus`
 is `Input`. Anything that stops or reconfigures the server is `OwnerLocal`.
 
 **D1. Transport connectors** (`packages/client`, owned by D).
@@ -451,20 +490,29 @@ pub trait TransportConnector: fmt::Debug + Send + Sync + 'static {
 ```
 
 The CLI consults registered connectors before its local-socket default.
-`AttachEndpointConnector` is implemented on the same registry. Connector registration
-happens where attach providers are registered, and core never parses a connector's
+`AttachEndpointConnector` is implemented on the same registry. Connector
+registration
+happens where attach providers are registered, and core never parses a
+connector's
 targets. A connections-plugin frontend registers the saved-host connector.
 
-**A-internal.** The trust store (device key → principal, state, revision) publishes
-changes that the listener's live-connection registry turns into `StreamRevocation::revoke`
-calls and QUIC connection closes. Roles live in the permissions plugin, which implements
-B2 from an in-memory map persisted through its storage. Connections sets roles through a
+**A-internal.** The trust store (device key → principal, state, revision)
+publishes
+changes that the listener's live-connection registry turns into
+`StreamRevocation::revoke`
+calls and QUIC connection closes. Roles live in the permissions plugin, which
+implements
+B2 from an in-memory map persisted through its storage. Connections sets roles
+through a
 typed permissions BPDL command. `full` allows `Observe`, `Input` and `Manage`;
 `view-only` allows `Observe`.
 
-**Hosting scope (v1).** One host key per machine. Only one runtime hosts at a time; a
-host-key lock refuses a second listener. Reaching other runtimes on the same machine
-through the hosting one is later work, and it never passes a local socket's authority to
+**Hosting scope (v1).** One host key per machine. Only one runtime hosts at a
+time; a
+host-key lock refuses a second listener. Reaching other runtimes on the same
+machine
+through the hosting one is later work, and it never passes a local socket's
+authority to
 a remote stream.
 
 ## Tests and acceptance gates
@@ -481,8 +529,8 @@ Written in phase 0. They fail on today's code and define done:
    the same session after the path returns, without replaying input.
 5. **Relay only.** Direct addresses disabled, local relay server; pairing, attach and
    input all work.
-6. **Pre-auth surface.** Unknown device key on `bmux/session/1`: closed during the
-   handshake. `bmux/pair/1` with no open pairing session: refused. Malformed pairing
+6. **Pre-auth surface.** Unknown device key on `bmux/session/1`, or a missing, forged or
+   unknown device's delegation on `bmux/session/2`: closed before any bmux bytes. `bmux/pair/1` with no open pairing session: refused. Malformed pairing
    frames: bounded and refused (also fuzzed).
 7. **Daemonless client.** No socket, server or runtime directory is created on the
    connecting side.
@@ -499,13 +547,16 @@ Budgets, measured with the existing perf tooling:
   rate on the wire, not output volume.
 - One Iroh endpoint per process, regardless of the number of clients.
 
-Release acceptance: desktop (Linux) and Mac on two different networks, covering direct,
-relay-only, a Wi-Fi switch, a host restart and revocation; native macOS CI green; the
+Release acceptance: desktop (Linux) and Mac on two different networks, covering
+direct,
+relay-only, a Wi-Fi switch, a host restart and revocation; native macOS CI
+green; the
 required checks from `AGENTS.md` all pass.
 
 ## Phase 4: hardening
 
-Reviewed on `6d72f8c8` (security review, fuzzing, budgets, advisories). The two-network
+Reviewed on `6d72f8c8` (security review, fuzzing, budgets, advisories). The
+two-network
 trial is still open.
 
 ### Security review
@@ -592,39 +643,50 @@ Property tests (proptest, run by the normal `cargo nextest`):
   role and proof are untouched), arbitrary hello fields (never accepted without the
   secret), sanitized names, and arbitrary or damaged pairing links.
 
-No cargo-fuzz target was added: the property tests cover the same decoders without a
+No cargo-fuzz target was added: the property tests cover the same decoders
+without a
 nightly toolchain.
 
 ### Budgets
 
-`budget_pairing_attach_and_keystroke_round_trip` in `packages/cli/tests/remote_access.rs`
-times each phase apart from process and server startup, over a loopback paired connection
-through the counting UDP proxy. Measured on the development machine under load (three
+`budget_pairing_attach_and_keystroke_round_trip` in
+`packages/cli/tests/remote_access.rs`
+times each phase apart from process and server startup, over a loopback paired
+connection
+through the counting UDP proxy. Measured on the development machine under load
+(three
 runs; the first without the proxy):
 
-| Phase | Budget (test ceiling) | Measured |
-| --- | --- | --- |
-| Pairing: link pasted to phrase shown (dial, handshake, proof) | 10 s | 67 ms, 1.5 s, 68 ms |
-| Pairing: owner approves to host saved | 10 s | 41 ms, 132 ms, 41 ms |
-| Attach: host saved to first frame | 15 s | 645 ms, 1.31 s, 621 ms |
-| Keystroke to echo, remote (median / max) | 1 s / 5 s | 10 ms / 15 ms |
-| Keystroke to echo, local attach of the same pane (median) | — | 9–10 ms |
-| Idle viewer, 10 s | 150 datagrams, 30 kB | 47–50 datagrams, 3.8–3.9 kB |
-| `seq 1 400000` (2.69 MB of output) | below the output volume | 610–615 kB on the wire |
+| Phase                                                         | Budget (test ceiling)   | Measured                    |
+| ------------------------------------------------------------- | ----------------------- | --------------------------- |
+| Pairing: link pasted to phrase shown (dial, handshake, proof) | 10 s                    | 67 ms, 1.5 s, 68 ms         |
+| Pairing: owner approves to host saved                         | 10 s                    | 41 ms, 132 ms, 41 ms        |
+| Attach: host saved to first frame                             | 15 s                    | 645 ms, 1.31 s, 621 ms      |
+| Keystroke to echo, remote (median / max)                      | 1 s / 5 s               | 10 ms / 15 ms               |
+| Keystroke to echo, local attach of the same pane (median)     | —                       | 9–10 ms                     |
+| Idle viewer, 10 s                                             | 150 datagrams, 30 kB    | 47–50 datagrams, 3.8–3.9 kB |
+| `seq 1 400000` (2.69 MB of output)                            | below the output volume | 610–615 kB on the wire      |
 
-Keystroke to echo over loopback matches a local attach, within the 1 RTT plus server
-processing budget. Idle traffic is not zero bytes: about 5 datagrams (under 400 bytes) a
-second are QUIC keepalives and path probes; bmux sends no frames while idle. Output costs
+Keystroke to echo over loopback matches a local attach, within the 1 RTT plus
+server
+processing budget. Idle traffic is not zero bytes: about 5 datagrams (under 400
+bytes) a
+second are QUIC keepalives and path probes; bmux sends no frames while idle.
+Output costs
 about a quarter of its volume on the wire.
 
 ### Advisories
 
 `cargo deny check advisories` reported 36 advisories (26 vulnerabilities, 10
 unmaintained). None has a semver-compatible fix, so each has an ignore entry in
-`deny.toml` naming the crate that pulls it in, the fixed version and why it is acceptable
-for now. None is on the remote-access path: they come from the docs site's hyperchad and
-actix stack, aws-smithy's legacy hyper 0.14 TLS stack and other bcode crates (rustls 0.21,
-webpki 0.101, rsa, crypto-bigint, lopdf, SQLite, zip 8), and unmaintained crates with no
+`deny.toml` naming the crate that pulls it in, the fixed version and why it is
+acceptable
+for now. None is on the remote-access path: they come from the docs site's
+hyperchad and
+actix stack, aws-smithy's legacy hyper 0.14 TLS stack and other bcode crates
+(rustls 0.21,
+webpki 0.101, rsa, crypto-bigint, lopdf, SQLite, zip 8), and unmaintained crates
+with no
 replacement release. The check now passes.
 
 ## Open items

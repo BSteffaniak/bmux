@@ -1,9 +1,13 @@
-//! The host listener. `bmux/session/1` connections from active devices hand
-//! each bidirectional stream straight to the server (B1 `StreamIngressHandle`)
-//! with one revocable binding per connection; anything else is closed right
-//! after the handshake, before any bmux bytes are read. `bmux/pair/1` is
-//! served only while a pairing session is open.
-use super::{PAIR_ALPN, PathInfo, SESSION_ALPN, close, path_of, paths_of};
+//! The host listener. Session connections from active devices hand each
+//! bidirectional stream straight to the server (B1 `StreamIngressHandle`)
+//! with one revocable binding per connection; anything else is closed before
+//! any bmux bytes are read. The device is the connection's endpoint key on
+//! `bmux/session/1`, and the key vouching for it on `bmux/session/2` (see
+//! [`super::delegation`]). `bmux/pair/1` is served only while a pairing
+//! session is open.
+use super::{
+    PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, path_of, paths_of,
+};
 use crate::audit::{Event as AuditEvent, Kind as AuditKind, RefusalLimiter};
 use crate::pairing::protocol::{self, DeviceMessage, HostMessage, Refusal};
 use crate::pairing::{Decision, Sessions};
@@ -47,7 +51,10 @@ const RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 fn host_transport() -> iroh::endpoint::QuicTransportConfig {
     use iroh::endpoint::VarInt;
     iroh::endpoint::QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_STREAMS_PER_CONNECTION))
+        // One more for the `bmux/session/2` delegation stream: QUIC announces
+        // its freed slot only once more streams have closed (an eighth of the
+        // limit), so without it the delegation would hold one of the 32.
+        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_STREAMS_PER_CONNECTION + 1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .receive_window(VarInt::from_u32(RECEIVE_WINDOW))
         .build()
@@ -95,6 +102,11 @@ struct LiveConnection {
     connection: iroh::endpoint::Connection,
     revocation: StreamRevocation,
     since: Instant,
+}
+
+/// The session ALPNs a host accepts, newest first.
+fn session_alpns() -> Vec<Vec<u8>> {
+    vec![SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()]
 }
 
 /// Live session connections by connection id.
@@ -190,7 +202,7 @@ impl Listener {
     /// Bind and start accepting. `builder` carries the host key.
     pub async fn start(builder: iroh::endpoint::Builder, context: ListenerContext) -> Result<Self> {
         let endpoint = builder
-            .alpns(vec![SESSION_ALPN.to_vec()])
+            .alpns(session_alpns())
             .transport_config(host_transport())
             .bind()
             .await
@@ -220,7 +232,7 @@ impl Listener {
 
     /// Accept `bmux/pair/1` only while a pairing session is open.
     pub fn set_pairing(&self, open: bool) {
-        let mut alpns = vec![SESSION_ALPN.to_vec()];
+        let mut alpns = session_alpns();
         if open {
             alpns.push(PAIR_ALPN.to_vec());
         }
@@ -428,15 +440,38 @@ async fn accept(
     let connection = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming)
         .await
         .context("handshake timed out")??;
-    drop(handshake);
     let alpn = connection.alpn().to_vec();
-    if alpn == SESSION_ALPN {
+    if alpn == SESSION_ALPN || alpn == SESSION_V2_ALPN {
+        // The delegation is part of the handshake: an unproven peer holds a
+        // handshake slot while it is read, never a live session's.
+        let admission = if alpn == SESSION_V2_ALPN {
+            match delegation::receive(&connection, &context.host_key).await {
+                Ok((device, answer)) => (device, Some(answer)),
+                Err(error) => {
+                    tracing::debug!(error = %format!("{error:#}"), "connections.session.delegation_refused");
+                    connection.close(close::NOT_PAIRED.into(), b"invalid session delegation");
+                    return Ok(());
+                }
+            }
+        } else {
+            (connection.remote_id(), None)
+        };
+        drop(handshake);
         let Ok(_slot) = limits.sessions.try_acquire() else {
             connection.close(close::BUSY.into(), b"too many connections");
             return Ok(());
         };
-        serve_session(connection, &context, &live, &limits.streams, stopped).await;
+        serve_session(
+            connection,
+            admission,
+            &context,
+            &live,
+            &limits.streams,
+            stopped,
+        )
+        .await;
     } else if alpn == PAIR_ALPN {
+        drop(handshake);
         let Ok(_slot) = limits.pairing.try_acquire() else {
             connection.close(close::NO_PAIRING.into(), b"too many pairing connections");
             return Ok(());
@@ -449,6 +484,7 @@ async fn accept(
         connection.close(close::DONE.into(), b"pairing done");
         result?;
     } else {
+        drop(handshake);
         connection.close(close::NOT_PAIRED.into(), b"unsupported protocol");
     }
     Ok(())
@@ -485,19 +521,26 @@ fn refuse(connection: &iroh::endpoint::Connection, context: &ListenerContext, de
     }
 }
 
+/// Serve a session connection from `device` (its endpoint key, or the device
+/// that vouched for it, to be told on `answer` once admitted).
 async fn serve_session(
     connection: iroh::endpoint::Connection,
+    (device, answer): (iroh::PublicKey, Option<iroh::endpoint::SendStream>),
     context: &ListenerContext,
     live: &Arc<LiveRegistry>,
     streams: &Arc<tokio::sync::Semaphore>,
     mut stopped: tokio::sync::watch::Receiver<bool>,
 ) {
-    let device_key = connection.remote_id().to_string();
-    // The only check before bmux bytes: the TLS-proven key is an active device.
+    let device_key = device.to_string();
+    // The only check before bmux bytes: the TLS-proven key, or the key that
+    // signed for it, is an active device.
     let Some(principal) = context.trust.active_principal(&device_key) else {
         refuse(&connection, context, &device_key);
         return;
     };
+    if let Some(answer) = answer {
+        delegation::admit(answer).await;
+    }
     let connection_id = Uuid::new_v4();
     let (binding, revocation) = StreamAdmissionBinding::new(principal, connection_id);
     let device = context.trust.get(&device_key);

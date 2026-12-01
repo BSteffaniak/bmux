@@ -35,7 +35,7 @@ use harness::{
     COLS, Client, Host, PREFIX, PREFIX_KEYMAP, QUIET, RemoteSettings, Role, STEP, Term, lines_with,
     marker, pair, pair_only, reserve_udp_port,
 };
-use probe::{Dial, PAIR_ALPN, Peer, SESSION_ALPN, assert_refused};
+use probe::{Dial, PAIR_ALPN, Peer, SESSION_ALPN, SESSION_V2_ALPN, assert_refused};
 use relay::LocalRelay;
 use udp_proxy::UdpProxy;
 
@@ -311,7 +311,7 @@ fn gate2_remote_attach_matches_local_attach() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
-fn gate3_revoke_closes_viewer_within_one_second_and_refuses_reconnect() {
+fn gate3_revoke_drops_viewer_within_one_second_and_refuses_reconnect() {
     let fixture = paired("revoke", Role::Full);
     let mut viewer = fixture.client.connect(ALIAS, "work");
     let proof = marker("before-revoke");
@@ -321,13 +321,15 @@ fn gate3_revoke_closes_viewer_within_one_second_and_refuses_reconnect() {
     fixture
         .host
         .ok(&["remote", "revoke", DEVICE], "revoke the device");
-    let revoked_at = Instant::now();
-    let exit = viewer.wait_exit(Duration::from_secs(1));
-    assert!(
-        exit.is_some(),
-        "the viewer was still open {:?} after revocation",
-        revoked_at.elapsed()
+    // The host drops the viewer at once. The viewer stays up (only its user
+    // ends an attach), says the host refuses it, and keeps retrying.
+    viewer.wait_screen(
+        "the viewer loses its connection",
+        Duration::from_secs(1),
+        |screen| screen.contains("connection lost") || screen.contains("host refuses this device"),
     );
+    viewer.wait_text("host refuses this device", STEP);
+    assert!(!viewer.has_exited(), "a revoked viewer exited to the shell");
 
     let mut again = fixture
         .client
@@ -535,6 +537,21 @@ fn gate6_unknown_device_is_refused_during_the_session_handshake() {
         REFUSAL * 2,
     );
     assert_refused(&dial, "unknown device on bmux/session/1", REFUSAL);
+    assert!(host.is_running());
+}
+
+#[test]
+fn gate6_a_bogus_session_delegation_is_refused() {
+    let (mut host, addr) = hosting("preauth-d");
+    let id = host.endpoint_id();
+    let peer = Peer::new();
+    // A short frame, and one of a delegation's length that no device signed.
+    let mut forged = vec![1u8];
+    forged.extend_from_slice(&[7u8; 96]);
+    for payload in [&b"\x00\x00\x00\x08hello!!!"[..], &forged[..]] {
+        let dial = peer.dial(id, addr, SESSION_V2_ALPN, payload, REFUSAL * 2);
+        assert_refused(&dial, "bogus delegation on bmux/session/2", REFUSAL);
+    }
     assert!(host.is_running());
 }
 
@@ -947,6 +964,7 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
             "relay",
             "dial",
             "handshake",
+            "delegate",
             "hello",
             "round-trip",
             "path",

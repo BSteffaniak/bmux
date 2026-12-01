@@ -8,6 +8,7 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 
 pub const SESSION_ALPN: &[u8] = b"bmux/session/1";
+pub const SESSION_V2_ALPN: &[u8] = b"bmux/session/2";
 pub const PAIR_ALPN: &[u8] = b"bmux/pair/1";
 
 /// What a peer got from one dial.
