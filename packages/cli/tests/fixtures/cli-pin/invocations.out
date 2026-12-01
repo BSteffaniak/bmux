@@ -2632,3 +2632,253 @@ Cli {
     log_level: None,
 }
 
+$ bmux sandbox inspect --latest-failed abc
+exit 2 stderr
+error: the argument '--latest-failed' cannot be used with '[SANDBOX]'
+
+Usage: bmux sandbox inspect --latest-failed [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox tail --latest --latest-failed
+exit 2 stderr
+error: the argument '--latest' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox tail --latest [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox tail abc --latest
+exit 2 stderr
+error: the argument '[SANDBOX]' cannot be used with '--latest'
+
+Usage: bmux sandbox tail <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux sandbox open --latest --latest-failed
+exit 2 stderr
+error: the argument '--latest' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox open --latest [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox open abc --latest-failed
+exit 2 stderr
+error: the argument '[SANDBOX]' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox open <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux sandbox rerun --latest --latest-failed
+exit 2 stderr
+error: the argument '--latest' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox rerun --latest [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox rerun abc --latest
+exit 2 stderr
+error: the argument '[SANDBOX]' cannot be used with '--latest'
+
+Usage: bmux sandbox rerun <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux sandbox triage --latest --latest-failed
+exit 2 stderr
+error: the argument '--latest' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox triage --latest [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox triage abc --latest-failed
+exit 2 stderr
+error: the argument '[SANDBOX]' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox triage <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux sandbox triage --latest --bundle-output out
+exit 2 stderr
+error: the following required arguments were not provided:
+  --bundle
+
+Usage: bmux sandbox triage --bundle --latest --bundle-output <BUNDLE_OUTPUT> [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox triage --latest --bundle-strict-verify
+exit 2 stderr
+error: the following required arguments were not provided:
+  --bundle
+
+Usage: bmux sandbox triage --bundle --latest --bundle-strict-verify [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox triage --latest --bundle --bundle-output out --bundle-strict-verify
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Triage {
+                sandbox: None,
+                latest: true,
+                latest_failed: false,
+                source: All,
+                tail: 80,
+                rerun: false,
+                bmux_bin: None,
+                env_mode: None,
+                keep: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                bundle: true,
+                bundle_output: Some(
+                    "out",
+                ),
+                bundle_strict_verify: true,
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox doctor --dry-run
+exit 2 stderr
+error: the following required arguments were not provided:
+  --fix
+
+Usage: bmux sandbox doctor --fix --dry-run
+
+For more information, try '--help'.
+
+$ bmux sandbox doctor --fix --dry-run
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Doctor {
+                id: None,
+                fix: true,
+                dry_run: true,
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox cleanup --failed-only --all-status
+exit 2 stderr
+error: the argument '--failed-only' cannot be used with '--all-status'
+
+Usage: bmux sandbox cleanup --failed-only
+
+For more information, try '--help'.
+
+$ bmux server start --pane-shell-integration --no-pane-shell-integration
+exit 2 stderr
+error: the argument '--pane-shell-integration' cannot be used with '--no-pane-shell-integration'
+
+Usage: bmux server start --pane-shell-integration
+
+For more information, try '--help'.
+
+$ bmux server start --no-rolling-recording --rolling-event-kind-all
+exit 2 stderr
+error: the argument '--no-rolling-recording' cannot be used with '--rolling-event-kind-all'
+
+Usage: bmux server start --no-rolling-recording
+
+For more information, try '--help'.
+
+$ bmux server start --no-rolling-recording --rolling-capture-images
+exit 2 stderr
+error: the argument '--no-rolling-recording' cannot be used with '--rolling-capture-images'
+
+Usage: bmux server start --no-rolling-recording
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-event-kind-all --rolling-event-kind server-event
+exit 2 stderr
+error: the argument '--rolling-event-kind-all' cannot be used with '--rolling-event-kind <ROLLING_EVENT_KIND>'
+
+Usage: bmux server start --rolling-event-kind-all
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-capture-input --no-rolling-capture-input
+exit 2 stderr
+error: the argument '--rolling-capture-input' cannot be used with '--no-rolling-capture-input'
+
+Usage: bmux server start --rolling-capture-input
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-capture-output --no-rolling-capture-output
+exit 2 stderr
+error: the argument '--rolling-capture-output' cannot be used with '--no-rolling-capture-output'
+
+Usage: bmux server start --rolling-capture-output
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-capture-events --no-rolling-capture-events
+exit 2 stderr
+error: the argument '--rolling-capture-events' cannot be used with '--no-rolling-capture-events'
+
+Usage: bmux server start --rolling-capture-events
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-capture-protocol-replies --no-rolling-capture-protocol-replies
+exit 2 stderr
+error: the argument '--rolling-capture-protocol-replies' cannot be used with '--no-rolling-capture-protocol-replies'
+
+Usage: bmux server start --rolling-capture-protocol-replies
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-capture-images --no-rolling-capture-images
+exit 2 stderr
+error: the argument '--rolling-capture-images' cannot be used with '--no-rolling-capture-images'
+
+Usage: bmux server start --rolling-capture-images
+
+For more information, try '--help'.
+
+$ bmux server autostart install --help
+exit 0 stdout
+Install or update native per-user login autostart
+
+Usage: bmux server autostart install [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --no-start                    Enable autostart without starting the service immediately
+      --executable <PATH>           Executable path to persist in the native service declaration
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+

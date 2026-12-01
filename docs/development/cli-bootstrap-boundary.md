@@ -36,9 +36,10 @@ are unchanged.
 
 ## Acceptance and limits
 
-Run `python3 scripts/cli-bootstrap-boundary/contracts.py` to compare retained
-enum definitions (including Clap annotations) with `git show
-3320b28b58b6:packages/cli-schema/src/lib.rs`. Run `python3
+The retained commands' contracts (arguments, defaults, accepted values,
+hidden flags, conflicts and requirements) are pinned by the command-line
+fixtures in `packages/cli/tests/fixtures/cli-pin`, recorded while the schema
+still matched `3320b28b58b6`. Run `python3
 scripts/cli-bootstrap-boundary/accept.py /absolute/path/to/bundled/bmux
 /absolute/path/to/minimal/bmux` after building. Each invocation uses a new
 private home, runtime, temp and config, no inherited auth environment, and both

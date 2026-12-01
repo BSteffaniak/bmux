@@ -156,3 +156,30 @@ cluster up -h a1 main
 cluster up --help
 events --target x --help
 events --target x
+
+# Every conflict and requirement declared by the retained schema families.
+sandbox inspect --latest-failed abc
+sandbox tail --latest --latest-failed
+sandbox tail abc --latest
+sandbox open --latest --latest-failed
+sandbox open abc --latest-failed
+sandbox rerun --latest --latest-failed
+sandbox rerun abc --latest
+sandbox triage --latest --latest-failed
+sandbox triage abc --latest-failed
+sandbox triage --latest --bundle-output out
+sandbox triage --latest --bundle-strict-verify
+sandbox triage --latest --bundle --bundle-output out --bundle-strict-verify
+sandbox doctor --dry-run
+sandbox doctor --fix --dry-run
+sandbox cleanup --failed-only --all-status
+server start --pane-shell-integration --no-pane-shell-integration
+server start --no-rolling-recording --rolling-event-kind-all
+server start --no-rolling-recording --rolling-capture-images
+server start --rolling-event-kind-all --rolling-event-kind server-event
+server start --rolling-capture-input --no-rolling-capture-input
+server start --rolling-capture-output --no-rolling-capture-output
+server start --rolling-capture-events --no-rolling-capture-events
+server start --rolling-capture-protocol-replies --no-rolling-capture-protocol-replies
+server start --rolling-capture-images --no-rolling-capture-images
+server autostart install --help
