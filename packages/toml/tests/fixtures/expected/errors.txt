@@ -1,0 +1,3077 @@
+=== missing_value
+parse 118
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 
+  |     ^
+string values must be quoted, expected literal string
+
+document 118
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 
+  |     ^
+string values must be quoted, expected literal string
+
+=== missing_value_eof
+parse 116
+err
+TOML parse error at line 1, column 4
+  |
+1 | a =
+  |    ^
+string values must be quoted, expected literal string
+
+document 116
+err
+TOML parse error at line 1, column 4
+  |
+1 | a =
+  |    ^
+string values must be quoted, expected literal string
+
+=== missing_equals
+parse 93
+err
+TOML parse error at line 1, column 3
+  |
+1 | a 1
+  |   ^
+key with no value, expected `=`
+
+document 93
+err
+TOML parse error at line 1, column 3
+  |
+1 | a 1
+  |   ^
+key with no value, expected `=`
+
+=== key_only
+parse 90
+err
+TOML parse error at line 1, column 2
+  |
+1 | a
+  |  ^
+key with no value, expected `=`
+
+document 90
+err
+TOML parse error at line 1, column 2
+  |
+1 | a
+  |  ^
+key with no value, expected `=`
+
+=== key_only_eof
+parse 90
+err
+TOML parse error at line 1, column 2
+  |
+1 | a
+  |  ^
+key with no value, expected `=`
+
+document 90
+err
+TOML parse error at line 1, column 2
+  |
+1 | a
+  |  ^
+key with no value, expected `=`
+
+=== dot_key_no_value
+parse 96
+err
+TOML parse error at line 1, column 3
+  |
+1 | .a
+  |   ^
+missing value for key, expected `=`
+
+document 96
+err
+TOML parse error at line 1, column 3
+  |
+1 | .a
+  |   ^
+missing value for key, expected `=`
+
+=== extra_equals
+parse 95
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = = 1
+  |     ^
+extra `=`, expected nothing
+
+document 95
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = = 1
+  |     ^
+extra `=`, expected nothing
+
+=== leading_equals
+parse 126
+err
+TOML parse error at line 1, column 1
+  |
+1 | = 1
+  | ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 126
+err
+TOML parse error at line 1, column 1
+  |
+1 | = 1
+  | ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== stray_comma
+parse 100
+err
+TOML parse error at line 1, column 1
+  |
+1 | , a = 1
+  | ^
+invalid key-value pair, expected key
+
+document 100
+err
+TOML parse error at line 1, column 1
+  |
+1 | , a = 1
+  | ^
+invalid key-value pair, expected key
+
+=== stray_brace
+parse 100
+err
+TOML parse error at line 1, column 1
+  |
+1 | } a = 1
+  | ^
+invalid key-value pair, expected key
+
+document 100
+err
+TOML parse error at line 1, column 1
+  |
+1 | } a = 1
+  | ^
+invalid key-value pair, expected key
+
+=== stray_close_bracket
+parse 90
+err
+TOML parse error at line 1, column 1
+  |
+1 | ]
+  | ^
+missing table open, expected `[`
+
+document 90
+err
+TOML parse error at line 1, column 1
+  |
+1 | ]
+  | ^
+missing table open, expected `[`
+
+=== unclosed_table
+parse 89
+err
+TOML parse error at line 1, column 3
+  |
+1 | [a
+  |   ^
+unclosed table, expected `]`
+
+document 89
+err
+TOML parse error at line 1, column 3
+  |
+1 | [a
+  |   ^
+unclosed table, expected `]`
+
+=== unclosed_array_table
+parse 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | [[a]
+  |     ^
+unclosed array table, expected `]`
+
+document 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | [[a]
+  |     ^
+unclosed array table, expected `]`
+
+=== unclosed_array_table_key
+parse 98
+err
+TOML parse error at line 1, column 4
+  |
+1 | [[a
+  |    ^
+unclosed array table, expected `]]`
+
+document 98
+err
+TOML parse error at line 1, column 4
+  |
+1 | [[a
+  |    ^
+unclosed array table, expected `]]`
+
+=== empty_table_header
+parse 126
+err
+TOML parse error at line 1, column 2
+  |
+1 | []
+  |  ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 126
+err
+TOML parse error at line 1, column 2
+  |
+1 | []
+  |  ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== table_header_trailing
+parse 116
+err
+TOML parse error at line 1, column 5
+  |
+1 | [a] b = 1
+  |     ^
+unexpected key or value, expected newline, `#`
+
+document 116
+err
+TOML parse error at line 1, column 5
+  |
+1 | [a] b = 1
+  |     ^
+unexpected key or value, expected newline, `#`
+
+=== table_header_dot_end
+parse 130
+err
+TOML parse error at line 1, column 4
+  |
+1 | [a.]
+  |    ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 130
+err
+TOML parse error at line 1, column 4
+  |
+1 | [a.]
+  |    ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== table_header_dot_start
+parse 128
+err
+TOML parse error at line 1, column 2
+  |
+1 | [.a]
+  |  ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 128
+err
+TOML parse error at line 1, column 2
+  |
+1 | [.a]
+  |  ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== table_header_double_dot
+parse 132
+err
+TOML parse error at line 1, column 4
+  |
+1 | [a..b]
+  |    ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 132
+err
+TOML parse error at line 1, column 4
+  |
+1 | [a..b]
+  |    ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== table_header_ml_key
+parse 151
+err
+TOML parse error at line 1, column 2
+  |
+1 | ["""a"""]
+  |  ^^^^^^^
+keys cannot be multi-line basic strings, expected basic string, literal string
+
+document 151
+err
+TOML parse error at line 1, column 2
+  |
+1 | ["""a"""]
+  |  ^^^^^^^
+keys cannot be multi-line basic strings, expected basic string, literal string
+
+=== key_ml_literal
+parse 154
+err
+TOML parse error at line 1, column 1
+  |
+1 | '''a''' = 1
+  | ^^^^^^^
+keys cannot be multi-line literal strings, expected basic string, literal string
+
+document 154
+err
+TOML parse error at line 1, column 1
+  |
+1 | '''a''' = 1
+  | ^^^^^^^
+keys cannot be multi-line literal strings, expected basic string, literal string
+
+=== key_ml_basic
+parse 152
+err
+TOML parse error at line 1, column 1
+  |
+1 | """a""" = 1
+  | ^^^^^^^
+keys cannot be multi-line basic strings, expected basic string, literal string
+
+document 152
+err
+TOML parse error at line 1, column 1
+  |
+1 | """a""" = 1
+  | ^^^^^^^
+keys cannot be multi-line basic strings, expected basic string, literal string
+
+=== unexpected_after_value
+parse 122
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 1 b = 2
+  |         ^
+unexpected key or value, expected newline, `#`
+
+document 122
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 1 b = 2
+  |         ^
+unexpected key or value, expected newline, `#`
+
+=== unexpected_after_string
+parse 122
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "x" "y"
+  |         ^
+unexpected key or value, expected newline, `#`
+
+document 122
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "x" "y"
+  |         ^
+unexpected key or value, expected newline, `#`
+
+=== comment_then_content
+parse 31
+ok
+table 1
+key "a"
+  integer 1
+
+document 13
+ok
+a = 1 # c
+
+to_string 9
+ok
+a = 1
+
+to_string_pretty 9
+ok
+a = 1
+
+inline 9
+{ a = 1 }
+=== unclosed_array
+parse 104
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = [1, 2
+  |          ^
+unclosed array, expected `]`
+
+document 104
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = [1, 2
+  |          ^
+unclosed array, expected `]`
+
+=== unclosed_array_eof
+parse 104
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = [1, 2
+  |          ^
+unclosed array, expected `]`
+
+document 104
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = [1, 2
+  |          ^
+unclosed array, expected `]`
+
+=== array_double_comma
+parse 111
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1,, 2]
+  |        ^
+extra comma in array, expected value
+
+document 111
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1,, 2]
+  |        ^
+extra comma in array, expected value
+
+=== array_leading_comma
+parse 107
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = [, 1]
+  |      ^
+extra comma in array, expected value
+
+document 107
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = [, 1]
+  |      ^
+extra comma in array, expected value
+
+=== array_missing_comma
+parse 126
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = [1 2]
+  |      ^^^
+string values must be quoted, expected literal string
+
+document 126
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = [1 2]
+  |      ^^^
+string values must be quoted, expected literal string
+
+=== array_missing_comma_table
+parse 124
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 {}]
+  |        ^
+missing comma between array elements, expected `,`
+
+document 124
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 {}]
+  |        ^
+missing comma between array elements, expected `,`
+
+=== array_missing_comma_array
+parse 124
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 []]
+  |        ^
+missing comma between array elements, expected `,`
+
+document 124
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 []]
+  |        ^
+missing comma between array elements, expected `,`
+
+=== array_equals
+parse 119
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 = 2]
+  |        ^
+unexpected `=` in array, expected value, `]`
+
+document 119
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 = 2]
+  |        ^
+unexpected `=` in array, expected value, `]`
+
+=== array_close_brace
+parse 117
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = [1, }]
+  |         ^
+missing inline table opening, expected `{`
+
+document 117
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = [1, }]
+  |         ^
+missing inline table opening, expected `{`
+
+=== array_missing_open
+parse 101
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = ]
+  |     ^
+missing array opening, expected `[`
+
+document 101
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = ]
+  |     ^
+missing array opening, expected `[`
+
+=== inline_missing_open
+parse 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = }
+  |     ^
+missing inline table opening, expected `{`
+
+document 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = }
+  |     ^
+missing inline table opening, expected `{`
+
+=== unclosed_inline
+parse 115
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = { b = 1
+  |            ^
+unclosed inline table, expected `}`
+
+document 115
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = { b = 1
+  |            ^
+unclosed inline table, expected `}`
+
+=== unclosed_inline_eof
+parse 115
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = { b = 1
+  |            ^
+unclosed inline table, expected `}`
+
+document 115
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = { b = 1
+  |            ^
+unclosed inline table, expected `}`
+
+=== inline_double_comma
+parse 132
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = { b = 1,, c = 2 }
+  |             ^
+extra comma in inline table, expected key
+
+document 132
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = { b = 1,, c = 2 }
+  |             ^
+extra comma in inline table, expected key
+
+=== inline_leading_comma
+parse 119
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { , b = 1 }
+  |       ^
+extra comma in inline table, expected key
+
+document 119
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { , b = 1 }
+  |       ^
+extra comma in inline table, expected key
+
+=== inline_missing_comma
+parse 145
+err
+TOML parse error at line 1, column 15
+  |
+1 | a = { b = 1 c = 2 }
+  |               ^
+extra assignment between key-value pairs, expected `,`
+
+document 145
+err
+TOML parse error at line 1, column 15
+  |
+1 | a = { b = 1 c = 2 }
+  |               ^
+extra assignment between key-value pairs, expected `,`
+
+=== inline_missing_equals
+parse 132
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b 1 }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+document 132
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b 1 }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+=== inline_missing_equals_table
+parse 133
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b {} }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+document 133
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b {} }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+=== inline_missing_equals_array
+parse 133
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b [] }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+document 133
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b [] }
+  |         ^
+missing assignment between key-value pairs, expected `=`
+
+=== inline_extra_equals
+parse 139
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = = 1 }
+  |           ^
+extra assignment between key-value pairs, expected value
+
+document 139
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = = 1 }
+  |           ^
+extra assignment between key-value pairs, expected value
+
+=== inline_missing_key_table
+parse 123
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { {} }
+  |       ^
+missing key for inline table element, expected key
+
+document 123
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { {} }
+  |       ^
+missing key for inline table element, expected key
+
+=== inline_missing_key_array
+parse 124
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { [1] }
+  |       ^
+missing key for inline table element, expected key
+
+document 124
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { [1] }
+  |       ^
+missing key for inline table element, expected key
+
+=== inline_close_bracket
+parse 127
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = { b = 1 ] }
+  |             ^
+invalid inline table element, expected `,`
+
+document 127
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = { b = 1 ] }
+  |             ^
+invalid inline table element, expected `,`
+
+=== inline_value_close_bracket
+parse 116
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = ] }
+  |           ^
+missing array opening, expected `[`
+
+document 116
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = ] }
+  |           ^
+missing array opening, expected `[`
+
+=== inline_key_no_value
+parse 110
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b }
+  |         ^
+invalid literal string, expected `'`
+
+document 110
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = { b }
+  |         ^
+invalid literal string, expected `'`
+
+=== inline_key_equals_no_value
+parse 115
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = }
+  |           ^
+invalid literal string, expected `'`
+
+document 115
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = { b = }
+  |           ^
+invalid literal string, expected `'`
+
+=== inline_dot_key
+parse 143
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { .b = 1 }
+  |       ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+document 143
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = { .b = 1 }
+  |       ^
+unquoted keys cannot be empty, expected letters, numbers, `-`, `_`
+
+=== inline_trailing_comma
+parse 53
+ok
+table 1
+key "a"
+  table 1
+  key "b"
+    integer 1
+
+document 18
+ok
+a = { b = 1, }
+
+to_string 13
+ok
+[a]
+b = 1
+
+to_string_pretty 13
+ok
+[a]
+b = 1
+
+inline 17
+{ a = { b = 1 } }
+=== inline_newline
+parse 77
+ok
+table 1
+key "a"
+  table 2
+  key "b"
+    integer 1
+  key "c"
+    integer 2
+
+document 25
+ok
+a = { b = 1,
+ c = 2 }
+
+to_string 19
+ok
+[a]
+b = 1
+c = 2
+
+to_string_pretty 19
+ok
+[a]
+b = 1
+c = 2
+
+inline 24
+{ a = { b = 1, c = 2 } }
+=== deep_arrays
+parse 368
+err
+TOML parse error at line 1, column 85
+  |
+1 | a = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+  |                                                                                     ^
+cannot recurse further; max recursion depth met
+
+document 368
+err
+TOML parse error at line 1, column 85
+  |
+1 | a = [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+  |                                                                                     ^
+cannot recurse further; max recursion depth met
+
+=== deep_inline
+parse 750
+err
+TOML parse error at line 1, column 323
+  |
+1 | a = {a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+  |                                                                                                                                                                                                                                                                                                                                   ^
+unexpected key or value, expected newline, `#`
+
+document 750
+err
+TOML parse error at line 1, column 323
+  |
+1 | a = {a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={a={}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}
+  |                                                                                                                                                                                                                                                                                                                                   ^
+unexpected key or value, expected newline, `#`
+
+=== long_dotted_key
+parse 20
+err
+recursion limit
+
+document 20
+err
+recursion limit
+
+=== comment_control
+parse 128
+err
+TOML parse error at line 1, column 8
+  |
+1 | # bell 
+  |        ^
+invalid comment character, expected printable characters
+
+document 128
+err
+TOML parse error at line 1, column 8
+  |
+1 | # bell 
+  |        ^
+invalid comment character, expected printable characters
+
+=== comment_del
+parse 130
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 1 # 
+  |         ^
+invalid comment character, expected printable characters
+
+document 130
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 1 # 
+  |         ^
+invalid comment character, expected printable characters
+
+=== lone_cr
+parse 135
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 1b = 2
+  |       ^
+carriage return must be followed by newline, expected newline
+
+document 135
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 1b = 2
+  |       ^
+carriage return must be followed by newline, expected newline
+
+=== lone_cr_after_comment
+parse 131
+err
+TOML parse error at line 1, column 5
+  |
+1 | # cb = 2
+  |     ^
+carriage return must be followed by newline, expected newline
+
+document 131
+err
+TOML parse error at line 1, column 5
+  |
+1 | # cb = 2
+  |     ^
+carriage return must be followed by newline, expected newline
+
+=== basic_unterminated
+parse 107
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "abc
+  |         ^
+invalid basic string, expected `"`
+
+document 107
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "abc
+  |         ^
+invalid basic string, expected `"`
+
+=== basic_unterminated_eof
+parse 107
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "abc
+  |         ^
+invalid basic string, expected `"`
+
+document 107
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "abc
+  |         ^
+invalid basic string, expected `"`
+
+=== basic_bad_escape
+parse 151
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = "\q"
+  |       ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+document 151
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = "\q"
+  |       ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+=== basic_escape_eof
+parse 103
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = "\
+  |       ^
+invalid basic string, expected `"`
+
+document 103
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = "\
+  |       ^
+invalid basic string, expected `"`
+
+=== basic_short_unicode
+parse 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = "\u12"
+  |          ^
+too few unicode value digits, expected unicode hexadecimal value
+
+document 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = "\u12"
+  |          ^
+too few unicode value digits, expected unicode hexadecimal value
+
+=== basic_bad_unicode
+parse 125
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = "\uD800"
+  |        ^
+invalid value, expected unicode hexadecimal value
+
+document 125
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = "\uD800"
+  |        ^
+invalid value, expected unicode hexadecimal value
+
+=== basic_big_unicode
+parse 129
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = "\U00110000"
+  |        ^
+invalid value, expected unicode hexadecimal value
+
+document 129
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = "\U00110000"
+  |        ^
+invalid value, expected unicode hexadecimal value
+
+=== basic_short_hex
+parse 138
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "\x1"
+  |         ^
+too few unicode value digits, expected unicode hexadecimal value
+
+document 138
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "\x1"
+  |         ^
+too few unicode value digits, expected unicode hexadecimal value
+
+=== basic_control
+parse 146
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "tab"
+  |         ^
+invalid basic string, expected non-double-quote visible characters, `\`
+
+document 146
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = "tab"
+  |         ^
+invalid basic string, expected non-double-quote visible characters, `\`
+
+=== basic_newline_escape
+parse 92
+err
+TOML parse error at line 2, column 3
+  |
+2 | y"
+  |   ^
+key with no value, expected `=`
+
+document 92
+err
+TOML parse error at line 2, column 3
+  |
+2 | y"
+  |   ^
+key with no value, expected `=`
+
+=== literal_unterminated
+parse 109
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 'abc
+  |         ^
+invalid literal string, expected `'`
+
+document 109
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = 'abc
+  |         ^
+invalid literal string, expected `'`
+
+=== literal_control
+parse 140
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 'ab'
+  |       ^
+invalid literal string, expected non-single-quote visible characters
+
+document 140
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 'ab'
+  |       ^
+invalid literal string, expected non-single-quote visible characters
+
+=== ml_basic_unterminated
+parse 124
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = """abc
+  |            ^
+invalid multi-line basic string, expected `"`
+
+document 124
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = """abc
+  |            ^
+invalid multi-line basic string, expected `"`
+
+=== ml_basic_bad_escape
+parse 157
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = """\q"""
+  |         ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+document 157
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = """\q"""
+  |         ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+=== ml_basic_lone_cr
+parse 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = """ab"""
+  |          ^
+carriage return must be followed by newline, expected newline
+
+document 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = """ab"""
+  |          ^
+carriage return must be followed by newline, expected newline
+
+=== ml_basic_escaped_cr
+parse 147
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = """a\  b"""
+  |             ^
+carriage return must be followed by newline, expected newline
+
+document 147
+err
+TOML parse error at line 1, column 13
+  |
+1 | a = """a\  b"""
+  |             ^
+carriage return must be followed by newline, expected newline
+
+=== ml_basic_bad_line_escape
+parse 131
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = """a\ b"""
+  |           ^
+invalid multi-line basic string, expected newline
+
+document 131
+err
+TOML parse error at line 1, column 11
+  |
+1 | a = """a\ b"""
+  |           ^
+invalid multi-line basic string, expected newline
+
+=== ml_basic_control
+parse 135
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = """a b"""
+  |         ^
+invalid multi-line basic string, expected `\`, characters
+
+document 135
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = """a b"""
+  |         ^
+invalid multi-line basic string, expected `\`, characters
+
+=== ml_literal_unterminated
+parse 126
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = '''abc
+  |            ^
+invalid multi-line literal string, expected `'`
+
+document 126
+err
+TOML parse error at line 1, column 12
+  |
+1 | a = '''abc
+  |            ^
+invalid multi-line literal string, expected `'`
+
+=== ml_literal_lone_cr
+parse 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = '''ab'''
+  |          ^
+carriage return must be followed by newline, expected newline
+
+document 141
+err
+TOML parse error at line 1, column 10
+  |
+1 | a = '''ab'''
+  |          ^
+carriage return must be followed by newline, expected newline
+
+=== ml_literal_control
+parse 149
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = '''ab'''
+  |         ^
+invalid multi-line literal string, expected non-single-quote characters
+
+document 149
+err
+TOML parse error at line 1, column 9
+  |
+1 | a = '''ab'''
+  |         ^
+invalid multi-line literal string, expected non-single-quote characters
+
+=== ml_basic_four_quotes
+parse 131
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = """a""""""
+  |              ^
+unexpected key or value, expected newline, `#`
+
+document 131
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = """a""""""
+  |              ^
+unexpected key or value, expected newline, `#`
+
+=== missing_open_quote
+parse 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc"
+  |     ^
+missing opening quote, expected `"`
+
+document 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc"
+  |     ^
+missing opening quote, expected `"`
+
+=== missing_open_apostrophe
+parse 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc'
+  |     ^
+missing opening quote, expected `'`
+
+document 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc'
+  |     ^
+missing opening quote, expected `'`
+
+=== missing_open_triple
+parse 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc'''
+  |     ^
+missing opening quote, expected `'''`
+
+document 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc'''
+  |     ^
+missing opening quote, expected `'''`
+
+=== missing_open_triple_quote
+parse 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc"""
+  |     ^
+missing opening quote, expected `"""`
+
+document 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = abc"""
+  |     ^
+missing opening quote, expected `"""`
+
+=== bare_string
+parse 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = hello
+  |     ^^^^^
+string values must be quoted, expected literal string
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = hello
+  |     ^^^^^
+string values must be quoted, expected literal string
+
+=== bare_with_space
+parse 139
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = hello world
+  |     ^^^^^^^^^^^
+string values must be quoted, expected literal string
+
+document 139
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = hello world
+  |     ^^^^^^^^^^^
+string values must be quoted, expected literal string
+
+=== key_invalid_chars
+parse 122
+err
+TOML parse error at line 1, column 2
+  |
+1 | a$b = 1
+  |  ^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+document 122
+err
+TOML parse error at line 1, column 2
+  |
+1 | a$b = 1
+  |  ^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+=== key_invalid_runs
+parse 126
+err
+TOML parse error at line 1, column 2
+  |
+1 | a$$b%c = 1
+  |  ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+document 126
+err
+TOML parse error at line 1, column 2
+  |
+1 | a$$b%c = 1
+  |  ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+=== key_unicode
+parse 121
+err
+TOML parse error at line 1, column 1
+  |
+1 | ñ = 1
+  | ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+document 121
+err
+TOML parse error at line 1, column 1
+  |
+1 | ñ = 1
+  | ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+=== key_empty_basic_ok_then_dup
+parse 77
+err
+TOML parse error at line 2, column 1
+  |
+2 | '' = 2
+  | ^^
+duplicate key
+
+document 77
+err
+TOML parse error at line 2, column 1
+  |
+2 | '' = 2
+  | ^^
+duplicate key
+
+=== key_bad_escape
+parse 147
+err
+TOML parse error at line 1, column 3
+  |
+1 | "\q" = 1
+  |   ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+document 147
+err
+TOML parse error at line 1, column 3
+  |
+1 | "\q" = 1
+  |   ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+
+=== int_leading_zero
+parse 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 01
+  |     ^
+unexpected leading zero, expected nothing
+
+document 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 01
+  |     ^
+unexpected leading zero, expected nothing
+
+=== int_leading_zero_signed
+parse 110
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = -01
+  |      ^
+unexpected leading zero, expected nothing
+
+document 110
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = -01
+  |      ^
+unexpected leading zero, expected nothing
+
+=== int_double_sign
+parse 109
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = --1
+  |      ^
+redundant numeric sign, expected nothing
+
+document 109
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = --1
+  |      ^
+redundant numeric sign, expected nothing
+
+=== int_plus_minus
+parse 109
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = +-1
+  |      ^
+redundant numeric sign, expected nothing
+
+document 109
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = +-1
+  |      ^
+redundant numeric sign, expected nothing
+
+=== int_trailing_underscore
+parse 116
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1_
+  |      ^
+`_` may only go between digits, expected nothing
+
+document 116
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1_
+  |      ^
+`_` may only go between digits, expected nothing
+
+=== int_leading_underscore
+parse 115
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = _1
+  |     ^
+`_` may only go between digits, expected nothing
+
+document 115
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = _1
+  |     ^
+`_` may only go between digits, expected nothing
+
+=== int_double_underscore
+parse 118
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1__2
+  |      ^
+`_` may only go between digits, expected nothing
+
+document 118
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1__2
+  |      ^
+`_` may only go between digits, expected nothing
+
+=== int_hex_upper_prefix
+parse 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0XFF
+  |     ^^
+radix must be lowercase, expected `0x`
+
+document 108
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0XFF
+  |     ^^
+radix must be lowercase, expected `0x`
+
+=== int_hex_signed
+parse 126
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = -0xff
+  |     ^
+integers with a radix cannot be signed, expected nothing
+
+document 126
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = -0xff
+  |     ^
+integers with a radix cannot be signed, expected nothing
+
+=== int_hex_bad_digit
+parse 98
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 0xfg
+  |        ^
+invalid hexadecimal number
+
+document 98
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 0xfg
+  |        ^
+invalid hexadecimal number
+
+=== int_hex_empty
+parse 93
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0x
+  |     ^^
+integer number overflowed
+
+document 93
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0x
+  |     ^^
+integer number overflowed
+
+=== int_hex_sign_inside
+parse 104
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0x-1
+  |       ^
+unexpected sign, expected nothing
+
+document 104
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0x-1
+  |       ^
+unexpected sign, expected nothing
+
+=== int_oct_bad
+parse 90
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0o8
+  |       ^
+invalid octal number
+
+document 90
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0o8
+  |       ^
+invalid octal number
+
+=== int_oct_upper
+parse 107
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0O7
+  |     ^^
+radix must be lowercase, expected `0o`
+
+document 107
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0O7
+  |     ^^
+radix must be lowercase, expected `0o`
+
+=== int_bin_bad
+parse 91
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0b2
+  |       ^
+invalid binary number
+
+document 91
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 0b2
+  |       ^
+invalid binary number
+
+=== int_bin_upper
+parse 107
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0B1
+  |     ^^
+radix must be lowercase, expected `0b`
+
+document 107
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0B1
+  |     ^^
+radix must be lowercase, expected `0b`
+
+=== int_dec_prefix
+parse 119
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0d10
+  |     ^^
+redundant integer number prefix, expected nothing
+
+document 119
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 0d10
+  |     ^^
+redundant integer number prefix, expected nothing
+
+=== int_overflow
+parse 125
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 9223372036854775808
+  |     ^^^^^^^^^^^^^^^^^^^
+u64 value was too large
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 9223372036854775808
+  |     ^^^^^^^^^^^^^^^^^^^
+integer number overflowed
+
+=== int_suffix
+parse 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12abc
+  |     ^^^^^
+string values must be quoted, expected literal string
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12abc
+  |     ^^^^^
+string values must be quoted, expected literal string
+
+=== int_space
+parse 123
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1 2
+  |     ^^^
+string values must be quoted, expected literal string
+
+document 123
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1 2
+  |     ^^^
+string values must be quoted, expected literal string
+
+=== float_leading_dot
+parse 100
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = .5
+  |     ^
+invalid mantissa, expected digits
+
+document 100
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = .5
+  |     ^
+invalid mantissa, expected digits
+
+=== float_trailing_dot
+parse 102
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5.
+  |       ^
+invalid fraction, expected digits
+
+document 102
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5.
+  |       ^
+invalid fraction, expected digits
+
+=== float_dot_exp
+parse 104
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5.e3
+  |       ^
+invalid fraction, expected digits
+
+document 104
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5.e3
+  |       ^
+invalid fraction, expected digits
+
+=== float_exp_empty
+parse 102
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5e
+  |       ^
+invalid exponent, expected digits
+
+document 102
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 5e
+  |       ^
+invalid exponent, expected digits
+
+=== float_exp_sign_only
+parse 104
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 5e+
+  |        ^
+invalid exponent, expected digits
+
+document 104
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 5e+
+  |        ^
+invalid exponent, expected digits
+
+=== float_leading_zero
+parse 110
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 05.0
+  |     ^
+unexpected leading zero, expected nothing
+
+document 110
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 05.0
+  |     ^
+unexpected leading zero, expected nothing
+
+=== float_underscore_dot
+parse 118
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1_.5
+  |      ^
+`_` may only go between digits, expected nothing
+
+document 118
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = 1_.5
+  |      ^
+`_` may only go between digits, expected nothing
+
+=== float_dot_underscore
+parse 119
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 1._5
+  |       ^
+`_` may only go between digits, expected nothing
+
+document 119
+err
+TOML parse error at line 1, column 7
+  |
+1 | a = 1._5
+  |       ^
+`_` may only go between digits, expected nothing
+
+=== float_double_dot
+parse 105
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 1.2.3
+  |        ^^
+invalid float, expected nothing
+
+document 105
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 1.2.3
+  |        ^^
+invalid float, expected nothing
+
+=== float_signed_dot
+parse 101
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = +.5
+  |     ^
+invalid mantissa, expected digits
+
+document 101
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = +.5
+  |     ^
+invalid mantissa, expected digits
+
+=== float_overflow
+parse 106
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1e400
+  |     ^^^^^
+floating-point number overflowed
+
+document 106
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1e400
+  |     ^^^^^
+floating-point number overflowed
+
+=== float_inf_case
+parse 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = Inf
+  |     ^^^
+invalid float, expected `inf`
+
+document 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = Inf
+  |     ^^^
+invalid float, expected `inf`
+
+=== float_nan_case
+parse 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = NaN
+  |     ^^^
+invalid float, expected `nan`
+
+document 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = NaN
+  |     ^^^
+invalid float, expected `nan`
+
+=== float_signed_inf_bad
+parse 111
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = +infinity
+  |      ^^^^^^^^
+invalid float, expected `inf`
+
+document 111
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = +infinity
+  |      ^^^^^^^^
+invalid float, expected `inf`
+
+=== float_signed_nan_bad
+parse 103
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = -nana
+  |      ^^^^
+invalid float, expected `nan`
+
+document 103
+err
+TOML parse error at line 1, column 6
+  |
+1 | a = -nana
+  |      ^^^^
+invalid float, expected `nan`
+
+=== float_exp_hex
+parse 105
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 1e0x5
+  |        ^^
+invalid float, expected nothing
+
+document 105
+err
+TOML parse error at line 1, column 8
+  |
+1 | a = 1e0x5
+  |        ^^
+invalid float, expected nothing
+
+=== bool_case
+parse 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = True
+  |     ^^^^
+invalid boolean, expected `true`
+
+document 104
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = True
+  |     ^^^^
+invalid boolean, expected `true`
+
+=== bool_partial
+parse 105
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = fals
+  |     ^^^^
+invalid boolean, expected `false`
+
+document 105
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = fals
+  |     ^^^^
+invalid boolean, expected `false`
+
+=== bool_space
+parse 137
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = true false
+  |     ^^^^^^^^^^
+string values must be quoted, expected literal string
+
+document 137
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = true false
+  |     ^^^^^^^^^^
+string values must be quoted, expected literal string
+
+=== date_bad_month
+parse 130
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-13-01
+  |     ^^^^^^^^^^
+invalid date, expected month between 01 and 12
+
+document 130
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-13-01
+  |     ^^^^^^^^^^
+invalid date, expected month between 01 and 12
+
+=== date_bad_day
+parse 128
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2021-02-29
+  |     ^^^^^^^^^^
+invalid date, expected day between 01 and 28
+
+document 128
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2021-02-29
+  |     ^^^^^^^^^^
+invalid date, expected day between 01 and 28
+
+=== date_short_year
+parse 129
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 202-01-01
+  |     ^^^^^^^^^
+invalid date, expected a four-digit year (YYYY)
+
+document 129
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 202-01-01
+  |     ^^^^^^^^^
+invalid date, expected a four-digit year (YYYY)
+
+=== date_short_month
+parse 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-1-01
+  |     ^^^^^^^^^
+invalid date, expected a two-digit month (MM)
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-1-01
+  |     ^^^^^^^^^
+invalid date, expected a two-digit month (MM)
+
+=== date_bad_separator
+parse 155
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01X10:00:00
+  |     ^^^^^^^^^^^^^^^^^^^
+invalid date-time, expected `T` between date and time
+
+document 155
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01X10:00:00
+  |     ^^^^^^^^^^^^^^^^^^^
+invalid date-time, expected `T` between date and time
+
+=== time_bad_hour
+parse 125
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 24:00:00
+  |     ^^^^^^^^
+invalid time, expected hour between 00 and 23
+
+document 125
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 24:00:00
+  |     ^^^^^^^^
+invalid time, expected hour between 00 and 23
+
+=== time_bad_minute
+parse 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:60:00
+  |     ^^^^^^^^
+invalid time, expected minute between 00 and 59
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:60:00
+  |     ^^^^^^^^
+invalid time, expected minute between 00 and 59
+
+=== time_bad_second
+parse 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:00:61
+  |     ^^^^^^^^
+invalid time, expected second between 00 and 60
+
+document 127
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:00:61
+  |     ^^^^^^^^
+invalid time, expected second between 00 and 60
+
+=== time_short
+parse 122
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1:00:00
+  |     ^^^^^^^
+invalid time, expected a two-digit hour (HH)
+
+document 122
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 1:00:00
+  |     ^^^^^^^
+invalid time, expected a two-digit hour (HH)
+
+=== time_missing_minute
+parse 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:
+  |     ^^^
+invalid time, expected minute
+
+document 99
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:
+  |     ^^^
+invalid time, expected minute
+
+=== datetime_bad_offset
+parse 162
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00+25:00
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected hours between 00 and 23
+
+document 162
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00+25:00
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected hours between 00 and 23
+
+=== datetime_offset_minutes
+parse 164
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00+05:60
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected minutes between 00 and 59
+
+document 164
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00+05:60
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected minutes between 00 and 59
+
+=== datetime_bad_offset_char
+parse 150
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00X
+  |     ^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected `Z`, +OFFSET, -OFFSET
+
+document 150
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00X
+  |     ^^^^^^^^^^^^^^^^^^^^
+invalid offset, expected `Z`, +OFFSET, -OFFSET
+
+=== datetime_trailing
+parse 126
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00Zabc
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+invalid datetime
+
+document 126
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00Zabc
+  |     ^^^^^^^^^^^^^^^^^^^^^^^
+invalid datetime
+
+=== datetime_fraction_empty
+parse 137
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00.
+  |     ^^^^^^^^^^^^^^^^^^^^
+invalid time, expected nanosecond
+
+document 137
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01T00:00:00.
+  |     ^^^^^^^^^^^^^^^^^^^^
+invalid time, expected nanosecond
+
+=== time_with_offset
+parse 98
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:00:00Z
+  |     ^^^^^^^^^
+invalid datetime
+
+document 98
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 12:00:00Z
+  |     ^^^^^^^^^
+invalid datetime
+
+=== date_space_garbage
+parse 119
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01 abc
+  |     ^^^^^^^^^^^^^^
+invalid time, expected hour
+
+document 119
+err
+TOML parse error at line 1, column 5
+  |
+1 | a = 2020-01-01 abc
+  |     ^^^^^^^^^^^^^^
+invalid time, expected hour
+
+=== date_leap_ok_then_bad
+parse 128
+err
+TOML parse error at line 2, column 5
+  |
+2 | b = 1900-02-29
+  |     ^^^^^^^^^^
+invalid date, expected day between 01 and 28
+
+document 128
+err
+TOML parse error at line 2, column 5
+  |
+2 | b = 1900-02-29
+  |     ^^^^^^^^^^
+invalid date, expected day between 01 and 28
+
+=== duplicate_key
+parse 75
+err
+TOML parse error at line 2, column 1
+  |
+2 | a = 2
+  | ^
+duplicate key
+
+document 75
+err
+TOML parse error at line 2, column 1
+  |
+2 | a = 2
+  | ^
+duplicate key
+
+=== duplicate_table
+parse 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+document 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+=== duplicate_table_after_dotted
+parse 78
+err
+TOML parse error at line 3, column 4
+  |
+3 | [a.b]
+  |    ^
+duplicate key
+
+document 78
+err
+TOML parse error at line 3, column 4
+  |
+3 | [a.b]
+  |    ^
+duplicate key
+
+=== dotted_redefines_table
+parse 77
+err
+TOML parse error at line 4, column 1
+  |
+4 | b.d = 2
+  | ^
+duplicate key
+
+document 77
+err
+TOML parse error at line 4, column 1
+  |
+4 | b.d = 2
+  | ^
+duplicate key
+
+=== extend_value
+parse 116
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.b]
+  |  ^
+cannot extend value of type integer with a dotted key
+
+document 116
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.b]
+  |  ^
+cannot extend value of type integer with a dotted key
+
+=== extend_value_dotted
+parse 117
+err
+TOML parse error at line 2, column 1
+  |
+2 | a.b = 2
+  | ^
+cannot extend value of type integer with a dotted key
+
+document 117
+err
+TOML parse error at line 2, column 1
+  |
+2 | a.b = 2
+  | ^
+cannot extend value of type integer with a dotted key
+
+=== extend_inline
+parse 121
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.c]
+  |  ^
+cannot extend value of type inline table with a dotted key
+
+document 121
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.c]
+  |  ^
+cannot extend value of type inline table with a dotted key
+
+=== extend_inline_dotted
+parse 122
+err
+TOML parse error at line 2, column 1
+  |
+2 | a.c = 2
+  | ^
+cannot extend value of type inline table with a dotted key
+
+document 122
+err
+TOML parse error at line 2, column 1
+  |
+2 | a.c = 2
+  | ^
+cannot extend value of type inline table with a dotted key
+
+=== extend_array
+parse 114
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.b]
+  |  ^
+cannot extend value of type array with a dotted key
+
+document 114
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a.b]
+  |  ^
+cannot extend value of type array with a dotted key
+
+=== extend_array_table
+parse 77
+err
+TOML parse error at line 2, column 3
+  |
+2 | [[a]]
+  |   ^
+duplicate key
+
+document 77
+err
+TOML parse error at line 2, column 3
+  |
+2 | [[a]]
+  |   ^
+duplicate key
+
+=== table_then_array_table
+parse 77
+err
+TOML parse error at line 2, column 3
+  |
+2 | [[a]]
+  |   ^
+duplicate key
+
+document 77
+err
+TOML parse error at line 2, column 3
+  |
+2 | [[a]]
+  |   ^
+duplicate key
+
+=== array_table_then_table
+parse 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+document 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+=== inline_duplicate
+parse 104
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b = 2 }
+  |              ^
+duplicate key
+
+document 104
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b = 2 }
+  |              ^
+duplicate key
+
+=== inline_dotted_conflict
+parse 146
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b.c = 2 }
+  |              ^
+cannot extend value of type integer with a dotted key
+
+document 146
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b.c = 2 }
+  |              ^
+cannot extend value of type integer with a dotted key
+
+=== inline_dotted_conflict_reverse
+parse 108
+err
+TOML parse error at line 1, column 16
+  |
+1 | a = { b.c = 1, b = 2 }
+  |                ^
+duplicate key
+
+document 108
+err
+TOML parse error at line 1, column 16
+  |
+1 | a = { b.c = 1, b = 2 }
+  |                ^
+duplicate key
+
+=== inline_extend_value
+parse 148
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b.c.d = 2 }
+  |              ^
+cannot extend value of type integer with a dotted key
+
+document 148
+err
+TOML parse error at line 1, column 14
+  |
+1 | a = { b = 1, b.c.d = 2 }
+  |              ^
+cannot extend value of type integer with a dotted key
+
+=== inline_extend_inline
+parse 122
+err
+TOML parse error at line 1, column 22
+  |
+1 | a = { b = { c = 1 }, b.d = 2 }
+  |                      ^
+duplicate key
+
+document 122
+err
+TOML parse error at line 1, column 22
+  |
+1 | a = { b = { c = 1 }, b.d = 2 }
+  |                      ^
+duplicate key
+
+=== inline_then_header
+parse 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+document 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+=== dotted_then_header
+parse 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+document 74
+err
+TOML parse error at line 2, column 2
+  |
+2 | [a]
+  |  ^
+duplicate key
+
+=== header_then_dotted_ok
+parse 105
+ok
+table 1
+key "a"
+  table 1
+  key "b"
+    table 2
+    key "c"
+      integer 1
+    key "d"
+      table 0
+
+document 23
+ok
+[a]
+b.c = 1
+[a.b.d]
+
+to_string 24
+ok
+[a.b]
+c = 1
+
+[a.b.d]
+
+to_string_pretty 24
+ok
+[a.b]
+c = 1
+
+[a.b.d]
+
+inline 33
+{ a = { b = { c = 1, d = {} } } }
+=== implicit_then_defined_ok_then_dup
+parse 74
+err
+TOML parse error at line 3, column 2
+  |
+3 | [a]
+  |  ^
+duplicate key
+
+document 74
+err
+TOML parse error at line 3, column 2
+  |
+3 | [a]
+  |  ^
+duplicate key
+
+=== array_table_extend
+parse 78
+err
+TOML parse error at line 3, column 4
+  |
+3 | [a.b]
+  |    ^
+duplicate key
+
+document 78
+err
+TOML parse error at line 3, column 4
+  |
+3 | [a.b]
+  |    ^
+duplicate key
+
+=== unicode_line_error
+parse 133
+err
+TOML parse error at line 1, column 1
+  |
+1 | ключ = 1
+  | ^^^^^^^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+document 133
+err
+TOML parse error at line 1, column 1
+  |
+1 | ключ = 1
+  | ^^^^^^^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+
+=== error_after_unicode
+parse 140
+err
+TOML parse error at line 1, column 14
+  |
+1 | name = "日本語" junk
+  |              ^
+unexpected key or value, expected newline, `#`
+
+document 140
+err
+TOML parse error at line 1, column 14
+  |
+1 | name = "日本語" junk
+  |              ^
+unexpected key or value, expected newline, `#`
+
+=== error_on_line_ten
+parse 122
+err
+TOML parse error at line 10, column 5
+   |
+10 | a = 
+   |     ^
+string values must be quoted, expected literal string
+
+document 122
+err
+TOML parse error at line 10, column 5
+   |
+10 | a = 
+   |     ^
+string values must be quoted, expected literal string
+
+=== bom_then_error
+parse 122
+err
+TOML parse error at line 1, column 6
+  |
+1 | ﻿a = 
+  |      ^
+string values must be quoted, expected literal string
+
+document 122
+err
+TOML parse error at line 1, column 6
+  |
+1 | ﻿a = 
+  |      ^
+string values must be quoted, expected literal string
+
+=== only_bom
+parse 11
+ok
+table 0
+
+document 3
+ok
+
+to_string 3
+ok
+
+to_string_pretty 3
+ok
+
+inline 2
+{}
+=== tab_in_key_spacing
+parse 118
+err
+TOML parse error at line 1, column 5
+  |
+1 | a	=	
+  |     ^
+string values must be quoted, expected literal string
+
+document 118
+err
+TOML parse error at line 1, column 5
+  |
+1 | a	=	
+  |     ^
+string values must be quoted, expected literal string
+

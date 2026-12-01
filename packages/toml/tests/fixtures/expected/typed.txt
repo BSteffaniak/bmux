@@ -1,0 +1,1700 @@
+=== config_full
+from_str 397
+ok Config { general: General { shell: Some("/bin/zsh"), scrollback_limit: 10000, enabled: true, ratio: 0.5, tags: ["a", "b"] }, bindings: [Binding { key: "ctrl+a", action: "split", mode: Some(Normal) }, Binding { key: "q", action: "quit", mode: None }], plugins: [Plugin { id: "bmux.tabs", enabled: false, settings: {"height": -3, "width": 20} }], modes: {"default": Insert}, theme: Some("dark") }
+from_value 397
+ok Config { general: General { shell: Some("/bin/zsh"), scrollback_limit: 10000, enabled: true, ratio: 0.5, tags: ["a", "b"] }, bindings: [Binding { key: "ctrl+a", action: "split", mode: Some(Normal) }, Binding { key: "q", action: "quit", mode: None }], plugins: [Plugin { id: "bmux.tabs", enabled: false, settings: {"height": -3, "width": 20} }], modes: {"default": Insert}, theme: Some("dark") }
+=== config_empty
+from_str 156
+ok Config { general: General { shell: None, scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] }, bindings: [], plugins: [], modes: {}, theme: None }
+from_value 156
+ok Config { general: General { shell: None, scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] }, bindings: [], plugins: [], modes: {}, theme: None }
+=== config_wrong_type
+from_str 148
+err TOML parse error at line 2, column 20
+  |
+2 | scrollback_limit = "many"
+  |                    ^^^^^^
+invalid type: string "many", expected u32
+
+from_value 76
+err invalid type: string "many", expected u32
+in `general.scrollback_limit`
+
+=== config_negative_u32
+from_str 140
+err TOML parse error at line 2, column 20
+  |
+2 | scrollback_limit = -1
+  |                    ^^
+invalid value: integer `-1`, expected u32
+
+from_value 76
+err invalid value: integer `-1`, expected u32
+in `general.scrollback_limit`
+
+=== config_float_for_int
+from_str 149
+err TOML parse error at line 2, column 20
+  |
+2 | scrollback_limit = 1.5
+  |                    ^^^
+invalid type: floating point `1.5`, expected u32
+
+from_value 83
+err invalid type: floating point `1.5`, expected u32
+in `general.scrollback_limit`
+
+=== config_bad_mode
+from_str 159
+err TOML parse error at line 4, column 8
+  |
+4 | mode = "replace"
+  |        ^^^^^^^^^
+unknown variant `replace`, expected one of `normal`, `insert`, `visual`
+
+from_value 95
+err unknown variant `replace`, expected one of `normal`, `insert`, `visual`
+in `bindings.mode`
+
+=== config_missing_field
+from_str 102
+err TOML parse error at line 1, column 1
+  |
+1 | [[bindings]]
+  | ^^^^^^^^^^^^
+missing field `action`
+
+from_value 41
+err missing field `action`
+in `bindings`
+
+=== config_table_for_array
+from_str 114
+err TOML parse error at line 1, column 1
+  |
+1 | [bindings]
+  | ^^^^^^^^^^
+invalid type: map, expected a sequence
+
+from_value 57
+err invalid type: map, expected a sequence
+in `bindings`
+
+=== config_array_for_table
+from_str 129
+err TOML parse error at line 1, column 12
+  |
+1 | general = [1, 2]
+  |            ^
+invalid type: integer `1`, expected a string
+
+from_value 62
+err invalid type: integer `1`, expected a string
+in `general`
+
+=== config_inline_general
+from_str 162
+ok Config { general: General { shell: Some("sh"), scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] }, bindings: [], plugins: [], modes: {}, theme: None }
+from_value 162
+ok Config { general: General { shell: Some("sh"), scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] }, bindings: [], plugins: [], modes: {}, theme: None }
+=== config_bad_nested
+from_str 154
+err TOML parse error at line 4, column 22
+  |
+4 | settings = { width = "wide" }
+  |                      ^^^^^^
+invalid type: string "wide", expected i64
+
+from_value 74
+err invalid type: string "wide", expected i64
+in `plugins.settings.width`
+
+=== config_theme_int
+from_str 118
+err TOML parse error at line 1, column 9
+  |
+1 | theme = 5
+  |         ^
+invalid type: integer `5`, expected a string
+
+from_value 60
+err invalid type: integer `5`, expected a string
+in `theme`
+
+=== strict_ok
+from_str 45
+ok Strict { name: "n", count: 3, note: None }
+from_value 45
+ok Strict { name: "n", count: 3, note: None }
+=== strict_unknown
+from_str 135
+err TOML parse error at line 3, column 1
+  |
+3 | extra = true
+  | ^^^^^
+unknown field `extra`, expected one of `name`, `count`, `note`
+
+from_value 67
+err unknown field `extra`, expected one of `name`, `count`, `note`
+
+=== strict_overflow
+from_str 119
+err TOML parse error at line 2, column 9
+  |
+2 | count = 300
+  |         ^^^
+invalid value: integer `300`, expected u8
+
+from_value 57
+err invalid value: integer `300`, expected u8
+in `count`
+
+=== strict_missing_count
+from_str 88
+err TOML parse error at line 1, column 1
+  |
+1 | name = "n"
+  | ^
+missing field `count`
+
+from_value 26
+err missing field `count`
+
+=== strict_missing_all
+from_str 91
+err TOML parse error at line 1, column 1
+  |
+1 | # nothing here
+  | ^
+missing field `name`
+
+from_value 25
+err missing field `name`
+
+=== strict_note
+from_str 60
+ok Strict { name: "n", count: 0, note: Some("multi\nline") }
+from_value 60
+ok Strict { name: "n", count: 0, note: Some("multi\nline") }
+=== renamed
+from_str 58
+ok Renamed { first_name: "Ada", last_seen_at: Some(1815) }
+from_value 58
+ok Renamed { first_name: "Ada", last_seen_at: Some(1815) }
+=== renamed_wrong
+from_str 101
+err TOML parse error at line 1, column 1
+  |
+1 | first_name = "Ada"
+  | ^
+missing field `first-name`
+
+from_value 31
+err missing field `first-name`
+
+=== shapes
+from_str 137
+ok Shapes { shapes: [Point, Circle(1.5), Rect(2, 3), Polygon { sides: 5, label: None }], main: Polygon { sides: 3, label: Some("tri") } }
+from_value 137
+ok Shapes { shapes: [Point, Circle(1.5), Rect(2, 3), Polygon { sides: 5, label: None }], main: Polygon { sides: 3, label: Some("tri") } }
+=== shape_unknown_variant
+from_str 175
+err TOML parse error at line 1, column 11
+  |
+1 | shapes = ["Hexagon"]
+  |           ^^^^^^^^^
+unknown variant `Hexagon`, expected one of `Point`, `Circle`, `Rect`, `Polygon`
+
+from_value 96
+err unknown variant `Hexagon`, expected one of `Point`, `Circle`, `Rect`, `Polygon`
+in `shapes`
+
+=== shape_two_keys
+from_str 179
+err TOML parse error at line 1, column 11
+  |
+1 | shapes = [{ Circle = 1.0, Point = [] }]
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+wanted exactly 1 element, more than 1 element
+
+from_value 62
+err wanted exactly 1 element, more than 1 element
+in `shapes`
+
+=== shape_empty_table
+from_str 124
+err TOML parse error at line 1, column 11
+  |
+1 | shapes = [{}]
+  |           ^^
+wanted exactly 1 element, found 0 elements
+
+from_value 59
+err wanted exactly 1 element, found 0 elements
+in `shapes`
+
+=== shape_integer
+from_str 102
+err TOML parse error at line 1, column 11
+  |
+1 | shapes = [5]
+  |           ^
+wanted string or table
+
+from_value 65
+err invalid type: unit variant, expected string only
+in `shapes`
+
+=== shape_tuple_len
+from_str 132
+err TOML parse error at line 1, column 20
+  |
+1 | shapes = [{ Rect = [1] }]
+  |                    ^^^
+expected tuple with length 2
+
+from_value 45
+err expected tuple with length 2
+in `shapes`
+
+=== shape_tuple_table
+from_str 47
+ok Shapes { shapes: [Rect(1, 2)], main: Point }
+from_value 47
+ok Shapes { shapes: [Rect(1, 2)], main: Point }
+=== shape_tuple_table_bad
+from_str 159
+err TOML parse error at line 1, column 29
+  |
+1 | shapes = [{ Rect = { 0 = 1, 2 = 2 } }]
+  |                             ^
+expected table key `1`, but was `2`
+
+from_value 52
+err expected table key `1`, but was `2`
+in `shapes`
+
+=== shape_struct_extra
+from_str 204
+err TOML parse error at line 2, column 33
+  |
+2 | main = { Polygon = { sides = 4, color = "red" } }
+  |                                 ^^^^^
+unexpected keys in table: color, available keys: sides, label
+
+from_value 65
+ok Shapes { shapes: [], main: Polygon { sides: 4, label: None } }
+=== shape_unit_with_data
+from_str 126
+err TOML parse error at line 1, column 21
+  |
+1 | shapes = [{ Point = [1] }]
+  |                     ^^^
+expected empty array
+
+from_value 37
+err expected empty array
+in `shapes`
+
+=== shape_unit_table
+from_str 138
+err TOML parse error at line 1, column 21
+  |
+1 | shapes = [{ Point = { a = 1 } }]
+  |                     ^^^^^^^^^
+expected empty table
+
+from_value 37
+err expected empty table
+in `shapes`
+
+=== shape_unit_scalar
+from_str 131
+err TOML parse error at line 1, column 21
+  |
+1 | shapes = [{ Point = 1 }]
+  |                     ^
+expected table, found integer
+
+from_value 46
+err expected table, found integer
+in `shapes`
+
+=== shape_newtype_as_string
+from_str 146
+err TOML parse error at line 1, column 11
+  |
+1 | shapes = ["Circle"]
+  |           ^^^^^^^^
+invalid type: unit variant, expected newtype variant
+
+from_value 69
+err invalid type: unit variant, expected newtype variant
+in `shapes`
+
+=== tagged
+from_str 83
+ok WithTagged { actions: [Command { run: "ls" }, Plugin { id: "p", args: ["x"] }] }
+from_value 83
+ok WithTagged { actions: [Command { run: "ls" }, Plugin { id: "p", args: ["x"] }] }
+=== tagged_unknown
+from_str 142
+err TOML parse error at line 2, column 8
+  |
+2 | kind = "script"
+  |        ^^^^^^^^
+unknown variant `script`, expected `command` or `plugin`
+
+from_value 79
+err unknown variant `script`, expected `command` or `plugin`
+in `actions.kind`
+
+=== tagged_missing_tag
+from_str 98
+err TOML parse error at line 1, column 1
+  |
+1 | [[actions]]
+  | ^^^^^^^^^^^
+missing field `kind`
+
+from_value 38
+err missing field `kind`
+in `actions`
+
+=== untagged
+from_str 63
+ok WithUntagged { values: [Number(1), Text("two"), List([3])] }
+from_value 63
+ok WithUntagged { values: [Number(1), Text("two"), List([3])] }
+=== untagged_bad
+from_str 143
+err TOML parse error at line 1, column 10
+  |
+1 | values = [true]
+  |          ^^^^^^
+data did not match any variant of untagged enum Untagged
+
+from_value 73
+err data did not match any variant of untagged enum Untagged
+in `values`
+
+=== numbers
+from_str 119
+ok Numbers { small: 255, signed: -128, big: 18446744073709551615, float: 10000000000.0, single: 'x', pair: (1, "one") }
+from_value 8
+no value
+=== numbers_u64_overflow
+from_str 174
+err TOML parse error at line 3, column 7
+  |
+3 | big = 18446744073709551616
+  |       ^^^^^^^^^^^^^^^^^^^^
+invalid type: integer `18446744073709551616` as i128, expected u64
+
+from_value 8
+no value
+=== numbers_float_overflow
+from_str 114
+err TOML parse error at line 4, column 9
+  |
+4 | float = 1e999
+  |         ^^^^^
+floating-point number overflowed
+
+from_value 8
+no value
+=== numbers_char_long
+from_str 131
+err TOML parse error at line 5, column 10
+  |
+5 | single = "xy"
+  |          ^^^^
+invalid value: string "xy", expected a character
+
+from_value 65
+err invalid value: string "xy", expected a character
+in `single`
+
+=== numbers_tuple_short
+from_str 120
+err TOML parse error at line 6, column 8
+  |
+6 | pair = [1]
+  |        ^^^
+invalid length 1, expected a tuple of size 2
+
+from_value 59
+err invalid length 1, expected a tuple of size 2
+in `pair`
+
+=== numbers_hex
+from_str 88
+ok Numbers { small: 255, signed: 0, big: 511, float: -0.0, single: 'é', pair: (3, "") }
+from_value 88
+ok Numbers { small: 255, signed: 0, big: 511, float: -0.0, single: 'é', pair: (3, "") }
+=== newtype
+from_str 64
+ok WithNewtype { id: Newtype(7), ids: [Newtype(1), Newtype(2)] }
+from_value 64
+ok WithNewtype { id: Newtype(7), ids: [Newtype(1), Newtype(2)] }
+=== newtype_bad
+from_str 122
+err TOML parse error at line 1, column 6
+  |
+1 | id = "seven"
+  |      ^^^^^^^
+invalid type: string "seven", expected u32
+
+from_value 55
+err invalid type: string "seven", expected u32
+in `id`
+
+=== map_keys
+from_str 95
+ok MapKeys { by_number: {1: "one", 10: "ten"}, by_bool: {true: "yes"}, by_mode: {Normal: "n"} }
+from_value 65
+err invalid type: string "true", expected a boolean
+in `by_bool`
+
+=== map_keys_bad_number
+from_str 99
+err TOML parse error at line 2, column 1
+  |
+2 | one = "one"
+  | ^^^
+invalid digit found in string
+
+from_value 60
+err invalid type: string "one", expected u32
+in `by_number`
+
+=== map_keys_bad_bool
+from_str 109
+err TOML parse error at line 3, column 1
+  |
+3 | yes = "y"
+  | ^^^
+provided string was not `true` or `false`
+
+from_value 64
+err invalid type: string "yes", expected a boolean
+in `by_bool`
+
+=== map_keys_bad_mode
+from_str 147
+err TOML parse error at line 4, column 1
+  |
+4 | replace = "r"
+  | ^^^^^^^
+unknown variant `replace`, expected one of `normal`, `insert`, `visual`
+
+from_value 89
+err unknown variant `replace`, expected one of `normal`, `insert`, `visual`
+in `by_mode`
+
+=== flattened
+from_str 59
+ok Flattened { id: "x", rest: {"more": "z", "other": "y"} }
+from_value 59
+ok Flattened { id: "x", rest: {"more": "z", "other": "y"} }
+=== flattened_bad
+from_str 109
+err TOML parse error at line 1, column 1
+  |
+1 | id = "x"
+  | ^
+invalid type: integer `1`, expected a string
+
+from_value 49
+err invalid type: integer `1`, expected a string
+
+=== mixed
+from_str 157
+ok Mixed { title: "t", owner: Owner { name: "o", age: Some(40) }, version: 3, tables: [Owner { name: "a", age: None }], after: None, numbers: [[1, 2], [3]] }
+from_value 157
+ok Mixed { title: "t", owner: Owner { name: "o", age: Some(40) }, version: 3, tables: [Owner { name: "a", age: None }], after: None, numbers: [[1, 2], [3]] }
+=== mixed_deep_error
+from_str 143
+err TOML parse error at line 3, column 21
+  |
+3 | numbers = [[1, 2], ["x"]]
+  |                     ^^^
+invalid type: string "x", expected i32
+
+from_value 56
+err invalid type: string "x", expected i32
+in `numbers`
+
+=== mixed_age_error
+from_str 115
+err TOML parse error at line 8, column 7
+  |
+8 | age = 400
+  |       ^^^
+invalid value: integer `400`, expected u8
+
+from_value 61
+err invalid value: integer `400`, expected u8
+in `owner.age`
+
+=== mixed_version_neg
+from_str 122
+err TOML parse error at line 2, column 11
+  |
+2 | version = -3
+  |           ^^
+invalid value: integer `-3`, expected u16
+
+from_value 59
+err invalid value: integer `-3`, expected u16
+in `version`
+
+=== value_any
+from_str 292
+ok Table({"a": Integer(1), "b": Table({"c": Array([Float(1.5), Boolean(true), Datetime(Datetime { date: Some(Date { year: 1979, month: 5, day: 27 }), time: Some(Time { hour: 7, minute: 32, second: Some(0), nanosecond: None }), offset: Some(Z) })])}), "d": Array([Table({"e": String("f")})])})
+from_value 155
+ok Table({"a": Integer(1), "b": Table({"c": Array([Float(1.5), Boolean(true), String("1979-05-27T07:32:00Z")])}), "d": Array([Table({"e": String("f")})])})
+=== value_datetimes
+from_str 632
+ok Table({"ld": Datetime(Datetime { date: Some(Date { year: 1979, month: 5, day: 27 }), time: None, offset: None }), "ldt": Datetime(Datetime { date: Some(Date { year: 1979, month: 5, day: 27 }), time: Some(Time { hour: 7, minute: 32, second: Some(0), nanosecond: None }), offset: None }), "lt": Datetime(Datetime { date: None, time: Some(Time { hour: 7, minute: 32, second: Some(0), nanosecond: None }), offset: None }), "odt": Datetime(Datetime { date: Some(Date { year: 1979, month: 5, day: 27 }), time: Some(Time { hour: 0, minute: 32, second: Some(0), nanosecond: Some(999999000) }), offset: Some(Custom { minutes: -420 }) })})
+from_value 153
+ok Table({"ld": String("1979-05-27"), "ldt": String("1979-05-27T07:32:00"), "lt": String("07:32:00"), "odt": String("1979-05-27T00:32:00.999999-07:00")})
+=== value_big_int
+from_str 187
+err TOML parse error at line 1, column 5
+  |
+1 | a = 99999999999999999999
+  |     ^^^^^^^^^^^^^^^^^^^^
+invalid type: integer `99999999999999999999` as i128, expected any valid TOML value
+
+from_value 8
+no value
+=== value_u64_int
+from_str 127
+err TOML parse error at line 1, column 5
+  |
+1 | a = 18446744073709551615
+  |     ^^^^^^^^^^^^^^^^^^^^
+u64 value was too large
+
+from_value 8
+no value
+=== table_any
+from_str 51
+ok {"x": Integer(1), "y": Table({"z": Integer(2)})}
+from_value 51
+ok {"x": Integer(1), "y": Table({"z": Integer(2)})}
+=== map_string
+from_str 110
+err TOML parse error at line 2, column 5
+  |
+2 | c = 1
+  |     ^
+invalid type: integer `1`, expected a string
+
+from_value 56
+err invalid type: integer `1`, expected a string
+in `c`
+
+=== hashmap_i64
+from_str 11
+ok {"a": 1}
+from_value 11
+ok {"a": 1}
+=== vec_root
+from_str 100
+err TOML parse error at line 1, column 1
+  |
+1 | a = 1
+  | ^
+invalid type: map, expected a sequence
+
+from_value 43
+err invalid type: map, expected a sequence
+
+=== option_root
+from_str 96
+ok Some(General { shell: Some("x"), scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] })
+from_value 96
+ok Some(General { shell: Some("x"), scrollback_limit: 0, enabled: false, ratio: 0.0, tags: [] })
+=== unit_root
+from_str 89
+err TOML parse error at line 1, column 1
+  |
+1 | 
+  | ^
+invalid type: map, expected unit
+
+from_value 37
+err invalid type: map, expected unit
+
+=== bool_root
+from_str 94
+err TOML parse error at line 1, column 1
+  |
+1 | 
+  | ^
+invalid type: map, expected a boolean
+
+from_value 42
+err invalid type: map, expected a boolean
+
+=== tuple_root
+from_str 107
+err TOML parse error at line 1, column 1
+  |
+1 | a = 1
+  | ^
+invalid type: map, expected a tuple of size 2
+
+from_value 50
+err invalid type: map, expected a tuple of size 2
+
+=== string_root
+from_str 98
+err TOML parse error at line 1, column 1
+  |
+1 | a = 1
+  | ^
+invalid type: map, expected a string
+
+from_value 41
+err invalid type: map, expected a string
+
+=== crlf_error
+from_str 117
+err TOML parse error at line 2, column 9
+  |
+2 | count = -1
+  |         ^^
+invalid value: integer `-1`, expected u8
+
+from_value 56
+err invalid value: integer `-1`, expected u8
+in `count`
+
+=== multibyte_error
+from_str 118
+err TOML parse error at line 2, column 9
+  |
+2 | count = "é"
+  |         ^^^^
+invalid type: string "é", expected u8
+
+from_value 54
+err invalid type: string "é", expected u8
+in `count`
+
+=== tab_error
+from_str 115
+err TOML parse error at line 2, column 9
+  |
+2 | count	=	"x"
+  |         ^^^
+invalid type: string "x", expected u8
+
+from_value 53
+err invalid type: string "x", expected u8
+in `count`
+
+=== long_line_error
+from_str 289
+err TOML parse error at line 2, column 9
+  |
+2 | count = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+invalid type: sequence, expected u8
+
+from_value 51
+err invalid type: sequence, expected u8
+in `count`
+
+=== line_ten_error
+from_str 120
+err TOML parse error at line 10, column 8
+   |
+10 | name = 1
+   |        ^
+invalid type: integer `1`, expected a string
+
+from_value 59
+err invalid type: integer `1`, expected a string
+in `name`
+
+=== dotted_error
+from_str 161
+err TOML parse error at line 1, column 28
+  |
+1 | general.scrollback_limit = true
+  |                            ^^^^
+invalid type: boolean `true`, expected u32
+
+from_value 77
+err invalid type: boolean `true`, expected u32
+in `general.scrollback_limit`
+
+=== inline_error_span
+from_str 198
+err TOML parse error at line 1, column 46
+  |
+1 | general = { shell = "sh", scrollback_limit = { a = 1 } }
+  |                                              ^^^^^^^^^
+invalid type: map, expected u32
+
+from_value 66
+err invalid type: map, expected u32
+in `general.scrollback_limit`
+
+=== config
+to_string 319
+ok
+[general]
+shell = "/bin/zsh"
+scrollback_limit = 10000
+enabled = true
+ratio = 0.25
+tags = ["a", "b c"]
+
+[[bindings]]
+key = "ctrl+a"
+action = "split"
+mode = "insert"
+
+[[bindings]]
+key = "q"
+action = "quit"
+
+[[plugins]]
+id = "bmux.tabs"
+enabled = false
+
+[plugins.settings]
+width = 20
+z = -1
+
+[modes]
+default = "visual"
+
+to_string_pretty 330
+ok
+[general]
+shell = "/bin/zsh"
+scrollback_limit = 10000
+enabled = true
+ratio = 0.25
+tags = [
+    "a",
+    "b c",
+]
+
+[[bindings]]
+key = "ctrl+a"
+action = "split"
+mode = "insert"
+
+[[bindings]]
+key = "q"
+action = "quit"
+
+[[plugins]]
+id = "bmux.tabs"
+enabled = false
+
+[plugins.settings]
+width = 20
+z = -1
+
+[modes]
+default = "visual"
+
+to_value 750
+ok
+table 4
+key "bindings"
+  array 2
+    table 3
+    key "action"
+      string "split"
+    key "key"
+      string "ctrl+a"
+    key "mode"
+      string "insert"
+    table 2
+    key "action"
+      string "quit"
+    key "key"
+      string "q"
+key "general"
+  table 5
+  key "enabled"
+    boolean true
+  key "ratio"
+    float 3fd0000000000000
+  key "scrollback_limit"
+    integer 10000
+  key "shell"
+    string "/bin/zsh"
+  key "tags"
+    array 2
+      string "a"
+      string "b c"
+key "modes"
+  table 1
+  key "default"
+    string "visual"
+key "plugins"
+  array 1
+    table 3
+    key "enabled"
+      boolean false
+    key "id"
+      string "bmux.tabs"
+    key "settings"
+      table 2
+      key "width"
+        integer 20
+      key "z"
+        integer -1
+
+value_inline 331
+{ bindings = [{ action = "split", key = "ctrl+a", mode = "insert" }, { action = "quit", key = "q" }], general = { enabled = true, ratio = 0.25, scrollback_limit = 10000, shell = "/bin/zsh", tags = ["a", "b c"] }, modes = { default = "visual" }, plugins = [{ enabled = false, id = "bmux.tabs", settings = { width = 20, z = -1 } }] }
+=== config_default
+to_string 124
+ok
+bindings = []
+plugins = []
+theme = "dark"
+
+[general]
+scrollback_limit = 0
+enabled = false
+ratio = 0.0
+tags = []
+
+[modes]
+
+to_string_pretty 124
+ok
+bindings = []
+plugins = []
+theme = "dark"
+
+[general]
+scrollback_limit = 0
+enabled = false
+ratio = 0.0
+tags = []
+
+[modes]
+
+to_value 273
+ok
+table 5
+key "bindings"
+  array 0
+key "general"
+  table 4
+  key "enabled"
+    boolean false
+  key "ratio"
+    float 0000000000000000
+  key "scrollback_limit"
+    integer 0
+  key "tags"
+    array 0
+key "modes"
+  table 0
+key "plugins"
+  array 0
+key "theme"
+  string "dark"
+
+value_inline 136
+{ bindings = [], general = { enabled = false, ratio = 0.0, scrollback_limit = 0, tags = [] }, modes = {}, plugins = [], theme = "dark" }
+=== value_after_table
+to_string 118
+ok
+first = 1
+second = 2
+third = "three"
+
+[table]
+name = "t"
+age = 3
+
+[[list]]
+name = "a"
+
+[[list]]
+name = "b"
+age = 9
+
+to_string_pretty 118
+ok
+first = 1
+second = 2
+third = "three"
+
+[table]
+name = "t"
+age = 3
+
+[[list]]
+name = "a"
+
+[[list]]
+name = "b"
+age = 9
+
+to_value 304
+ok
+table 5
+key "first"
+  integer 1
+key "list"
+  array 2
+    table 1
+    key "name"
+      string "a"
+    table 2
+    key "age"
+      integer 9
+    key "name"
+      string "b"
+key "second"
+  integer 2
+key "table"
+  table 2
+  key "age"
+    integer 3
+  key "name"
+    string "t"
+key "third"
+  string "three"
+
+value_inline 125
+{ first = 1, list = [{ name = "a" }, { age = 9, name = "b" }], second = 2, table = { age = 3, name = "t" }, third = "three" }
+=== shapes
+to_string 128
+ok
+shapes = ["Point", { Circle = 1.5 }, { Rect = [2, 3] }, { Polygon = { sides = 5 } }]
+
+[main.Polygon]
+sides = 3
+label = "tri"
+
+to_string_pretty 158
+ok
+shapes = [
+    "Point",
+    { Circle = 1.5 },
+    { Rect = [
+    2,
+    3,
+] },
+    { Polygon = { sides = 5 } },
+]
+
+[main.Polygon]
+sides = 3
+label = "tri"
+
+to_value 384
+ok
+table 2
+key "main"
+  table 1
+  key "Polygon"
+    table 2
+    key "label"
+      string "tri"
+    key "sides"
+      integer 3
+key "shapes"
+  array 4
+    string "Point"
+    table 1
+    key "Circle"
+      float 3ff8000000000000
+    table 1
+    key "Rect"
+      array 2
+        integer 2
+        integer 3
+    table 1
+    key "Polygon"
+      table 1
+      key "sides"
+        integer 5
+
+value_inline 139
+{ main = { Polygon = { label = "tri", sides = 3 } }, shapes = ["Point", { Circle = 1.5 }, { Rect = [2, 3] }, { Polygon = { sides = 5 } }] }
+=== shape_newtype_root
+to_string 16
+ok
+Circle = 2.0
+
+to_string_pretty 16
+ok
+Circle = 2.0
+
+to_value 49
+ok
+table 1
+key "Circle"
+  float 4000000000000000
+
+value_inline 16
+{ Circle = 2.0 }
+=== shape_tuple_root
+to_string 17
+ok
+Rect = [1, 2]
+
+to_string_pretty 28
+ok
+Rect = [
+    1,
+    2,
+]
+
+to_value 60
+ok
+table 1
+key "Rect"
+  array 2
+    integer 1
+    integer 2
+
+value_inline 17
+{ Rect = [1, 2] }
+=== shape_struct_root
+to_string 35
+ok
+[Polygon]
+sides = 1
+label = "x"
+
+to_string_pretty 35
+ok
+[Polygon]
+sides = 1
+label = "x"
+
+to_value 92
+ok
+table 1
+key "Polygon"
+  table 2
+  key "label"
+    string "x"
+  key "sides"
+    integer 1
+
+value_inline 40
+{ Polygon = { label = "x", sides = 1 } }
+=== shape_unit_root
+to_string 57
+err
+unsupported Shape type
+UnsupportedType(Some("Shape"))
+to_string_pretty 57
+err
+unsupported Shape type
+UnsupportedType(Some("Shape"))
+to_value 18
+ok
+string "Point"
+
+value_inline 7
+"Point"
+=== tagged
+to_string 99
+ok
+[[actions]]
+kind = "command"
+run = "ls"
+
+[[actions]]
+kind = "plugin"
+id = "p"
+args = ["a", "b"]
+
+to_string_pretty 110
+ok
+[[actions]]
+kind = "command"
+run = "ls"
+
+[[actions]]
+kind = "plugin"
+id = "p"
+args = [
+    "a",
+    "b",
+]
+
+to_value 263
+ok
+table 1
+key "actions"
+  array 2
+    table 2
+    key "kind"
+      string "command"
+    key "run"
+      string "ls"
+    table 3
+    key "args"
+      array 2
+        string "a"
+        string "b"
+    key "id"
+      string "p"
+    key "kind"
+      string "plugin"
+
+value_inline 98
+{ actions = [{ kind = "command", run = "ls" }, { args = ["a", "b"], id = "p", kind = "plugin" }] }
+=== untagged
+to_string 32
+ok
+values = [1, "t", [1, 2, 3]]
+
+to_string_pretty 62
+ok
+values = [
+    1,
+    "t",
+    [
+    1,
+    2,
+    3,
+],
+]
+
+to_value 123
+ok
+table 1
+key "values"
+  array 3
+    integer 1
+    string "t"
+    array 3
+      integer 1
+      integer 2
+      integer 3
+
+value_inline 32
+{ values = [1, "t", [1, 2, 3]] }
+=== numbers
+to_string 109
+ok
+small = 255
+signed = -128
+big = 18446744073709551615
+float = 10000000000.0
+single = "x"
+pair = [1, "one"]
+
+to_string_pretty 120
+ok
+small = 255
+signed = -128
+big = 18446744073709551615
+float = 10000000000.0
+single = "x"
+pair = [
+    1,
+    "one",
+]
+
+to_value 27
+err
+u64 value was too large
+=== newtype
+to_string 23
+ok
+id = 7
+ids = [1, 2]
+
+to_string_pretty 34
+ok
+id = 7
+ids = [
+    1,
+    2,
+]
+
+to_value 80
+ok
+table 2
+key "id"
+  integer 7
+key "ids"
+  array 2
+    integer 1
+    integer 2
+
+value_inline 24
+{ id = 7, ids = [1, 2] }
+=== map_keys
+to_string 84
+ok
+[by_number]
+1 = "one"
+10 = "ten"
+
+[by_bool]
+true = "yes"
+
+[by_mode]
+normal = "n"
+
+to_string_pretty 84
+ok
+[by_number]
+1 = "one"
+10 = "ten"
+
+[by_bool]
+true = "yes"
+
+[by_mode]
+normal = "n"
+
+to_value 28
+err
+map key was not a string
+=== flattened
+to_string 24
+ok
+id = "x"
+other = "y"
+
+to_string_pretty 24
+ok
+id = "x"
+other = "y"
+
+to_value 58
+ok
+table 2
+key "id"
+  string "x"
+key "other"
+  string "y"
+
+value_inline 25
+{ id = "x", other = "y" }
+=== mixed
+to_string 100
+ok
+title = "t"
+version = 3
+tables = []
+after = true
+numbers = [[1, 2], [], [3]]
+
+[owner]
+name = "o"
+
+to_string_pretty 126
+ok
+title = "t"
+version = 3
+tables = []
+after = true
+numbers = [
+    [
+    1,
+    2,
+],
+    [],
+    [3],
+]
+
+[owner]
+name = "o"
+
+to_value 270
+ok
+table 6
+key "after"
+  boolean true
+key "numbers"
+  array 3
+    array 2
+      integer 1
+      integer 2
+    array 0
+    array 1
+      integer 3
+key "owner"
+  table 1
+  key "name"
+    string "o"
+key "tables"
+  array 0
+key "title"
+  string "t"
+key "version"
+  integer 3
+
+value_inline 108
+{ after = true, numbers = [[1, 2], [], [3]], owner = { name = "o" }, tables = [], title = "t", version = 3 }
+=== unrepresentable
+to_string 55
+err
+unsupported unit type
+UnsupportedType(Some("unit"))
+to_string_pretty 55
+err
+unsupported unit type
+UnsupportedType(Some("unit"))
+to_value 25
+err
+unsupported unit type
+=== nested_options
+to_string 22
+ok
+[table]
+name = "x"
+
+to_string_pretty 22
+ok
+[table]
+name = "x"
+
+to_value 61
+ok
+table 1
+key "table"
+  table 1
+  key "name"
+    string "x"
+
+value_inline 26
+{ table = { name = "x" } }
+=== escapes
+to_string 330
+ok
+plain = "plain text: a/b.c"
+quote = 'say "hi"'
+apostrophe = "it's"
+both = """it's "both""""
+newline = """
+line one
+line two"""
+control = "bell\u0007 tab\t"
+backslash = 'C:\path\to'
+unicode = "héllo ✓ 😀"
+empty = ""
+triple_quotes = '''
+a """quoted""" b
+next'''
+"key with spaces" = 1
+"" = 2
+"dotted.key" = 3
+'quote"key' = 4
+
+to_string_pretty 330
+ok
+plain = "plain text: a/b.c"
+quote = 'say "hi"'
+apostrophe = "it's"
+both = """it's "both""""
+newline = """
+line one
+line two"""
+control = "bell\u0007 tab\t"
+backslash = 'C:\path\to'
+unicode = "héllo ✓ 😀"
+empty = ""
+triple_quotes = '''
+a """quoted""" b
+next'''
+"key with spaces" = 1
+"" = 2
+"dotted.key" = 3
+'quote"key' = 4
+
+to_value 592
+ok
+table 14
+key ""
+  integer 2
+key "apostrophe"
+  string "it's"
+key "backslash"
+  string "C:\u{5c}path\u{5c}to"
+key "both"
+  string "it's \u{22}both\u{22}"
+key "control"
+  string "bell\u{7} tab\u{9}"
+key "dotted.key"
+  integer 3
+key "empty"
+  string ""
+key "key with spaces"
+  integer 1
+key "newline"
+  string "line one\u{a}line two"
+key "plain"
+  string "plain text: a/b.c"
+key "quote"
+  string "say \u{22}hi\u{22}"
+key "quote\u{22}key"
+  integer 4
+key "triple_quotes"
+  string "a \u{22}\u{22}\u{22}quoted\u{22}\u{22}\u{22} b\u{a}next"
+key "unicode"
+  string "h\u{e9}llo \u{2713} \u{1f600}"
+
+value_inline 343
+{ "" = 2, apostrophe = "it's", backslash = 'C:\path\to', both = """it's "both"""", control = "bell\u0007 tab\t", "dotted.key" = 3, empty = "", "key with spaces" = 1, newline = """
+line one
+line two""", plain = "plain text: a/b.c", quote = 'say "hi"', 'quote"key' = 4, triple_quotes = '''
+a """quoted""" b
+next''', unicode = "héllo ✓ 😀" }
+=== floats
+to_string 218
+ok
+values = [0.0, -0.0, 1.0, 1.5, 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0, 0.0000001, inf, -inf, 123456789.125]
+single = 0.1
+nan = nan
+negative_nan = nan
+
+to_string_pretty 257
+ok
+values = [
+    0.0,
+    -0.0,
+    1.0,
+    1.5,
+    10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0,
+    0.0000001,
+    inf,
+    -inf,
+    123456789.125,
+]
+single = 0.1
+nan = nan
+negative_nan = nan
+
+to_value 394
+ok
+table 4
+key "nan"
+  float 7ff8000000000000
+key "negative_nan"
+  float 7ff8000000000000
+key "single"
+  float 3fb99999a0000000
+key "values"
+  array 9
+    float 0000000000000000
+    float 8000000000000000
+    float 3ff0000000000000
+    float 3ff8000000000000
+    float 54b249ad2594c37d
+    float 3e7ad7f29abcaf48
+    float 7ff0000000000000
+    float fff0000000000000
+    float 419d6f3454800000
+
+value_inline 237
+{ nan = nan, negative_nan = nan, single = 0.10000000149011612, values = [0.0, -0.0, 1.0, 1.5, 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0, 0.0000001, inf, -inf, 123456789.125] }
+=== hashmap_single
+to_string 18
+ok
+[map]
+only = 1
+
+to_string_pretty 18
+ok
+[map]
+only = 1
+
+to_value 58
+ok
+table 1
+key "map"
+  table 1
+  key "only"
+    integer 1
+
+value_inline 22
+{ map = { only = 1 } }
+=== root_string
+to_string 53
+err
+unsupported str type
+UnsupportedType(Some("str"))
+to_string_pretty 53
+err
+unsupported str type
+UnsupportedType(Some("str"))
+to_value 17
+ok
+string "text"
+
+value_inline 6
+"text"
+=== root_int
+to_string 53
+err
+unsupported i64 type
+UnsupportedType(Some("i64"))
+to_string_pretty 53
+err
+unsupported i64 type
+UnsupportedType(Some("i64"))
+to_value 13
+ok
+integer 5
+
+value_inline 1
+5
+=== root_vec
+to_string 57
+err
+unsupported array type
+UnsupportedType(Some("array"))
+to_string_pretty 57
+err
+unsupported array type
+UnsupportedType(Some("array"))
+to_value 35
+ok
+array 2
+  integer 1
+  integer 2
+
+value_inline 6
+[1, 2]
+=== root_none
+to_string 42
+err
+unsupported None value
+UnsupportedNone
+to_string_pretty 42
+err
+unsupported None value
+UnsupportedNone
+to_value 26
+err
+unsupported None value
+=== root_unit
+to_string 55
+err
+unsupported unit type
+UnsupportedType(Some("unit"))
+to_string_pretty 55
+err
+unsupported unit type
+UnsupportedType(Some("unit"))
+to_value 25
+err
+unsupported unit type
+=== map_int_keys
+to_string 11
+ok
+1 = "a"
+
+to_string_pretty 11
+ok
+1 = "a"
+
+to_value 28
+err
+map key was not a string
+=== map_float_keys
+to_string 41
+err
+map key was not a string
+KeyNotString
+to_string_pretty 41
+err
+map key was not a string
+KeyNotString
+to_value 28
+err
+map key was not a string
+=== vec_of_vec_tables
+to_string 29
+ok
+rows = [[{ name = "a" }]]
+
+to_string_pretty 29
+ok
+rows = [[{ name = "a" }]]
+
+to_value 94
+ok
+table 1
+key "rows"
+  array 1
+    array 1
+      table 1
+      key "name"
+        string "a"
+
+value_inline 29
+{ rows = [[{ name = "a" }]] }
+=== empty_tables
+to_string 28
+ok
+[a]
+
+[b.inner]
+
+[[list]]
+
+to_string_pretty 28
+ok
+[a]
+
+[b.inner]
+
+[[list]]
+
+to_value 106
+ok
+table 3
+key "a"
+  table 0
+key "b"
+  table 1
+  key "inner"
+    table 0
+key "list"
+  array 1
+    table 0
+
+value_inline 43
+{ a = {}, b = { inner = {} }, list = [{}] }
+=== mixed_array
+to_string 31
+ok
+items = [{ name = "a" }, 1]
+
+to_string_pretty 42
+ok
+items = [
+    { name = "a" },
+    1,
+]
+
+to_value 91
+ok
+table 1
+key "items"
+  array 2
+    table 1
+    key "name"
+      string "a"
+    integer 1
+
+value_inline 31
+{ items = [{ name = "a" }, 1] }

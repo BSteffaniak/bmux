@@ -1,0 +1,449 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-utilities", "development-tools"]
+description = "Command-line interface for bmux terminal multiplexer"
+edition     = { workspace = true }
+keywords    = ["bmux", "cli", "multiplexer", "terminal"]
+license     = { workspace = true }
+name        = "bmux_cli"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "bmux"
+path = "src/main.rs"
+
+[dependencies]
+switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+bmux_bench_cli         = { workspace = true, optional = true }
+bmux_connections_admin = { workspace = true, optional = true }
+bmux_frontend_runtime  = { workspace = true }
+bmux_plugin_runtime    = { workspace = true }
+# Internal bmux packages
+bmux_appearance = { workspace = true }
+bmux_attach_image_protocol = { workspace = true }
+bmux_attach_layout_protocol = { workspace = true }
+bmux_attach_pipeline = { workspace = true }
+bmux_attach_token_state = { workspace = true }
+bmux_attach_view_protocol = { workspace = true }
+bmux_cli_schema = { workspace = true }
+bmux_client = { workspace = true }
+bmux_clients_plugin_api = { workspace = true }
+bmux_codec = { workspace = true }
+bmux_config = { workspace = true }
+bmux_context_state = { workspace = true }
+bmux_contexts_plugin_api = { workspace = true }
+bmux_control_catalog_plugin_api = { workspace = true }
+bmux_diagnostic_log = { workspace = true }
+bmux_env = { workspace = true }
+bmux_ipc = { workspace = true }
+bmux_keybind = { workspace = true }
+bmux_keyboard = { workspace = true }
+bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_performance_plugin_api = { workspace = true }
+bmux_performance_state = { workspace = true }
+bmux_permissions_plugin_api = { workspace = true }
+bmux_playbook = { workspace = true, features = ["runtime"], optional = true }
+bmux_plugin = { workspace = true, features = ["tui"] }
+bmux_plugin_sdk = { workspace = true }
+bmux_presentation_scene = { workspace = true }
+bmux_recording_bootstrap = { workspace = true }
+bmux_recording_plugin_api = { workspace = true }
+bmux_recording_protocol = { workspace = true }
+bmux_recording_runtime = { workspace = true }
+bmux_replay_marker = { workspace = true }
+bmux_scene_protocol = { workspace = true }
+bmux_server = { workspace = true }
+bmux_session_models = { workspace = true, features = ["serde"] }
+bmux_sessions_plugin_api = { workspace = true }
+bmux_slots = { workspace = true }
+bmux_snapshot_plugin_api = { workspace = true }
+bmux_tab_bar_plugin_api = { workspace = true }
+bmux_tabs_plugin_api = { workspace = true }
+bmux_terminal_grid = { workspace = true }
+bmux_terminal_protocol = { workspace = true }
+bmux_text_edit = { workspace = true }
+bmux_tui = { workspace = true }
+bmux_tui_components = { workspace = true, features = [
+    "checkbox",
+    "dialog",
+    "key-hint-bar",
+    "menu",
+    "modal-frame",
+    "scrollbar",
+    "select-dropdown",
+    "selectable-list",
+    "text-input-box",
+    "text-view",
+    "virtual-list",
+] }
+bmux_web_host = { workspace = true, features = ["presentation"], optional = true }
+bmux_web_renderer = { workspace = true }
+sshenv_vault = { workspace = true, optional = true }
+
+# Bundled plugins (optional, statically linked as rlib when enabled)
+bmux_agents_plugin = { workspace = true, optional = true }
+bmux_application_resurrection_plugin = { workspace = true, optional = true }
+bmux_broadcast_plugin = { workspace = true, optional = true }
+bmux_broadcast_plugin_api = { workspace = true }
+bmux_clients_plugin = { workspace = true, optional = true }
+bmux_clipboard = { workspace = true }
+bmux_clipboard_plugin = { workspace = true, optional = true }
+bmux_cluster_plugin = { workspace = true, optional = true }
+bmux_cluster_plugin_client = { workspace = true, optional = true }
+bmux_command_palette_plugin = { workspace = true, optional = true }
+bmux_connections_plugin = { workspace = true, optional = true }
+bmux_contexts_plugin = { workspace = true, optional = true }
+bmux_control_catalog_plugin = { workspace = true, optional = true }
+bmux_decoration_plugin = { workspace = true, optional = true, features = [
+    "bundled-decoration-scripts",
+    "scripting-luau",
+] }
+bmux_decoration_plugin_api = { workspace = true }
+bmux_decoration_plugin_renderer = { workspace = true, optional = true }
+bmux_feedback_plugin = { workspace = true, optional = true }
+bmux_finder_plugin = { workspace = true, optional = true }
+bmux_pane_runtime_plugin = { workspace = true, optional = true }
+bmux_performance_plugin = { workspace = true, optional = true }
+bmux_permissions_plugin = { workspace = true, optional = true }
+bmux_playbook_plugin = { workspace = true, optional = true }
+bmux_plugin_cli_plugin = { workspace = true, optional = true }
+bmux_presenter_plugin = { workspace = true, optional = true }
+bmux_prompted_actions_plugin = { workspace = true, optional = true }
+bmux_recording_plugin = { workspace = true, optional = true }
+bmux_sessions_plugin = { workspace = true, optional = true }
+bmux_sidebar_plugin = { workspace = true, optional = true }
+bmux_snapshot_plugin = { workspace = true, optional = true }
+bmux_tab_bar_plugin = { workspace = true, optional = true }
+bmux_tabs_plugin = { workspace = true, optional = true }
+bmux_theme_plugin = { workspace = true, optional = true }
+bmux_visual_adapters_plugin_renderer = { workspace = true, optional = true }
+bmux_workspaces_plugin = { workspace = true, optional = true }
+
+# Image protocol support (optional, feature-gated per protocol)
+bmux_error = { workspace = true }
+bmux_image = { workspace = true, optional = true }
+bmux_terminal = { workspace = true }
+bmux_unicode_segmentation = { workspace = true }
+clap = { workspace = true, features = [
+    "derive",
+    "help",
+    "std",
+    "string",
+    "usage",
+] }
+moosicbox_log_runtime = { workspace = true, features = ["file", "layer-ext"] }
+moosicbox_log_watch = { workspace = true, features = [
+    "tui",
+    "persistence-json",
+] }
+regex = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true }
+switchy_digest = { workspace = true }
+switchy = { workspace = true, features = ["fs-native-directories"] }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+tracing = { workspace = true, features = ["attributes", "std"] }
+tracing-log = { workspace = true, features = ["log-tracer", "std"] }
+tracing-subscriber = { workspace = true, features = [
+    "ansi",
+    "env-filter",
+    "fmt",
+    "std",
+] }
+switchy_uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+bmux_local_terminal = { workspace = true, features = ["native"] }
+libc                = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
+
+[features]
+# Expose the default bundled declarations for offline documentation tests.
+docs-test = ["bundled-plugins"]
+# Optional portable benchmark frontend; not part of normal terminal startup.
+bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
+device-seal = [
+    "dep:sshenv_vault",
+    "bmux_cli_schema/device-seal",
+    "bmux_server/device-seal",
+    "bmux_pane_runtime_plugin?/device-seal",
+]
+
+# Local browser presentation (`bmux attach --web`): links the web host and its
+# HTTP/TLS stack. Without it the flags stay parseable but are refused.
+web = ["dep:bmux_web_host", "bmux_cli_schema/web"]
+
+# Default features
+default = [
+    "device-seal",
+    "web",
+    "bundled-fonts",
+    "bundled-plugins",
+    "bracketed-paste",
+    "compression",
+    "kitty-keyboard",
+    "image-protocols",
+]
+
+# Development features
+fail-on-warnings = [
+    "bmux_broadcast_plugin_api/fail-on-warnings",
+    "bmux_decoration_plugin_api/fail-on-warnings",
+    "bmux_cli_schema/fail-on-warnings",
+    "bmux_appearance/fail-on-warnings",
+    "bmux_attach_view_protocol/fail-on-warnings",
+    "bmux_attach_layout_protocol/fail-on-warnings",
+    "bmux_attach_pipeline/fail-on-warnings",
+    "bmux_client/fail-on-warnings",
+    "bmux_clients_plugin?/fail-on-warnings",
+    "bmux_clipboard_plugin?/fail-on-warnings",
+    "bmux_cluster_plugin?/fail-on-warnings",
+    "bmux_cluster_plugin_client?/fail-on-warnings",
+    "bmux_connections_plugin?/fail-on-warnings",
+    "bmux_command_palette_plugin?/fail-on-warnings",
+    "bmux_config/fail-on-warnings",
+    "bmux_diagnostic_log/fail-on-warnings",
+    "bmux_contexts_plugin?/fail-on-warnings",
+    "bmux_control_catalog_plugin?/fail-on-warnings",
+    "bmux_image?/fail-on-warnings",
+    "bmux_ipc/fail-on-warnings",
+    "bmux_keybind/fail-on-warnings",
+    "bmux_keyboard/fail-on-warnings",
+    "bmux_pane_runtime_plugin?/fail-on-warnings",
+    "bmux_permissions_plugin_api/fail-on-warnings",
+    "bmux_permissions_plugin?/fail-on-warnings",
+    "bmux_performance_plugin?/fail-on-warnings",
+    "bmux_plugin/fail-on-warnings",
+    "bmux_plugin_cli_plugin?/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_prompted_actions_plugin?/fail-on-warnings",
+    "bmux_server/fail-on-warnings",
+    "bmux_sessions_plugin?/fail-on-warnings",
+    "bmux_snapshot_plugin?/fail-on-warnings",
+    "bmux_sidebar_plugin?/fail-on-warnings",
+    "bmux_agents_plugin?/fail-on-warnings",
+    "bmux_tab_bar_plugin?/fail-on-warnings",
+    "bmux_theme_plugin?/fail-on-warnings",
+    "bmux_terminal_grid/fail-on-warnings",
+    "bmux_terminal_protocol/fail-on-warnings",
+    "bmux_tabs_plugin?/fail-on-warnings",
+    "bmux_workspaces_plugin?/fail-on-warnings",
+    "bmux_decoration_plugin?/fail-on-warnings",
+    "bmux_decoration_plugin_renderer?/fail-on-warnings",
+    "bmux_playbook_plugin?/fail-on-warnings",
+    "bmux_broadcast_plugin?/fail-on-warnings",
+    "bmux_presenter_plugin?/fail-on-warnings",
+    "bmux_feedback_plugin?/fail-on-warnings",
+    "bmux_finder_plugin?/fail-on-warnings",
+    "bmux_application_resurrection_plugin?/fail-on-warnings",
+    "bmux_attach_image_protocol/fail-on-warnings",
+    "bmux_attach_token_state/fail-on-warnings",
+    "bmux_clients_plugin_api/fail-on-warnings",
+    "bmux_clipboard/fail-on-warnings",
+    "bmux_codec/fail-on-warnings",
+    "bmux_context_state/fail-on-warnings",
+    "bmux_contexts_plugin_api/fail-on-warnings",
+    "bmux_control_catalog_plugin_api/fail-on-warnings",
+    "bmux_env/fail-on-warnings",
+    "bmux_pane_runtime_plugin_api/fail-on-warnings",
+    "bmux_performance_plugin_api/fail-on-warnings",
+    "bmux_performance_state/fail-on-warnings",
+    "bmux_playbook?/fail-on-warnings",
+    "bmux_recording_plugin?/fail-on-warnings",
+    "bmux_recording_bootstrap/fail-on-warnings",
+    "bmux_connections_admin?/fail-on-warnings",
+    "bmux_recording_plugin_api/fail-on-warnings",
+    "bmux_recording_protocol/fail-on-warnings",
+    "bmux_replay_marker/fail-on-warnings",
+    "bmux_scene_protocol/fail-on-warnings",
+    "bmux_session_models/fail-on-warnings",
+    "bmux_sessions_plugin_api/fail-on-warnings",
+    "bmux_slots/fail-on-warnings",
+    "bmux_snapshot_plugin_api/fail-on-warnings",
+    "bmux_tab_bar_plugin_api/fail-on-warnings",
+    "bmux_tabs_plugin_api/fail-on-warnings",
+    "bmux_text_edit/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+    "bmux_tui_components/fail-on-warnings",
+    "bmux_visual_adapters_plugin_renderer?/fail-on-warnings",
+    "bmux_web_host?/fail-on-warnings",
+    "bmux_web_renderer/fail-on-warnings",
+]
+
+# Outer-terminal semantic paste capture (not clipboard delivery or pane encoding)
+bracketed-paste = []
+
+# Kitty keyboard protocol support (CSI u encoding/decoding + inner program negotiation)
+kitty-keyboard = [
+    "bmux_keyboard/csi-u",
+    "bmux_terminal_protocol/kitty-keyboard",
+]
+
+# Statically link all bundled plugins into the binary
+bundled-plugins = [
+    "bundled-plugin-clients",
+    "bundled-plugin-clipboard",
+    "bundled-plugin-cluster",
+    "bundled-plugin-connections",
+    "bundled-plugin-command-palette",
+    "bundled-plugin-contexts",
+    "bundled-plugin-control-catalog",
+    "bundled-plugin-pane-runtime",
+    "bundled-plugin-performance",
+    "bundled-plugin-permissions",
+    "bundled-plugin-cli",
+    "bundled-plugin-prompted-actions",
+    "bundled-plugin-recording",
+    "bundled-plugin-sessions",
+    "bundled-plugin-application-resurrection",
+    "bundled-plugin-snapshot",
+    "bundled-plugin-sidebar",
+    "bundled-plugin-agents",
+    "bundled-plugin-tab-bar",
+    "bundled-plugin-theme",
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "bundled-plugin-decoration",
+    "bundled-plugin-playbook",
+    "bundled-plugin-broadcast",
+    "bundled-plugin-presenter",
+    "bundled-plugin-finder",
+    "bundled-plugin-feedback",
+    "bundled-plugin-feedback-embedded-bcode",
+    "bundled-visual-adapters",
+]
+
+# Individual plugin features for selective bundling
+bundled-plugin-application-resurrection = [
+    "dep:bmux_application_resurrection_plugin",
+]
+bundled-plugin-broadcast = ["dep:bmux_broadcast_plugin"]
+bundled-plugin-cli = ["dep:bmux_plugin_cli_plugin"]
+bundled-plugin-clients = ["dep:bmux_clients_plugin"]
+bundled-plugin-clipboard = ["dep:bmux_clipboard_plugin"]
+bundled-plugin-cluster = [
+    "dep:bmux_cluster_plugin",
+    "dep:bmux_cluster_plugin_client",
+]
+bundled-plugin-command-palette = ["dep:bmux_command_palette_plugin"]
+bundled-plugin-connections = [
+    "dep:bmux_connections_plugin",
+    "dep:bmux_connections_admin",
+]
+bundled-plugin-contexts = ["dep:bmux_contexts_plugin"]
+bundled-plugin-control-catalog = ["dep:bmux_control_catalog_plugin"]
+bundled-plugin-decoration = [
+    "dep:bmux_decoration_plugin",
+    "dep:bmux_decoration_plugin_renderer",
+]
+bundled-plugin-feedback = ["dep:bmux_feedback_plugin"]
+# The feedback plugin hosts Bcode in the bmux server when no installed Bcode is named.
+bundled-plugin-agents = ["dep:bmux_agents_plugin"]
+bundled-plugin-feedback-embedded-bcode = [
+    "bmux_feedback_plugin?/embedded-bcode",
+    "bundled-plugin-feedback",
+]
+bundled-plugin-finder = ["dep:bmux_finder_plugin"]
+bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
+bundled-plugin-performance = ["dep:bmux_performance_plugin"]
+bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
+bundled-plugin-playbook = ["dep:bmux_playbook", "dep:bmux_playbook_plugin"]
+bundled-plugin-presenter = ["dep:bmux_presenter_plugin"]
+bundled-plugin-prompted-actions = ["dep:bmux_prompted_actions_plugin"]
+bundled-plugin-recording = ["dep:bmux_recording_plugin"]
+bundled-plugin-sessions = ["dep:bmux_sessions_plugin"]
+bundled-plugin-sidebar = ["dep:bmux_sidebar_plugin"]
+bundled-plugin-snapshot = ["dep:bmux_snapshot_plugin"]
+bundled-plugin-tab-bar = ["dep:bmux_tab_bar_plugin"]
+bundled-plugin-theme = ["dep:bmux_theme_plugin"]
+# The tabs backend calls the workspaces contract; packaging just the tabs
+# implementation makes an otherwise valid local-splits server fail admission.
+bundled-plugin-windows    = ["dep:bmux_tabs_plugin", "bundled-plugin-workspaces"]
+bundled-plugin-workspaces = ["dep:bmux_workspaces_plugin"]
+bundled-visual-adapters   = ["dep:bmux_visual_adapters_plugin_renderer"]
+
+# Optional features
+bundled-fonts = ["bmux_recording_plugin?/bundled-fonts"]
+
+# IPC compression support
+compression = [
+    "bmux_ipc/compression",
+    "bmux_server/compression",
+    "bmux_codec/compression",
+]
+
+# Serialization features
+serde = [
+    "bmux_client/serde",
+    "bmux_keyboard/serde",
+    "bmux_server/serde",
+    "bmux_codec/serde",
+    "bmux_session_models/serde",
+    "bmux_text_edit/serde",
+    "bmux_tui/serde",
+]
+
+# Terminal image protocol support
+image-iterm2 = [
+    "dep:bmux_image",
+    "bmux_image/iterm2",
+    "bmux_attach_pipeline/image-iterm2",
+    "bmux_decoration_plugin_renderer?/image-iterm2",
+    "bmux_pane_runtime_plugin/image-registry",
+]
+image-kitty = [
+    "dep:bmux_image",
+    "bmux_image/kitty",
+    "bmux_attach_pipeline/image-kitty",
+    "bmux_decoration_plugin_renderer?/image-kitty",
+    "bmux_pane_runtime_plugin/image-registry",
+]
+image-protocols = [
+    "image-sixel",
+    "image-kitty",
+    "image-iterm2",
+    "bmux_decoration_plugin_renderer?/image-protocols",
+]
+image-sixel = [
+    "dep:bmux_image",
+    "bmux_image/sixel",
+    "bmux_attach_pipeline/image-sixel",
+    "bmux_decoration_plugin_renderer?/image-sixel",
+    "bmux_pane_runtime_plugin/image-registry",
+]
+
+[dev-dependencies]
+bmux_cluster_plugin_api     = { workspace = true }
+bmux_connections_plugin_api = { workspace = true }
+# The mobile core pairs and attaches against a real host in remote-access tests.
+bmux_mobile_core            = { workspace = true }
+bmux_plugin_schema          = { workspace = true }
+# Remote-access acceptance tests drive real terminals and run a loopback relay.
+bmux_pty                   = { workspace = true, features = ["native"] }
+# Recording tests decode the GIFs they export.
+bmux_raster                = { workspace = true, features = ["gif"] }
+bmux_workspaces_plugin_api = { workspace = true }
+iroh                       = { workspace = true }
+iroh-relay                 = { workspace = true, features = ["server"] }
+serde_json                 = { workspace = true }
+serial_test                = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+

@@ -1,0 +1,3031 @@
+=== empty/set_new_section
+output 29
+ok
+[plugins]
+max_loaded = 20
+
+=== empty/set_existing_section
+output 37
+ok
+[general]
+scrollback_limit = 5000
+
+=== empty/set_replace_value
+output 28
+ok
+[general]
+shell = "fish"
+
+=== empty/set_top_level
+output 19
+ok
+theme = "light"
+
+=== empty/set_bool
+output 47
+ok
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== empty/set_float
+output 31
+ok
+[appearance]
+opacity = 0.75
+
+=== empty/set_float_integral
+output 28
+ok
+[appearance]
+scale = 2.0
+
+=== empty/set_negative
+output 26
+ok
+[general]
+offset = -12
+
+=== empty/set_string_quotes
+output 41
+ok
+[general]
+title = """say "hi" it's"""
+
+=== empty/set_string_backslash
+output 31
+ok
+[general]
+path = 'C:\tools'
+
+=== empty/set_through_value
+output 22
+ok
+[theme]
+name = "x"
+
+=== empty/set_deep_new
+output 29
+ok
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== empty/set_dotted_existing
+output 43
+ok
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== empty/active_profile
+output 41
+ok
+[composition]
+active_profile = "work"
+
+=== empty/padding_full
+output 224
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+
+=== empty/padding_unbounded
+output 175
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+
+=== blank/set_new_section
+output 31
+ok
+[plugins]
+max_loaded = 20
+
+
+
+=== blank/set_existing_section
+output 39
+ok
+[general]
+scrollback_limit = 5000
+
+
+
+=== blank/set_replace_value
+output 30
+ok
+[general]
+shell = "fish"
+
+
+
+=== blank/set_top_level
+output 21
+ok
+theme = "light"
+
+
+
+=== blank/set_bool
+output 49
+ok
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+
+
+=== blank/set_float
+output 33
+ok
+[appearance]
+opacity = 0.75
+
+
+
+=== blank/set_float_integral
+output 30
+ok
+[appearance]
+scale = 2.0
+
+
+
+=== blank/set_negative
+output 28
+ok
+[general]
+offset = -12
+
+
+
+=== blank/set_string_quotes
+output 43
+ok
+[general]
+title = """say "hi" it's"""
+
+
+
+=== blank/set_string_backslash
+output 33
+ok
+[general]
+path = 'C:\tools'
+
+
+
+=== blank/set_through_value
+output 24
+ok
+[theme]
+name = "x"
+
+
+
+=== blank/set_deep_new
+output 31
+ok
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+
+
+=== blank/set_dotted_existing
+output 45
+ok
+[plugins]
+
+[plugins.settings]
+width = 7
+
+
+
+=== blank/active_profile
+output 43
+ok
+[composition]
+active_profile = "work"
+
+
+
+=== blank/padding_full
+output 224
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+
+=== blank/padding_unbounded
+output 175
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+
+=== comment_only/set_new_section
+output 46
+ok
+[plugins]
+max_loaded = 20
+# my bmux config
+
+=== comment_only/set_existing_section
+output 54
+ok
+[general]
+scrollback_limit = 5000
+# my bmux config
+
+=== comment_only/set_replace_value
+output 45
+ok
+[general]
+shell = "fish"
+# my bmux config
+
+=== comment_only/set_top_level
+output 36
+ok
+theme = "light"
+# my bmux config
+
+=== comment_only/set_bool
+output 64
+ok
+[behavior]
+
+[behavior.mouse]
+enabled = true
+# my bmux config
+
+=== comment_only/set_float
+output 48
+ok
+[appearance]
+opacity = 0.75
+# my bmux config
+
+=== comment_only/set_float_integral
+output 45
+ok
+[appearance]
+scale = 2.0
+# my bmux config
+
+=== comment_only/set_negative
+output 43
+ok
+[general]
+offset = -12
+# my bmux config
+
+=== comment_only/set_string_quotes
+output 58
+ok
+[general]
+title = """say "hi" it's"""
+# my bmux config
+
+=== comment_only/set_string_backslash
+output 48
+ok
+[general]
+path = 'C:\tools'
+# my bmux config
+
+=== comment_only/set_through_value
+output 39
+ok
+[theme]
+name = "x"
+# my bmux config
+
+=== comment_only/set_deep_new
+output 46
+ok
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+# my bmux config
+
+=== comment_only/set_dotted_existing
+output 60
+ok
+[plugins]
+
+[plugins.settings]
+width = 7
+# my bmux config
+
+=== comment_only/active_profile
+output 58
+ok
+[composition]
+active_profile = "work"
+# my bmux config
+
+=== comment_only/padding_full
+output 241
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+# my bmux config
+
+=== comment_only/padding_unbounded
+output 192
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+# my bmux config
+
+=== typical/set_new_section
+output 252
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+max_loaded = 20
+
+=== typical/set_existing_section
+output 236
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 5000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_replace_value
+output 220
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "fish"
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_top_level
+output 225
+ok
+# bmux configuration
+
+theme = "light"
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_bool
+output 235
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = true
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_float
+output 265
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+[appearance]
+opacity = 0.75
+
+=== typical/set_float_integral
+output 262
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+[appearance]
+scale = 2.0
+
+=== typical/set_negative
+output 249
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+offset = -12
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_string_quotes
+output 264
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+title = """say "hi" it's"""
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_string_backslash
+output 254
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+path = 'C:\tools'
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+=== typical/set_through_value
+output 73
+err
+cannot traverse into non-table key 'theme' while setting 'theme.name'
+=== typical/set_deep_new
+output 263
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== typical/set_dotted_existing
+output 266
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+[plugins.settings]
+width = 7
+
+=== typical/active_profile
+output 275
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+
+[composition]
+active_profile = "work"
+
+=== typical/padding_full
+output 443
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } }
+
+=== typical/padding_unbounded
+output 394
+ok
+# bmux configuration
+
+theme = "dark" # the theme
+
+[general]
+# which shell
+shell = "bash"   # inline note
+scrollback_limit = 1000
+
+[behavior]
+[behavior.mouse]
+enabled = false
+
+[plugins]
+enabled = ["bmux.tabs", "bmux.sidebar"]  # list
+settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } }
+
+=== crlf/set_new_section
+output 83
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[plugins]
+max_loaded = 20
+
+=== crlf/set_existing_section
+output 80
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+scrollback_limit = 5000
+
+=== crlf/set_replace_value
+output 56
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "fish"
+
+=== crlf/set_top_level
+output 57
+ok
+# crlf file
+theme = "light"
+
+[general]
+shell = "bash"
+
+=== crlf/set_bool
+output 101
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== crlf/set_float
+output 85
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[appearance]
+opacity = 0.75
+
+=== crlf/set_float_integral
+output 82
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[appearance]
+scale = 2.0
+
+=== crlf/set_negative
+output 69
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+offset = -12
+
+=== crlf/set_string_quotes
+output 84
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+title = """say "hi" it's"""
+
+=== crlf/set_string_backslash
+output 74
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+path = 'C:\tools'
+
+=== crlf/set_through_value
+output 73
+err
+cannot traverse into non-table key 'theme' while setting 'theme.name'
+=== crlf/set_deep_new
+output 83
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== crlf/set_dotted_existing
+output 97
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== crlf/active_profile
+output 95
+ok
+# crlf file
+theme = "dark"
+
+[general]
+shell = "bash"
+
+[composition]
+active_profile = "work"
+
+=== crlf/padding_full
+output 277
+ok
+# crlf file
+theme = "dark"
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+
+[general]
+shell = "bash"
+
+=== crlf/padding_unbounded
+output 228
+ok
+# crlf file
+theme = "dark"
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+
+[general]
+shell = "bash"
+
+=== no_trailing_newline/set_new_section
+output 54
+ok
+[general]
+shell = "zsh"
+
+[plugins]
+max_loaded = 20
+
+=== no_trailing_newline/set_existing_section
+output 51
+ok
+[general]
+shell = "zsh"
+scrollback_limit = 5000
+
+=== no_trailing_newline/set_replace_value
+output 28
+ok
+[general]
+shell = "fish"
+
+=== no_trailing_newline/set_top_level
+output 43
+ok
+theme = "light"
+[general]
+shell = "zsh"
+
+=== no_trailing_newline/set_bool
+output 72
+ok
+[general]
+shell = "zsh"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== no_trailing_newline/set_float
+output 56
+ok
+[general]
+shell = "zsh"
+
+[appearance]
+opacity = 0.75
+
+=== no_trailing_newline/set_float_integral
+output 53
+ok
+[general]
+shell = "zsh"
+
+[appearance]
+scale = 2.0
+
+=== no_trailing_newline/set_negative
+output 40
+ok
+[general]
+shell = "zsh"
+offset = -12
+
+=== no_trailing_newline/set_string_quotes
+output 55
+ok
+[general]
+shell = "zsh"
+title = """say "hi" it's"""
+
+=== no_trailing_newline/set_string_backslash
+output 45
+ok
+[general]
+shell = "zsh"
+path = 'C:\tools'
+
+=== no_trailing_newline/set_through_value
+output 47
+ok
+[general]
+shell = "zsh"
+
+[theme]
+name = "x"
+
+=== no_trailing_newline/set_deep_new
+output 54
+ok
+[general]
+shell = "zsh"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== no_trailing_newline/set_dotted_existing
+output 68
+ok
+[general]
+shell = "zsh"
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== no_trailing_newline/active_profile
+output 66
+ok
+[general]
+shell = "zsh"
+
+[composition]
+active_profile = "work"
+
+=== no_trailing_newline/padding_full
+output 248
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+[general]
+shell = "zsh"
+
+=== no_trailing_newline/padding_unbounded
+output 199
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+[general]
+shell = "zsh"
+
+=== dotted_keys/set_new_section
+output 115
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+plugins.max_loaded = 20
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_existing_section
+output 123
+ok
+general.shell = "sh"
+general.scrollback_limit = 5000
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_replace_value
+output 93
+ok
+general.shell = "fish"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_top_level
+output 107
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+theme = "light"
+
+=== dotted_keys/set_bool
+output 136
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== dotted_keys/set_float
+output 86
+err
+cannot traverse into non-table key 'appearance' while setting 'appearance.opacity'
+=== dotted_keys/set_float_integral
+output 84
+err
+cannot traverse into non-table key 'appearance' while setting 'appearance.scale'
+=== dotted_keys/set_negative
+output 112
+ok
+general.shell = "sh"
+general.offset = -12
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_string_quotes
+output 127
+ok
+general.shell = "sh"
+general.title = """say "hi" it's"""
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_string_backslash
+output 117
+ok
+general.shell = "sh"
+general.path = 'C:\tools'
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/set_through_value
+output 111
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+[theme]
+name = "x"
+
+=== dotted_keys/set_deep_new
+output 118
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== dotted_keys/set_dotted_existing
+output 82
+ok
+general.shell = "sh"
+plugins.settings.width = 7
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/active_profile
+output 130
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+appearance = { opacity = 1.0 }
+
+[composition]
+active_profile = "work"
+
+=== dotted_keys/padding_full
+output 300
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+plugins.settings."bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } }
+appearance = { opacity = 1.0 }
+
+=== dotted_keys/padding_unbounded
+output 251
+ok
+general.shell = "sh"
+plugins.settings.width = 3 # dotted
+plugins.settings."bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } }
+appearance = { opacity = 1.0 }
+
+=== inline_plugins/set_new_section
+output 83
+err
+cannot traverse into non-table key 'plugins' while setting 'plugins.max_loaded'
+=== inline_plugins/set_existing_section
+output 151
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[general]
+scrollback_limit = 5000
+
+=== inline_plugins/set_replace_value
+output 142
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[general]
+shell = "fish"
+
+=== inline_plugins/set_top_level
+output 132
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+theme = "light"
+
+=== inline_plugins/set_bool
+output 161
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== inline_plugins/set_float
+output 145
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[appearance]
+opacity = 0.75
+
+=== inline_plugins/set_float_integral
+output 142
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[appearance]
+scale = 2.0
+
+=== inline_plugins/set_negative
+output 140
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[general]
+offset = -12
+
+=== inline_plugins/set_string_quotes
+output 155
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[general]
+title = """say "hi" it's"""
+
+=== inline_plugins/set_string_backslash
+output 145
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[general]
+path = 'C:\tools'
+
+=== inline_plugins/set_through_value
+output 136
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[theme]
+name = "x"
+
+=== inline_plugins/set_deep_new
+output 143
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== inline_plugins/set_dotted_existing
+output 87
+err
+cannot traverse into non-table key 'plugins' while setting 'plugins.settings.width'
+=== inline_plugins/active_profile
+output 155
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 1, right = 1, max_content_width = 80 } } } }
+
+[composition]
+active_profile = "work"
+
+=== inline_plugins/padding_full
+output 224
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, max_content_width = 120, top = 1, bottom = 0, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+
+=== inline_plugins/padding_unbounded
+output 175
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+
+=== padding_table/set_new_section
+output 278
+ok
+[plugins]
+max_loaded = 20
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_existing_section
+output 287
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[general]
+scrollback_limit = 5000
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_replace_value
+output 278
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[general]
+shell = "fish"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_top_level
+output 268
+ok
+theme = "light"
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_bool
+output 297
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_float
+output 281
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[appearance]
+opacity = 0.75
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_float_integral
+output 278
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[appearance]
+scale = 2.0
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_negative
+output 276
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[general]
+offset = -12
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_string_quotes
+output 291
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[general]
+title = """say "hi" it's"""
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_string_backslash
+output 281
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[general]
+path = 'C:\tools'
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_through_value
+output 272
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[theme]
+name = "x"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_deep_new
+output 279
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/set_dotted_existing
+output 281
+ok
+[plugins.settings]
+width = 7
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/active_profile
+output 291
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 4 # keep this comment?
+right = 4
+max_content_width = 100
+max_content_height = 30
+horizontal_alignment = "right"
+vertical_alignment = "center"
+
+[composition]
+active_profile = "work"
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/padding_full
+output 248
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 2
+right = 3
+max_content_width = 120
+max_content_height = 40
+horizontal_alignment = "center"
+vertical_alignment = "top"
+top = 1
+bottom = 0
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== padding_table/padding_unbounded
+output 201
+ok
+[plugins.settings."bmux.pane_runtime".padding]
+left = 0
+right = 0
+horizontal_alignment = "left"
+vertical_alignment = "bottom"
+top = 0
+bottom = 0
+
+[plugins.settings."bmux.pane_runtime"]
+other = true
+
+=== plugins_settings_only/set_new_section
+output 79
+ok
+[plugins]
+max_loaded = 20
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+=== plugins_settings_only/set_existing_section
+output 77
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+scrollback_limit = 5000
+
+=== plugins_settings_only/set_replace_value
+output 56
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "fish"
+
+=== plugins_settings_only/set_top_level
+output 69
+ok
+theme = "light"
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+=== plugins_settings_only/set_bool
+output 98
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== plugins_settings_only/set_float
+output 82
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[appearance]
+opacity = 0.75
+
+=== plugins_settings_only/set_float_integral
+output 79
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[appearance]
+scale = 2.0
+
+=== plugins_settings_only/set_negative
+output 66
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+offset = -12
+
+=== plugins_settings_only/set_string_quotes
+output 81
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+title = """say "hi" it's"""
+
+=== plugins_settings_only/set_string_backslash
+output 71
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+path = 'C:\tools'
+
+=== plugins_settings_only/set_through_value
+output 73
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[theme]
+name = "x"
+
+=== plugins_settings_only/set_deep_new
+output 80
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== plugins_settings_only/set_dotted_existing
+output 63
+ok
+[plugins.settings]
+foo = 1
+width = 7
+
+[general]
+shell = "x"
+
+=== plugins_settings_only/active_profile
+output 92
+ok
+[plugins.settings]
+foo = 1
+
+[general]
+shell = "x"
+
+[composition]
+active_profile = "work"
+
+=== plugins_settings_only/padding_full
+output 245
+ok
+[plugins.settings]
+foo = 1
+"bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } }
+
+[general]
+shell = "x"
+
+=== plugins_settings_only/padding_unbounded
+output 196
+ok
+[plugins.settings]
+foo = 1
+"bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } }
+
+[general]
+shell = "x"
+
+=== plugins_table/set_new_section
+output 66
+ok
+[plugins]
+max_loaded = 20
+
+[composition]
+profiles = ["a", "b"]
+
+=== plugins_table/set_existing_section
+output 100
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[general]
+scrollback_limit = 5000
+
+=== plugins_table/set_replace_value
+output 91
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[general]
+shell = "fish"
+
+=== plugins_table/set_top_level
+output 81
+ok
+theme = "light"
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+=== plugins_table/set_bool
+output 110
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== plugins_table/set_float
+output 94
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[appearance]
+opacity = 0.75
+
+=== plugins_table/set_float_integral
+output 91
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[appearance]
+scale = 2.0
+
+=== plugins_table/set_negative
+output 89
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[general]
+offset = -12
+
+=== plugins_table/set_string_quotes
+output 104
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[general]
+title = """say "hi" it's"""
+
+=== plugins_table/set_string_backslash
+output 94
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[general]
+path = 'C:\tools'
+
+=== plugins_table/set_through_value
+output 85
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[theme]
+name = "x"
+
+=== plugins_table/set_deep_new
+output 92
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== plugins_table/set_dotted_existing
+output 95
+ok
+[plugins]
+max_loaded = 3
+
+[plugins.settings]
+width = 7
+
+[composition]
+profiles = ["a", "b"]
+
+=== plugins_table/active_profile
+output 89
+ok
+[plugins]
+max_loaded = 3
+
+[composition]
+profiles = ["a", "b"]
+active_profile = "work"
+
+=== plugins_table/padding_full
+output 272
+ok
+[plugins]
+max_loaded = 3
+settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } }
+
+[composition]
+profiles = ["a", "b"]
+
+=== plugins_table/padding_unbounded
+output 223
+ok
+[plugins]
+max_loaded = 3
+settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } }
+
+[composition]
+profiles = ["a", "b"]
+
+=== composition_profile/set_new_section
+output 122
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[plugins]
+max_loaded = 20
+
+=== composition_profile/set_existing_section
+output 130
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[general]
+scrollback_limit = 5000
+
+=== composition_profile/set_replace_value
+output 121
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[general]
+shell = "fish"
+
+=== composition_profile/set_top_level
+output 111
+ok
+theme = "light"
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+=== composition_profile/set_bool
+output 140
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== composition_profile/set_float
+output 124
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[appearance]
+opacity = 0.75
+
+=== composition_profile/set_float_integral
+output 121
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[appearance]
+scale = 2.0
+
+=== composition_profile/set_negative
+output 119
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[general]
+offset = -12
+
+=== composition_profile/set_string_quotes
+output 134
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[general]
+title = """say "hi" it's"""
+
+=== composition_profile/set_string_backslash
+output 124
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[general]
+path = 'C:\tools'
+
+=== composition_profile/set_through_value
+output 115
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[theme]
+name = "x"
+
+=== composition_profile/set_deep_new
+output 122
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== composition_profile/set_dotted_existing
+output 136
+ok
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== composition_profile/active_profile
+output 85
+ok
+[composition]
+active_profile = "work"
+
+[composition.profiles.home]
+theme = "dark"
+
+=== composition_profile/padding_full
+output 316
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+=== composition_profile/padding_unbounded
+output 267
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+[composition]
+active_profile = "home" # current
+
+[composition.profiles.home]
+theme = "dark"
+
+=== array_of_tables/set_new_section
+output 101
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[plugins]
+max_loaded = 20
+
+=== array_of_tables/set_existing_section
+output 98
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+scrollback_limit = 5000
+
+=== array_of_tables/set_replace_value
+output 76
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "fish"
+
+=== array_of_tables/set_top_level
+output 90
+ok
+theme = "light"
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+=== array_of_tables/set_bool
+output 119
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== array_of_tables/set_float
+output 103
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[appearance]
+opacity = 0.75
+
+=== array_of_tables/set_float_integral
+output 100
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[appearance]
+scale = 2.0
+
+=== array_of_tables/set_negative
+output 87
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+offset = -12
+
+=== array_of_tables/set_string_quotes
+output 102
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+title = """say "hi" it's"""
+
+=== array_of_tables/set_string_backslash
+output 92
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+path = 'C:\tools'
+
+=== array_of_tables/set_through_value
+output 94
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[theme]
+name = "x"
+
+=== array_of_tables/set_deep_new
+output 101
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== array_of_tables/set_dotted_existing
+output 115
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== array_of_tables/active_profile
+output 113
+ok
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+[composition]
+active_profile = "work"
+
+=== array_of_tables/padding_full
+output 295
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+=== array_of_tables/padding_unbounded
+output 246
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+[[bindings]]
+key = "a"
+
+[[bindings]]
+key = "b"
+
+[general]
+shell = "sh"
+
+=== aligned_and_spaced/set_new_section
+output 140
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+[plugins]
+max_loaded = 20
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_existing_section
+output 116
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit= 5000
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_replace_value
+output 113
+ok
+[ general ]   # header comment
+  shell   = "fish"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_top_level
+output 129
+ok
+theme = "light"
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_bool
+output 158
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== aligned_and_spaced/set_float
+output 142
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[appearance]
+opacity = 0.75
+
+=== aligned_and_spaced/set_float_integral
+output 139
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[appearance]
+scale = 2.0
+
+=== aligned_and_spaced/set_negative
+output 126
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+offset = -12
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_string_quotes
+output 141
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+title = """say "hi" it's"""
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_string_backslash
+output 131
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+path = 'C:\tools'
+
+
+[  plugins . settings  ]
+  width = 1
+
+=== aligned_and_spaced/set_through_value
+output 133
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[theme]
+name = "x"
+
+=== aligned_and_spaced/set_deep_new
+output 140
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== aligned_and_spaced/set_dotted_existing
+output 113
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 7
+
+=== aligned_and_spaced/active_profile
+output 152
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+
+[composition]
+active_profile = "work"
+
+=== aligned_and_spaced/padding_full
+output 305
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+"bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } }
+
+=== aligned_and_spaced/padding_unbounded
+output 256
+ok
+[ general ]   # header comment
+  shell   =   "sh"
+	scrollback_limit=10
+
+
+[  plugins . settings  ]
+  width = 1
+"bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } }
+
+=== theme_value/set_new_section
+output 45
+ok
+theme = "dark"
+
+[plugins]
+max_loaded = 20
+
+=== theme_value/set_existing_section
+output 53
+ok
+theme = "dark"
+
+[general]
+scrollback_limit = 5000
+
+=== theme_value/set_replace_value
+output 44
+ok
+theme = "dark"
+
+[general]
+shell = "fish"
+
+=== theme_value/set_top_level
+output 19
+ok
+theme = "light"
+
+=== theme_value/set_bool
+output 63
+ok
+theme = "dark"
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== theme_value/set_float
+output 47
+ok
+theme = "dark"
+
+[appearance]
+opacity = 0.75
+
+=== theme_value/set_float_integral
+output 44
+ok
+theme = "dark"
+
+[appearance]
+scale = 2.0
+
+=== theme_value/set_negative
+output 42
+ok
+theme = "dark"
+
+[general]
+offset = -12
+
+=== theme_value/set_string_quotes
+output 57
+ok
+theme = "dark"
+
+[general]
+title = """say "hi" it's"""
+
+=== theme_value/set_string_backslash
+output 47
+ok
+theme = "dark"
+
+[general]
+path = 'C:\tools'
+
+=== theme_value/set_through_value
+output 73
+err
+cannot traverse into non-table key 'theme' while setting 'theme.name'
+=== theme_value/set_deep_new
+output 45
+ok
+theme = "dark"
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== theme_value/set_dotted_existing
+output 59
+ok
+theme = "dark"
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== theme_value/active_profile
+output 57
+ok
+theme = "dark"
+
+[composition]
+active_profile = "work"
+
+=== theme_value/padding_full
+output 239
+ok
+theme = "dark"
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+
+=== theme_value/padding_unbounded
+output 190
+ok
+theme = "dark"
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+
+=== multiline_values/set_new_section
+output 98
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[plugins]
+max_loaded = 20
+
+=== multiline_values/set_existing_section
+output 95
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+scrollback_limit = 5000
+
+=== multiline_values/set_replace_value
+output 86
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+shell = "fish"
+
+=== multiline_values/set_top_level
+output 87
+ok
+theme = "light"
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+=== multiline_values/set_bool
+output 116
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== multiline_values/set_float
+output 100
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[appearance]
+opacity = 0.75
+
+=== multiline_values/set_float_integral
+output 97
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[appearance]
+scale = 2.0
+
+=== multiline_values/set_negative
+output 84
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+offset = -12
+
+=== multiline_values/set_string_quotes
+output 99
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+title = """say "hi" it's"""
+
+=== multiline_values/set_string_backslash
+output 89
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+path = 'C:\tools'
+
+=== multiline_values/set_through_value
+output 91
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[theme]
+name = "x"
+
+=== multiline_values/set_deep_new
+output 98
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[a]
+
+[a.b]
+
+[a.b.c]
+d = 1
+
+=== multiline_values/set_dotted_existing
+output 112
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== multiline_values/active_profile
+output 110
+ok
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+[composition]
+active_profile = "work"
+
+=== multiline_values/padding_full
+output 292
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+=== multiline_values/padding_unbounded
+output 243
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+[general]
+tags = [
+  "a", # first
+  "b",
+]
+desc = """
+line
+next"""
+
+=== implicit_parent/set_new_section
+output 67
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[plugins]
+max_loaded = 20
+
+=== implicit_parent/set_existing_section
+output 75
+ok
+[a.b.c]
+x = 1
+
+[general]
+scrollback_limit = 5000
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_replace_value
+output 66
+ok
+[a.b.c]
+x = 1
+
+[general]
+shell = "fish"
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_top_level
+output 56
+ok
+theme = "light"
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_bool
+output 85
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[behavior]
+
+[behavior.mouse]
+enabled = true
+
+=== implicit_parent/set_float
+output 69
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[appearance]
+opacity = 0.75
+
+=== implicit_parent/set_float_integral
+output 66
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[appearance]
+scale = 2.0
+
+=== implicit_parent/set_negative
+output 64
+ok
+[a.b.c]
+x = 1
+
+[general]
+offset = -12
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_string_quotes
+output 79
+ok
+[a.b.c]
+x = 1
+
+[general]
+title = """say "hi" it's"""
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_string_backslash
+output 69
+ok
+[a.b.c]
+x = 1
+
+[general]
+path = 'C:\tools'
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_through_value
+output 60
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[theme]
+name = "x"
+
+=== implicit_parent/set_deep_new
+output 46
+ok
+[a.b.c]
+x = 1
+d = 1
+
+[general.extra]
+y = 2
+
+=== implicit_parent/set_dotted_existing
+output 81
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[plugins]
+
+[plugins.settings]
+width = 7
+
+=== implicit_parent/active_profile
+output 79
+ok
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+[composition]
+active_profile = "work"
+
+=== implicit_parent/padding_full
+output 261
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 2, right = 3, top = 1, bottom = 0, max_content_width = 120, max_content_height = 40, horizontal_alignment = "center", vertical_alignment = "top" } } } }
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+
+=== implicit_parent/padding_unbounded
+output 212
+ok
+plugins = { settings = { "bmux.pane_runtime" = { padding = { left = 0, right = 0, top = 0, bottom = 0, horizontal_alignment = "left", vertical_alignment = "bottom" } } } }
+[a.b.c]
+x = 1
+
+[general.extra]
+y = 2
+

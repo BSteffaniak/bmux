@@ -1,0 +1,18 @@
+[package]
+authors     = { workspace = true }
+categories  = ["config", "encoding", "parser-implementations"]
+description = "TOML parsing, writing and format-preserving editing for BMUX"
+edition     = { workspace = true }
+keywords    = ["bmux", "config", "toml"]
+license     = { workspace = true }
+name        = "bmux_toml"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+[dependencies]
+serde = { workspace = true }

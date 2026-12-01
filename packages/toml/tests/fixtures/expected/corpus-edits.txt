@@ -1,0 +1,3888 @@
+=== Cargo.toml/set_new_section
+fingerprint 16
+bbdfb5d6a31c4ad5
+=== Cargo.toml/set_existing_section
+fingerprint 16
+29aa8a25333591b6
+=== Cargo.toml/set_replace_value
+fingerprint 16
+d9e3288eadc41edb
+=== Cargo.toml/set_top_level
+fingerprint 16
+f780efff401c5b7a
+=== Cargo.toml/set_bool
+fingerprint 16
+1480a18f0170a1cd
+=== Cargo.toml/set_float
+fingerprint 16
+a7a7d9b0f6453064
+=== Cargo.toml/set_float_integral
+fingerprint 16
+c19b7c244e1c56bf
+=== Cargo.toml/set_negative
+fingerprint 16
+e6847d3c8036a8ce
+=== Cargo.toml/set_string_quotes
+fingerprint 16
+fcf3e34c5aa42990
+=== Cargo.toml/set_string_backslash
+fingerprint 16
+0cf1cb9fc83f5fe8
+=== Cargo.toml/set_through_value
+fingerprint 16
+e37e635c909d156b
+=== Cargo.toml/set_deep_new
+fingerprint 16
+faf93d261acc01a6
+=== Cargo.toml/set_dotted_existing
+fingerprint 16
+031adb4c3c1a22cf
+=== Cargo.toml/active_profile
+fingerprint 16
+3a4ee3c6ad80e8f8
+=== Cargo.toml/padding_full
+fingerprint 16
+7f2b851dace56990
+=== Cargo.toml/padding_unbounded
+fingerprint 16
+bfb9f6ed3429a78a
+=== bcode.toml/set_new_section
+fingerprint 16
+21ba9f615563a391
+=== bcode.toml/set_existing_section
+fingerprint 16
+8b19b5c57c2329e8
+=== bcode.toml/set_replace_value
+fingerprint 16
+b1497c1625d88201
+=== bcode.toml/set_top_level
+fingerprint 16
+23a1b5c9639d62b6
+=== bcode.toml/set_bool
+fingerprint 16
+e97977d36ad539c9
+=== bcode.toml/set_float
+fingerprint 16
+b15de63b45e1f612
+=== bcode.toml/set_float_integral
+fingerprint 16
+0f24d4b040029fa1
+=== bcode.toml/set_negative
+fingerprint 16
+fea5aa920600cbc2
+=== bcode.toml/set_string_quotes
+fingerprint 16
+6c8b606217ef0c5a
+=== bcode.toml/set_string_backslash
+fingerprint 16
+994575ac6434e0e6
+=== bcode.toml/set_through_value
+fingerprint 16
+4b8fb79cadc6f70d
+=== bcode.toml/set_deep_new
+fingerprint 16
+cc61f4050a05adec
+=== bcode.toml/set_dotted_existing
+fingerprint 16
+746b50ad791bcaff
+=== bcode.toml/active_profile
+fingerprint 16
+a1ff275a0277e2da
+=== bcode.toml/padding_full
+fingerprint 16
+1c8d363e57936ee4
+=== bcode.toml/padding_unbounded
+fingerprint 16
+726e02df102045e6
+=== clippier.toml/set_new_section
+fingerprint 16
+15f9f6f609781ad5
+=== clippier.toml/set_existing_section
+fingerprint 16
+713a66448eef350c
+=== clippier.toml/set_replace_value
+fingerprint 16
+8ec30807bcb0a84d
+=== clippier.toml/set_top_level
+fingerprint 16
+9492f639c2eba65a
+=== clippier.toml/set_bool
+fingerprint 16
+26abfda695c280f5
+=== clippier.toml/set_float
+fingerprint 16
+02feb23c77f842ae
+=== clippier.toml/set_float_integral
+fingerprint 16
+5646c225b1be17c5
+=== clippier.toml/set_negative
+fingerprint 16
+c665f496e4c5f33e
+=== clippier.toml/set_string_quotes
+fingerprint 16
+e735e33eff82861e
+=== clippier.toml/set_string_backslash
+fingerprint 16
+153ab50786471e8a
+=== clippier.toml/set_through_value
+fingerprint 16
+d82d25cb95e18079
+=== clippier.toml/set_deep_new
+fingerprint 16
+3665c3a6e8250758
+=== clippier.toml/set_dotted_existing
+fingerprint 16
+8ee03bc4fa6713d3
+=== clippier.toml/active_profile
+fingerprint 16
+60919deeb2660746
+=== clippier.toml/padding_full
+fingerprint 16
+72609eeeed40a098
+=== clippier.toml/padding_unbounded
+fingerprint 16
+2ad0b3edba7d3d2a
+=== deny.toml/set_new_section
+fingerprint 16
+5222640547fdc8f2
+=== deny.toml/set_existing_section
+fingerprint 16
+a63732fae4a15aa3
+=== deny.toml/set_replace_value
+fingerprint 16
+0ad60ba37012a57c
+=== deny.toml/set_top_level
+fingerprint 16
+2ebd2cb3216e8547
+=== deny.toml/set_bool
+fingerprint 16
+f5eca9a8d8ab8e96
+=== deny.toml/set_float
+fingerprint 16
+481b1beb2f3506e1
+=== deny.toml/set_float_integral
+fingerprint 16
+a3a8aad0ac0ab69c
+=== deny.toml/set_negative
+fingerprint 16
+72074cd85e5ea803
+=== deny.toml/set_string_quotes
+fingerprint 16
+ecc2674e2fc34b19
+=== deny.toml/set_string_backslash
+fingerprint 16
+b4ab4b8508b84a29
+=== deny.toml/set_through_value
+fingerprint 16
+25be8a30e0e21e80
+=== deny.toml/set_deep_new
+fingerprint 16
+e34f868fa9f093e7
+=== deny.toml/set_dotted_existing
+fingerprint 16
+b9fecf2df0c23d64
+=== deny.toml/active_profile
+fingerprint 16
+891831acceef5fb9
+=== deny.toml/padding_full
+fingerprint 16
+ac67d3770993d20d
+=== deny.toml/padding_unbounded
+fingerprint 16
+1b4fcf426afb50f7
+=== packages_cli_Cargo.toml/set_new_section
+fingerprint 16
+48d0277a6c409186
+=== packages_cli_Cargo.toml/set_existing_section
+fingerprint 16
+3b6bb00d99039e35
+=== packages_cli_Cargo.toml/set_replace_value
+fingerprint 16
+a3adf2e78f1acd74
+=== packages_cli_Cargo.toml/set_top_level
+fingerprint 16
+ed4b8178ba774ea9
+=== packages_cli_Cargo.toml/set_bool
+fingerprint 16
+646af9a2dead40d2
+=== packages_cli_Cargo.toml/set_float
+fingerprint 16
+47c60a910682c547
+=== packages_cli_Cargo.toml/set_float_integral
+fingerprint 16
+a3bf080b3f8a9d9c
+=== packages_cli_Cargo.toml/set_negative
+fingerprint 16
+04253f6ed702275d
+=== packages_cli_Cargo.toml/set_string_quotes
+fingerprint 16
+169acb8b1ad43af7
+=== packages_cli_Cargo.toml/set_string_backslash
+fingerprint 16
+091e5315eb514d57
+=== packages_cli_Cargo.toml/set_through_value
+fingerprint 16
+efb96ae84654f128
+=== packages_cli_Cargo.toml/set_deep_new
+fingerprint 16
+88886b6affd7f1f1
+=== packages_cli_Cargo.toml/set_dotted_existing
+fingerprint 16
+27aebe88b84dae94
+=== packages_cli_Cargo.toml/active_profile
+fingerprint 16
+bedd4fa3aeb394af
+=== packages_cli_Cargo.toml/padding_full
+fingerprint 16
+3193eacaa8b2b96f
+=== packages_cli_Cargo.toml/padding_unbounded
+fingerprint 16
+dfeb1b66a8db4199
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_new_section
+fingerprint 16
+632a62d5e71d5757
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_existing_section
+fingerprint 16
+af5cac3052390392
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_replace_value
+fingerprint 16
+5a67a518fedb75ab
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_top_level
+fingerprint 16
+8293c3be670301f0
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_bool
+fingerprint 16
+b91cc3754fda5253
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_float
+fingerprint 16
+6e01f9795cee804c
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_float_integral
+fingerprint 16
+bc2910a362fda14f
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_negative
+fingerprint 16
+9bddc3b433244af4
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_string_quotes
+fingerprint 16
+e0223597e6538ae0
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_string_backslash
+fingerprint 16
+14d01ff2967cffdc
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_through_value
+fingerprint 16
+457e48dadafd2beb
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_deep_new
+fingerprint 16
+73dcfcf19817d29a
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/set_dotted_existing
+fingerprint 16
+135f15eaa474b31d
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/active_profile
+fingerprint 16
+e5b9a3bd05cd9500
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/padding_full
+fingerprint 16
+5107fb839944a834
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml/padding_unbounded
+fingerprint 16
+8bdffb41a4edecf2
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_new_section
+fingerprint 16
+6af5d71224d0870b
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_existing_section
+fingerprint 16
+e09da8189ced175a
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_replace_value
+fingerprint 16
+834f9ce801bd0323
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_top_level
+fingerprint 16
+8ddc0c9031fa4788
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_bool
+fingerprint 16
+d274cfc54b897d1b
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_float
+fingerprint 16
+ce28c161ec388e74
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_float_integral
+fingerprint 16
+a9d629b5da9e1447
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_negative
+fingerprint 16
+c98c818ee43ab09c
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_string_quotes
+fingerprint 16
+dd1a3333609fb7b8
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_string_backslash
+fingerprint 16
+c6c37ede215f8f54
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_through_value
+fingerprint 16
+2055eb4606cb2ce3
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_deep_new
+fingerprint 16
+8cba03c2db4a9682
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/set_dotted_existing
+fingerprint 16
+1d25a2214e86c0a1
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/active_profile
+fingerprint 16
+02dc2d757c73abd8
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/padding_full
+fingerprint 16
+0fe3207204162514
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml/padding_unbounded
+fingerprint 16
+bed2ea09b1736e62
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_new_section
+fingerprint 16
+3a25f9e16fafc70b
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_existing_section
+fingerprint 16
+c76e69f67d7281f6
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_replace_value
+fingerprint 16
+6eabbf79a47da6b7
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_top_level
+fingerprint 16
+91f0ae416a9f2db4
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_bool
+fingerprint 16
+6fd9c1e980625379
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_float
+fingerprint 16
+85aca46e0daa9ea8
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_float_integral
+fingerprint 16
+393b03cdde883273
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_negative
+fingerprint 16
+1091a34e29e9eef0
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_string_quotes
+fingerprint 16
+c054c0d939dbc264
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_string_backslash
+fingerprint 16
+7b33c79283db6dd0
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_through_value
+fingerprint 16
+f29aaf4f303edb57
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_deep_new
+fingerprint 16
+8cb1a7ec0a8ff766
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/set_dotted_existing
+fingerprint 16
+61bd346a9e8799c1
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/active_profile
+fingerprint 16
+51d7d29ad6fad34c
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/padding_full
+fingerprint 16
+0e4c016eb03ada42
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml/padding_unbounded
+fingerprint 16
+741d9e8bb51deca4
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_new_section
+fingerprint 16
+d0ee09fd0212ef13
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_existing_section
+fingerprint 16
+f82bc157ba2cccce
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_replace_value
+fingerprint 16
+70e3bea152696a7f
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_top_level
+fingerprint 16
+8edfb7f58b7d9cfc
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_bool
+fingerprint 16
+4a647fe7d2618221
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_float
+fingerprint 16
+490c94f61dcd7b60
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_float_integral
+fingerprint 16
+0cfeb68e59b61d3b
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_negative
+fingerprint 16
+3223b0d217159868
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_string_quotes
+fingerprint 16
+1ca2ef8f33b6f46c
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_string_backslash
+fingerprint 16
+10530ac52ef702f8
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_through_value
+fingerprint 16
+0ad27e771d12b25f
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_deep_new
+fingerprint 16
+8df3669ed3bd225e
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/set_dotted_existing
+fingerprint 16
+02c20360fe0e3eb9
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/active_profile
+fingerprint 16
+81ca1339657b25f4
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/padding_full
+fingerprint 16
+a1f73afd06a10072
+=== packages_cli_tests_fixtures_playbooks_history_live.toml/padding_unbounded
+fingerprint 16
+ef914e995bc9d7cc
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_new_section
+fingerprint 16
+bc84973757c29bbe
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_existing_section
+fingerprint 16
+ce2bff949b62970f
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_replace_value
+fingerprint 16
+37db83a2d7bc6890
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_top_level
+fingerprint 16
+9a61b433f647a4b3
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_bool
+fingerprint 16
+a50e5f7973d6544a
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_float
+fingerprint 16
+579997aae624be15
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_float_integral
+fingerprint 16
+a12e46fabc1dd588
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_negative
+fingerprint 16
+0798e6d03b0060c7
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_string_quotes
+fingerprint 16
+907e036b90b341a5
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_string_backslash
+fingerprint 16
+663b36b4052b2fc5
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_through_value
+fingerprint 16
+135ebacac9fb1734
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_deep_new
+fingerprint 16
+8bfa413d255f2bbb
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/set_dotted_existing
+fingerprint 16
+80bcbe97c9aade10
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/active_profile
+fingerprint 16
+4aa97762be4c608d
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/padding_full
+fingerprint 16
+4197293ab324af49
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml/padding_unbounded
+fingerprint 16
+476ba8d98492f6a3
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_new_section
+fingerprint 16
+2ebaf90e72da82f5
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_existing_section
+fingerprint 16
+53d9a9548329311e
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_replace_value
+fingerprint 16
+1d2ed2a5fa37edef
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_top_level
+fingerprint 16
+cfa5bad2debdb6dc
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_bool
+fingerprint 16
+104e2cf7dbdc9437
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_float
+fingerprint 16
+1a108f36e5cf7db0
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_float_integral
+fingerprint 16
+87f405d101461a0b
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_negative
+fingerprint 16
+b3584ee95e088bd8
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_string_quotes
+fingerprint 16
+29318b4b44afbcfc
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_string_backslash
+fingerprint 16
+e1032b03e2763f48
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_through_value
+fingerprint 16
+77f5314de8d29f6f
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_deep_new
+fingerprint 16
+f3df833a0b1a5b6e
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/set_dotted_existing
+fingerprint 16
+810f62a557811abf
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/active_profile
+fingerprint 16
+959030d075bfaee4
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/padding_full
+fingerprint 16
+64a3311ac23fc668
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml/padding_unbounded
+fingerprint 16
+19dd845743151472
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_new_section
+fingerprint 16
+f2d4f9ff2c8280e4
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_existing_section
+fingerprint 16
+24451ed02a42d66b
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_replace_value
+fingerprint 16
+03cb0f36c7e69614
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_top_level
+fingerprint 16
+80a777d99872f78f
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_bool
+fingerprint 16
+3ced1322c366663e
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_float
+fingerprint 16
+a55abe41e0524e49
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_float_integral
+fingerprint 16
+063f83195f749f54
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_negative
+fingerprint 16
+0e9d4efbde10e88b
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_string_quotes
+fingerprint 16
+9add9a110ae51631
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_string_backslash
+fingerprint 16
+ad4d2d32ed11c121
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_through_value
+fingerprint 16
+417b2f65ce1cf718
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_deep_new
+fingerprint 16
+fdb4c654f63e1a4f
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/set_dotted_existing
+fingerprint 16
+3ef64242ece45b3a
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/active_profile
+fingerprint 16
+5c7867e9acd00471
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/padding_full
+fingerprint 16
+2d3fd2d42c1a851b
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml/padding_unbounded
+fingerprint 16
+29b91db4f2484399
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_new_section
+fingerprint 16
+1fd4daa1a4bf0792
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_existing_section
+fingerprint 16
+6faa90e7850b3dd5
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_replace_value
+fingerprint 16
+d160a3ed07d7c026
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_top_level
+fingerprint 16
+7267498a954cc511
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_bool
+fingerprint 16
+bad6dbed61e127d8
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_float
+fingerprint 16
+a5c811f625fc77bb
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_float_integral
+fingerprint 16
+101d06543253518a
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_negative
+fingerprint 16
+0bc614dd82a175c5
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_string_quotes
+fingerprint 16
+a7ac939f36076fa7
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_string_backslash
+fingerprint 16
+56ac2266a4656a3f
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_through_value
+fingerprint 16
+47dd90c9a5690406
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_deep_new
+fingerprint 16
+b3b37a7132d8c0fd
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/set_dotted_existing
+fingerprint 16
+22c6d654c4bf7ff0
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/active_profile
+fingerprint 16
+873d68fe5f3699b7
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/padding_full
+fingerprint 16
+912c33b17428b55d
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml/padding_unbounded
+fingerprint 16
+fe284ac1e60a2d0b
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_new_section
+fingerprint 16
+16e2dccce2a88741
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_existing_section
+fingerprint 16
+5c1c87d78c5dd178
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_replace_value
+fingerprint 16
+0d4bb707ccd69071
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_top_level
+fingerprint 16
+680ca7d1c6cfb6f6
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_bool
+fingerprint 16
+39564cb5ed5da819
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_float
+fingerprint 16
+a8645a900440f862
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_float_integral
+fingerprint 16
+1563e8f75c06b6f1
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_negative
+fingerprint 16
+9846c49ef7031772
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_string_quotes
+fingerprint 16
+1be9f0109d6f2eaa
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_string_backslash
+fingerprint 16
+804499bf00d35336
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_through_value
+fingerprint 16
+63ffc6530403da9d
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_deep_new
+fingerprint 16
+34fc3b6dac432fbc
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/set_dotted_existing
+fingerprint 16
+a738518873b1207f
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/active_profile
+fingerprint 16
+63feede42cda1d0a
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/padding_full
+fingerprint 16
+13adbbc47532452a
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml/padding_unbounded
+fingerprint 16
+65967676a688f400
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_new_section
+fingerprint 16
+a3245f18f8d2a03c
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_existing_section
+fingerprint 16
+c88b2f020f614f39
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_replace_value
+fingerprint 16
+30b7665b591c4942
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_top_level
+fingerprint 16
+434e3daf00208b95
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_bool
+fingerprint 16
+2fa5b0b2584c8804
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_float
+fingerprint 16
+608f1b22af259a57
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_float_integral
+fingerprint 16
+734340167f347bfe
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_negative
+fingerprint 16
+d36716fade16d211
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_string_quotes
+fingerprint 16
+a7a0cc532d1d7e9b
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_string_backslash
+fingerprint 16
+e0fac7300a1251f3
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_through_value
+fingerprint 16
+e7e42657150aa472
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_deep_new
+fingerprint 16
+a188c0732908ed09
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/set_dotted_existing
+fingerprint 16
+927993b1474b6a9e
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/active_profile
+fingerprint 16
+46b74ceb0bab4e43
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/padding_full
+fingerprint 16
+dcf68805619e0abb
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml/padding_unbounded
+fingerprint 16
+fce8244e31001165
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_new_section
+fingerprint 16
+cfb5d07d5fa28d2f
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_existing_section
+fingerprint 16
+d3d29b2c150c4dee
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_replace_value
+fingerprint 16
+9fe39e8ba94738df
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_top_level
+fingerprint 16
+f92803528615d64c
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_bool
+fingerprint 16
+0f73d3cf4c91da07
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_float
+fingerprint 16
+4ff9521ce373aec0
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_float_integral
+fingerprint 16
+b692adc170dda41b
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_negative
+fingerprint 16
+893ca7a27157bfc8
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_string_quotes
+fingerprint 16
+c5ea32926193444c
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_string_backslash
+fingerprint 16
+2b4d11ca31afcd58
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_through_value
+fingerprint 16
+7177368658c7653f
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_deep_new
+fingerprint 16
+e5e670850682fb3e
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/set_dotted_existing
+fingerprint 16
+a633fbba14c1acc1
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/active_profile
+fingerprint 16
+b61c60881a77eb94
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/padding_full
+fingerprint 16
+95064f30dfa8d880
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml/padding_unbounded
+fingerprint 16
+576e90a6fceb4da2
+=== packages_config_profiles_tmux_compat.toml/set_new_section
+fingerprint 16
+c14c26f8ba8b121d
+=== packages_config_profiles_tmux_compat.toml/set_existing_section
+fingerprint 16
+fbde884e2312cfe4
+=== packages_config_profiles_tmux_compat.toml/set_replace_value
+fingerprint 16
+6fcc7020d01fb755
+=== packages_config_profiles_tmux_compat.toml/set_top_level
+fingerprint 16
+333a3f97f7604942
+=== packages_config_profiles_tmux_compat.toml/set_bool
+fingerprint 16
+3172da0ff202fc4d
+=== packages_config_profiles_tmux_compat.toml/set_float
+fingerprint 16
+e7e0e158fe4b4d86
+=== packages_config_profiles_tmux_compat.toml/set_float_integral
+fingerprint 16
+cba00e10655a43ad
+=== packages_config_profiles_tmux_compat.toml/set_negative
+fingerprint 16
+b2745fe69ba8edd6
+=== packages_config_profiles_tmux_compat.toml/set_string_quotes
+fingerprint 16
+96124c376f35ef06
+=== packages_config_profiles_tmux_compat.toml/set_string_backslash
+fingerprint 16
+b1b6439239f20d12
+=== packages_config_profiles_tmux_compat.toml/set_through_value
+fingerprint 16
+57692704cc6b4261
+=== packages_config_profiles_tmux_compat.toml/set_deep_new
+fingerprint 16
+4fc933cff15d6070
+=== packages_config_profiles_tmux_compat.toml/set_dotted_existing
+fingerprint 16
+5162aba584cd9dcb
+=== packages_config_profiles_tmux_compat.toml/active_profile
+fingerprint 16
+76aaaa15083db38e
+=== packages_config_profiles_tmux_compat.toml/padding_full
+fingerprint 16
+2304c6b15b21f2d4
+=== packages_config_profiles_tmux_compat.toml/padding_unbounded
+fingerprint 16
+06310687cf13f372
+=== packages_config_profiles_vim.toml/set_new_section
+fingerprint 16
+392a6c67d2a678a2
+=== packages_config_profiles_vim.toml/set_existing_section
+fingerprint 16
+d8eefd44533c40d3
+=== packages_config_profiles_vim.toml/set_replace_value
+fingerprint 16
+da007397960ecb8c
+=== packages_config_profiles_vim.toml/set_top_level
+fingerprint 16
+af3c1e6397276337
+=== packages_config_profiles_vim.toml/set_bool
+fingerprint 16
+333822104236f7c6
+=== packages_config_profiles_vim.toml/set_float
+fingerprint 16
+6cd1118cd6d2c0d1
+=== packages_config_profiles_vim.toml/set_float_integral
+fingerprint 16
+5a0942c4caefb3cc
+=== packages_config_profiles_vim.toml/set_negative
+fingerprint 16
+77a307f65ebbdbd3
+=== packages_config_profiles_vim.toml/set_string_quotes
+fingerprint 16
+8d5a8b212a35f689
+=== packages_config_profiles_vim.toml/set_string_backslash
+fingerprint 16
+f01a68080f523759
+=== packages_config_profiles_vim.toml/set_through_value
+fingerprint 16
+d4d526606a5709b0
+=== packages_config_profiles_vim.toml/set_deep_new
+fingerprint 16
+0cc871555e6a9397
+=== packages_config_profiles_vim.toml/set_dotted_existing
+fingerprint 16
+402ed491d1826154
+=== packages_config_profiles_vim.toml/active_profile
+fingerprint 16
+1786f2dddd049e89
+=== packages_config_profiles_vim.toml/padding_full
+fingerprint 16
+922c1e1e6b1e2305
+=== packages_config_profiles_vim.toml/padding_unbounded
+fingerprint 16
+da8882ae7319fe07
+=== packages_config_profiles_zellij_compat.toml/set_new_section
+fingerprint 16
+8677fc18434069eb
+=== packages_config_profiles_zellij_compat.toml/set_existing_section
+fingerprint 16
+0a2da7084c9d01d6
+=== packages_config_profiles_zellij_compat.toml/set_replace_value
+fingerprint 16
+499e54ff6164b2d7
+=== packages_config_profiles_zellij_compat.toml/set_top_level
+fingerprint 16
+47a86fcce5c1a904
+=== packages_config_profiles_zellij_compat.toml/set_bool
+fingerprint 16
+807aa63d7a28b12f
+=== packages_config_profiles_zellij_compat.toml/set_float
+fingerprint 16
+2672c44e66c8bb48
+=== packages_config_profiles_zellij_compat.toml/set_float_integral
+fingerprint 16
+ed6b7ead6d4d5b93
+=== packages_config_profiles_zellij_compat.toml/set_negative
+fingerprint 16
+0f31d24a78fec690
+=== packages_config_profiles_zellij_compat.toml/set_string_quotes
+fingerprint 16
+3c389327c8d1b884
+=== packages_config_profiles_zellij_compat.toml/set_string_backslash
+fingerprint 16
+7587ca1f18649070
+=== packages_config_profiles_zellij_compat.toml/set_through_value
+fingerprint 16
+64558386366cee77
+=== packages_config_profiles_zellij_compat.toml/set_deep_new
+fingerprint 16
+82a027ce9a812b86
+=== packages_config_profiles_zellij_compat.toml/set_dotted_existing
+fingerprint 16
+fe1edd7ba32c0661
+=== packages_config_profiles_zellij_compat.toml/active_profile
+fingerprint 16
+bca3b3528b4cc62c
+=== packages_config_profiles_zellij_compat.toml/padding_full
+fingerprint 16
+4f3204f84cccb96e
+=== packages_config_profiles_zellij_compat.toml/padding_unbounded
+fingerprint 16
+da611521f6828b54
+=== packages_docs-site_clippier.toml/set_new_section
+fingerprint 16
+5fdbb6cf51ab26dd
+=== packages_docs-site_clippier.toml/set_existing_section
+fingerprint 16
+6cdc605e7d3b34a4
+=== packages_docs-site_clippier.toml/set_replace_value
+fingerprint 16
+47a6acf6bbb82915
+=== packages_docs-site_clippier.toml/set_top_level
+fingerprint 16
+cc77c2881a35b122
+=== packages_docs-site_clippier.toml/set_bool
+fingerprint 16
+9dbd20a8150b148d
+=== packages_docs-site_clippier.toml/set_float
+fingerprint 16
+3b9d5200cafad446
+=== packages_docs-site_clippier.toml/set_float_integral
+fingerprint 16
+bdaf2d5dfa913ded
+=== packages_docs-site_clippier.toml/set_negative
+fingerprint 16
+1047756bef78be16
+=== packages_docs-site_clippier.toml/set_string_quotes
+fingerprint 16
+b693354472543646
+=== packages_docs-site_clippier.toml/set_string_backslash
+fingerprint 16
+c2319c550277e452
+=== packages_docs-site_clippier.toml/set_through_value
+fingerprint 16
+8aa7dcfd9b9c6d21
+=== packages_docs-site_clippier.toml/set_deep_new
+fingerprint 16
+0905f5eb42731230
+=== packages_docs-site_clippier.toml/set_dotted_existing
+fingerprint 16
+44ae1a774a4bff8b
+=== packages_docs-site_clippier.toml/active_profile
+fingerprint 16
+88e07303ba03c74e
+=== packages_docs-site_clippier.toml/padding_full
+fingerprint 16
+b93cbf0be9867e08
+=== packages_docs-site_clippier.toml/padding_unbounded
+fingerprint 16
+986fa3fa4a8fadf2
+=== packages_toml_Cargo.toml/set_new_section
+fingerprint 16
+31e01dbc71403f6c
+=== packages_toml_Cargo.toml/set_existing_section
+fingerprint 16
+02a42436b9a73ca9
+=== packages_toml_Cargo.toml/set_replace_value
+fingerprint 16
+b393648150ae7452
+=== packages_toml_Cargo.toml/set_top_level
+fingerprint 16
+5ef2af6c9504eaa5
+=== packages_toml_Cargo.toml/set_bool
+fingerprint 16
+4ccb8b6d31aa7534
+=== packages_toml_Cargo.toml/set_float
+fingerprint 16
+05d68ca0b97db7c7
+=== packages_toml_Cargo.toml/set_float_integral
+fingerprint 16
+11aeb61be7f55eae
+=== packages_toml_Cargo.toml/set_negative
+fingerprint 16
+2357a4987b70d4e1
+=== packages_toml_Cargo.toml/set_string_quotes
+fingerprint 16
+c9bd2e1a1b75190b
+=== packages_toml_Cargo.toml/set_string_backslash
+fingerprint 16
+24e80f8f5be892a3
+=== packages_toml_Cargo.toml/set_through_value
+fingerprint 16
+5748131bc5e3ff22
+=== packages_toml_Cargo.toml/set_deep_new
+fingerprint 16
+d275f3fa8f089979
+=== packages_toml_Cargo.toml/set_dotted_existing
+fingerprint 16
+ce6f84f7ddfc668e
+=== packages_toml_Cargo.toml/active_profile
+fingerprint 16
+13bbbd417b0f4393
+=== packages_toml_Cargo.toml/padding_full
+fingerprint 16
+400d2a3af16cdcb3
+=== packages_toml_Cargo.toml/padding_unbounded
+fingerprint 16
+24f9996410ef6135
+=== perf_attach-tab-switch.toml/set_new_section
+fingerprint 16
+a6378f51624dcfe7
+=== perf_attach-tab-switch.toml/set_existing_section
+fingerprint 16
+ffe0e715ab243fd2
+=== perf_attach-tab-switch.toml/set_replace_value
+fingerprint 16
+dec20b092b9d54eb
+=== perf_attach-tab-switch.toml/set_top_level
+fingerprint 16
+655ae9e5e4d179e0
+=== perf_attach-tab-switch.toml/set_bool
+fingerprint 16
+b784345f7d3c7013
+=== perf_attach-tab-switch.toml/set_float
+fingerprint 16
+83b5510da15d728c
+=== perf_attach-tab-switch.toml/set_float_integral
+fingerprint 16
+50be81597c87630f
+=== perf_attach-tab-switch.toml/set_negative
+fingerprint 16
+616b4bf2583c58b4
+=== perf_attach-tab-switch.toml/set_string_quotes
+fingerprint 16
+eb51e86db762f5a0
+=== perf_attach-tab-switch.toml/set_string_backslash
+fingerprint 16
+36f36e4839f53a9c
+=== perf_attach-tab-switch.toml/set_through_value
+fingerprint 16
+8c5bc9f89917bc2b
+=== perf_attach-tab-switch.toml/set_deep_new
+fingerprint 16
+269576df7ed776da
+=== perf_attach-tab-switch.toml/set_dotted_existing
+fingerprint 16
+6a9fcc4a840c8c7d
+=== perf_attach-tab-switch.toml/active_profile
+fingerprint 16
+2aafcd450fb69240
+=== perf_attach-tab-switch.toml/padding_full
+fingerprint 16
+13e95a8877e4c052
+=== perf_attach-tab-switch.toml/padding_unbounded
+fingerprint 16
+bb4e5badc68f0fb0
+=== perf_codec-payloads.toml/set_new_section
+fingerprint 16
+80b4846d5e5465d8
+=== perf_codec-payloads.toml/set_existing_section
+fingerprint 16
+7a1add0dc2f63935
+=== perf_codec-payloads.toml/set_replace_value
+fingerprint 16
+258da7d6e55ecf46
+=== perf_codec-payloads.toml/set_top_level
+fingerprint 16
+f2d74feb805e81f1
+=== perf_codec-payloads.toml/set_bool
+fingerprint 16
+d9fad7976f38a7f8
+=== perf_codec-payloads.toml/set_float
+fingerprint 16
+b3e79a0dfeb33b5b
+=== perf_codec-payloads.toml/set_float_integral
+fingerprint 16
+3f172684af8c9daa
+=== perf_codec-payloads.toml/set_negative
+fingerprint 16
+f635f3016f93fb65
+=== perf_codec-payloads.toml/set_string_quotes
+fingerprint 16
+cf10679e06d066c7
+=== perf_codec-payloads.toml/set_string_backslash
+fingerprint 16
+7c98477171b40c5f
+=== perf_codec-payloads.toml/set_through_value
+fingerprint 16
+3d979f5ee19ea226
+=== perf_codec-payloads.toml/set_deep_new
+fingerprint 16
+6fc9eb3ad2f5121d
+=== perf_codec-payloads.toml/set_dotted_existing
+fingerprint 16
+37e869ab32b9557a
+=== perf_codec-payloads.toml/active_profile
+fingerprint 16
+7b157777fc497717
+=== perf_codec-payloads.toml/padding_full
+fingerprint 16
+6ef90b9b447440fb
+=== perf_codec-payloads.toml/padding_unbounded
+fingerprint 16
+f28d10c83a2cf401
+=== perf_core-services.toml/set_new_section
+fingerprint 16
+09a5acd47cadcf53
+=== perf_core-services.toml/set_existing_section
+fingerprint 16
+febb13066027890e
+=== perf_core-services.toml/set_replace_value
+fingerprint 16
+a78164c3bc38a3bf
+=== perf_core-services.toml/set_top_level
+fingerprint 16
+0f3e89a6f7b0621c
+=== perf_core-services.toml/set_bool
+fingerprint 16
+973a3aa80d8095e7
+=== perf_core-services.toml/set_float
+fingerprint 16
+3bb2b69bf46fdea0
+=== perf_core-services.toml/set_float_integral
+fingerprint 16
+13925757de35dffb
+=== perf_core-services.toml/set_negative
+fingerprint 16
+463b9214b8c3a828
+=== perf_core-services.toml/set_string_quotes
+fingerprint 16
+41922fdae4993e2c
+=== perf_core-services.toml/set_string_backslash
+fingerprint 16
+ea47239da2c3ceb8
+=== perf_core-services.toml/set_through_value
+fingerprint 16
+fa7cd0cc87f7a89f
+=== perf_core-services.toml/set_deep_new
+fingerprint 16
+d9320afe609b309e
+=== perf_core-services.toml/set_dotted_existing
+fingerprint 16
+ef018471cddae4f9
+=== perf_core-services.toml/active_profile
+fingerprint 16
+bb5f0a133edd8334
+=== perf_core-services.toml/padding_full
+fingerprint 16
+fd00447c732c74fa
+=== perf_core-services.toml/padding_unbounded
+fingerprint 16
+56065d1d0f7796ec
+=== perf_generic-ipc.toml/set_new_section
+fingerprint 16
+c15c5648c48fae29
+=== perf_generic-ipc.toml/set_existing_section
+fingerprint 16
+81ce0f683b7de950
+=== perf_generic-ipc.toml/set_replace_value
+fingerprint 16
+6cf15d8e3285fc99
+=== perf_generic-ipc.toml/set_top_level
+fingerprint 16
+4a0387f3818a178e
+=== perf_generic-ipc.toml/set_bool
+fingerprint 16
+2111650fe47adfb1
+=== perf_generic-ipc.toml/set_float
+fingerprint 16
+80ba5704262a52da
+=== perf_generic-ipc.toml/set_float_integral
+fingerprint 16
+868600bc68450999
+=== perf_generic-ipc.toml/set_negative
+fingerprint 16
+91c6fbdac4d79f8a
+=== perf_generic-ipc.toml/set_string_quotes
+fingerprint 16
+541122a1b9444612
+=== perf_generic-ipc.toml/set_string_backslash
+fingerprint 16
+7548e7105d8a95de
+=== perf_generic-ipc.toml/set_through_value
+fingerprint 16
+feda8efa871027e5
+=== perf_generic-ipc.toml/set_deep_new
+fingerprint 16
+9ea0029261d42354
+=== perf_generic-ipc.toml/set_dotted_existing
+fingerprint 16
+09e28d836dcfc407
+=== perf_generic-ipc.toml/active_profile
+fingerprint 16
+16ed35d1e57e3532
+=== perf_generic-ipc.toml/padding_full
+fingerprint 16
+f828df14e6e2e4c4
+=== perf_generic-ipc.toml/padding_unbounded
+fingerprint 16
+21bf58856f0849de
+=== perf_plugin-hot-path.toml/set_new_section
+fingerprint 16
+f9f12e3bb267c034
+=== perf_plugin-hot-path.toml/set_existing_section
+fingerprint 16
+4006df87237297e1
+=== perf_plugin-hot-path.toml/set_replace_value
+fingerprint 16
+c3fc2a6d80145a9a
+=== perf_plugin-hot-path.toml/set_top_level
+fingerprint 16
+b0cb641b1e11939d
+=== perf_plugin-hot-path.toml/set_bool
+fingerprint 16
+efd527fd851297ec
+=== perf_plugin-hot-path.toml/set_float
+fingerprint 16
+06f09c828a7e273f
+=== perf_plugin-hot-path.toml/set_float_integral
+fingerprint 16
+c2fc3b5ac552b156
+=== perf_plugin-hot-path.toml/set_negative
+fingerprint 16
+1dfc91f12a2d6599
+=== perf_plugin-hot-path.toml/set_string_quotes
+fingerprint 16
+19b85254401a1c53
+=== perf_plugin-hot-path.toml/set_string_backslash
+fingerprint 16
+2444eaf5dd11e2cb
+=== perf_plugin-hot-path.toml/set_through_value
+fingerprint 16
+b797e55a299dfa4a
+=== perf_plugin-hot-path.toml/set_deep_new
+fingerprint 16
+4d4875ccab4a0c11
+=== perf_plugin-hot-path.toml/set_dotted_existing
+fingerprint 16
+e82a2e5be6d36066
+=== perf_plugin-hot-path.toml/active_profile
+fingerprint 16
+9dc1cbd8fbdb4bbb
+=== perf_plugin-hot-path.toml/padding_full
+fingerprint 16
+2cc76b6194ae26cb
+=== perf_plugin-hot-path.toml/padding_unbounded
+fingerprint 16
+bb66d159cb8cc60d
+=== perf_profiles.toml/set_new_section
+fingerprint 16
+cedeeaf60a5689eb
+=== perf_profiles.toml/set_existing_section
+fingerprint 16
+3df968133bb721d6
+=== perf_profiles.toml/set_replace_value
+fingerprint 16
+72d47d90a9a612d7
+=== perf_profiles.toml/set_top_level
+fingerprint 16
+776e4735a1845894
+=== perf_profiles.toml/set_bool
+fingerprint 16
+0c6b9ca720dbd12f
+=== perf_profiles.toml/set_float
+fingerprint 16
+13393b8827b3db48
+=== perf_profiles.toml/set_float_integral
+fingerprint 16
+16a1a73eb58ebb93
+=== perf_profiles.toml/set_negative
+fingerprint 16
+b0805f69d7c12690
+=== perf_profiles.toml/set_string_quotes
+fingerprint 16
+1e4c3919061dd884
+=== perf_profiles.toml/set_string_backslash
+fingerprint 16
+624e4158d94fb070
+=== perf_profiles.toml/set_through_value
+fingerprint 16
+98a97afc23b94e77
+=== perf_profiles.toml/set_deep_new
+fingerprint 16
+cb0716ac61974b86
+=== perf_profiles.toml/set_dotted_existing
+fingerprint 16
+a00bd51134bd2661
+=== perf_profiles.toml/active_profile
+fingerprint 16
+9eb75943c898e62c
+=== perf_profiles.toml/padding_full
+fingerprint 16
+603444267625d3a6
+=== perf_profiles.toml/padding_unbounded
+fingerprint 16
+d3de950bee54b664
+=== perf_tui-runtime-render.toml/set_new_section
+fingerprint 16
+38987a202ea7179e
+=== perf_tui-runtime-render.toml/set_existing_section
+fingerprint 16
+3a8d47b6330c926f
+=== perf_tui-runtime-render.toml/set_replace_value
+fingerprint 16
+33dadfc203f8bf30
+=== perf_tui-runtime-render.toml/set_top_level
+fingerprint 16
+22a5de300f86e003
+=== perf_tui-runtime-render.toml/set_bool
+fingerprint 16
+f78eda41ce15ccea
+=== perf_tui-runtime-render.toml/set_float
+fingerprint 16
+9297047b6a51b3b5
+=== perf_tui-runtime-render.toml/set_float_integral
+fingerprint 16
+87d922494299fea8
+=== perf_tui-runtime-render.toml/set_negative
+fingerprint 16
+791a6883cdb229e7
+=== perf_tui-runtime-render.toml/set_string_quotes
+fingerprint 16
+1a623822680d2c45
+=== perf_tui-runtime-render.toml/set_string_backslash
+fingerprint 16
+47a8e33c893da5e5
+=== perf_tui-runtime-render.toml/set_through_value
+fingerprint 16
+cf2139cf8ea08ed4
+=== perf_tui-runtime-render.toml/set_deep_new
+fingerprint 16
+b84af3830e972cdb
+=== perf_tui-runtime-render.toml/set_dotted_existing
+fingerprint 16
+3f2f7027aa25ef30
+=== perf_tui-runtime-render.toml/active_profile
+fingerprint 16
+6184d20f1f92b86d
+=== perf_tui-runtime-render.toml/padding_full
+fingerprint 16
+3ceaaa60da2ee2cd
+=== perf_tui-runtime-render.toml/padding_unbounded
+fingerprint 16
+4254da09cbb08173
+=== plugin-manifest-01.toml/set_new_section
+fingerprint 16
+1cd2160b01a5c60c
+=== plugin-manifest-01.toml/set_existing_section
+fingerprint 16
+1f0a163c2e157fc9
+=== plugin-manifest-01.toml/set_replace_value
+fingerprint 16
+306b6abaecdf90b2
+=== plugin-manifest-01.toml/set_top_level
+fingerprint 16
+5fd5df2603dfd72d
+=== plugin-manifest-01.toml/set_bool
+fingerprint 16
+3934a9ec55a09194
+=== plugin-manifest-01.toml/set_float
+fingerprint 16
+3b31a60c026943a7
+=== plugin-manifest-01.toml/set_float_integral
+fingerprint 16
+7bd8e80ff245720e
+=== plugin-manifest-01.toml/set_negative
+fingerprint 16
+e7e7f133f4996c41
+=== plugin-manifest-01.toml/set_string_quotes
+fingerprint 16
+ead1c9036e0231eb
+=== plugin-manifest-01.toml/set_string_backslash
+fingerprint 16
+289367dbd1a90d03
+=== plugin-manifest-01.toml/set_through_value
+fingerprint 16
+f5133af04ac37102
+=== plugin-manifest-01.toml/set_deep_new
+fingerprint 16
+b64d2997f72a92d9
+=== plugin-manifest-01.toml/set_dotted_existing
+fingerprint 16
+a3e82ac02711f6ee
+=== plugin-manifest-01.toml/active_profile
+fingerprint 16
+78e60dc5d665b6b3
+=== plugin-manifest-01.toml/padding_full
+fingerprint 16
+7c72a965261464c9
+=== plugin-manifest-01.toml/padding_unbounded
+fingerprint 16
+cbf577631bc36d6d
+=== plugin-manifest-02.toml/set_new_section
+fingerprint 16
+0d22c750b912fca3
+=== plugin-manifest-02.toml/set_existing_section
+fingerprint 16
+ca0476fc0a36d81e
+=== plugin-manifest-02.toml/set_replace_value
+fingerprint 16
+bfdf97e4d8048aef
+=== plugin-manifest-02.toml/set_top_level
+fingerprint 16
+d78646dfa104dd44
+=== plugin-manifest-02.toml/set_bool
+fingerprint 16
+6af937665eef3337
+=== plugin-manifest-02.toml/set_float
+fingerprint 16
+1579065bbc425cb0
+=== plugin-manifest-02.toml/set_float_integral
+fingerprint 16
+2aa4cb0fdf12b70b
+=== plugin-manifest-02.toml/set_negative
+fingerprint 16
+3aff76c46f68e0d8
+=== plugin-manifest-02.toml/set_string_quotes
+fingerprint 16
+dc25d24a5d0f53fc
+=== plugin-manifest-02.toml/set_string_backslash
+fingerprint 16
+dc6ba228b8e91e48
+=== plugin-manifest-02.toml/set_through_value
+fingerprint 16
+09aaa533012c246f
+=== plugin-manifest-02.toml/set_deep_new
+fingerprint 16
+32dbad0cedc9226e
+=== plugin-manifest-02.toml/set_dotted_existing
+fingerprint 16
+d19e95ef89bd4bc9
+=== plugin-manifest-02.toml/active_profile
+fingerprint 16
+488477cf8e1f45e4
+=== plugin-manifest-02.toml/padding_full
+fingerprint 16
+24ecfbbf46b0a2f0
+=== plugin-manifest-02.toml/padding_unbounded
+fingerprint 16
+16907b2950ad0d44
+=== plugin-manifest-03.toml/set_new_section
+fingerprint 16
+0788e4d0c7c3a3d9
+=== plugin-manifest-03.toml/set_existing_section
+fingerprint 16
+4cf713199b93c340
+=== plugin-manifest-03.toml/set_replace_value
+fingerprint 16
+151ffaed4db630e9
+=== plugin-manifest-03.toml/set_top_level
+fingerprint 16
+a39a0cd4e56d1b76
+=== plugin-manifest-03.toml/set_bool
+fingerprint 16
+cc403f3e9a0c99e1
+=== plugin-manifest-03.toml/set_float
+fingerprint 16
+1f64248cc033cb8a
+=== plugin-manifest-03.toml/set_float_integral
+fingerprint 16
+f2b071cc9b04a089
+=== plugin-manifest-03.toml/set_negative
+fingerprint 16
+4eefb64f836ee15a
+=== plugin-manifest-03.toml/set_string_quotes
+fingerprint 16
+7baa43e5c789bd02
+=== plugin-manifest-03.toml/set_string_backslash
+fingerprint 16
+2c5f000aa17acb0e
+=== plugin-manifest-03.toml/set_through_value
+fingerprint 16
+43945feb08749315
+=== plugin-manifest-03.toml/set_deep_new
+fingerprint 16
+de9bc3462219adc4
+=== plugin-manifest-03.toml/set_dotted_existing
+fingerprint 16
+6b338fb467341df7
+=== plugin-manifest-03.toml/active_profile
+fingerprint 16
+68d5599df853c5c2
+=== plugin-manifest-03.toml/padding_full
+fingerprint 16
+33db93123432a052
+=== plugin-manifest-03.toml/padding_unbounded
+fingerprint 16
+e4cc901c95f53276
+=== plugin-manifest-04.toml/set_new_section
+fingerprint 16
+6b69e4911eb8c145
+=== plugin-manifest-04.toml/set_existing_section
+fingerprint 16
+84e237e5aa22fbbc
+=== plugin-manifest-04.toml/set_replace_value
+fingerprint 16
+9269e702c06d315d
+=== plugin-manifest-04.toml/set_top_level
+fingerprint 16
+427a9ed21a8038ca
+=== plugin-manifest-04.toml/set_bool
+fingerprint 16
+f5ef6ad7170962a5
+=== plugin-manifest-04.toml/set_float
+fingerprint 16
+c2a8983478862cde
+=== plugin-manifest-04.toml/set_float_integral
+fingerprint 16
+076f2b79bbca3235
+=== plugin-manifest-04.toml/set_negative
+fingerprint 16
+c156a8dec1f2840e
+=== plugin-manifest-04.toml/set_string_quotes
+fingerprint 16
+519e6ffc3af822ce
+=== plugin-manifest-04.toml/set_string_backslash
+fingerprint 16
+98fef5b61b6c0e3a
+=== plugin-manifest-04.toml/set_through_value
+fingerprint 16
+dbd4dd5c9f437ea9
+=== plugin-manifest-04.toml/set_deep_new
+fingerprint 16
+beb7a3d6f52224c8
+=== plugin-manifest-04.toml/set_dotted_existing
+fingerprint 16
+9bafca773530b443
+=== plugin-manifest-04.toml/active_profile
+fingerprint 16
+ecdea640dfed3dd6
+=== plugin-manifest-04.toml/padding_full
+fingerprint 16
+ddebb5b884e2e0b4
+=== plugin-manifest-04.toml/padding_unbounded
+fingerprint 16
+70632c90486a04fa
+=== plugin-manifest-05.toml/set_new_section
+fingerprint 16
+67141f72d3b94d96
+=== plugin-manifest-05.toml/set_existing_section
+fingerprint 16
+d079ee353859fb11
+=== plugin-manifest-05.toml/set_replace_value
+fingerprint 16
+4505d109b12216b4
+=== plugin-manifest-05.toml/set_top_level
+fingerprint 16
+88aadc2280b8971d
+=== plugin-manifest-05.toml/set_bool
+fingerprint 16
+cb31bae9174c29ae
+=== plugin-manifest-05.toml/set_float
+fingerprint 16
+353525efff87a06f
+=== plugin-manifest-05.toml/set_float_integral
+fingerprint 16
+80013d294b369858
+=== plugin-manifest-05.toml/set_negative
+fingerprint 16
+500ca8d535f66799
+=== plugin-manifest-05.toml/set_string_quotes
+fingerprint 16
+5d3b853b5019e10b
+=== plugin-manifest-05.toml/set_string_backslash
+fingerprint 16
+eaaabef687b29553
+=== plugin-manifest-05.toml/set_through_value
+fingerprint 16
+8f5e07ebde92e344
+=== plugin-manifest-05.toml/set_deep_new
+fingerprint 16
+337d85e2f2a09121
+=== plugin-manifest-05.toml/set_dotted_existing
+fingerprint 16
+791b49a56a9ccfb8
+=== plugin-manifest-05.toml/active_profile
+fingerprint 16
+a62b980e0b749b03
+=== plugin-manifest-05.toml/padding_full
+fingerprint 16
+87282d4908df0f07
+=== plugin-manifest-05.toml/padding_unbounded
+fingerprint 16
+e07b7c72630cf019
+=== plugin-manifest-06.toml/set_new_section
+fingerprint 16
+4baaa71d5d4bc98b
+=== plugin-manifest-06.toml/set_existing_section
+fingerprint 16
+8744949e8cc7d476
+=== plugin-manifest-06.toml/set_replace_value
+fingerprint 16
+790fafb082e75a37
+=== plugin-manifest-06.toml/set_top_level
+fingerprint 16
+f10ad040e98fbd2c
+=== plugin-manifest-06.toml/set_bool
+fingerprint 16
+8883a8418fcc950f
+=== plugin-manifest-06.toml/set_float
+fingerprint 16
+847f61f076de8528
+=== plugin-manifest-06.toml/set_float_integral
+fingerprint 16
+439ef404bcf1e5f3
+=== plugin-manifest-06.toml/set_negative
+fingerprint 16
+7b4ac55756dbf670
+=== plugin-manifest-06.toml/set_string_quotes
+fingerprint 16
+d900bfada6457ce4
+=== plugin-manifest-06.toml/set_string_backslash
+fingerprint 16
+7a068514ed0f5450
+=== plugin-manifest-06.toml/set_through_value
+fingerprint 16
+90055a155c722ad7
+=== plugin-manifest-06.toml/set_deep_new
+fingerprint 16
+9e365527f82bf9e6
+=== plugin-manifest-06.toml/set_dotted_existing
+fingerprint 16
+25b7396530d5f841
+=== plugin-manifest-06.toml/active_profile
+fingerprint 16
+6a83d16f43648dcc
+=== plugin-manifest-06.toml/padding_full
+fingerprint 16
+c89fe52409130dc0
+=== plugin-manifest-06.toml/padding_unbounded
+fingerprint 16
+71c084d500f3adac
+=== plugin-manifest-07.toml/set_new_section
+fingerprint 16
+59bdc50d4d616f34
+=== plugin-manifest-07.toml/set_existing_section
+fingerprint 16
+8cc2f1432c093493
+=== plugin-manifest-07.toml/set_replace_value
+fingerprint 16
+832bf20645c7d602
+=== plugin-manifest-07.toml/set_top_level
+fingerprint 16
+1ecd00b2d4951b0f
+=== plugin-manifest-07.toml/set_bool
+fingerprint 16
+27c8cecfda301bfc
+=== plugin-manifest-07.toml/set_float
+fingerprint 16
+6c974d4b22750bc9
+=== plugin-manifest-07.toml/set_float_integral
+fingerprint 16
+7ebd6183115faeae
+=== plugin-manifest-07.toml/set_negative
+fingerprint 16
+1f2f360bfd7f3c0b
+=== plugin-manifest-07.toml/set_string_quotes
+fingerprint 16
+4b87c3217801a95d
+=== plugin-manifest-07.toml/set_string_backslash
+fingerprint 16
+8ac5fa808496c635
+=== plugin-manifest-07.toml/set_through_value
+fingerprint 16
+b8cc58fa6225f3d2
+=== plugin-manifest-07.toml/set_deep_new
+fingerprint 16
+bb174280c9df1363
+=== plugin-manifest-07.toml/set_dotted_existing
+fingerprint 16
+99580619a641de8e
+=== plugin-manifest-07.toml/active_profile
+fingerprint 16
+bebd120e10530025
+=== plugin-manifest-07.toml/padding_full
+fingerprint 16
+c31fc366a980e757
+=== plugin-manifest-07.toml/padding_unbounded
+fingerprint 16
+b4dde7ceabb7e58b
+=== plugin-manifest-08.toml/set_new_section
+fingerprint 16
+f2634ce1b21a3146
+=== plugin-manifest-08.toml/set_existing_section
+fingerprint 16
+f9a8c87973bc5d27
+=== plugin-manifest-08.toml/set_replace_value
+fingerprint 16
+2c5092b256559d58
+=== plugin-manifest-08.toml/set_top_level
+fingerprint 16
+636740c3d7dffeb3
+=== plugin-manifest-08.toml/set_bool
+fingerprint 16
+30ddb8940d72f302
+=== plugin-manifest-08.toml/set_float
+fingerprint 16
+839b324448d07c6d
+=== plugin-manifest-08.toml/set_float_integral
+fingerprint 16
+382798ad219d5590
+=== plugin-manifest-08.toml/set_negative
+fingerprint 16
+161218a7d3506a7f
+=== plugin-manifest-08.toml/set_string_quotes
+fingerprint 16
+f535bf545b2cc22d
+=== plugin-manifest-08.toml/set_string_backslash
+fingerprint 16
+adac9188830811ed
+=== plugin-manifest-08.toml/set_through_value
+fingerprint 16
+a605251b2bd8157c
+=== plugin-manifest-08.toml/set_deep_new
+fingerprint 16
+d2313b6b192efb13
+=== plugin-manifest-08.toml/set_dotted_existing
+fingerprint 16
+a82f6f448faa3428
+=== plugin-manifest-08.toml/active_profile
+fingerprint 16
+8f66924bc08022b5
+=== plugin-manifest-08.toml/padding_full
+fingerprint 16
+e743efa80309fd09
+=== plugin-manifest-08.toml/padding_unbounded
+fingerprint 16
+47df4d6776642ebf
+=== plugin-manifest-09.toml/set_new_section
+fingerprint 16
+31e145ea3d3503bc
+=== plugin-manifest-09.toml/set_existing_section
+fingerprint 16
+fde187055c1b155d
+=== plugin-manifest-09.toml/set_replace_value
+fingerprint 16
+78f957bd605af090
+=== plugin-manifest-09.toml/set_top_level
+fingerprint 16
+87b7243a4ee5b65f
+=== plugin-manifest-09.toml/set_bool
+fingerprint 16
+92a1553f29d0cc78
+=== plugin-manifest-09.toml/set_float
+fingerprint 16
+8ef872db3030f42b
+=== plugin-manifest-09.toml/set_float_integral
+fingerprint 16
+1b7be1aa4148ea44
+=== plugin-manifest-09.toml/set_negative
+fingerprint 16
+ccdfa6441da13df3
+=== plugin-manifest-09.toml/set_string_quotes
+fingerprint 16
+f16f7bfefb7b137f
+=== plugin-manifest-09.toml/set_string_backslash
+fingerprint 16
+8af53b493425bcfb
+=== plugin-manifest-09.toml/set_through_value
+fingerprint 16
+3167dd7184ee4e70
+=== plugin-manifest-09.toml/set_deep_new
+fingerprint 16
+8f5cdb13e6bca565
+=== plugin-manifest-09.toml/set_dotted_existing
+fingerprint 16
+8532b81148515bce
+=== plugin-manifest-09.toml/active_profile
+fingerprint 16
+fdc358ca5663f57f
+=== plugin-manifest-09.toml/padding_full
+fingerprint 16
+b06f2ec156387fa5
+=== plugin-manifest-09.toml/padding_unbounded
+fingerprint 16
+774b7a203a9c918f
+=== plugin-manifest-10.toml/set_new_section
+fingerprint 16
+3b6ec33486c81dfb
+=== plugin-manifest-10.toml/set_existing_section
+fingerprint 16
+0a84a70d3d5b9ae6
+=== plugin-manifest-10.toml/set_replace_value
+fingerprint 16
+b97c252170b53187
+=== plugin-manifest-10.toml/set_top_level
+fingerprint 16
+d6c9415107f4b984
+=== plugin-manifest-10.toml/set_bool
+fingerprint 16
+f797af995502cf3f
+=== plugin-manifest-10.toml/set_float
+fingerprint 16
+265c52ab9acbf058
+=== plugin-manifest-10.toml/set_float_integral
+fingerprint 16
+0c7d64e59f30ee63
+=== plugin-manifest-10.toml/set_negative
+fingerprint 16
+a215c71f903958c0
+=== plugin-manifest-10.toml/set_string_quotes
+fingerprint 16
+14a3fd1149470814
+=== plugin-manifest-10.toml/set_string_backslash
+fingerprint 16
+5b20d6f3be132c80
+=== plugin-manifest-10.toml/set_through_value
+fingerprint 16
+3d3a256c353933c7
+=== plugin-manifest-10.toml/set_deep_new
+fingerprint 16
+86f83838fab28596
+=== plugin-manifest-10.toml/set_dotted_existing
+fingerprint 16
+5de0766872b3e0f1
+=== plugin-manifest-10.toml/active_profile
+fingerprint 16
+806fefb1f268e2dc
+=== plugin-manifest-10.toml/padding_full
+fingerprint 16
+018a04d93a63c52c
+=== plugin-manifest-10.toml/padding_unbounded
+fingerprint 16
+71e5ab9dd10b0d40
+=== plugin-manifest-11.toml/set_new_section
+fingerprint 16
+1a2f6a485c5d7c54
+=== plugin-manifest-11.toml/set_existing_section
+fingerprint 16
+a39ab678532353dd
+=== plugin-manifest-11.toml/set_replace_value
+fingerprint 16
+52a0b54c64c12964
+=== plugin-manifest-11.toml/set_top_level
+fingerprint 16
+b9cbbe40b9b70deb
+=== plugin-manifest-11.toml/set_bool
+fingerprint 16
+aef93a172cb84b2c
+=== plugin-manifest-11.toml/set_float
+fingerprint 16
+44fd7f20875a33df
+=== plugin-manifest-11.toml/set_float_integral
+fingerprint 16
+e0fd48a1df62fde4
+=== plugin-manifest-11.toml/set_negative
+fingerprint 16
+6a5dbb6170f0842f
+=== plugin-manifest-11.toml/set_string_quotes
+fingerprint 16
+806172cb656340a7
+=== plugin-manifest-11.toml/set_string_backslash
+fingerprint 16
+ba06dd47df87444b
+=== plugin-manifest-11.toml/set_through_value
+fingerprint 16
+72f37a917fdc4478
+=== plugin-manifest-11.toml/set_deep_new
+fingerprint 16
+08bdb5b2df4359c9
+=== plugin-manifest-11.toml/set_dotted_existing
+fingerprint 16
+cb5f8d8b55c7af0a
+=== plugin-manifest-11.toml/active_profile
+fingerprint 16
+d403daa00c02f407
+=== plugin-manifest-11.toml/padding_full
+fingerprint 16
+46822640ac60de63
+=== plugin-manifest-11.toml/padding_unbounded
+fingerprint 16
+05a6b4a45df37687
+=== plugin-manifest-12.toml/set_new_section
+fingerprint 16
+78e9cd1d304c597e
+=== plugin-manifest-12.toml/set_existing_section
+fingerprint 16
+1b6ee4efde5a5ecf
+=== plugin-manifest-12.toml/set_replace_value
+fingerprint 16
+3dbc55dec3cab850
+=== plugin-manifest-12.toml/set_top_level
+fingerprint 16
+499c3deaf95aab2b
+=== plugin-manifest-12.toml/set_bool
+fingerprint 16
+1cc835b8124eef8a
+=== plugin-manifest-12.toml/set_float
+fingerprint 16
+bf5927e7bfc108d5
+=== plugin-manifest-12.toml/set_float_integral
+fingerprint 16
+0b48f81eb937fbc8
+=== plugin-manifest-12.toml/set_negative
+fingerprint 16
+97677d48a4c27e07
+=== plugin-manifest-12.toml/set_string_quotes
+fingerprint 16
+024f35a188202de5
+=== plugin-manifest-12.toml/set_string_backslash
+fingerprint 16
+3269fce59c4fe605
+=== plugin-manifest-12.toml/set_through_value
+fingerprint 16
+899b2afd71b86cf4
+=== plugin-manifest-12.toml/set_deep_new
+fingerprint 16
+adcf3ee78804857b
+=== plugin-manifest-12.toml/set_dotted_existing
+fingerprint 16
+bf08681ef112dfd0
+=== plugin-manifest-12.toml/active_profile
+fingerprint 16
+26d9d8fefe9e914d
+=== plugin-manifest-12.toml/padding_full
+fingerprint 16
+1f1a68f22f5a7c17
+=== plugin-manifest-12.toml/padding_unbounded
+fingerprint 16
+63642583e5b2f12b
+=== plugin-manifest-13.toml/set_new_section
+fingerprint 16
+6e4cefb5aca211b8
+=== plugin-manifest-13.toml/set_existing_section
+fingerprint 16
+bf6bfd140c127d15
+=== plugin-manifest-13.toml/set_replace_value
+fingerprint 16
+80922a8614d11966
+=== plugin-manifest-13.toml/set_top_level
+fingerprint 16
+7bedef0e9c34c521
+=== plugin-manifest-13.toml/set_bool
+fingerprint 16
+45e8932423399098
+=== plugin-manifest-13.toml/set_float
+fingerprint 16
+246d9c1334cc69fb
+=== plugin-manifest-13.toml/set_float_integral
+fingerprint 16
+5889543642c8694a
+=== plugin-manifest-13.toml/set_negative
+fingerprint 16
+e229f68fdb071685
+=== plugin-manifest-13.toml/set_string_quotes
+fingerprint 16
+d8b38c9c71404767
+=== plugin-manifest-13.toml/set_string_backslash
+fingerprint 16
+cd45269ee0122dff
+=== plugin-manifest-13.toml/set_through_value
+fingerprint 16
+247b39948189da46
+=== plugin-manifest-13.toml/set_deep_new
+fingerprint 16
+810debd1cf0d453d
+=== plugin-manifest-13.toml/set_dotted_existing
+fingerprint 16
+1fa7cff2b222c09a
+=== plugin-manifest-13.toml/active_profile
+fingerprint 16
+477b462d6df309f7
+=== plugin-manifest-13.toml/padding_full
+fingerprint 16
+540459f3537d57f9
+=== plugin-manifest-13.toml/padding_unbounded
+fingerprint 16
+4fe8c93ec0ece275
+=== plugin-manifest-14.toml/set_new_section
+fingerprint 16
+bb4b57210ae8b0c3
+=== plugin-manifest-14.toml/set_existing_section
+fingerprint 16
+56e861d9479efc8c
+=== plugin-manifest-14.toml/set_replace_value
+fingerprint 16
+e9e40357aabf00f7
+=== plugin-manifest-14.toml/set_top_level
+fingerprint 16
+9f223d8aa19f2a06
+=== plugin-manifest-14.toml/set_bool
+fingerprint 16
+5c6f799036390e7f
+=== plugin-manifest-14.toml/set_float
+fingerprint 16
+4fa2f7d8231f2492
+=== plugin-manifest-14.toml/set_float_integral
+fingerprint 16
+28f562796dc7b24b
+=== plugin-manifest-14.toml/set_negative
+fingerprint 16
+4b8219db8d8bfefa
+=== plugin-manifest-14.toml/set_string_quotes
+fingerprint 16
+4b40e4b4e0c887f6
+=== plugin-manifest-14.toml/set_string_backslash
+fingerprint 16
+ce9f7b9fb84a9462
+=== plugin-manifest-14.toml/set_through_value
+fingerprint 16
+70966bd8037e4937
+=== plugin-manifest-14.toml/set_deep_new
+fingerprint 16
+e1d912676037de74
+=== plugin-manifest-14.toml/set_dotted_existing
+fingerprint 16
+e67342d1b1c90335
+=== plugin-manifest-14.toml/active_profile
+fingerprint 16
+d561d57d865bff16
+=== plugin-manifest-14.toml/padding_full
+fingerprint 16
+f61a127198591c36
+=== plugin-manifest-14.toml/padding_unbounded
+fingerprint 16
+62839211492034e2
+=== plugin-manifest-15.toml/set_new_section
+fingerprint 16
+1bf4423ed1e184c6
+=== plugin-manifest-15.toml/set_existing_section
+fingerprint 16
+8c5e38841f1120a7
+=== plugin-manifest-15.toml/set_replace_value
+fingerprint 16
+f7d0d60e5bb43bd8
+=== plugin-manifest-15.toml/set_top_level
+fingerprint 16
+057ee44836d4c703
+=== plugin-manifest-15.toml/set_bool
+fingerprint 16
+892fcb67c295b282
+=== plugin-manifest-15.toml/set_float
+fingerprint 16
+05e350eac5c75bed
+=== plugin-manifest-15.toml/set_float_integral
+fingerprint 16
+03a7dc0926fbf410
+=== plugin-manifest-15.toml/set_negative
+fingerprint 16
+81cff85d269064ff
+=== plugin-manifest-15.toml/set_string_quotes
+fingerprint 16
+cd06196b1f417dad
+=== plugin-manifest-15.toml/set_string_backslash
+fingerprint 16
+2ff4b02efffef16d
+=== plugin-manifest-15.toml/set_through_value
+fingerprint 16
+927fe3bcd8bfa7fc
+=== plugin-manifest-15.toml/set_deep_new
+fingerprint 16
+fbc230c838f64e93
+=== plugin-manifest-15.toml/set_dotted_existing
+fingerprint 16
+21d294f1d03ebba8
+=== plugin-manifest-15.toml/active_profile
+fingerprint 16
+6736ec628494de35
+=== plugin-manifest-15.toml/padding_full
+fingerprint 16
+ce10e3cc3db8ff3d
+=== plugin-manifest-15.toml/padding_unbounded
+fingerprint 16
+4bc861d6f14745df
+=== plugin-manifest-16.toml/set_new_section
+fingerprint 16
+32a517bbe16977b2
+=== plugin-manifest-16.toml/set_existing_section
+fingerprint 16
+f4f011be1c5a4d63
+=== plugin-manifest-16.toml/set_replace_value
+fingerprint 16
+5e91bc19df425f3c
+=== plugin-manifest-16.toml/set_top_level
+fingerprint 16
+4039da221527a087
+=== plugin-manifest-16.toml/set_bool
+fingerprint 16
+f0804fb6b39589d6
+=== plugin-manifest-16.toml/set_float
+fingerprint 16
+e129a1e6e434eea1
+=== plugin-manifest-16.toml/set_float_integral
+fingerprint 16
+411593bcd58998dc
+=== plugin-manifest-16.toml/set_negative
+fingerprint 16
+3011f34ac734e243
+=== plugin-manifest-16.toml/set_string_quotes
+fingerprint 16
+8b24a9f847280c59
+=== plugin-manifest-16.toml/set_string_backslash
+fingerprint 16
+cb9fa434d7fbc869
+=== plugin-manifest-16.toml/set_through_value
+fingerprint 16
+c957dfb013bb1340
+=== plugin-manifest-16.toml/set_deep_new
+fingerprint 16
+63dc05dadc1d94a7
+=== plugin-manifest-16.toml/set_dotted_existing
+fingerprint 16
+aba3614f292d2d24
+=== plugin-manifest-16.toml/active_profile
+fingerprint 16
+c66318d5526cf479
+=== plugin-manifest-16.toml/padding_full
+fingerprint 16
+efbd436a1f8d992d
+=== plugin-manifest-16.toml/padding_unbounded
+fingerprint 16
+d4816a3570063857
+=== plugin-manifest-17.toml/set_new_section
+fingerprint 16
+5eeb8cf56f8364e8
+=== plugin-manifest-17.toml/set_existing_section
+fingerprint 16
+b4a8776be79803d7
+=== plugin-manifest-17.toml/set_replace_value
+fingerprint 16
+9442c24c574940f8
+=== plugin-manifest-17.toml/set_top_level
+fingerprint 16
+813d7172d7b42109
+=== plugin-manifest-17.toml/set_bool
+fingerprint 16
+11cc50b0ecd93e20
+=== plugin-manifest-17.toml/set_float
+fingerprint 16
+4a766923743856e5
+=== plugin-manifest-17.toml/set_float_integral
+fingerprint 16
+11859079aa28ddf8
+=== plugin-manifest-17.toml/set_negative
+fingerprint 16
+dbeac840b2b0ae35
+=== plugin-manifest-17.toml/set_string_quotes
+fingerprint 16
+1d4caca9d96bce8d
+=== plugin-manifest-17.toml/set_string_backslash
+fingerprint 16
+26636cae872d5e91
+=== plugin-manifest-17.toml/set_through_value
+fingerprint 16
+dd3dc5b6099976bc
+=== plugin-manifest-17.toml/set_deep_new
+fingerprint 16
+343400d5d52efac3
+=== plugin-manifest-17.toml/set_dotted_existing
+fingerprint 16
+685131b52f41f20a
+=== plugin-manifest-17.toml/active_profile
+fingerprint 16
+49a9116d1b4a8b2d
+=== plugin-manifest-17.toml/padding_full
+fingerprint 16
+9a3d3e57ae1ff2c3
+=== plugin-manifest-17.toml/padding_unbounded
+fingerprint 16
+7fb9f00d2935ab25
+=== plugins_agents-plugin_rules_amp.toml/set_new_section
+fingerprint 16
+5366d2662151afb2
+=== plugins_agents-plugin_rules_amp.toml/set_existing_section
+fingerprint 16
+8c010c25c1798563
+=== plugins_agents-plugin_rules_amp.toml/set_replace_value
+fingerprint 16
+b7ffb2868c6d473c
+=== plugins_agents-plugin_rules_amp.toml/set_top_level
+fingerprint 16
+d737ad34a9c91a67
+=== plugins_agents-plugin_rules_amp.toml/set_bool
+fingerprint 16
+9d11b69c6eec81d6
+=== plugins_agents-plugin_rules_amp.toml/set_float
+fingerprint 16
+8c59fda67a0de6a1
+=== plugins_agents-plugin_rules_amp.toml/set_float_integral
+fingerprint 16
+9a838a2982b480dc
+=== plugins_agents-plugin_rules_amp.toml/set_negative
+fingerprint 16
+06d217ea298d8a43
+=== plugins_agents-plugin_rules_amp.toml/set_string_quotes
+fingerprint 16
+0f2e083652f6c459
+=== plugins_agents-plugin_rules_amp.toml/set_string_backslash
+fingerprint 16
+76cffff46dd4c069
+=== plugins_agents-plugin_rules_amp.toml/set_through_value
+fingerprint 16
+9e4031243b7d3b40
+=== plugins_agents-plugin_rules_amp.toml/set_deep_new
+fingerprint 16
+849dc0851c05cca7
+=== plugins_agents-plugin_rules_amp.toml/set_dotted_existing
+fingerprint 16
+61809554ca70a524
+=== plugins_agents-plugin_rules_amp.toml/active_profile
+fingerprint 16
+4a6c77135e3bac79
+=== plugins_agents-plugin_rules_amp.toml/padding_full
+fingerprint 16
+0080c1ca526facfd
+=== plugins_agents-plugin_rules_amp.toml/padding_unbounded
+fingerprint 16
+e2d8a6599936e997
+=== plugins_agents-plugin_rules_antigravity.toml/set_new_section
+fingerprint 16
+4546a5f75fceec92
+=== plugins_agents-plugin_rules_antigravity.toml/set_existing_section
+fingerprint 16
+d20b92a4851184c3
+=== plugins_agents-plugin_rules_antigravity.toml/set_replace_value
+fingerprint 16
+eadb412a3bdd96dc
+=== plugins_agents-plugin_rules_antigravity.toml/set_top_level
+fingerprint 16
+0fc4af1e3933dfe7
+=== plugins_agents-plugin_rules_antigravity.toml/set_bool
+fingerprint 16
+0315867dc75ad3f6
+=== plugins_agents-plugin_rules_antigravity.toml/set_float
+fingerprint 16
+89dd6c11355154c1
+=== plugins_agents-plugin_rules_antigravity.toml/set_float_integral
+fingerprint 16
+760ea1065da70d7c
+=== plugins_agents-plugin_rules_antigravity.toml/set_negative
+fingerprint 16
+d3ecd51e28c4a0e3
+=== plugins_agents-plugin_rules_antigravity.toml/set_string_quotes
+fingerprint 16
+fcb0716481897879
+=== plugins_agents-plugin_rules_antigravity.toml/set_string_backslash
+fingerprint 16
+95fd1c2597a91b09
+=== plugins_agents-plugin_rules_antigravity.toml/set_through_value
+fingerprint 16
+59c00c80cb3a68e0
+=== plugins_agents-plugin_rules_antigravity.toml/set_deep_new
+fingerprint 16
+222691c9e68830c7
+=== plugins_agents-plugin_rules_antigravity.toml/set_dotted_existing
+fingerprint 16
+bbe92e57406d04c4
+=== plugins_agents-plugin_rules_antigravity.toml/active_profile
+fingerprint 16
+20710530399e02d9
+=== plugins_agents-plugin_rules_antigravity.toml/padding_full
+fingerprint 16
+72edd4305163a4f7
+=== plugins_agents-plugin_rules_antigravity.toml/padding_unbounded
+fingerprint 16
+db461feba9adfbe3
+=== plugins_agents-plugin_rules_bcode.toml/set_new_section
+fingerprint 16
+b0dcc658fc00f7bf
+=== plugins_agents-plugin_rules_bcode.toml/set_existing_section
+fingerprint 16
+82413b1503f0d47a
+=== plugins_agents-plugin_rules_bcode.toml/set_replace_value
+fingerprint 16
+861e46b67c8e2983
+=== plugins_agents-plugin_rules_bcode.toml/set_top_level
+fingerprint 16
+785be3700a857700
+=== plugins_agents-plugin_rules_bcode.toml/set_bool
+fingerprint 16
+1943d28a857c217b
+=== plugins_agents-plugin_rules_bcode.toml/set_float
+fingerprint 16
+6437e816e9bfca54
+=== plugins_agents-plugin_rules_bcode.toml/set_float_integral
+fingerprint 16
+32c4eae08ed098a7
+=== plugins_agents-plugin_rules_bcode.toml/set_negative
+fingerprint 16
+43d77976553f06fc
+=== plugins_agents-plugin_rules_bcode.toml/set_string_quotes
+fingerprint 16
+70c55aa55b44be98
+=== plugins_agents-plugin_rules_bcode.toml/set_string_backslash
+fingerprint 16
+b80da8f724154334
+=== plugins_agents-plugin_rules_bcode.toml/set_through_value
+fingerprint 16
+ae8fc64614b87d43
+=== plugins_agents-plugin_rules_bcode.toml/set_deep_new
+fingerprint 16
+f6348488922ddae2
+=== plugins_agents-plugin_rules_bcode.toml/set_dotted_existing
+fingerprint 16
+896e640040136185
+=== plugins_agents-plugin_rules_bcode.toml/active_profile
+fingerprint 16
+f56002d7188a76f8
+=== plugins_agents-plugin_rules_bcode.toml/padding_full
+fingerprint 16
+f701b01142a082b4
+=== plugins_agents-plugin_rules_bcode.toml/padding_unbounded
+fingerprint 16
+864ffb15926fbe40
+=== plugins_agents-plugin_rules_claude.toml/set_new_section
+fingerprint 16
+670d666d4977d78f
+=== plugins_agents-plugin_rules_claude.toml/set_existing_section
+fingerprint 16
+fabd6f63596791ca
+=== plugins_agents-plugin_rules_claude.toml/set_replace_value
+fingerprint 16
+5a3b23be6d9364f3
+=== plugins_agents-plugin_rules_claude.toml/set_top_level
+fingerprint 16
+6715c832081af9f8
+=== plugins_agents-plugin_rules_claude.toml/set_bool
+fingerprint 16
+bbebb66c6969b70b
+=== plugins_agents-plugin_rules_claude.toml/set_float
+fingerprint 16
+b81c78935d0702a4
+=== plugins_agents-plugin_rules_claude.toml/set_float_integral
+fingerprint 16
+1458c13e09b90b37
+=== plugins_agents-plugin_rules_claude.toml/set_negative
+fingerprint 16
+7c965a129426b9ec
+=== plugins_agents-plugin_rules_claude.toml/set_string_quotes
+fingerprint 16
+4047b51825b15fe8
+=== plugins_agents-plugin_rules_claude.toml/set_string_backslash
+fingerprint 16
+45b6f6ad6ca67bc4
+=== plugins_agents-plugin_rules_claude.toml/set_through_value
+fingerprint 16
+57b23460d6adee13
+=== plugins_agents-plugin_rules_claude.toml/set_deep_new
+fingerprint 16
+03f72d4519ad1cb2
+=== plugins_agents-plugin_rules_claude.toml/set_dotted_existing
+fingerprint 16
+56192b7e89d58d95
+=== plugins_agents-plugin_rules_claude.toml/active_profile
+fingerprint 16
+a9fbb4e012e02668
+=== plugins_agents-plugin_rules_claude.toml/padding_full
+fingerprint 16
+4cb8327bf659f4ca
+=== plugins_agents-plugin_rules_claude.toml/padding_unbounded
+fingerprint 16
+3c0ae11551e1fda8
+=== plugins_agents-plugin_rules_cline.toml/set_new_section
+fingerprint 16
+bd978336ffe236cb
+=== plugins_agents-plugin_rules_cline.toml/set_existing_section
+fingerprint 16
+ffa8e2485c854bb6
+=== plugins_agents-plugin_rules_cline.toml/set_replace_value
+fingerprint 16
+ecd18c13de93a177
+=== plugins_agents-plugin_rules_cline.toml/set_top_level
+fingerprint 16
+a2a412b366c054dc
+=== plugins_agents-plugin_rules_cline.toml/set_bool
+fingerprint 16
+dcc60319867cdccf
+=== plugins_agents-plugin_rules_cline.toml/set_float
+fingerprint 16
+8409806f483c1468
+=== plugins_agents-plugin_rules_cline.toml/set_float_integral
+fingerprint 16
+63dd326a1a3f2ab3
+=== plugins_agents-plugin_rules_cline.toml/set_negative
+fingerprint 16
+c9356d6251ae3530
+=== plugins_agents-plugin_rules_cline.toml/set_string_quotes
+fingerprint 16
+3b9f4c0b77d80aa4
+=== plugins_agents-plugin_rules_cline.toml/set_string_backslash
+fingerprint 16
+a13a32d54f807510
+=== plugins_agents-plugin_rules_cline.toml/set_through_value
+fingerprint 16
+83180e0fa56d0217
+=== plugins_agents-plugin_rules_cline.toml/set_deep_new
+fingerprint 16
+36a67585c24a4b26
+=== plugins_agents-plugin_rules_cline.toml/set_dotted_existing
+fingerprint 16
+8a79597316870f81
+=== plugins_agents-plugin_rules_cline.toml/active_profile
+fingerprint 16
+95ee355f4d4de60c
+=== plugins_agents-plugin_rules_cline.toml/padding_full
+fingerprint 16
+a4f3bc0c814ef590
+=== plugins_agents-plugin_rules_cline.toml/padding_unbounded
+fingerprint 16
+45ac336916c79fdc
+=== plugins_agents-plugin_rules_codex.toml/set_new_section
+fingerprint 16
+32ceb98929890feb
+=== plugins_agents-plugin_rules_codex.toml/set_existing_section
+fingerprint 16
+471c5f75f5f667d6
+=== plugins_agents-plugin_rules_codex.toml/set_replace_value
+fingerprint 16
+06076d8fd2ea74d7
+=== plugins_agents-plugin_rules_codex.toml/set_top_level
+fingerprint 16
+dd04fbaafd884f24
+=== plugins_agents-plugin_rules_codex.toml/set_bool
+fingerprint 16
+952bab228432c72f
+=== plugins_agents-plugin_rules_codex.toml/set_float
+fingerprint 16
+09580426ff9d5148
+=== plugins_agents-plugin_rules_codex.toml/set_float_integral
+fingerprint 16
+a9d4973dded31d93
+=== plugins_agents-plugin_rules_codex.toml/set_negative
+fingerprint 16
+8948f825c3a0b890
+=== plugins_agents-plugin_rules_codex.toml/set_string_quotes
+fingerprint 16
+0bcad968795c7e84
+=== plugins_agents-plugin_rules_codex.toml/set_string_backslash
+fingerprint 16
+586d09f7b1392670
+=== plugins_agents-plugin_rules_codex.toml/set_through_value
+fingerprint 16
+917d004952b0c077
+=== plugins_agents-plugin_rules_codex.toml/set_deep_new
+fingerprint 16
+2ef6e53f80c9d186
+=== plugins_agents-plugin_rules_codex.toml/set_dotted_existing
+fingerprint 16
+1a3cdb7882f7bc61
+=== plugins_agents-plugin_rules_codex.toml/active_profile
+fingerprint 16
+8c35f9933bd78c2c
+=== plugins_agents-plugin_rules_codex.toml/padding_full
+fingerprint 16
+d739f3bba8020454
+=== plugins_agents-plugin_rules_codex.toml/padding_unbounded
+fingerprint 16
+5b4d52cc6e421e10
+=== plugins_agents-plugin_rules_cursor.toml/set_new_section
+fingerprint 16
+547d6fb16b725780
+=== plugins_agents-plugin_rules_cursor.toml/set_existing_section
+fingerprint 16
+252b42457a8a6ecd
+=== plugins_agents-plugin_rules_cursor.toml/set_replace_value
+fingerprint 16
+14cfe4d63fa19e6e
+=== plugins_agents-plugin_rules_cursor.toml/set_top_level
+fingerprint 16
+b31b81e3d4f5dc79
+=== plugins_agents-plugin_rules_cursor.toml/set_bool
+fingerprint 16
+59feacd8b2e7a9f0
+=== plugins_agents-plugin_rules_cursor.toml/set_float
+fingerprint 16
+50baba05d6661253
+=== plugins_agents-plugin_rules_cursor.toml/set_float_integral
+fingerprint 16
+9bb03588236f6052
+=== plugins_agents-plugin_rules_cursor.toml/set_negative
+fingerprint 16
+c9c26373eda10e7d
+=== plugins_agents-plugin_rules_cursor.toml/set_string_quotes
+fingerprint 16
+f17de75be405b12f
+=== plugins_agents-plugin_rules_cursor.toml/set_string_backslash
+fingerprint 16
+3602f290ad91c0c7
+=== plugins_agents-plugin_rules_cursor.toml/set_through_value
+fingerprint 16
+756ac46d94b15c8e
+=== plugins_agents-plugin_rules_cursor.toml/set_deep_new
+fingerprint 16
+2946ad890ed93af5
+=== plugins_agents-plugin_rules_cursor.toml/set_dotted_existing
+fingerprint 16
+c70cae8c1f75ac32
+=== plugins_agents-plugin_rules_cursor.toml/active_profile
+fingerprint 16
+31dc6e339e27739f
+=== plugins_agents-plugin_rules_cursor.toml/padding_full
+fingerprint 16
+9b5eed0f2d0ca3c9
+=== plugins_agents-plugin_rules_cursor.toml/padding_unbounded
+fingerprint 16
+8119095a068a5f55
+=== plugins_agents-plugin_rules_devin.toml/set_new_section
+fingerprint 16
+73ba153923b2976b
+=== plugins_agents-plugin_rules_devin.toml/set_existing_section
+fingerprint 16
+8dce7f05b6fbdf56
+=== plugins_agents-plugin_rules_devin.toml/set_replace_value
+fingerprint 16
+fe0bbbbfe5bc0f57
+=== plugins_agents-plugin_rules_devin.toml/set_top_level
+fingerprint 16
+ff2ac516fcd0047c
+=== plugins_agents-plugin_rules_devin.toml/set_bool
+fingerprint 16
+cfd1c71f20a0daaf
+=== plugins_agents-plugin_rules_devin.toml/set_float
+fingerprint 16
+fb33b27bf26a84c8
+=== plugins_agents-plugin_rules_devin.toml/set_float_integral
+fingerprint 16
+a1d8e56df1a4b813
+=== plugins_agents-plugin_rules_devin.toml/set_negative
+fingerprint 16
+e0884531e0774f10
+=== plugins_agents-plugin_rules_devin.toml/set_string_quotes
+fingerprint 16
+a0ecd3db8eb72e04
+=== plugins_agents-plugin_rules_devin.toml/set_string_backslash
+fingerprint 16
+4a48b84ca40659f0
+=== plugins_agents-plugin_rules_devin.toml/set_through_value
+fingerprint 16
+ec130f84cf832ef7
+=== plugins_agents-plugin_rules_devin.toml/set_deep_new
+fingerprint 16
+6fe240ef7af35906
+=== plugins_agents-plugin_rules_devin.toml/set_dotted_existing
+fingerprint 16
+43152e8bb71c57e1
+=== plugins_agents-plugin_rules_devin.toml/active_profile
+fingerprint 16
+2157f40651323bac
+=== plugins_agents-plugin_rules_devin.toml/padding_full
+fingerprint 16
+3c80ecdb65cb1406
+=== plugins_agents-plugin_rules_devin.toml/padding_unbounded
+fingerprint 16
+ab87fd9608f6e808
+=== plugins_agents-plugin_rules_droid.toml/set_new_section
+fingerprint 16
+9be7144127b95a15
+=== plugins_agents-plugin_rules_droid.toml/set_existing_section
+fingerprint 16
+689f722ce25cb84c
+=== plugins_agents-plugin_rules_droid.toml/set_replace_value
+fingerprint 16
+00319e8f086db18d
+=== plugins_agents-plugin_rules_droid.toml/set_top_level
+fingerprint 16
+b9057f099ab7627a
+=== plugins_agents-plugin_rules_droid.toml/set_bool
+fingerprint 16
+23c1b90f531818b5
+=== plugins_agents-plugin_rules_droid.toml/set_float
+fingerprint 16
+13d31b86759fb1ee
+=== plugins_agents-plugin_rules_droid.toml/set_float_integral
+fingerprint 16
+89bcb3a140bc5e85
+=== plugins_agents-plugin_rules_droid.toml/set_negative
+fingerprint 16
+8dd28caea21026fe
+=== plugins_agents-plugin_rules_droid.toml/set_string_quotes
+fingerprint 16
+41341c9a9f2b95de
+=== plugins_agents-plugin_rules_droid.toml/set_string_backslash
+fingerprint 16
+e7f850e6f539d24a
+=== plugins_agents-plugin_rules_droid.toml/set_through_value
+fingerprint 16
+6419cd5cc145f8b9
+=== plugins_agents-plugin_rules_droid.toml/set_deep_new
+fingerprint 16
+97c33fe01d344a98
+=== plugins_agents-plugin_rules_droid.toml/set_dotted_existing
+fingerprint 16
+0e260f0aec11bf13
+=== plugins_agents-plugin_rules_droid.toml/active_profile
+fingerprint 16
+d4fad24302c10186
+=== plugins_agents-plugin_rules_droid.toml/padding_full
+fingerprint 16
+932c68465aa60f8c
+=== plugins_agents-plugin_rules_droid.toml/padding_unbounded
+fingerprint 16
+4997e42ec9bfc2ea
+=== plugins_agents-plugin_rules_gemini.toml/set_new_section
+fingerprint 16
+2aa0cf8b1318d23d
+=== plugins_agents-plugin_rules_gemini.toml/set_existing_section
+fingerprint 16
+1b57a2df44f4c384
+=== plugins_agents-plugin_rules_gemini.toml/set_replace_value
+fingerprint 16
+fb94d70781cb05b5
+=== plugins_agents-plugin_rules_gemini.toml/set_top_level
+fingerprint 16
+47fc1a5bcdb04f62
+=== plugins_agents-plugin_rules_gemini.toml/set_bool
+fingerprint 16
+c7854f40a69aafad
+=== plugins_agents-plugin_rules_gemini.toml/set_float
+fingerprint 16
+de63948998ee2f66
+=== plugins_agents-plugin_rules_gemini.toml/set_float_integral
+fingerprint 16
+954e54b8a35c760d
+=== plugins_agents-plugin_rules_gemini.toml/set_negative
+fingerprint 16
+a4b3150f4fd75d36
+=== plugins_agents-plugin_rules_gemini.toml/set_string_quotes
+fingerprint 16
+7a71f040b6e18ce6
+=== plugins_agents-plugin_rules_gemini.toml/set_string_backslash
+fingerprint 16
+6f18fae3c54595f2
+=== plugins_agents-plugin_rules_gemini.toml/set_through_value
+fingerprint 16
+268468b959e39ac1
+=== plugins_agents-plugin_rules_gemini.toml/set_deep_new
+fingerprint 16
+4f727b2ae3178650
+=== plugins_agents-plugin_rules_gemini.toml/set_dotted_existing
+fingerprint 16
+3c2e1427387df4ab
+=== plugins_agents-plugin_rules_gemini.toml/active_profile
+fingerprint 16
+268138f6f82d4f2e
+=== plugins_agents-plugin_rules_gemini.toml/padding_full
+fingerprint 16
+06cbdbc8bfee766a
+=== plugins_agents-plugin_rules_gemini.toml/padding_unbounded
+fingerprint 16
+4d04e374ffa29d76
+=== plugins_agents-plugin_rules_github-copilot.toml/set_new_section
+fingerprint 16
+4f008b541018b505
+=== plugins_agents-plugin_rules_github-copilot.toml/set_existing_section
+fingerprint 16
+cb54dcbd5015397c
+=== plugins_agents-plugin_rules_github-copilot.toml/set_replace_value
+fingerprint 16
+a63679315372d41d
+=== plugins_agents-plugin_rules_github-copilot.toml/set_top_level
+fingerprint 16
+4bdf5eaf75950fc2
+=== plugins_agents-plugin_rules_github-copilot.toml/set_bool
+fingerprint 16
+6be9e51a84f00ee5
+=== plugins_agents-plugin_rules_github-copilot.toml/set_float
+fingerprint 16
+3a38a82c0a9d0e9e
+=== plugins_agents-plugin_rules_github-copilot.toml/set_float_integral
+fingerprint 16
+ec0039dd9891cc75
+=== plugins_agents-plugin_rules_github-copilot.toml/set_negative
+fingerprint 16
+e5cccce6a114064e
+=== plugins_agents-plugin_rules_github-copilot.toml/set_string_quotes
+fingerprint 16
+80ab3246046c730e
+=== plugins_agents-plugin_rules_github-copilot.toml/set_string_backslash
+fingerprint 16
+c826f11ce0ce847a
+=== plugins_agents-plugin_rules_github-copilot.toml/set_through_value
+fingerprint 16
+68c325dc8946fa69
+=== plugins_agents-plugin_rules_github-copilot.toml/set_deep_new
+fingerprint 16
+390436d2bbe00c88
+=== plugins_agents-plugin_rules_github-copilot.toml/set_dotted_existing
+fingerprint 16
+07100a9088ddbc03
+=== plugins_agents-plugin_rules_github-copilot.toml/active_profile
+fingerprint 16
+3b92ad3b5b1f9296
+=== plugins_agents-plugin_rules_github-copilot.toml/padding_full
+fingerprint 16
+afaa380b9a5543b8
+=== plugins_agents-plugin_rules_github-copilot.toml/padding_unbounded
+fingerprint 16
+bb33d0b663038d66
+=== plugins_agents-plugin_rules_grok.toml/set_new_section
+fingerprint 16
+57aca36601cb0902
+=== plugins_agents-plugin_rules_grok.toml/set_existing_section
+fingerprint 16
+8861ac10f13fa333
+=== plugins_agents-plugin_rules_grok.toml/set_replace_value
+fingerprint 16
+eff6801ca2a09c2c
+=== plugins_agents-plugin_rules_grok.toml/set_top_level
+fingerprint 16
+c107a96d7a26da17
+=== plugins_agents-plugin_rules_grok.toml/set_bool
+fingerprint 16
+e71983a90decfde6
+=== plugins_agents-plugin_rules_grok.toml/set_float
+fingerprint 16
+4d10d300816803f1
+=== plugins_agents-plugin_rules_grok.toml/set_float_integral
+fingerprint 16
+64857f83f6b0deec
+=== plugins_agents-plugin_rules_grok.toml/set_negative
+fingerprint 16
+2b9d9c1b636f6b73
+=== plugins_agents-plugin_rules_grok.toml/set_string_quotes
+fingerprint 16
+b35ec6f5e91c1529
+=== plugins_agents-plugin_rules_grok.toml/set_string_backslash
+fingerprint 16
+2b33e9e0a38f16f9
+=== plugins_agents-plugin_rules_grok.toml/set_through_value
+fingerprint 16
+a56921cbc1e3ba50
+=== plugins_agents-plugin_rules_grok.toml/set_deep_new
+fingerprint 16
+6100fb93c1305db7
+=== plugins_agents-plugin_rules_grok.toml/set_dotted_existing
+fingerprint 16
+ba92efef583303f4
+=== plugins_agents-plugin_rules_grok.toml/active_profile
+fingerprint 16
+8d0ed8d039b52b69
+=== plugins_agents-plugin_rules_grok.toml/padding_full
+fingerprint 16
+0bb3e9f22ec852f5
+=== plugins_agents-plugin_rules_grok.toml/padding_unbounded
+fingerprint 16
+d1210b57eb96df47
+=== plugins_agents-plugin_rules_hermes.toml/set_new_section
+fingerprint 16
+3d3b877810f8cac4
+=== plugins_agents-plugin_rules_hermes.toml/set_existing_section
+fingerprint 16
+7d3567b920425771
+=== plugins_agents-plugin_rules_hermes.toml/set_replace_value
+fingerprint 16
+9190e41caa03ad0a
+=== plugins_agents-plugin_rules_hermes.toml/set_top_level
+fingerprint 16
+0ffbf596dcf5ae9d
+=== plugins_agents-plugin_rules_hermes.toml/set_bool
+fingerprint 16
+02c8657d05cfdefc
+=== plugins_agents-plugin_rules_hermes.toml/set_float
+fingerprint 16
+b29ee28a2495014f
+=== plugins_agents-plugin_rules_hermes.toml/set_float_integral
+fingerprint 16
+ad31061097e6f826
+=== plugins_agents-plugin_rules_hermes.toml/set_negative
+fingerprint 16
+05d41b3869a3a949
+=== plugins_agents-plugin_rules_hermes.toml/set_string_quotes
+fingerprint 16
+dddfc95014885363
+=== plugins_agents-plugin_rules_hermes.toml/set_string_backslash
+fingerprint 16
+b952de2056334e5b
+=== plugins_agents-plugin_rules_hermes.toml/set_through_value
+fingerprint 16
+5b7fa7935b2305da
+=== plugins_agents-plugin_rules_hermes.toml/set_deep_new
+fingerprint 16
+b988433a9dd755a1
+=== plugins_agents-plugin_rules_hermes.toml/set_dotted_existing
+fingerprint 16
+6406627a33a7d776
+=== plugins_agents-plugin_rules_hermes.toml/active_profile
+fingerprint 16
+c7a66ea2617877ab
+=== plugins_agents-plugin_rules_hermes.toml/padding_full
+fingerprint 16
+8a03d2328324dcf7
+=== plugins_agents-plugin_rules_hermes.toml/padding_unbounded
+fingerprint 16
+890f74cc31b274ad
+=== plugins_agents-plugin_rules_kilo.toml/set_new_section
+fingerprint 16
+b064e5eb45d442a2
+=== plugins_agents-plugin_rules_kilo.toml/set_existing_section
+fingerprint 16
+9b731224fe874ad3
+=== plugins_agents-plugin_rules_kilo.toml/set_replace_value
+fingerprint 16
+9b8ef8dfafa0d98c
+=== plugins_agents-plugin_rules_kilo.toml/set_top_level
+fingerprint 16
+a595685042171047
+=== plugins_agents-plugin_rules_kilo.toml/set_bool
+fingerprint 16
+d3aff87231f0d1c6
+=== plugins_agents-plugin_rules_kilo.toml/set_float
+fingerprint 16
+ee70fd1777461ad1
+=== plugins_agents-plugin_rules_kilo.toml/set_float_integral
+fingerprint 16
+1b97c80ce481c1cc
+=== plugins_agents-plugin_rules_kilo.toml/set_negative
+fingerprint 16
+e04c339d2dbd39d3
+=== plugins_agents-plugin_rules_kilo.toml/set_string_quotes
+fingerprint 16
+0e9e58125d0ea089
+=== plugins_agents-plugin_rules_kilo.toml/set_string_backslash
+fingerprint 16
+71ba5392afc59159
+=== plugins_agents-plugin_rules_kilo.toml/set_through_value
+fingerprint 16
+7d674cb4e46987b0
+=== plugins_agents-plugin_rules_kilo.toml/set_deep_new
+fingerprint 16
+8402ead8d1985d97
+=== plugins_agents-plugin_rules_kilo.toml/set_dotted_existing
+fingerprint 16
+fe62ecfa68f39b54
+=== plugins_agents-plugin_rules_kilo.toml/active_profile
+fingerprint 16
+98cabfcf0fdd4889
+=== plugins_agents-plugin_rules_kilo.toml/padding_full
+fingerprint 16
+7b9d131faecfc097
+=== plugins_agents-plugin_rules_kilo.toml/padding_unbounded
+fingerprint 16
+518dec5185e3612b
+=== plugins_agents-plugin_rules_kimi.toml/set_new_section
+fingerprint 16
+e7bc8876a48bff95
+=== plugins_agents-plugin_rules_kimi.toml/set_existing_section
+fingerprint 16
+3898f7c65fdb0dcc
+=== plugins_agents-plugin_rules_kimi.toml/set_replace_value
+fingerprint 16
+206bc5f624f6b60d
+=== plugins_agents-plugin_rules_kimi.toml/set_top_level
+fingerprint 16
+4893b080f4a1d902
+=== plugins_agents-plugin_rules_kimi.toml/set_bool
+fingerprint 16
+bdd6923a1b797a35
+=== plugins_agents-plugin_rules_kimi.toml/set_float
+fingerprint 16
+45ea1f6b871cb36e
+=== plugins_agents-plugin_rules_kimi.toml/set_float_integral
+fingerprint 16
+a9f6db085d456305
+=== plugins_agents-plugin_rules_kimi.toml/set_negative
+fingerprint 16
+760d1a8c244a177e
+=== plugins_agents-plugin_rules_kimi.toml/set_string_quotes
+fingerprint 16
+50f998942e04035e
+=== plugins_agents-plugin_rules_kimi.toml/set_string_backslash
+fingerprint 16
+1a0f54cc06b6d3ca
+=== plugins_agents-plugin_rules_kimi.toml/set_through_value
+fingerprint 16
+58ff3002ab5b2139
+=== plugins_agents-plugin_rules_kimi.toml/set_deep_new
+fingerprint 16
+e398b4159a06f018
+=== plugins_agents-plugin_rules_kimi.toml/set_dotted_existing
+fingerprint 16
+2dc9515d90d3c893
+=== plugins_agents-plugin_rules_kimi.toml/active_profile
+fingerprint 16
+e4c04e3c91996f06
+=== plugins_agents-plugin_rules_kimi.toml/padding_full
+fingerprint 16
+65679ab8531b2e38
+=== plugins_agents-plugin_rules_kimi.toml/padding_unbounded
+fingerprint 16
+e1ca6647cc404c0e
+=== plugins_agents-plugin_rules_kiro.toml/set_new_section
+fingerprint 16
+c8727adc9f3e6054
+=== plugins_agents-plugin_rules_kiro.toml/set_existing_section
+fingerprint 16
+b5f046b2ad03a181
+=== plugins_agents-plugin_rules_kiro.toml/set_replace_value
+fingerprint 16
+831c022599e9f67a
+=== plugins_agents-plugin_rules_kiro.toml/set_top_level
+fingerprint 16
+c7e1affab6900e7d
+=== plugins_agents-plugin_rules_kiro.toml/set_bool
+fingerprint 16
+e5f08290040bb6cc
+=== plugins_agents-plugin_rules_kiro.toml/set_float
+fingerprint 16
+6736a43ca811899f
+=== plugins_agents-plugin_rules_kiro.toml/set_float_integral
+fingerprint 16
+a14a1ec5fdcaa536
+=== plugins_agents-plugin_rules_kiro.toml/set_negative
+fingerprint 16
+64901fcf09415379
+=== plugins_agents-plugin_rules_kiro.toml/set_string_quotes
+fingerprint 16
+37ce4e17a452bf33
+=== plugins_agents-plugin_rules_kiro.toml/set_string_backslash
+fingerprint 16
+20019455893f9fab
+=== plugins_agents-plugin_rules_kiro.toml/set_through_value
+fingerprint 16
+c885c081836e11aa
+=== plugins_agents-plugin_rules_kiro.toml/set_deep_new
+fingerprint 16
+6a53925382aac271
+=== plugins_agents-plugin_rules_kiro.toml/set_dotted_existing
+fingerprint 16
+c6cb74a1d0cfe8c6
+=== plugins_agents-plugin_rules_kiro.toml/active_profile
+fingerprint 16
+8c0642fdf91b5f5b
+=== plugins_agents-plugin_rules_kiro.toml/padding_full
+fingerprint 16
+c8240f7d14fb5a2d
+=== plugins_agents-plugin_rules_kiro.toml/padding_unbounded
+fingerprint 16
+28cb622d94f5ee99
+=== plugins_agents-plugin_rules_letta.toml/set_new_section
+fingerprint 16
+da6c5252617906e4
+=== plugins_agents-plugin_rules_letta.toml/set_existing_section
+fingerprint 16
+c8debd9f22e57911
+=== plugins_agents-plugin_rules_letta.toml/set_replace_value
+fingerprint 16
+693e442f24cee86a
+=== plugins_agents-plugin_rules_letta.toml/set_top_level
+fingerprint 16
+a234b4727085bb25
+=== plugins_agents-plugin_rules_letta.toml/set_bool
+fingerprint 16
+5028a3f090c93d5c
+=== plugins_agents-plugin_rules_letta.toml/set_float
+fingerprint 16
+9cd3c32a668aa62f
+=== plugins_agents-plugin_rules_letta.toml/set_float_integral
+fingerprint 16
+e1dc1ca36f1b9306
+=== plugins_agents-plugin_rules_letta.toml/set_negative
+fingerprint 16
+0a0d5c7917081829
+=== plugins_agents-plugin_rules_letta.toml/set_string_quotes
+fingerprint 16
+c8cfe944941ae6c3
+=== plugins_agents-plugin_rules_letta.toml/set_string_backslash
+fingerprint 16
+bd790d81c88337bb
+=== plugins_agents-plugin_rules_letta.toml/set_through_value
+fingerprint 16
+514f33bfdb9789ba
+=== plugins_agents-plugin_rules_letta.toml/set_deep_new
+fingerprint 16
+8661414549d99681
+=== plugins_agents-plugin_rules_letta.toml/set_dotted_existing
+fingerprint 16
+1f0df797b9e693d6
+=== plugins_agents-plugin_rules_letta.toml/active_profile
+fingerprint 16
+d4ca9776ced519cb
+=== plugins_agents-plugin_rules_letta.toml/padding_full
+fingerprint 16
+d66a47d676d4b533
+=== plugins_agents-plugin_rules_letta.toml/padding_unbounded
+fingerprint 16
+aede679c21902c69
+=== plugins_agents-plugin_rules_maki.toml/set_new_section
+fingerprint 16
+9b662c774e1dfc01
+=== plugins_agents-plugin_rules_maki.toml/set_existing_section
+fingerprint 16
+77002ed1e72b2f18
+=== plugins_agents-plugin_rules_maki.toml/set_replace_value
+fingerprint 16
+e5559bc2e71c2ad1
+=== plugins_agents-plugin_rules_maki.toml/set_top_level
+fingerprint 16
+db47c09aaf43e8f6
+=== plugins_agents-plugin_rules_maki.toml/set_bool
+fingerprint 16
+1a926797dca07979
+=== plugins_agents-plugin_rules_maki.toml/set_float
+fingerprint 16
+8cf147bdd10fc342
+=== plugins_agents-plugin_rules_maki.toml/set_float_integral
+fingerprint 16
+fd331edb52edf0d1
+=== plugins_agents-plugin_rules_maki.toml/set_negative
+fingerprint 16
+2c77578da31406d2
+=== plugins_agents-plugin_rules_maki.toml/set_string_quotes
+fingerprint 16
+cbb670e86c0c420a
+=== plugins_agents-plugin_rules_maki.toml/set_string_backslash
+fingerprint 16
+6e6b0b856be87096
+=== plugins_agents-plugin_rules_maki.toml/set_through_value
+fingerprint 16
+0111476e34e6847d
+=== plugins_agents-plugin_rules_maki.toml/set_deep_new
+fingerprint 16
+70b31d51ece9b81c
+=== plugins_agents-plugin_rules_maki.toml/set_dotted_existing
+fingerprint 16
+c42149b710ffffef
+=== plugins_agents-plugin_rules_maki.toml/active_profile
+fingerprint 16
+0852daf520b8382a
+=== plugins_agents-plugin_rules_maki.toml/padding_full
+fingerprint 16
+72ae0301512a5386
+=== plugins_agents-plugin_rules_maki.toml/padding_unbounded
+fingerprint 16
+3f96cbdc06bb2f0a
+=== plugins_agents-plugin_rules_muse.toml/set_new_section
+fingerprint 16
+7428a9f2c05290ef
+=== plugins_agents-plugin_rules_muse.toml/set_existing_section
+fingerprint 16
+1c60eaca3b81662a
+=== plugins_agents-plugin_rules_muse.toml/set_replace_value
+fingerprint 16
+d926d37d3df81b93
+=== plugins_agents-plugin_rules_muse.toml/set_top_level
+fingerprint 16
+6e6c20bdc79b88e0
+=== plugins_agents-plugin_rules_muse.toml/set_bool
+fingerprint 16
+35ebbfe1ebab6dab
+=== plugins_agents-plugin_rules_muse.toml/set_float
+fingerprint 16
+fb4ff4cdc3da54c4
+=== plugins_agents-plugin_rules_muse.toml/set_float_integral
+fingerprint 16
+f67876c42e7828d7
+=== plugins_agents-plugin_rules_muse.toml/set_negative
+fingerprint 16
+261b1de70ec19c8c
+=== plugins_agents-plugin_rules_muse.toml/set_string_quotes
+fingerprint 16
+b1c7b34dd2cbcc08
+=== plugins_agents-plugin_rules_muse.toml/set_string_backslash
+fingerprint 16
+336748ab3e2a6464
+=== plugins_agents-plugin_rules_muse.toml/set_through_value
+fingerprint 16
+fbc6f354daae5bb3
+=== plugins_agents-plugin_rules_muse.toml/set_deep_new
+fingerprint 16
+dbd583b63ca54352
+=== plugins_agents-plugin_rules_muse.toml/set_dotted_existing
+fingerprint 16
+500230ae8c6339b5
+=== plugins_agents-plugin_rules_muse.toml/active_profile
+fingerprint 16
+93fe2ae188429648
+=== plugins_agents-plugin_rules_muse.toml/padding_full
+fingerprint 16
+079894f357d26cbc
+=== plugins_agents-plugin_rules_muse.toml/padding_unbounded
+fingerprint 16
+9a91fcc6585412c0
+=== plugins_agents-plugin_rules_opencode.toml/set_new_section
+fingerprint 16
+3085afeb85126431
+=== plugins_agents-plugin_rules_opencode.toml/set_existing_section
+fingerprint 16
+9a1f225209491f88
+=== plugins_agents-plugin_rules_opencode.toml/set_replace_value
+fingerprint 16
+098de38044aaf361
+=== plugins_agents-plugin_rules_opencode.toml/set_top_level
+fingerprint 16
+51f105ef72c0fdbe
+=== plugins_agents-plugin_rules_opencode.toml/set_bool
+fingerprint 16
+ff0173e16f6367a9
+=== plugins_agents-plugin_rules_opencode.toml/set_float
+fingerprint 16
+45cd6b633b65e472
+=== plugins_agents-plugin_rules_opencode.toml/set_float_integral
+fingerprint 16
+5d87d31e84e89281
+=== plugins_agents-plugin_rules_opencode.toml/set_negative
+fingerprint 16
+ac46353a9e8f9322
+=== plugins_agents-plugin_rules_opencode.toml/set_string_quotes
+fingerprint 16
+898d4f219a4af0ba
+=== plugins_agents-plugin_rules_opencode.toml/set_string_backslash
+fingerprint 16
+e115d6004f1c7b46
+=== plugins_agents-plugin_rules_opencode.toml/set_through_value
+fingerprint 16
+49155725614fc1ed
+=== plugins_agents-plugin_rules_opencode.toml/set_deep_new
+fingerprint 16
+69eb73d5cbe4d5cc
+=== plugins_agents-plugin_rules_opencode.toml/set_dotted_existing
+fingerprint 16
+0df49b4a4e950cdf
+=== plugins_agents-plugin_rules_opencode.toml/active_profile
+fingerprint 16
+2aa6db869a458cfa
+=== plugins_agents-plugin_rules_opencode.toml/padding_full
+fingerprint 16
+5d273bbae4899608
+=== plugins_agents-plugin_rules_opencode.toml/padding_unbounded
+fingerprint 16
+449104b58dce01b2
+=== plugins_agents-plugin_rules_pi.toml/set_new_section
+fingerprint 16
+8d92901facd64733
+=== plugins_agents-plugin_rules_pi.toml/set_existing_section
+fingerprint 16
+ac0ba16a090a9cee
+=== plugins_agents-plugin_rules_pi.toml/set_replace_value
+fingerprint 16
+f5db5f48d9158ddf
+=== plugins_agents-plugin_rules_pi.toml/set_top_level
+fingerprint 16
+3b0b678bf7024464
+=== plugins_agents-plugin_rules_pi.toml/set_bool
+fingerprint 16
+80ec24c756946107
+=== plugins_agents-plugin_rules_pi.toml/set_float
+fingerprint 16
+acff226d3d9c75c0
+=== plugins_agents-plugin_rules_pi.toml/set_float_integral
+fingerprint 16
+0c8a6e7ea0abf91b
+=== plugins_agents-plugin_rules_pi.toml/set_negative
+fingerprint 16
+fe170915d95b0cc8
+=== plugins_agents-plugin_rules_pi.toml/set_string_quotes
+fingerprint 16
+dc9da508b1a2034c
+=== plugins_agents-plugin_rules_pi.toml/set_string_backslash
+fingerprint 16
+8852e21a8bd89458
+=== plugins_agents-plugin_rules_pi.toml/set_through_value
+fingerprint 16
+9cbbe676cef0623f
+=== plugins_agents-plugin_rules_pi.toml/set_deep_new
+fingerprint 16
+c837f1fd421d6a3e
+=== plugins_agents-plugin_rules_pi.toml/set_dotted_existing
+fingerprint 16
+8a7fd7722d222419
+=== plugins_agents-plugin_rules_pi.toml/active_profile
+fingerprint 16
+cccfd2fe6a86aa94
+=== plugins_agents-plugin_rules_pi.toml/padding_full
+fingerprint 16
+7106fac0b8e55cd6
+=== plugins_agents-plugin_rules_pi.toml/padding_unbounded
+fingerprint 16
+d9ea3c4f6f6b7058
+=== plugins_agents-plugin_rules_qodercli.toml/set_new_section
+fingerprint 16
+6fbd9bcbee486e6d
+=== plugins_agents-plugin_rules_qodercli.toml/set_existing_section
+fingerprint 16
+b9540883523a6d34
+=== plugins_agents-plugin_rules_qodercli.toml/set_replace_value
+fingerprint 16
+fd534598634ccd45
+=== plugins_agents-plugin_rules_qodercli.toml/set_top_level
+fingerprint 16
+642e9a5b9833f1aa
+=== plugins_agents-plugin_rules_qodercli.toml/set_bool
+fingerprint 16
+154b9adbed439f1d
+=== plugins_agents-plugin_rules_qodercli.toml/set_float
+fingerprint 16
+dc1f15f8afaaf716
+=== plugins_agents-plugin_rules_qodercli.toml/set_float_integral
+fingerprint 16
+c8c84c4ff7b2b4fd
+=== plugins_agents-plugin_rules_qodercli.toml/set_negative
+fingerprint 16
+578c024d3b2ea2c6
+=== plugins_agents-plugin_rules_qodercli.toml/set_string_quotes
+fingerprint 16
+ba0f5d1c9421cd96
+=== plugins_agents-plugin_rules_qodercli.toml/set_string_backslash
+fingerprint 16
+b4055c9485956da2
+=== plugins_agents-plugin_rules_qodercli.toml/set_through_value
+fingerprint 16
+a2d55279d4f9acb1
+=== plugins_agents-plugin_rules_qodercli.toml/set_deep_new
+fingerprint 16
+2ef142c3654d4c40
+=== plugins_agents-plugin_rules_qodercli.toml/set_dotted_existing
+fingerprint 16
+822bf83c594e919b
+=== plugins_agents-plugin_rules_qodercli.toml/active_profile
+fingerprint 16
+abe5e003f9a59f7e
+=== plugins_agents-plugin_rules_qodercli.toml/padding_full
+fingerprint 16
+52f2404b452fadb6
+=== plugins_agents-plugin_rules_qodercli.toml/padding_unbounded
+fingerprint 16
+f17a42ce9e8b5caa
+=== plugins_agents-plugin_rules_qwen.toml/set_new_section
+fingerprint 16
+d8d1aa6e5d948616
+=== plugins_agents-plugin_rules_qwen.toml/set_existing_section
+fingerprint 16
+736f693cf1059db7
+=== plugins_agents-plugin_rules_qwen.toml/set_replace_value
+fingerprint 16
+0974deefca527e08
+=== plugins_agents-plugin_rules_qwen.toml/set_top_level
+fingerprint 16
+c98fa96298d7ddfb
+=== plugins_agents-plugin_rules_qwen.toml/set_bool
+fingerprint 16
+9d17d9b33867d7d2
+=== plugins_agents-plugin_rules_qwen.toml/set_float
+fingerprint 16
+7cc88e60c0334d3d
+=== plugins_agents-plugin_rules_qwen.toml/set_float_integral
+fingerprint 16
+bfb07964e27383e0
+=== plugins_agents-plugin_rules_qwen.toml/set_negative
+fingerprint 16
+ca72ac367f225cef
+=== plugins_agents-plugin_rules_qwen.toml/set_string_quotes
+fingerprint 16
+a0c6525974a7d6fd
+=== plugins_agents-plugin_rules_qwen.toml/set_string_backslash
+fingerprint 16
+7f9fa9188364833d
+=== plugins_agents-plugin_rules_qwen.toml/set_through_value
+fingerprint 16
+065fdd040120220c
+=== plugins_agents-plugin_rules_qwen.toml/set_deep_new
+fingerprint 16
+a02b782c249d1c23
+=== plugins_agents-plugin_rules_qwen.toml/set_dotted_existing
+fingerprint 16
+392104a43eebadf8
+=== plugins_agents-plugin_rules_qwen.toml/active_profile
+fingerprint 16
+0ca4bc98131d2765
+=== plugins_agents-plugin_rules_qwen.toml/padding_full
+fingerprint 16
+1646e061b391b571
+=== plugins_agents-plugin_rules_qwen.toml/padding_unbounded
+fingerprint 16
+5a19994f984015eb
+=== plugins_connections-plugin_clippier.toml/set_new_section
+fingerprint 16
+0b385bbcab208330
+=== plugins_connections-plugin_clippier.toml/set_existing_section
+fingerprint 16
+a98dfd39214b3e3d
+=== plugins_connections-plugin_clippier.toml/set_replace_value
+fingerprint 16
+3c050c068670a1fe
+=== plugins_connections-plugin_clippier.toml/set_top_level
+fingerprint 16
+cf169473890b6559
+=== plugins_connections-plugin_clippier.toml/set_bool
+fingerprint 16
+1c12364067fa1f20
+=== plugins_connections-plugin_clippier.toml/set_float
+fingerprint 16
+afda15d21c9a6ac3
+=== plugins_connections-plugin_clippier.toml/set_float_integral
+fingerprint 16
+435b5ca04a40c982
+=== plugins_connections-plugin_clippier.toml/set_negative
+fingerprint 16
+e2dafc2abe94688d
+=== plugins_connections-plugin_clippier.toml/set_string_quotes
+fingerprint 16
+3a7803af2168db9f
+=== plugins_connections-plugin_clippier.toml/set_string_backslash
+fingerprint 16
+ee4b7b80fda83137
+=== plugins_connections-plugin_clippier.toml/set_through_value
+fingerprint 16
+e01c39066337d6be
+=== plugins_connections-plugin_clippier.toml/set_deep_new
+fingerprint 16
+1d0e6160c4c424a5
+=== plugins_connections-plugin_clippier.toml/set_dotted_existing
+fingerprint 16
+be8df705f1bbbba2
+=== plugins_connections-plugin_clippier.toml/active_profile
+fingerprint 16
+8e61fb771fbc4bef
+=== plugins_connections-plugin_clippier.toml/padding_full
+fingerprint 16
+9a08d7e4d5058dcf
+=== plugins_connections-plugin_clippier.toml/padding_unbounded
+fingerprint 16
+481b772c33df8489
+=== plugins_pane-runtime-plugin_Cargo.toml/set_new_section
+fingerprint 16
+6f7d0f55494264fd
+=== plugins_pane-runtime-plugin_Cargo.toml/set_existing_section
+fingerprint 16
+c74389fc5a2bf002
+=== plugins_pane-runtime-plugin_Cargo.toml/set_replace_value
+fingerprint 16
+5dcca6eb91d17495
+=== plugins_pane-runtime-plugin_Cargo.toml/set_top_level
+fingerprint 16
+147ae42577c153d0
+=== plugins_pane-runtime-plugin_Cargo.toml/set_bool
+fingerprint 16
+72484895e9db309d
+=== plugins_pane-runtime-plugin_Cargo.toml/set_float
+fingerprint 16
+d63834ba8d5975fc
+=== plugins_pane-runtime-plugin_Cargo.toml/set_float_integral
+fingerprint 16
+129773a505718d4d
+=== plugins_pane-runtime-plugin_Cargo.toml/set_negative
+fingerprint 16
+494c7c24b7b0db0c
+=== plugins_pane-runtime-plugin_Cargo.toml/set_string_quotes
+fingerprint 16
+f4ad4d941c6bc44c
+=== plugins_pane-runtime-plugin_Cargo.toml/set_string_backslash
+fingerprint 16
+339401f68364bad0
+=== plugins_pane-runtime-plugin_Cargo.toml/set_through_value
+fingerprint 16
+acc2af29b3d313b9
+=== plugins_pane-runtime-plugin_Cargo.toml/set_deep_new
+fingerprint 16
+db10ea932cfbfd66
+=== plugins_pane-runtime-plugin_Cargo.toml/set_dotted_existing
+fingerprint 16
+2569968bce858bcb
+=== plugins_pane-runtime-plugin_Cargo.toml/active_profile
+fingerprint 16
+3f22d4766eca7394
+=== plugins_pane-runtime-plugin_Cargo.toml/padding_full
+fingerprint 16
+a65f67d867809eae
+=== plugins_pane-runtime-plugin_Cargo.toml/padding_unbounded
+fingerprint 16
+b8d1d385943d1dc0
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_new_section
+fingerprint 16
+3f1f9e77f1721a05
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_existing_section
+fingerprint 16
+035e21338e7ddea6
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_replace_value
+fingerprint 16
+4a283195a7b1b247
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_top_level
+fingerprint 16
+8b90aba12875a1f4
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_bool
+fingerprint 16
+06041116a672a67f
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_float
+fingerprint 16
+3f8759e6da6e3a18
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_float_integral
+fingerprint 16
+a252c0e3c9ca2ea3
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_negative
+fingerprint 16
+9c54e62a3959d000
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_string_quotes
+fingerprint 16
+9e3c8353d3cdd354
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_string_backslash
+fingerprint 16
+6f49961a4b0d37c0
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_through_value
+fingerprint 16
+c967c201bcacce87
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_deep_new
+fingerprint 16
+6dfd6a2ec8ac3956
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/set_dotted_existing
+fingerprint 16
+114b6cbbb400d0c3
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/active_profile
+fingerprint 16
+e668808e7a52e49c
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/padding_full
+fingerprint 16
+8fa40c7308647a8d
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml/padding_unbounded
+fingerprint 16
+d742c4c184b84693
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_new_section
+fingerprint 16
+47f00d72a6755fb9
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_existing_section
+fingerprint 16
+7efa922c6f5fba7e
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_replace_value
+fingerprint 16
+43fdc83d43e564bf
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_top_level
+fingerprint 16
+0cecaea15c0fc9c8
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_bool
+fingerprint 16
+641419c334a1fea7
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_float
+fingerprint 16
+3b7ad5c8e34cb44c
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_float_integral
+fingerprint 16
+23211fb4e28b03e3
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_negative
+fingerprint 16
+92b614f2e64b3744
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_string_quotes
+fingerprint 16
+c6eac11a2ed403a0
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_string_backslash
+fingerprint 16
+5e78076ebf8f6f2c
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_through_value
+fingerprint 16
+82e60eece55ae4ff
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_deep_new
+fingerprint 16
+f3998f02cfb0d876
+=== plugins_theme-plugin_assets_themes_hacker.toml/set_dotted_existing
+fingerprint 16
+f821e6e891c83503
+=== plugins_theme-plugin_assets_themes_hacker.toml/active_profile
+fingerprint 16
+292d2a38439906c0
+=== plugins_theme-plugin_assets_themes_hacker.toml/padding_full
+fingerprint 16
+9f05cbfecbabbef5
+=== plugins_theme-plugin_assets_themes_hacker.toml/padding_unbounded
+fingerprint 16
+5c1f29bd9212a1ab
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_new_section
+fingerprint 16
+ce652fa5f4a159a7
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_existing_section
+fingerprint 16
+0dbbdda4a7a413ca
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_replace_value
+fingerprint 16
+3c8f35be127d1af3
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_top_level
+fingerprint 16
+322921a21acb4088
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_bool
+fingerprint 16
+5206c2de61eec90b
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_float
+fingerprint 16
+fcd399b1a1b794a4
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_float_integral
+fingerprint 16
+f6acd33daea2c137
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_negative
+fingerprint 16
+fbb0b599d29f7fec
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_string_quotes
+fingerprint 16
+ac65b3bccf6f01e8
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_string_backslash
+fingerprint 16
+8a6e17cbb1570dc4
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_through_value
+fingerprint 16
+2ab1ced7de155413
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_deep_new
+fingerprint 16
+8287c2aa52cd5eb2
+=== plugins_theme-plugin_assets_themes_minimal.toml/set_dotted_existing
+fingerprint 16
+b86ccd9041b29b97
+=== plugins_theme-plugin_assets_themes_minimal.toml/active_profile
+fingerprint 16
+1619b384bc9dc868
+=== plugins_theme-plugin_assets_themes_minimal.toml/padding_full
+fingerprint 16
+01f7276d598930a3
+=== plugins_theme-plugin_assets_themes_minimal.toml/padding_unbounded
+fingerprint 16
+f10c597848fea285
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_new_section
+fingerprint 16
+594933d9ad26021c
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_existing_section
+fingerprint 16
+342d131d88f5fa99
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_replace_value
+fingerprint 16
+648f979cc0d2a3e2
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_top_level
+fingerprint 16
+06628e6b32bf3f05
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_bool
+fingerprint 16
+258e65c7ecc83c24
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_float
+fingerprint 16
+c6cb2adec046b177
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_float_integral
+fingerprint 16
+0e7cbf98ee50de9e
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_negative
+fingerprint 16
+45bbd16719f95c31
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_string_quotes
+fingerprint 16
+bd8d2e1dd45738bb
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_string_backslash
+fingerprint 16
+95d7ed2a154df913
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_through_value
+fingerprint 16
+e5aefa6568ba8212
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_deep_new
+fingerprint 16
+58ab0479da5f86a9
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/set_dotted_existing
+fingerprint 16
+fbd9acf9f27dcabe
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/active_profile
+fingerprint 16
+2f64dbc4b80ce723
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/padding_full
+fingerprint 16
+02c27df72df372ed
+=== plugins_theme-plugin_assets_themes_mode-aware.toml/padding_unbounded
+fingerprint 16
+91ffae1134b84621
+=== plugins_theme-plugin_assets_themes_performance.toml/set_new_section
+fingerprint 16
+9aa9cec94d3ac8a9
+=== plugins_theme-plugin_assets_themes_performance.toml/set_existing_section
+fingerprint 16
+e8830cff4dee73ae
+=== plugins_theme-plugin_assets_themes_performance.toml/set_replace_value
+fingerprint 16
+d63267232703c69f
+=== plugins_theme-plugin_assets_themes_performance.toml/set_top_level
+fingerprint 16
+44c817645f1156f4
+=== plugins_theme-plugin_assets_themes_performance.toml/set_bool
+fingerprint 16
+dccf411fd67b5047
+=== plugins_theme-plugin_assets_themes_performance.toml/set_float
+fingerprint 16
+3919929be7fa3580
+=== plugins_theme-plugin_assets_themes_performance.toml/set_float_integral
+fingerprint 16
+ee18f8d1f3c8895b
+=== plugins_theme-plugin_assets_themes_performance.toml/set_negative
+fingerprint 16
+568db52c81396b08
+=== plugins_theme-plugin_assets_themes_performance.toml/set_string_quotes
+fingerprint 16
+53b33a66b774df8c
+=== plugins_theme-plugin_assets_themes_performance.toml/set_string_backslash
+fingerprint 16
+f6867adfa7b76098
+=== plugins_theme-plugin_assets_themes_performance.toml/set_through_value
+fingerprint 16
+f4cc575cd14b13ff
+=== plugins_theme-plugin_assets_themes_performance.toml/set_deep_new
+fingerprint 16
+a0d1950139d245fe
+=== plugins_theme-plugin_assets_themes_performance.toml/set_dotted_existing
+fingerprint 16
+d4da48400f489409
+=== plugins_theme-plugin_assets_themes_performance.toml/active_profile
+fingerprint 16
+246ad368219d9154
+=== plugins_theme-plugin_assets_themes_performance.toml/padding_full
+fingerprint 16
+c63f3a6b5799f91f
+=== plugins_theme-plugin_assets_themes_performance.toml/padding_unbounded
+fingerprint 16
+fc7652f9ae923ebb
+=== plugins_theme-plugin_assets_themes_pong.toml/set_new_section
+fingerprint 16
+d1671a651a29a3aa
+=== plugins_theme-plugin_assets_themes_pong.toml/set_existing_section
+fingerprint 16
+f567b2515012bff1
+=== plugins_theme-plugin_assets_themes_pong.toml/set_replace_value
+fingerprint 16
+873bce6e05cae0c0
+=== plugins_theme-plugin_assets_themes_pong.toml/set_top_level
+fingerprint 16
+7d6aff9ee4e69477
+=== plugins_theme-plugin_assets_themes_pong.toml/set_bool
+fingerprint 16
+c557ff985e18f578
+=== plugins_theme-plugin_assets_themes_pong.toml/set_float
+fingerprint 16
+be324a3271d39c63
+=== plugins_theme-plugin_assets_themes_pong.toml/set_float_integral
+fingerprint 16
+7101c786ee77b298
+=== plugins_theme-plugin_assets_themes_pong.toml/set_negative
+fingerprint 16
+0d494ff7910b3a53
+=== plugins_theme-plugin_assets_themes_pong.toml/set_string_quotes
+fingerprint 16
+c9a6486d2b191e63
+=== plugins_theme-plugin_assets_themes_pong.toml/set_string_backslash
+fingerprint 16
+889fa8217be52a4f
+=== plugins_theme-plugin_assets_themes_pong.toml/set_through_value
+fingerprint 16
+be0c286d5e1150ec
+=== plugins_theme-plugin_assets_themes_pong.toml/set_deep_new
+fingerprint 16
+83f0cb2b605824bd
+=== plugins_theme-plugin_assets_themes_pong.toml/set_dotted_existing
+fingerprint 16
+71254eed9f7a05a8
+=== plugins_theme-plugin_assets_themes_pong.toml/active_profile
+fingerprint 16
+4a701bc602b4342b
+=== plugins_theme-plugin_assets_themes_pong.toml/padding_full
+fingerprint 16
+bbfff55616d0b328
+=== plugins_theme-plugin_assets_themes_pong.toml/padding_unbounded
+fingerprint 16
+67e7d8615d1559a4
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_new_section
+fingerprint 16
+05d571eba6a468cd
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_existing_section
+fingerprint 16
+98ada5a5622d1684
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_replace_value
+fingerprint 16
+4df6d26617c7c6b5
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_top_level
+fingerprint 16
+3a1aa920cd4389f2
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_bool
+fingerprint 16
+49a356b366b05aad
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_float
+fingerprint 16
+43aa9f9eb7411a66
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_float_integral
+fingerprint 16
+e7b050173959370d
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_negative
+fingerprint 16
+3ee6612b4caf3636
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_string_quotes
+fingerprint 16
+928e9077cfbc8fe6
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_string_backslash
+fingerprint 16
+d46005f8e39880f2
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_through_value
+fingerprint 16
+0fa35d84760e63c1
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_deep_new
+fingerprint 16
+48b19ce3bf937950
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/set_dotted_existing
+fingerprint 16
+9e30b4b8e00bdb79
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/active_profile
+fingerprint 16
+3e9dd92e1108522e
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/padding_full
+fingerprint 16
+26abdccf8ea45949
+=== plugins_theme-plugin_assets_themes_pulse-border.toml/padding_unbounded
+fingerprint 16
+3bb7d7f125861e07
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_new_section
+fingerprint 16
+e7e9ec4b8175040e
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_existing_section
+fingerprint 16
+edf6a7475a79c719
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_replace_value
+fingerprint 16
+5d7f969e7c8b3562
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_top_level
+fingerprint 16
+ef4f45c23536d165
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_bool
+fingerprint 16
+d96703dd94868ca4
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_float
+fingerprint 16
+0b05ff198f6ce1f7
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_float_integral
+fingerprint 16
+076cbe9aaa09701e
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_negative
+fingerprint 16
+b839e15064ad11b1
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_string_quotes
+fingerprint 16
+0917daa6a0ac0d3b
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_string_backslash
+fingerprint 16
+da12c164e4742993
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_through_value
+fingerprint 16
+698fab420b239f92
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_deep_new
+fingerprint 16
+110ad46bd4fec329
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/set_dotted_existing
+fingerprint 16
+beb7f5f1f4bfeb26
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/active_profile
+fingerprint 16
+7aef884d8461bba3
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/padding_full
+fingerprint 16
+d4551fb2934628d4
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml/padding_unbounded
+fingerprint 16
+1cca7396833ae320
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_new_section
+fingerprint 16
+180b51d130c87b84
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_existing_section
+fingerprint 16
+0c8970f6bd970fb1
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_replace_value
+fingerprint 16
+4e075698ddc05e8e
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_top_level
+fingerprint 16
+5859bf2065d5c89d
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_bool
+fingerprint 16
+dfdeb779144abf4c
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_float
+fingerprint 16
+4678039ab9a933ab
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_float_integral
+fingerprint 16
+9b3ffb206697bdae
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_negative
+fingerprint 16
+b4ec7b9d62cf9db1
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_string_quotes
+fingerprint 16
+807a5b4c40b48ff3
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_string_backslash
+fingerprint 16
+fcd98a61b35626e3
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_through_value
+fingerprint 16
+0414cbb2aaf43832
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_deep_new
+fingerprint 16
+00313d4ea6f387c5
+=== plugins_theme-plugin_assets_themes_tetris.toml/set_dotted_existing
+fingerprint 16
+3062841003992166
+=== plugins_theme-plugin_assets_themes_tetris.toml/active_profile
+fingerprint 16
+fc34f464030a5213
+=== plugins_theme-plugin_assets_themes_tetris.toml/padding_full
+fingerprint 16
+cad36962e12b1250
+=== plugins_theme-plugin_assets_themes_tetris.toml/padding_unbounded
+fingerprint 16
+1e8d38a991b0eab6
+=== taplo.toml/set_new_section
+fingerprint 16
+57398138c8297c74
+=== taplo.toml/set_existing_section
+fingerprint 16
+831faefbe2446821
+=== taplo.toml/set_replace_value
+fingerprint 16
+a0ccf42cad6fb3da
+=== taplo.toml/set_top_level
+fingerprint 16
+1b55536100823b0d
+=== taplo.toml/set_bool
+fingerprint 16
+d795f7d67c7234ac
+=== taplo.toml/set_float
+fingerprint 16
+5c2f2220c79ff97f
+=== taplo.toml/set_float_integral
+fingerprint 16
+5341a49956181416
+=== taplo.toml/set_negative
+fingerprint 16
+48b85de4ab8c5f59
+=== taplo.toml/set_string_quotes
+fingerprint 16
+d69d891214bb7213
+=== taplo.toml/set_string_backslash
+fingerprint 16
+b1289874a70f9e8b
+=== taplo.toml/set_through_value
+fingerprint 16
+becb4e227e9b918a
+=== taplo.toml/set_deep_new
+fingerprint 16
+850996c1312adb51
+=== taplo.toml/set_dotted_existing
+fingerprint 16
+8b59640c6e216da6
+=== taplo.toml/active_profile
+fingerprint 16
+80ba3b1fc406dbfb
+=== taplo.toml/padding_full
+fingerprint 16
+4d1c978da064c353
+=== taplo.toml/padding_unbounded
+fingerprint 16
+2732057c7b72d79d
+=== worktree.config.toml/set_new_section
+fingerprint 16
+5b85d01589f40537
+=== worktree.config.toml/set_existing_section
+fingerprint 16
+78ec0b0b33945aa2
+=== worktree.config.toml/set_replace_value
+fingerprint 16
+5b81b7e61e5cb8db
+=== worktree.config.toml/set_top_level
+fingerprint 16
+1af6dce1f49800a0
+=== worktree.config.toml/set_bool
+fingerprint 16
+a461cd65e9ec9923
+=== worktree.config.toml/set_float
+fingerprint 16
+c9c03fe7f13a059c
+=== worktree.config.toml/set_float_integral
+fingerprint 16
+3b483bca3b83b45f
+=== worktree.config.toml/set_negative
+fingerprint 16
+4fd7e06d62d21fe4
+=== worktree.config.toml/set_string_quotes
+fingerprint 16
+4665646b60d8a8f0
+=== worktree.config.toml/set_string_backslash
+fingerprint 16
+1a00755580acc56c
+=== worktree.config.toml/set_through_value
+fingerprint 16
+60e8e8079503177b
+=== worktree.config.toml/set_deep_new
+fingerprint 16
+49d52472bd3cfb2a
+=== worktree.config.toml/set_dotted_existing
+fingerprint 16
+0219ae385613ab4d
+=== worktree.config.toml/active_profile
+fingerprint 16
+63b2ed87edbb6af0
+=== worktree.config.toml/padding_full
+fingerprint 16
+00383c4faa4f3328
+=== worktree.config.toml/padding_unbounded
+fingerprint 16
+99469fb6c4262bdc

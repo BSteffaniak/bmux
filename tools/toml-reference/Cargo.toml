@@ -1,0 +1,19 @@
+# Non-shipping: freezes what the TOML crates BMUX used before owning its TOML support
+# (toml 1.2.2, toml_edit 0.25.20) produce for the fixture inputs, compares them with
+# bmux_toml on any input (differential mode) and times both on the same documents.
+[workspace]
+
+[package]
+name = "toml-reference"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+bmux_toml = { path = "../../packages/toml" }
+serde = { version = "=1.0.229", features = ["derive"] }
+toml = { version = "=1.2.2", default-features = false, features = ["parse", "display", "serde"] }
+toml_edit = { version = "=0.25.20", default-features = false, features = ["parse", "display"] }
+
+[profile.release]
+debug = 1

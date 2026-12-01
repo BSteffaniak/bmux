@@ -1,0 +1,891 @@
+=== Cargo.toml
+parse 16
+1e1d553009b2c445
+document 16
+6be724645684de82
+to_string 16
+3a927c79b30294fd
+to_string_pretty 16
+0a82e23bd2139c6b
+inline 16
+4d6b54c1fb6d7cb4
+=== bcode.toml
+parse 16
+85ef1a536d9657a6
+document 16
+6d769db0233bb01e
+to_string 16
+6d769db0233bb01e
+to_string_pretty 16
+6d769db0233bb01e
+inline 16
+52c675d58b66d29f
+=== clippier.toml
+parse 16
+aedbddb5a9e8fe3a
+document 16
+9586bcf873d7ef12
+to_string 16
+1c15aecb08431c0d
+to_string_pretty 16
+1c15aecb08431c0d
+inline 16
+3128670f4eb2bfe4
+=== deny.toml
+parse 16
+c95ef809165a544e
+document 16
+d75525a815232adf
+to_string 16
+38cf5dac631c00d9
+to_string_pretty 16
+96f8e674fcc98355
+inline 16
+4a652cfa8a6c0c18
+=== packages_cli_Cargo.toml
+parse 16
+919f29fc7619086f
+document 16
+a5fd2de04a3cfc01
+to_string 16
+5e1d25b7780c2ba5
+to_string_pretty 16
+3b5d4e50c83fc779
+inline 16
+bcd0d2064b158b2e
+=== packages_cli_tests_fixtures_playbooks_feedback_without_bcode.toml
+parse 16
+da46bcdc8237aa97
+document 16
+88c3ff2933b69e98
+to_string 16
+f85c2fc3be28d486
+to_string_pretty 16
+f85c2fc3be28d486
+inline 16
+4c7a23085d0f5e03
+=== packages_cli_tests_fixtures_playbooks_finder_relevance.toml
+parse 16
+a6bc39d8e465ac33
+document 16
+00d543d3da9542a0
+to_string 16
+1aa5a80d8ff69384
+to_string_pretty 16
+1aa5a80d8ff69384
+inline 16
+559cd965c5c7a60d
+=== packages_cli_tests_fixtures_playbooks_history_boundary.toml
+parse 16
+362af1f48d9bc280
+document 16
+cc3214b842e928bc
+to_string 16
+40595d9f0e3da53e
+to_string_pretty 16
+40595d9f0e3da53e
+inline 16
+2af85c99fa2443f0
+=== packages_cli_tests_fixtures_playbooks_history_live.toml
+parse 16
+f6e725ea4939f830
+document 16
+b2b8b5ec0b02df54
+to_string 16
+5b6a357972a9c692
+to_string_pretty 16
+5b6a357972a9c692
+inline 16
+0c89175757a8d4f8
+=== packages_cli_tests_fixtures_playbooks_pane_padding_configure_real_attach.toml
+parse 16
+a9aed4bd5e52694a
+document 16
+f3e4748cf3f5cb4b
+to_string 16
+7a1b1fad7a69b43b
+to_string_pretty 16
+7a1b1fad7a69b43b
+inline 16
+de10accc6d42fbc5
+=== packages_cli_tests_fixtures_playbooks_personal_view_drag_real_attach.toml
+parse 16
+4843b707b4fe9ec9
+document 16
+2bc5831bf43cf6c4
+to_string 16
+208bd33a291dc378
+to_string_pretty 16
+208bd33a291dc378
+inline 16
+d6393cbf94c43d19
+=== packages_cli_tests_fixtures_playbooks_personal_view_navigation_real_attach.toml
+parse 16
+ee2295efdc62ea71
+document 16
+758de8f53ecabae7
+to_string 16
+ad9595c50525972f
+to_string_pretty 16
+ad9595c50525972f
+inline 16
+6fe9a3c5fdb2e4ee
+=== packages_cli_tests_fixtures_playbooks_personal_view_picker_real_attach.toml
+parse 16
+8cff9dacdf0f9954
+document 16
+80c0f7db0de40739
+to_string 16
+edcab7eb62c23591
+to_string_pretty 16
+edcab7eb62c23591
+inline 16
+91342a56f98fe970
+=== packages_cli_tests_fixtures_playbooks_personal_view_remove_real_attach.toml
+parse 16
+c60a7fe5be6d1c69
+document 16
+e0e246ae3b6c9bce
+to_string 16
+c68f5a430d38fa9a
+to_string_pretty 16
+c68f5a430d38fa9a
+inline 16
+1adcf0ee3c6c8737
+=== packages_cli_tests_fixtures_playbooks_theme_picker_real_attach.toml
+parse 16
+16c166a34ac5df52
+document 16
+fe616df3b6fbfa5d
+to_string 16
+cb5fbb7513e121fd
+to_string_pretty 16
+cb5fbb7513e121fd
+inline 16
+017268ee0b06eebb
+=== packages_cli_tests_fixtures_playbooks_workspaces_real_attach.toml
+parse 16
+c6dcfd9802c287e8
+document 16
+e9e5008e28a4cbf4
+to_string 16
+c8c5ac7dceb5f978
+to_string_pretty 16
+c8c5ac7dceb5f978
+inline 16
+e11817bde3f04e9a
+=== packages_config_profiles_tmux_compat.toml
+parse 16
+2f6b63c2e5f366d4
+document 16
+b4da96b8b6eca1ea
+to_string 16
+d1e2749ae4a77fb6
+to_string_pretty 16
+d1e2749ae4a77fb6
+inline 16
+6b33b162175e4716
+=== packages_config_profiles_vim.toml
+parse 16
+10fdf467655303a0
+document 16
+17a1519470633baf
+to_string 16
+02b68e4358b48d35
+to_string_pretty 16
+02b68e4358b48d35
+inline 16
+890ec5893ce5c5b6
+=== packages_config_profiles_zellij_compat.toml
+parse 16
+cb2a2b8c400a695e
+document 16
+1661c7c66a20f89c
+to_string 16
+1895403913cc9280
+to_string_pretty 16
+1895403913cc9280
+inline 16
+4f267c1197691a0c
+=== packages_docs-site_clippier.toml
+parse 16
+e63ca1cac25b9599
+document 16
+f536c9e3583656aa
+to_string 16
+f536c9e3583656aa
+to_string_pretty 16
+f536c9e3583656aa
+inline 16
+0facd9fe608e554f
+=== packages_toml_Cargo.toml
+parse 16
+4d1298e5323b5138
+document 16
+870f95d00e294f6d
+to_string 16
+0efd7cbb9a043c11
+to_string_pretty 16
+80def9b32c7b4937
+inline 16
+7bd1286bd6991666
+=== perf_attach-tab-switch.toml
+parse 16
+cfef6fcdf966fc2e
+document 16
+41f02705eae435d8
+to_string 16
+a2b998a1efd55e22
+to_string_pretty 16
+233d30e578794156
+inline 16
+435a0e14e79cf505
+=== perf_codec-payloads.toml
+parse 16
+820553d3bf6f44df
+document 16
+fc33637c4fd74019
+to_string 16
+ee1176aef9ce2bdb
+to_string_pretty 16
+0a4872a4929441f1
+inline 16
+6ec552d99cd59782
+=== perf_core-services.toml
+parse 16
+9c459518f0f92d4f
+document 16
+a7c80058aa355a94
+to_string 16
+df9273a23ead5a86
+to_string_pretty 16
+df9273a23ead5a86
+inline 16
+c3809c6e3b80f037
+=== perf_generic-ipc.toml
+parse 16
+59aca2b21d49a533
+document 16
+5157c1ade662e5e6
+to_string 16
+08b206bcffe24bc0
+to_string_pretty 16
+08b206bcffe24bc0
+inline 16
+e0a03e2c6f8f167a
+=== perf_plugin-hot-path.toml
+parse 16
+be245d278c1a3c8c
+document 16
+3f6f868f11cf2de5
+to_string 16
+36143442af974299
+to_string_pretty 16
+36143442af974299
+inline 16
+12421f0202a3c866
+=== perf_profiles.toml
+parse 16
+080e4f876f26bd47
+document 16
+224db6e5c9bf589c
+to_string 16
+fab35563109d03f2
+to_string_pretty 16
+fab35563109d03f2
+inline 16
+c640072339fd59ed
+=== perf_tui-runtime-render.toml
+parse 16
+291e8650493a00f2
+document 16
+bbc841bd7cefc82b
+to_string 16
+3c1f6e6985b841c3
+to_string_pretty 16
+3c1f6e6985b841c3
+inline 16
+79206a3871ffe270
+=== plugin-manifest-01.toml
+parse 16
+d440ff9982d07691
+document 16
+18b506060f8e650d
+to_string 16
+5f8f7df60bc36b38
+to_string_pretty 16
+d871f292aaa3a7a6
+inline 16
+da695bc3fa5916de
+=== plugin-manifest-02.toml
+parse 16
+f3d28744eaf06d27
+document 16
+056eb28718bf6bc4
+to_string 16
+e3c727baa9fd4ed2
+to_string_pretty 16
+7b5a4198782808d4
+inline 16
+1c724ddbf88c50b3
+=== plugin-manifest-03.toml
+parse 16
+0a807f380d13831b
+document 16
+abac97a158b7dcf6
+to_string 16
+2cc9230e555b93a2
+to_string_pretty 16
+c0a85ca8b46cdc82
+inline 16
+877e0a09b02810f3
+=== plugin-manifest-04.toml
+parse 16
+1d12b7ac5b30593a
+document 16
+dc6680def7ccbf62
+to_string 16
+a0f472ce299c0f12
+to_string_pretty 16
+c076b900838be300
+inline 16
+aefd9c41c284de72
+=== plugin-manifest-05.toml
+parse 16
+fb1fca78fae0ee8d
+document 16
+d6ab613b5906116d
+to_string 16
+5dffd59d27dd5108
+to_string_pretty 16
+b9c1bca45417f438
+inline 16
+5ddd1cc0572b2a4e
+=== plugin-manifest-06.toml
+parse 16
+f8fa64fe0e79588d
+document 16
+4b74373530cb603c
+to_string 16
+e6d7eb69fd081e5c
+to_string_pretty 16
+f976c414c7c74c38
+inline 16
+2f79a654c65bf570
+=== plugin-manifest-07.toml
+parse 16
+e6462745f28819b5
+document 16
+ce8c01efec41b537
+to_string 16
+162975e31b58fbf1
+to_string_pretty 16
+d5793571b3bbf073
+inline 16
+1dba0839e7958b8b
+=== plugin-manifest-08.toml
+parse 16
+659a78c7ff132d0f
+document 16
+d971b8bfbf523363
+to_string 16
+ce0b569edb0b9b47
+to_string_pretty 16
+d88e9416452f31ad
+inline 16
+bffd42b7d2b57c2b
+=== plugin-manifest-09.toml
+parse 16
+9e96e0c6729cf96e
+document 16
+d4440c4cda0dccb7
+to_string 16
+7c4e4bcecc5852a5
+to_string_pretty 16
+72a5eb86ad31a399
+inline 16
+b669bc614edf5bd8
+=== plugin-manifest-10.toml
+parse 16
+4b9656cec88b6afc
+document 16
+54e0f9617a8fb0cc
+to_string 16
+8e49edab21cd33af
+to_string_pretty 16
+38addfbfa57d9135
+inline 16
+1c8241e56b8b4d37
+=== plugin-manifest-11.toml
+parse 16
+82ddc74a90bc583f
+document 16
+e7b890eff1bc5be3
+to_string 16
+e349ba13d210018b
+to_string_pretty 16
+055d908d5394a34d
+inline 16
+b852c9b1a10d649d
+=== plugin-manifest-12.toml
+parse 16
+3e4a380808fec23a
+document 16
+68111426083e5f0b
+to_string 16
+2535d21fedc3590a
+to_string_pretty 16
+b459114906fdc620
+inline 16
+833f0c2e492d472f
+=== plugin-manifest-13.toml
+parse 16
+6bd82f0e2dff969a
+document 16
+1d8b033230641279
+to_string 16
+d22aceed484153ff
+to_string_pretty 16
+6c837ff05f9d3829
+inline 16
+9e33496e072e1d8c
+=== plugin-manifest-14.toml
+parse 16
+ecfb2f5ca425c5c7
+document 16
+84b479e6536f0f2e
+to_string 16
+e9b46a6ec5420f52
+to_string_pretty 16
+37606598dc61fe16
+inline 16
+aa782977f92e9b5e
+=== plugin-manifest-15.toml
+parse 16
+2a7a89bd4bdac949
+document 16
+4fab8883fb553de3
+to_string 16
+831c06710444d0b2
+to_string_pretty 16
+e15e0c2416dd0c96
+inline 16
+c6c0a351c74d19dc
+=== plugin-manifest-16.toml
+parse 16
+2533a563d04486d9
+document 16
+9abfd94e78e2589f
+to_string 16
+39501820d65de0bd
+to_string_pretty 16
+4c64a34321da94bf
+inline 16
+467de633a1b3bd81
+=== plugin-manifest-17.toml
+parse 16
+76033cb275d00398
+document 16
+b481d3005d837b89
+to_string 16
+cbe59db038b36096
+to_string_pretty 16
+d0f3be4fc27fdcfa
+inline 16
+eea951bab3e42815
+=== plugins_agents-plugin_rules_amp.toml
+parse 16
+e3fdee5aad737ddc
+document 16
+98006f1f300c009f
+to_string 16
+87524e58cde81182
+to_string_pretty 16
+87524e58cde81182
+inline 16
+dbc751f49f585d11
+=== plugins_agents-plugin_rules_antigravity.toml
+parse 16
+67712af8286bf1ef
+document 16
+6044d1a9f0d8417f
+to_string 16
+15872ba313f1958e
+to_string_pretty 16
+3d922aa4d21ec598
+inline 16
+91db78dfaf2307d0
+=== plugins_agents-plugin_rules_bcode.toml
+parse 16
+f0f4f3402dd499f2
+document 16
+6080aed2c819c5c0
+to_string 16
+faee73517cc77734
+to_string_pretty 16
+f9c794ac68427f7c
+inline 16
+9bf9dcf5d15c76a4
+=== plugins_agents-plugin_rules_claude.toml
+parse 16
+e571573f70f43aa9
+document 16
+c3f4ac2956a1c730
+to_string 16
+8aca6432cac0d15b
+to_string_pretty 16
+c0be8e68d8e44fad
+inline 16
+5c4e0f812f878e06
+=== plugins_agents-plugin_rules_cline.toml
+parse 16
+4611c007309e4012
+document 16
+a6c0adda5c582d7c
+to_string 16
+aa05c7bc81bfc711
+to_string_pretty 16
+135973ca0664c705
+inline 16
+c1ef73913da27060
+=== plugins_agents-plugin_rules_codex.toml
+parse 16
+1bd82c59bfa1b61f
+document 16
+af1ed1fa90dc2a9c
+to_string 16
+99f69dd6a248cdad
+to_string_pretty 16
+8859571e31f88a4f
+inline 16
+3d341546d07adbf5
+=== plugins_agents-plugin_rules_cursor.toml
+parse 16
+d61d999517298e96
+document 16
+58fd98ad1f6b4db1
+to_string 16
+26e79892f05e9021
+to_string_pretty 16
+f5f8ab2cb9d743c5
+inline 16
+c4774e0f48e5b1f0
+=== plugins_agents-plugin_rules_devin.toml
+parse 16
+7debdbb1e10e28ee
+document 16
+7857efffcd53511c
+to_string 16
+1879087109fb82fc
+to_string_pretty 16
+f59b3b23c22a48f6
+inline 16
+1254e27cac02508b
+=== plugins_agents-plugin_rules_droid.toml
+parse 16
+e4e5d2937766805d
+document 16
+6176e855e9508252
+to_string 16
+84753de95e3a9f39
+to_string_pretty 16
+1961586d85ea3cbb
+inline 16
+5d91d664dfa6bcd2
+=== plugins_agents-plugin_rules_gemini.toml
+parse 16
+0cccd4ee8e71a907
+document 16
+74b04f36a758f28a
+to_string 16
+dd3530431e626ad0
+to_string_pretty 16
+dd3530431e626ad0
+inline 16
+3f667703e01edc06
+=== plugins_agents-plugin_rules_github-copilot.toml
+parse 16
+de743c893fa2c1bf
+document 16
+e6647c22baffd722
+to_string 16
+c72fd344330167df
+to_string_pretty 16
+e3126696b02194e7
+inline 16
+23acf46708e6500f
+=== plugins_agents-plugin_rules_grok.toml
+parse 16
+f584ffefec7776c2
+document 16
+85efa26ada80f88f
+to_string 16
+e1a9cacc36fe2390
+to_string_pretty 16
+a6ab548bb8c224e6
+inline 16
+b1b3bb170668b148
+=== plugins_agents-plugin_rules_hermes.toml
+parse 16
+4fdeee62ec165c3c
+document 16
+afaf5442693d1415
+to_string 16
+7c2ce2972e76bbad
+to_string_pretty 16
+6aa1a4f2453a2939
+inline 16
+60b64ee62e8d1a86
+=== plugins_agents-plugin_rules_kilo.toml
+parse 16
+a080058a6c0b8738
+document 16
+f5b42b6c062d59af
+to_string 16
+ca14d09854474d13
+to_string_pretty 16
+8641c977f7b607f1
+inline 16
+490b736c5bba5977
+=== plugins_agents-plugin_rules_kimi.toml
+parse 16
+54e95c44b19e0e65
+document 16
+41784ae0504d42d2
+to_string 16
+f48aa187df2d5074
+to_string_pretty 16
+4ddd980ff97becb2
+inline 16
+b407d1ca3a9db830
+=== plugins_agents-plugin_rules_kiro.toml
+parse 16
+b65c2bcfe7168b52
+document 16
+7e0b21d80e166e05
+to_string 16
+50fcddc6a88be5f0
+to_string_pretty 16
+4c333f04c087e402
+inline 16
+fd9f7557de30b00b
+=== plugins_agents-plugin_rules_letta.toml
+parse 16
+20cc5f553ee467ab
+document 16
+5007a2ab4cd4bbb5
+to_string 16
+ced2e271a54f7f9c
+to_string_pretty 16
+a06d73c5eb24da76
+inline 16
+4f4a3e6ed0be22a9
+=== plugins_agents-plugin_rules_maki.toml
+parse 16
+4e3784c0b7b9d60e
+document 16
+4b7524a666b276ee
+to_string 16
+90b680a84359bd7d
+to_string_pretty 16
+07283dba7cb66bf5
+inline 16
+a7074a073c59a940
+=== plugins_agents-plugin_rules_muse.toml
+parse 16
+0b4003a2aff98242
+document 16
+d092dadb7ff98b10
+to_string 16
+a072e61b66016b88
+to_string_pretty 16
+37385e8c99bd9bf2
+inline 16
+76bb39771281235c
+=== plugins_agents-plugin_rules_opencode.toml
+parse 16
+885256122f340371
+document 16
+a3c550b212ead4be
+to_string 16
+8d73e2270e46dd35
+to_string_pretty 16
+9a7b746d5a96f755
+inline 16
+154454dedc9bbe53
+=== plugins_agents-plugin_rules_pi.toml
+parse 16
+fbd067fc312713f7
+document 16
+1eec44b072dd38f4
+to_string 16
+35e5036a0389a58a
+to_string_pretty 16
+35e5036a0389a58a
+inline 16
+5fc4f7b09b887ed0
+=== plugins_agents-plugin_rules_qodercli.toml
+parse 16
+19edb661c525c34a
+document 16
+b44e462749766e9a
+to_string 16
+d027655a780fa9b3
+to_string_pretty 16
+7aab8f8cd3e5a5bd
+inline 16
+226fdaf14cc81899
+=== plugins_agents-plugin_rules_qwen.toml
+parse 16
+0d6b2f518c08699f
+document 16
+d9792914e2756e53
+to_string 16
+add515d90afc0ce2
+to_string_pretty 16
+601ac2899a91b4f4
+inline 16
+56cb1a0e2866de3b
+=== plugins_connections-plugin_clippier.toml
+parse 16
+9e4abd8b7be8b060
+document 16
+9b7fc319f70377c1
+to_string 16
+53eefd3145c28fc5
+to_string_pretty 16
+53eefd3145c28fc5
+inline 16
+c28f2351575e65a8
+=== plugins_pane-runtime-plugin_Cargo.toml
+parse 16
+5c206bfca736811c
+document 16
+f4f68ec671afbe78
+to_string 16
+9eb260b19f4dd4df
+to_string_pretty 16
+2a4cc90290f5dfc1
+inline 16
+fbe43b31e01392bc
+=== plugins_theme-plugin_assets_themes_cyberpunk.toml
+parse 16
+0ca45fa660daa333
+document 16
+45ea17e96b2c388c
+to_string 16
+fff4cd1432a6ae2d
+to_string_pretty 16
+fff4cd1432a6ae2d
+inline 16
+dbeb0a035f399389
+=== plugins_theme-plugin_assets_themes_hacker.toml
+parse 16
+4e61588e7fcd5213
+document 16
+60368f830cc24d58
+to_string 16
+ce4c084ef1883904
+to_string_pretty 16
+ce4c084ef1883904
+inline 16
+9020b4a53e19021a
+=== plugins_theme-plugin_assets_themes_minimal.toml
+parse 16
+d4c9f0a71be6bda4
+document 16
+12d72e85bcac4d30
+to_string 16
+b45ac305f3efefc4
+to_string_pretty 16
+b45ac305f3efefc4
+inline 16
+cf7e7dbcb4489812
+=== plugins_theme-plugin_assets_themes_mode-aware.toml
+parse 16
+4c20928faa1280c4
+document 16
+81e783fa3e25ec3d
+to_string 16
+69a7a5d3d3ec67cf
+to_string_pretty 16
+69a7a5d3d3ec67cf
+inline 16
+cc315a19b88b46ed
+=== plugins_theme-plugin_assets_themes_performance.toml
+parse 16
+fa48edce5913b33b
+document 16
+72852f5e78760ab4
+to_string 16
+eeb170834d545d38
+to_string_pretty 16
+eeb170834d545d38
+inline 16
+1feeab3f08f65746
+=== plugins_theme-plugin_assets_themes_pong.toml
+parse 16
+8eedda3897a2e54e
+document 16
+f05433a2e4de57c7
+to_string 16
+a353717348e126d7
+to_string_pretty 16
+c4b06caab157e329
+inline 16
+abd49a3bf958d1a9
+=== plugins_theme-plugin_assets_themes_pulse-border.toml
+parse 16
+cb1794895238166d
+document 16
+c63fe3e84e696b8a
+to_string 16
+b92c5ae692af12d4
+to_string_pretty 16
+b92c5ae692af12d4
+inline 16
+dbbd89b262a099d6
+=== plugins_theme-plugin_assets_themes_rainbow-snake.toml
+parse 16
+40b8cef617ebf86c
+document 16
+f762adca5a9491bd
+to_string 16
+0b160593cfba77a6
+to_string_pretty 16
+0b160593cfba77a6
+inline 16
+117aa391573f1c42
+=== plugins_theme-plugin_assets_themes_tetris.toml
+parse 16
+904cae5b5ee9acb8
+document 16
+594bb4836d8f80fd
+to_string 16
+9ee863008cb4a3d9
+to_string_pretty 16
+9ee863008cb4a3d9
+inline 16
+c0f3508597f99143
+=== taplo.toml
+parse 16
+443d4052d65dd86a
+document 16
+152023ffbcde6c25
+to_string 16
+d87bc6b57f69c673
+to_string_pretty 16
+8bdfb2ebeb19a89b
+inline 16
+14ab6745f39653c6
+=== worktree.config.toml
+parse 16
+6786f29adf39cd59
+document 16
+4aa4b62f553ec388
+to_string 16
+166c0ea0e9440101
+to_string_pretty 16
+1aaa54ecbf176b9b
+inline 16
+0f320e1d4035846f

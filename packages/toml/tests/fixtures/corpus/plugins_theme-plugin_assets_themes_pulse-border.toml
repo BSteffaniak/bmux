@@ -1,0 +1,57 @@
+# Pulse-border theme - a composable animated border.
+# The focused pane's border breathes between lime-green and
+# cyan every two seconds; unfocused panes get a static dim border.
+
+background           = "#000000"
+cursor               = "#39ff14"
+foreground           = "#e6ffe6"
+name                 = "pulse-border"
+selection_background = "#003311"
+
+[border]
+active   = "#39ff14"
+inactive = "#1a4d1a"
+
+[status]
+active_window  = "#39ff14"
+background     = "#000000"
+foreground     = "#cfffcf"
+mode_indicator = "#ffd700"
+
+[plugins."bmux.decoration"]
+script = "pulse"
+
+[plugins."bmux.decoration".unfocused]
+bg            = ""
+fg            = "#1a4d1a"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "single-line"
+
+[plugins."bmux.decoration".focused]
+bg            = ""
+fg            = "#39ff14"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "thick"
+
+[plugins."bmux.decoration".zoomed]
+bg            = ""
+fg            = "#ffd700"
+glyphs_custom = []
+gradient_from = ""
+gradient_to   = ""
+style         = "double"
+
+[plugins."bmux.decoration".badges]
+exited  = "✗"
+running = "▶"
+
+[plugins."bmux.decoration".components."pulse.border"]
+script = "pulse"
+
+[plugins."bmux.decoration".components."pulse.border".animation]
+hz   = 30
+kind = "pulse"

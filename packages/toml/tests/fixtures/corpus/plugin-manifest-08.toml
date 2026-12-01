@@ -1,0 +1,437 @@
+execution_class = "native_fast"
+id = "bmux.plugin_cli"
+name = "bmux Plugin CLI"
+owns_namespaces = ["plugin"]
+owns_paths = [
+    [
+        "logs",
+        "path",
+    ],
+    [
+        "logs",
+        "level",
+    ],
+    [
+        "logs",
+        "tail",
+    ],
+    [
+        "logs",
+        "watch",
+    ],
+    [
+        "logs",
+        "profiles",
+        "list",
+    ],
+    [
+        "logs",
+        "profiles",
+        "show",
+    ],
+    [
+        "logs",
+        "profiles",
+        "delete",
+    ],
+    [
+        "logs",
+        "profiles",
+        "rename",
+    ],
+    [
+        "keymap",
+        "doctor",
+    ],
+    [
+        "terminal",
+        "doctor",
+    ],
+    [
+        "terminal",
+        "install-terminfo",
+    ],
+    [
+        "playbook",
+        "run",
+    ],
+    [
+        "playbook",
+        "validate",
+    ],
+    [
+        "playbook",
+        "interactive",
+    ],
+    [
+        "playbook",
+        "dry-run",
+    ],
+    [
+        "playbook",
+        "diff",
+    ],
+    [
+        "playbook",
+        "cleanup",
+    ],
+]
+required_capabilities = ["bmux.commands"]
+version = "0.0.1-alpha.0"
+
+[[commands]]
+expose_in_cli = true
+name          = "list"
+path          = ["plugin", "list"]
+summary       = "List discovered plugins"
+
+[[commands.arguments]]
+kind  = "boolean"
+long  = "json"
+name  = "json"
+short = "j"
+
+[[commands]]
+expose_in_cli = true
+name          = "run"
+path          = ["plugin", "run"]
+summary       = "Run a declared plugin command"
+
+[[commands.arguments]]
+kind       = "string"
+name       = "plugin"
+position   = 0
+required   = true
+value_name = "PLUGIN"
+
+[[commands.arguments]]
+kind       = "string"
+name       = "command"
+position   = 1
+required   = true
+value_name = "COMMAND"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 2
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "rebuild"
+path          = ["plugin", "rebuild"]
+summary       = "Rebuild bundled plugin crates"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "release"
+name = "release"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "list"
+name = "list"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "json"
+name = "json"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "changed"
+name = "changed"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "merge-base"
+name = "merge-base"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "dry-run"
+name = "dry-run"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "against-master"
+name = "against-master"
+
+[[commands.arguments]]
+kind       = "string"
+long       = "base"
+name       = "base"
+value_name = "REF"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "all-workspace-plugins"
+name = "all-workspace-plugins"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "selectors"
+position            = 0
+value_name          = "SELECTOR"
+
+[[commands]]
+expose_in_cli = true
+name          = "doctor"
+path          = ["plugin", "doctor"]
+summary       = "Validate plugin configuration and readiness"
+
+[[commands.arguments]]
+kind  = "boolean"
+long  = "json"
+name  = "json"
+short = "j"
+
+[[commands.arguments]]
+kind = "boolean"
+long = "strict"
+name = "strict"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-path"
+path          = ["logs", "path"]
+summary       = "Core logs path command proxy"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-level"
+path          = ["logs", "level"]
+summary       = "Core logs level command proxy"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-tail"
+path          = ["logs", "tail"]
+summary       = "Core logs tail command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-watch"
+path          = ["logs", "watch"]
+summary       = "Core logs watch command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-profiles-list"
+path          = ["logs", "profiles", "list"]
+summary       = "Core logs profiles list command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-profiles-show"
+path          = ["logs", "profiles", "show"]
+summary       = "Core logs profiles show command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-profiles-delete"
+path          = ["logs", "profiles", "delete"]
+summary       = "Core logs profiles delete command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "logs-profiles-rename"
+path          = ["logs", "profiles", "rename"]
+summary       = "Core logs profiles rename command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "keymap-doctor"
+path          = ["keymap", "doctor"]
+summary       = "Core keymap doctor command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "terminal-doctor"
+path          = ["terminal", "doctor"]
+summary       = "Core terminal doctor command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "terminal-install-terminfo"
+path          = ["terminal", "install-terminfo"]
+summary       = "Core terminal install-terminfo command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-run"
+path          = ["playbook", "run"]
+summary       = "Core playbook run command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-validate"
+path          = ["playbook", "validate"]
+summary       = "Core playbook validate command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-interactive"
+path          = ["playbook", "interactive"]
+summary       = "Core playbook interactive command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-dry-run"
+path          = ["playbook", "dry-run"]
+summary       = "Core playbook dry-run command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-diff"
+path          = ["playbook", "diff"]
+summary       = "Core playbook diff command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+
+[[commands]]
+expose_in_cli = true
+name          = "playbook-cleanup"
+path          = ["playbook", "cleanup"]
+summary       = "Core playbook cleanup command proxy"
+
+[[commands.arguments]]
+allow_hyphen_values = true
+kind                = "string"
+multiple            = true
+name                = "args"
+position            = 0
+trailing_var_arg    = true
+value_name          = "ARGS"
+execution_class   = "native_fast"
+id                = "bmux.prompted_actions"
