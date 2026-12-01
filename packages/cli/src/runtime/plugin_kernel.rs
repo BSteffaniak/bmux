@@ -3605,18 +3605,21 @@ mod tests {
             let request = request.clone();
             let cancelled_authority = authority.clone();
             let cancelled_request = request.clone();
-            let output = switchy_async::task::spawn_blocking(move || {
+            let (output, invocation) = switchy_async::task::spawn_blocking(move || {
                 assert!(SERVICE_KERNEL_CONTEXT.with(|slot| slot.borrow().is_none()));
                 let _worker = BlockingPluginWorkerGuard::enter();
                 let result = authority.execute(&invocation, &request);
                 assert!(IN_BLOCKING_PLUGIN_WORKER.with(std::cell::Cell::get));
                 invocation.close().unwrap();
-                invocation.finish().unwrap();
-                result
+                (result, invocation)
             })
             .await
-            .unwrap()
             .unwrap();
+            // A dispatch job replies before it drops its admission, so wait for
+            // the invocation's admissions to settle before finishing it.
+            invocation.drain().await.unwrap();
+            invocation.finish().unwrap();
+            let output = output.unwrap();
             assert!(
                 matches!(bmux_ipc::decode::<bmux_ipc::ResponsePayload>(&output).unwrap(),
                 bmux_ipc::ResponsePayload::ServiceInvoked { payload } if payload == vec![expected])
