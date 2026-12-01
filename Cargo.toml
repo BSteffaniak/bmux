@@ -38,6 +38,7 @@ members = [
     "packages/fonts",
     "packages/cli_output",
     "packages/cli",
+    "packages/cli-args",
     "packages/cli-schema",
     "packages/client",
     "packages/client-state",
@@ -262,6 +263,7 @@ bmux_broadcast_plugin = { version = "0.0.1-alpha.4", default-features = false, p
 bmux_broadcast_plugin_api = { version = "0.0.1-alpha.4", default-features = false, path = "plugins/broadcast-plugin-api" }
 bmux_cell_geometry = { version = "0.0.1-alpha.4", default-features = false, path = "packages/cell-geometry" }
 bmux_cli = { version = "0.0.1-alpha.4", default-features = false, path = "packages/cli" }
+bmux_cli_args = { version = "0.0.1-alpha.4", default-features = false, path = "packages/cli-args" }
 bmux_cli_output = { version = "0.0.1-alpha.4", default-features = false, path = "packages/cli_output" }
 bmux_cli_schema = { version = "0.0.1-alpha.4", default-features = false, path = "packages/cli-schema" }
 bmux_client = { version = "0.0.1-alpha.4", default-features = false, path = "packages/client" }

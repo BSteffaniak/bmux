@@ -1,0 +1,14 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-utilities"]
+description = "Command-line declaration, parsing and help for bmux"
+edition     = { workspace = true }
+keywords    = ["bmux", "cli", "arguments"]
+license     = { workspace = true }
+name        = "bmux_cli_args"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+fail-on-warnings = []

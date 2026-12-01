@@ -1,0 +1,169 @@
+//! Declaring a small command line once and parsing, decoding and describing it.
+
+use bmux_cli_args::{Arg, Command, ErrorKind, Parser};
+
+bmux_cli_args::value_enum! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Format {
+        /// Plain text
+        PlainText,
+        Json,
+    }
+}
+
+bmux_cli_args::subcommands! {
+    #[derive(Debug, Eq, PartialEq)]
+    pub enum Action {
+        /// Show one item.
+        ///
+        /// Prints every field of the item.
+        Show {
+            /// Item name
+            name: String [],
+            /// Output format
+            format: Format [.long().default_value("json")],
+            /// Lines to print
+            lines: Option<u16> [.long().short()],
+        } [],
+        /// Run a command
+        Run {
+            command: Vec<String> [.required(true).trailing_var_arg(true).allow_hyphen_values(true).value_name("ARGS")],
+        } [],
+        Hidden [.hide(true)],
+        External(Vec<String>) [external],
+    }
+}
+
+bmux_cli_args::args! {
+    #[derive(Debug)]
+    pub struct Cli {
+        /// Config file
+        pub config: Option<String> [.long().global(true).value_name("PATH")],
+        /// Be chatty
+        pub verbose: bool [.short().long()],
+        /// Tags
+        pub tag: Vec<String> [.long().value_delimiter(',')],
+        pub action: Option<Action> [subcommand],
+    }
+}
+
+impl Parser for Cli {
+    fn command() -> Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            Command::new("tool").version("1.2.3").about("A tool"),
+        )
+    }
+}
+
+fn parse(args: &[&str]) -> Result<Cli, bmux_cli_args::Error> {
+    Cli::try_parse_from(std::iter::once("tool").chain(args.iter().copied()))
+}
+
+#[test]
+fn decodes_values_defaults_and_globals() {
+    let cli = parse(&[
+        "--tag", "a,b", "show", "item", "--config", "c.toml", "-l", "5",
+    ])
+    .unwrap();
+    assert_eq!(cli.config.as_deref(), Some("c.toml"));
+    assert_eq!(cli.tag, ["a", "b"]);
+    assert_eq!(
+        cli.action,
+        Some(Action::Show {
+            name: "item".into(),
+            format: Format::Json,
+            lines: Some(5),
+        })
+    );
+    let cli = parse(&["show", "x", "--format", "plain-text"]).unwrap();
+    assert!(matches!(
+        cli.action,
+        Some(Action::Show {
+            format: Format::PlainText,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn trailing_and_external_subcommands_keep_arguments() {
+    let cli = parse(&["run", "ls", "-la", "--", "x"]).unwrap();
+    assert_eq!(
+        cli.action,
+        Some(Action::Run {
+            command: vec!["ls".into(), "-la".into(), "--".into(), "x".into()]
+        })
+    );
+    let cli = parse(&["other", "--flag", "v"]).unwrap();
+    assert_eq!(
+        cli.action,
+        Some(Action::External(vec![
+            "other".into(),
+            "--flag".into(),
+            "v".into()
+        ]))
+    );
+}
+
+#[test]
+fn help_lists_visible_commands_and_options() {
+    let error = parse(&["--help"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+    assert_eq!(error.exit_code(), 0);
+    assert_eq!(
+        error.to_string(),
+        "A tool\n\nUsage: tool [OPTIONS] [COMMAND]\n\nCommands:\n  show  Show one item\n  run   Run a command\n  help  Print this message or the help of the given subcommand(s)\n\nOptions:\n      --config <PATH>  Config file\n  -v, --verbose        Be chatty\n      --tag <TAG>      Tags\n  -h, --help           Print help\n  -V, --version        Print version\n"
+    );
+    let show = parse(&["help", "show"]).unwrap_err().to_string();
+    assert!(show.starts_with("Show one item.\n\nPrints every field of the item.\n\nUsage: tool show [OPTIONS] <NAME>\n"), "{show}");
+    assert!(
+        show.contains("Possible values:\n          - plain-text: Plain text\n          - json"),
+        "{show}"
+    );
+    assert_eq!(parse(&["-V"]).unwrap_err().to_string(), "tool 1.2.3\n");
+}
+
+#[test]
+fn errors_name_the_problem_with_usage_and_suggestions() {
+    let error = parse(&["--verbos"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    assert_eq!(error.exit_code(), 2);
+    assert_eq!(
+        error.to_string(),
+        "error: unexpected argument '--verbos' found\n\n  tip: a similar argument exists: '--verbose'\n\nUsage: tool --verbose\n\nFor more information, try '--help'.\n"
+    );
+    assert_eq!(
+        parse(&["help", "sho"]).unwrap_err().to_string(),
+        "error: unrecognized subcommand 'sho'\n\nUsage: tool [OPTIONS] [COMMAND]\n\nFor more information, try '--help'.\n"
+    );
+    assert_eq!(
+        parse(&["show"]).unwrap_err().to_string(),
+        "error: the following required arguments were not provided:\n  <NAME>\n\nUsage: tool show <NAME>\n\nFor more information, try '--help'.\n"
+    );
+    assert_eq!(
+        parse(&["show", "x", "--format", "jsn"])
+            .unwrap_err()
+            .to_string(),
+        "error: invalid value 'jsn' for '--format <FORMAT>'\n  [possible values: plain-text, json]\n\n  tip: a similar value exists: 'json'\n\nFor more information, try '--help'.\n"
+    );
+    assert_eq!(
+        parse(&["show", "x", "-l", "70000"])
+            .unwrap_err()
+            .to_string(),
+        "error: invalid value '70000' for '--lines <LINES>': 70000 is not in 0..=65535\n\nFor more information, try '--help'.\n"
+    );
+    assert_eq!(
+        parse(&["-v", "-v"]).unwrap_err().to_string(),
+        "error: the argument '--verbose' cannot be used multiple times\n\nUsage: tool [OPTIONS] [COMMAND]\n\nFor more information, try '--help'.\n"
+    );
+}
+
+#[test]
+fn builder_commands_parse_without_declarations() {
+    let matches = Command::new("plain")
+        .arg(Arg::new("count").long_named("count").default_value("3"))
+        .try_get_matches_from(["plain"])
+        .unwrap();
+    assert_eq!(matches.value("count"), Some("3"));
+    assert!(!matches.is_explicit("count"));
+}
