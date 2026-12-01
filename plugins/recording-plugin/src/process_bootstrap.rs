@@ -1,7 +1,7 @@
 //! Plugin-owned isolated server bootstrap and durable locator routing.
-use bmux_error::{Context, Result, ensure};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -142,7 +142,8 @@ struct RuntimeIdentity {
 /// unchanged: every recording start, restart and stop names the same build.
 fn executable_hash(path: &Path) -> Result<String> {
     let started = Instant::now();
-    let digest = bmux_plugin::executable_sha256(path).map_err(|error| bmux_error::err!("{error}"))?;
+    let digest =
+        bmux_plugin::executable_sha256(path).map_err(|error| bmux_error::err!("{error}"))?;
     switchy_log::info!(
         elapsed_ms = started.elapsed().as_millis(),
         "recording.identity.executable_hash_complete"

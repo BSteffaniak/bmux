@@ -54,7 +54,6 @@ switchy_pty = { workspace = true, optional = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
-toml_edit = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 

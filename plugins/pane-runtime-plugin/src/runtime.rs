@@ -65,10 +65,10 @@ use std::time::Duration;
 use switchy_async::sync::watch;
 use switchy_async::sync::{mpsc, oneshot};
 use switchy_async::task::JoinHandle;
+use switchy_log::{trace, warn};
 use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_time::Instant;
-use switchy_log::{trace, warn};
 
 pub(crate) fn managed_target_identity(host: &PaneRuntimeHost) -> Result<Option<String>, String> {
     managed_scope::selected(host).map(|scope| scope.map(|scope| scope.identity))

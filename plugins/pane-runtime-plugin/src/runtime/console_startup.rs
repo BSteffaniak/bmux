@@ -74,7 +74,11 @@ pub(super) struct BootstrapReader {
 }
 
 impl BootstrapReader {
-    pub(super) fn new(raw: Box<dyn Read + Send>, writer: Writer, owner: switchy_uuid::Uuid) -> Self {
+    pub(super) fn new(
+        raw: Box<dyn Read + Send>,
+        writer: Writer,
+        owner: switchy_uuid::Uuid,
+    ) -> Self {
         Self {
             owner,
             raw,

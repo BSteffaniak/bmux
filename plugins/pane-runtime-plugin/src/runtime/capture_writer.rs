@@ -505,7 +505,11 @@ impl Drop for WriterOwner {
 mod writer_tests {
     use super::*;
 
-    fn fresh() -> (switchy_fs::standard::temp_dir::TempDir, CaptureWriter, WriterOwner) {
+    fn fresh() -> (
+        switchy_fs::standard::temp_dir::TempDir,
+        CaptureWriter,
+        WriterOwner,
+    ) {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let (writer, owner) =
             CaptureWriter::start(DurableCapture::create(root.path()).unwrap()).unwrap();

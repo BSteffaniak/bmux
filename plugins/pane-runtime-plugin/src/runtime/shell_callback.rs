@@ -22,10 +22,9 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
         // Every pane spawns with the manager held, so re-hashing a large
         // executable per pane stalls everything else. The verified file,
         // unchanged since (same identity), needs no fresh digest.
-        if image
-            .identity
-            .is_some_and(|identity| crate::platform::files::file_identity(&image.path) == Some(identity))
-        {
+        if image.identity.is_some_and(|identity| {
+            crate::platform::files::file_identity(&image.path) == Some(identity)
+        }) {
             return Ok(image.path.clone());
         }
         // Reuse the expected identity, not a fresh digest of possibly corrupt
