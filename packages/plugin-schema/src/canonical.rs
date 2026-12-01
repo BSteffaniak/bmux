@@ -49,6 +49,7 @@ use crate::ir::{
 
 const INTERFACE_DOMAIN: &[u8] =
     b"bmux.bpdl.interface.sha256.v2\0bmux_codec.typed_stable.v1.envelope.v1\0";
+const TYPE_DOMAIN: &[u8] = b"bmux.bpdl.type.sha256.v1\0";
 const EXTENSION_POINT_DOMAIN: &[u8] =
     b"bmux.bpdl.extension-point.sha256.v1\0bmux_codec.typed_stable.v1.envelope.v1\0";
 
@@ -446,6 +447,32 @@ pub fn interface_identity(set: &PackageSet, package: &Package, iface: &Interface
     closure.finish(out)
 }
 
+/// SHA-256 identity of one named type of `iface`: its own definition and
+/// every definition it reaches. It names an event bus payload schema
+/// (`bmux_plugin_sdk::EventPayload::SCHEMA`), so it changes exactly when the
+/// type's wire definition does.
+///
+/// Missing or ambiguous references produce no identity (empty).
+#[must_use]
+pub fn type_identity(
+    set: &PackageSet,
+    package: &Package,
+    iface: &Interface,
+    def: &TypeDef,
+) -> Vec<u8> {
+    let mut out = TYPE_DOMAIN.to_vec();
+    text(&mut out, &package.id);
+    text(&mut out, &iface.name);
+    out.push(u8::from(iface.version.is_some()));
+    out.extend_from_slice(&iface.version.unwrap_or(0).to_le_bytes());
+    text(&mut out, &def.name);
+    let mut closure = WireClosure::new(set);
+    if closure.named(package, iface, def).is_none() {
+        return Vec::new();
+    }
+    closure.finish(out)
+}
+
 /// SHA-256 identity of an extension point: its data record, its interface
 /// operations, and their reachable wire definitions.
 #[must_use]
@@ -523,6 +550,46 @@ pub fn interface_contract(schema: &Schema, iface: &AstInterface, imports: &Impor
     };
     let (package, set) = package_set(schema, imports);
     interface_identity(&set, &package, &package.interfaces[index])
+}
+
+/// Event bus payload schema of every named type of one interface of a parsed
+/// schema, by BPDL type name: `<plugin-id>/<interface wire id>#<type>@<hex
+/// type identity>`. Resources (handles, not payloads) and types without an
+/// identity are left out.
+#[must_use]
+pub fn interface_payload_schemas(
+    schema: &Schema,
+    iface: &AstInterface,
+    imports: &ImportMap,
+) -> BTreeMap<String, String> {
+    use std::fmt::Write as _;
+    let Some(index) = schema
+        .interfaces
+        .iter()
+        .position(|candidate| std::ptr::eq(candidate, iface))
+    else {
+        return BTreeMap::new();
+    };
+    let (package, set) = package_set(schema, imports);
+    let lowered = &package.interfaces[index];
+    lowered
+        .items
+        .iter()
+        .filter_map(|value| match value {
+            Item::Type(def) if !matches!(def.kind, TypeDefKind::Resource { .. }) => {
+                let identity = type_identity(&set, &package, lowered, def);
+                if identity.is_empty() {
+                    return None;
+                }
+                let mut name = format!("{}/{}#{}@", package.id, lowered.wire_id(), def.name);
+                for byte in identity {
+                    let _ = write!(name, "{byte:02x}");
+                }
+                Some((def.name.clone(), name))
+            }
+            Item::Type(_) | Item::Function(_) | Item::Events(_) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

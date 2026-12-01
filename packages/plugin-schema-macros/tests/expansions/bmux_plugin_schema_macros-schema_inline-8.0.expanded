@@ -29,6 +29,12 @@ pub mod i {
     # [derive (Debug , Clone , PartialEq , Eq , :: serde :: Serialize , :: serde :: Deserialize)] pub struct Entry {
         # [doc = " Pair of a count and a marker."] pub pair : (u32 , char) , pub single : (String ,) , pub mode : Mode ,
     }
+    impl :: bmux_plugin_sdk :: EventPayload for Entry {
+        const SCHEMA : & 'static str = "p/i#entry@660e381b349c99786d49e77999db25ead8911f6582f5951d0814b4b88822c03b" ;
+    }
+    impl :: bmux_plugin_sdk :: EventPayload for Mode {
+        const SCHEMA : & 'static str = "p/i#mode@7cd5109d590f4472e0d8666c87b45eea335b9d7d1b55bd4ced6644a9e16fed27" ;
+    }
     # [doc = " Query operations this interface declares `@reentrant` in BPDL."] # [doc = ""] # [doc = " The host may admit these while another callback entry of the same"] # [doc = " provider instance is active on the call chain; every other operation"] # [doc = " keeps the default same-instance re-entry rejection."] pub const REENTRANT_OPERATIONS : & [& str] = & [] ;
     # [doc = " BPDL `@access` class of this interface; `None` when undeclared, which"] # [doc = " admitted (remote) streams can never reach."] pub const ACCESS : :: core :: option :: Option <:: bmux_plugin_sdk :: RouteAccess > = :: core :: option :: Option :: None ;
     # [doc = " Per-operation BPDL `@access` overrides of [`ACCESS`]."] pub const OPERATION_ACCESS : & [(& str , :: bmux_plugin_sdk :: RouteAccess)] = & [] ;
@@ -42,7 +48,7 @@ pub mod i {
     # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("i") ;
     # [doc = " Canonical operation identifier for `get`."] pub const OP_GET : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("get") ;
     # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait IService : Send + Sync {
-        fn get <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = Entry > + Send + 'a >>;
+        fn get < 'a > (& 'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = Entry > + Send + 'a >>;
     }
     # [doc = " Typed client for this interface."] # [doc = ""] # [doc = " Holds an `Arc<dyn ...Service + Send + Sync>` and forwards every"] # [doc = " method to the underlying provider. Construct via"] # [doc = " [`Client::from_handle`] against a resolved typed service handle."] # [derive (Clone)] pub struct IClient {
         inner : :: std :: sync :: Arc < dyn IService + Send + Sync >,
@@ -59,7 +65,7 @@ pub mod i {
         # [doc = " Borrow the inner provider as a trait reference."] # [must_use] pub fn as_service (& self) -> & (dyn IService + Send + Sync) {
             &* self . inner
         }
-        # [doc = " Forward to the provider's trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn get <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = Entry > + Send + 'a >> {
+        # [doc = " Forward to the provider\'s trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn get < 'a > (& 'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = Entry > + Send + 'a >> {
             self . inner . get ()
         }
     }
@@ -77,7 +83,7 @@ pub mod i {
         fn descriptor (& self) -> :: bmux_plugin_sdk :: ServiceInterfaceDescriptor {
             SERVICE_DESCRIPTOR
         }
-        fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+        fn dispatch_checked < 'a > (& 'a self , operation : & 'a str , payload : & 'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
             Box :: pin (async move {
                 let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
                 match operation {
@@ -109,14 +115,14 @@ pub mod i {
             const CAPABILITY : :: bmux_plugin_sdk :: CapabilityId = super :: super :: capabilities :: I_READ ;
             const KIND : :: bmux_ipc :: InvokeServiceKind = :: bmux_ipc :: InvokeServiceKind :: Query ;
             const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = super :: INTERFACE_ID ;
-            const SERVICE_CONTRACT : &'static [u8] = super :: SERVICE_CONTRACT ;
+            const SERVICE_CONTRACT : & 'static [u8] = super :: SERVICE_CONTRACT ;
             const OPERATION : :: bmux_plugin_sdk :: OperationId = super :: OP_GET ;
         }
         # [doc = " Invoke `get` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn get < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C) -> :: bmux_plugin_sdk :: TypedServiceClientResult < super :: Entry > {
             let request = () ;
             :: bmux_plugin_sdk :: invoke_typed_service ::< C , GetEndpoint > (client , & request) . await
         }
-        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn get_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget <'_ >, request : ()) -> :: bmux_plugin_sdk :: Result << GetEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
+        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn get_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget < '_ >, request : ()) -> :: bmux_plugin_sdk :: Result << GetEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
             :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< GetEndpoint , dyn super :: IService + Send + Sync , _ , _ > (target , request , None , | provider , request , stream | async move {
                 let _ = request ;
                 let _ = stream ;
@@ -138,10 +144,10 @@ pub mod i {
             fn get (& self , cx : &:: bmux_plugin_sdk :: author :: Call) -> impl :: std :: future :: Future < Output = :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >> + Send where Self : Sized ;
         }
         # [doc = " Object-safe form of the provider trait, used for direct bundled calls."] # [doc (hidden)] pub trait Erased : Send + Sync {
-            fn get <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >>;
+            fn get < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >>;
         }
         impl < P : I > Erased for P {
-            fn get <'a > (&'a self , cx : &'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >> {
+            fn get < 'a > (& 'a self , cx : & 'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >> {
                 Box :: pin (< P as I >:: get (self , cx))
             }
         }
@@ -149,7 +155,7 @@ pub mod i {
             provider : :: std :: sync :: Arc < P >, base : :: bmux_plugin_sdk :: author :: Call
         }
         impl < P : I > Erased for Bound < P > {
-            fn get <'a > (&'a self , _cx : &'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture <'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >> {
+            fn get < 'a > (& 'a self , _cx : & 'a :: bmux_plugin_sdk :: author :: Call) -> :: bmux_plugin_sdk :: author :: BoxFuture < 'a , :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry >> {
                 Box :: pin (< P as I >:: get (& self . provider , & self . base))
             }
         }
@@ -175,7 +181,7 @@ pub mod i {
             }
         }
         impl < T : :: bmux_plugin_sdk :: TypedDispatchClient + Clone + Sync > Client < T > {
-            # [doc = " # Errors"] # [doc = " Returns the provider's failure or a transport failure."] pub async fn get (& self) -> :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry > {
+            # [doc = " # Errors"] # [doc = " Returns the provider\'s failure or a transport failure."] pub async fn get (& self) -> :: bmux_plugin_sdk :: author :: Result < super :: super :: i :: Entry > {
                 match & self . inner {
                     ClientInner :: Direct (__direct) => __direct . get (&:: bmux_plugin_sdk :: author :: Call :: detached ()) . await , ClientInner :: Remote (__transport) => {
                         let mut __transport = __transport . clone () ;
@@ -217,7 +223,7 @@ pub mod i {
             }
             Ok (response)
         }
-        # [doc = " Serve one streaming host invocation (`PluginInstance::invoke_streaming`)."] # [doc = ""] # [doc = " Event frames go to the invocation's sink in order before the single"] # [doc = " terminal response; cancellation stops the provider's sink."] # [doc = ""] # [doc = " # Errors"] # [doc = " Returns when a checked frame does not match this contract or event"] # [doc = " delivery failed."] # [allow (clippy :: unused_async)] pub async fn dispatch_streaming < P : I > (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse > {
+        # [doc = " Serve one streaming host invocation (`PluginInstance::invoke_streaming`)."] # [doc = ""] # [doc = " Event frames go to the invocation\'s sink in order before the single"] # [doc = " terminal response; cancellation stops the provider\'s sink."] # [doc = ""] # [doc = " # Errors"] # [doc = " Returns when a checked frame does not match this contract or event"] # [doc = " delivery failed."] # [allow (clippy :: unused_async)] pub async fn dispatch_streaming < P : I > (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse > {
             let :: bmux_plugin_sdk :: NativeStreamingServiceContext {
                 service : context , events
             }
@@ -261,7 +267,7 @@ pub mod i {
             fn descriptor (& self) -> :: bmux_plugin_sdk :: ServiceInterfaceDescriptor {
                 super :: SERVICE_DESCRIPTOR
             }
-            fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+            fn dispatch_checked < 'a > (& 'a self , operation : & 'a str , payload : & 'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
                 Box :: pin (async move {
                     let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
                     let call = self . base . clone () ;
@@ -309,10 +315,10 @@ pub mod i {
             fn register (provider : :: std :: sync :: Arc < P >, base : :: bmux_plugin_sdk :: author :: Call , registry : & mut :: bmux_plugin_sdk :: TypedServiceRegistry) -> :: bmux_plugin_sdk :: Result < () > {
                 register (provider , base , registry)
             }
-            fn dispatch (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture <'_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
+            fn dispatch (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture < '_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
                 Box :: pin (dispatch (provider , call , context))
             }
-            fn dispatch_streaming (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture <'_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
+            fn dispatch_streaming (provider : & P , call : :: bmux_plugin_sdk :: author :: Call , context : :: bmux_plugin_sdk :: NativeStreamingServiceContext) -> :: bmux_plugin_sdk :: author :: BoxFuture < '_ , :: bmux_plugin_sdk :: author :: Result <:: bmux_plugin_sdk :: ServiceResponse >> {
                 Box :: pin (dispatch_streaming (provider , call , context))
             }
         }
@@ -331,7 +337,7 @@ pub mod i {
 }
 # [doc = " Type-level BPDL contract for this plugin API crate."] pub struct Contract ;
 impl Contract {
-    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         & [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor {
             capability : "p.i.read" , kind : :: bmux_plugin_sdk :: ServiceKind :: Query , interface_id : "i" , contract : i :: SERVICE_CONTRACT
         }
@@ -339,10 +345,10 @@ impl Contract {
     }
 }
 impl :: bmux_plugin_sdk :: PluginContract for Contract {
-    fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+    fn service_contract_descriptors () -> & 'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
         Self :: service_contract_descriptors ()
     }
-    fn service_contract_for (interface_id : & str) -> Option <&'static [u8] > {
+    fn service_contract_for (interface_id : & str) -> Option <& 'static [u8] > {
         if interface_id == i :: INTERFACE_ID . as_str () && ! i :: SERVICE_CONTRACT . is_empty () {
             return Some (i :: SERVICE_CONTRACT) ;
         }

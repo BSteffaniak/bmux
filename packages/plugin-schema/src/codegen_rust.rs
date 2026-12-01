@@ -295,6 +295,17 @@ fn emit_interface(
             InterfaceItem::Query(_) | InterfaceItem::Command(_) | InterfaceItem::Events(_) => {}
         }
     }
+    // Every declared type can travel on the host event bus; its schema
+    // identity lets a serialized boundary check it exactly.
+    for (name, payload_schema) in
+        crate::canonical::interface_payload_schemas(schema, iface, imports)
+    {
+        let _ = writeln!(
+            out,
+            "    impl ::bmux_plugin_sdk::EventPayload for {} {{\n        const SCHEMA: &'static str = {payload_schema:?};\n    }}\n",
+            pascal_case(&name)
+        );
+    }
 
     // Service trait contains queries + commands. Events are exposed
     // separately as a typed `EVENT_KIND` constant + payload type

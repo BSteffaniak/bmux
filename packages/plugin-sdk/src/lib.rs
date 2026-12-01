@@ -84,6 +84,7 @@ mod context;
 mod contribution;
 mod error;
 mod event;
+mod event_payload;
 mod host;
 mod host_services;
 mod ident;
@@ -144,6 +145,7 @@ pub use event::{
     PluginEvent, PluginEventDelivery, PluginEventPayload, PluginEventPublication,
     PluginEventSubscription,
 };
+pub use event_payload::{EVENT_BYTES_SCHEMA, EventBytes, EventPayload, JSON_VALUE_SCHEMA};
 pub use host::{
     BoundHostServicePort, HostConnectionInfo, HostMetadata, HostServiceDispatch,
     HostServiceRequest, PluginContext, PluginHost, ResolvedService,
