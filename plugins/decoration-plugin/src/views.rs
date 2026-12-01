@@ -9,7 +9,7 @@ use std::time::Duration;
 use bmux_decoration_plugin_api::{
     decoration_commands::client as commands, decoration_view_v1::client as view,
 };
-use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse, WireEventSinkHandle};
+use bmux_plugin_sdk::WireEventSinkHandle;
 use bmux_scene_protocol::scene_protocol::DecorationScene;
 use switchy_uuid::Uuid;
 
@@ -248,44 +248,48 @@ fn clear_scene(states: Option<&bmux_plugin::PluginStateRegistry>, recipient: Uui
     }
 }
 
-fn error(message: impl Into<String>) -> ServiceResponse {
-    ServiceResponse::error("decoration_view_unavailable", message)
+/// A personal view's checkpoint operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewCheckpoint {
+    Checkpoint,
+    Restore,
+    Discard,
 }
 
 impl ViewRegistry {
-    pub(super) fn set_shared_pane_border(&self, pane_id: Uuid, border: crate::BorderStyle) {
+    /// Make every open view follow a shared pane border override.
+    pub(super) async fn set_shared_pane_border(&self, pane_id: Uuid, border: crate::BorderStyle) {
         let entries = self
             .entries
             .lock()
             .map(|entries| entries.values().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         for entry in entries {
-            if let Ok(entry) = entry.lock()
-                && !entry.closed
-            {
-                let _ = send_engine_command_blocking(&entry.state, |reply| {
-                    DecorationEngineCommand::SetPaneBorder {
-                        pane_id,
-                        border,
-                        reply,
-                    }
-                });
-            }
+            // The entry lock is not held across the engine round trip; a view
+            // retired meanwhile ignores the command.
+            let state = match entry.lock() {
+                Ok(entry) if !entry.closed => entry.state.clone(),
+                _ => continue,
+            };
+            let _ = crate::send_engine_command(&state, |reply| {
+                DecorationEngineCommand::SetPaneBorder {
+                    pane_id,
+                    border,
+                    reply,
+                }
+            })
+            .await;
         }
     }
 
-    fn entry(
-        &self,
-        caller: Uuid,
-        shared: &SharedState,
-    ) -> Result<Arc<Mutex<Entry>>, ServiceResponse> {
+    fn entry(&self, caller: Uuid, shared: &SharedState) -> Result<Arc<Mutex<Entry>>, String> {
         let mut entries = self
             .entries
             .lock()
-            .map_err(|_| error("view registry poisoned"))?;
+            .map_err(|_| "view registry poisoned".to_string())?;
         if !entries.contains_key(&caller) {
             if entries.len() >= MAX_VIEWS {
-                return Err(error("decoration view limit reached"));
+                return Err("decoration view limit reached".to_string());
             }
             let state = SharedState {
                 runtime: Arc::new(DecorationRuntime {
@@ -313,61 +317,37 @@ impl ViewRegistry {
         Ok(entries.get(&caller).expect("inserted view").clone())
     }
 
-    pub(super) fn dispatch(
-        &self,
-        context: &NativeServiceContext,
-        shared: &SharedState,
-    ) -> Option<ServiceResponse> {
-        let interface = context.request.service.interface_id.as_str();
-        let operation = context.request.operation.as_str();
-        let input_interface = bmux_decoration_plugin_api::decoration_input_hooks::INTERFACE_ID;
-        let personal = interface == "decoration-view-v1"
-            || (interface == "decoration-commands"
-                && matches!(
-                    operation,
-                    "apply-view-theme-extension"
-                        | "checkpoint-view-script-state"
-                        | "restore-view-script-state"
-                        | "discard-view-script-checkpoint"
-                ))
-            || interface == input_interface.as_str();
-        if !personal {
-            return None;
-        }
-        Some(
-            self.dispatch_inner(context, shared)
-                .unwrap_or_else(|response| response),
-        )
+    /// The authenticated connection a personal operation acts for.
+    pub(super) fn authenticated(caller: Option<Uuid>) -> Result<Uuid, String> {
+        caller
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| "authenticated caller required".to_string())
     }
 
-    fn dispatch_inner(
-        &self,
-        context: &NativeServiceContext,
-        shared: &SharedState,
-    ) -> Result<ServiceResponse, ServiceResponse> {
-        let caller = context
-            .caller_client_id
-            .filter(|id| !id.is_nil())
-            .ok_or_else(|| error("authenticated caller required"))?;
-        let operation = context.request.operation.as_str();
-        if matches!(
-            operation,
-            "checkpoint-view-script-state"
-                | "restore-view-script-state"
-                | "discard-view-script-checkpoint"
-        ) && context.request.caller_plugin_id != "bmux.theme"
-        {
-            return Err(ServiceResponse::error(
-                "checkpoint_owner_required",
-                "only the theme coordinator may manage view checkpoints",
-            ));
+    /// Checkpoints of a personal view belong to the theme coordinator.
+    pub(super) fn require_checkpoint_owner(caller_plugin: Option<&str>) -> Result<(), String> {
+        if caller_plugin == Some("bmux.theme") {
+            Ok(())
+        } else {
+            Err("only the theme coordinator may manage view checkpoints".to_string())
         }
+    }
+
+    /// Run `f` on `caller`'s view (created on first use), after copying the
+    /// shared pane overrides into it. The target runtime is never
+    /// request-controlled: it is the authenticated caller's.
+    fn with_view<R>(
+        &self,
+        caller: Uuid,
+        shared: &SharedState,
+        f: impl FnOnce(&mut Entry) -> R,
+    ) -> Result<R, String> {
         let entry = self.entry(caller, shared)?;
         let mut entry = entry
             .lock()
-            .map_err(|_| error("view operation lock poisoned"))?;
+            .map_err(|_| "view operation lock poisoned".to_string())?;
         if entry.closed {
-            return Err(error("view disconnected"));
+            return Err("view disconnected".into());
         }
         let state = entry.state.clone();
         let overrides = shared.read_model(|model| model.panes.clone());
@@ -376,57 +356,120 @@ impl ViewRegistry {
                 panes: overrides,
                 reply,
             })
-            .ok_or_else(|| error("view engine unavailable"))?;
+            .ok_or_else(|| "view engine unavailable".to_string())?;
         }
-        if context.request.service.interface_id
-            == bmux_decoration_plugin_api::decoration_input_hooks::INTERFACE_ID.as_str()
-        {
-            let request: bmux_decoration_plugin_api::decoration_input_hooks::client::HandleInputRequest =
-                bmux_plugin_sdk::decode_service_message(&context.request.payload).map_err(|e| error(e.to_string()))?;
+        Ok(f(&mut entry))
+    }
+
+    /// `decoration-view-v1.update-layout` for `caller`'s view.
+    pub(super) fn update_layout_for(
+        &self,
+        caller: Option<Uuid>,
+        shared: &SharedState,
+        req: view::UpdateLayoutRequest,
+    ) -> Result<Result<(), String>, String> {
+        self.with_view(Self::authenticated(caller)?, shared, |entry| {
+            Self::update_layout(entry, req)
+        })
+    }
+
+    /// `decoration-view-v1.scene`: `caller`'s private scene.
+    pub(super) fn scene_for(
+        &self,
+        caller: Option<Uuid>,
+        shared: &SharedState,
+    ) -> Result<DecorationScene, String> {
+        self.with_view(Self::authenticated(caller)?, shared, |entry| {
+            entry.state.read_model(|model| model.scene.clone())
+        })
+    }
+
+    /// `decoration-view-v1.close` of `caller`'s current view lifetime.
+    pub(super) fn close_for(
+        &self,
+        caller: Option<Uuid>,
+        shared: &SharedState,
+        lifetime: Uuid,
+    ) -> Result<Result<(), String>, String> {
+        let caller = Self::authenticated(caller)?;
+        self.with_view(caller, shared, |entry| Self::close(caller, entry, lifetime))
+    }
+
+    /// `decoration-commands.apply-view-theme-extension` on `caller`'s view.
+    pub(super) fn apply_theme_for(
+        &self,
+        caller: Option<Uuid>,
+        shared: &SharedState,
+        req: commands::ApplyViewThemeExtensionRequest,
+        access: &crate::ScriptHostAccess,
+    ) -> Result<Result<(), crate::ValidationResult>, String> {
+        self.with_view(Self::authenticated(caller)?, shared, |entry| {
+            let candidates = req
+                .config_dir_candidates
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>();
+            crate::apply_theme_extension_toml(&entry.state, &req.toml, &candidates, access)
+        })
+    }
+
+    /// The view checkpoint operations, for the theme coordinator only.
+    pub(super) fn checkpoint_for(
+        &self,
+        caller: Option<Uuid>,
+        caller_plugin: Option<&str>,
+        shared: &SharedState,
+        operation: ViewCheckpoint,
+    ) -> Result<Result<(), String>, String> {
+        let caller = Self::authenticated(caller)?;
+        Self::require_checkpoint_owner(caller_plugin)?;
+        self.with_view(caller, shared, |entry| {
+            send_engine_command_blocking(&entry.state, |reply| match operation {
+                ViewCheckpoint::Checkpoint => DecorationEngineCommand::ScriptCheckpoint {
+                    restore: false,
+                    reply,
+                },
+                ViewCheckpoint::Restore => DecorationEngineCommand::ScriptCheckpoint {
+                    restore: true,
+                    reply,
+                },
+                ViewCheckpoint::Discard => {
+                    DecorationEngineCommand::DiscardScriptCheckpoint { reply }
+                }
+            })
+            .unwrap_or_else(|| Err("view engine unavailable".into()))
+        })
+    }
+
+    /// `decoration-input-hooks.handle-input` on `caller`'s view: only a hook
+    /// that view's own scene registered is accepted.
+    pub(super) fn handle_input_for(
+        &self,
+        caller: Option<Uuid>,
+        shared: &SharedState,
+        event: bmux_decoration_plugin_api::decoration_input_hooks::InputEvent,
+    ) -> Result<bmux_decoration_plugin_api::decoration_input_hooks::InputResult, String> {
+        self.with_view(Self::authenticated(caller)?, shared, |entry| {
+            let state = entry.state.clone();
             if !state.read_model(|model| {
                 model
                     .scene
                     .input_hooks
                     .iter()
-                    .any(|hook| hook.id == request.event.hook_id)
+                    .any(|hook| hook.id == event.hook_id)
             }) {
-                return Err(error("stale or foreign decoration hook"));
+                return Err("stale or foreign decoration hook".to_string());
             }
-            return Ok(bmux_plugin_sdk::handle_service(context, |req: bmux_decoration_plugin_api::decoration_input_hooks::client::HandleInputRequest, _ctx| {
-                let result = match crate::send_attach_input_soft(&state, crate::input::event_from_wire(req.event), crate::INPUT_HOOK_SOFT_WAIT) {
-                    crate::SoftInputReply::Replied(result) => result,
-                    _ => bmux_plugin::AttachInputResult::default(),
-                };
-                Ok::<_, ServiceResponse>(crate::input::result_to_wire(result))
-            }));
-        }
-        // Decode through the generated contracts; the target runtime is never request-controlled.
-        let context = context.clone();
-        let routed = bmux_plugin_sdk::route_service!(context, {
-            "decoration-view-v1", "update-layout" => |req: view::UpdateLayoutRequest, _ctx| {
-                Ok::<_, ServiceResponse>(Self::update_layout(&mut entry, req))
-            },
-            "decoration-view-v1", "scene" => |_req: (), _ctx| {
-                Ok::<_, ServiceResponse>(state.read_model(|model| model.scene.clone()))
-            },
-            "decoration-view-v1", "close" => |req: view::CloseRequest, _ctx| {
-                Ok::<_, ServiceResponse>(Self::close(caller, &mut entry, req.lifetime))
-            },
-            "decoration-commands", "apply-view-theme-extension" => |req: commands::ApplyViewThemeExtensionRequest, ctx| {
-                let candidates = req.config_dir_candidates.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
-                Ok::<_, ServiceResponse>(crate::apply_theme_extension_toml(&state, &req.toml, &candidates, &crate::script_host_access_from_context(ctx)))
-            },
-            "decoration-commands", "checkpoint-view-script-state" => |_req: (), _ctx| {
-                Ok::<_, ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::ScriptCheckpoint { restore: false, reply }).unwrap_or_else(|| Err("view engine unavailable".into())))
-            },
-            "decoration-commands", "restore-view-script-state" => |_req: (), _ctx| {
-                Ok::<_, ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::ScriptCheckpoint { restore: true, reply }).unwrap_or_else(|| Err("view engine unavailable".into())))
-            },
-            "decoration-commands", "discard-view-script-checkpoint" => |_req: (), _ctx| {
-                Ok::<_, ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::DiscardScriptCheckpoint { reply }).unwrap_or_else(|| Err("view engine unavailable".into())))
-            }
-        });
-        Ok(routed)
+            let result = match crate::send_attach_input_soft(
+                &state,
+                crate::input::event_from_wire(event),
+                crate::INPUT_HOOK_SOFT_WAIT,
+            ) {
+                crate::SoftInputReply::Replied(result) => result,
+                _ => bmux_plugin::AttachInputResult::default(),
+            };
+            Ok(crate::input::result_to_wire(result))
+        })?
     }
 
     fn update_layout(entry: &mut Entry, req: view::UpdateLayoutRequest) -> Result<(), String> {

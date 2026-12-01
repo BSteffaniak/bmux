@@ -89,12 +89,66 @@ fn call<T: serde::Serialize>(
     operation: &str,
     payload: &T,
 ) -> ServiceResponse {
-    plugin.invoke_service(&context(
+    dispatch(
+        plugin,
         Some(caller),
         interface,
         operation,
-        encode_service_message(payload).unwrap(),
-    ))
+        &encode_service_message(payload).unwrap(),
+    )
+}
+
+/// The personal-view operations the generated providers run, called the way
+/// their bodies call them (with the theme coordinator as calling plugin) and
+/// answered as a service response.
+fn dispatch(
+    plugin: &DecorationPlugin,
+    caller: Option<Uuid>,
+    interface: &str,
+    operation: &str,
+    payload: &[u8],
+) -> ServiceResponse {
+    fn respond<T: serde::Serialize>(result: Result<T, String>) -> ServiceResponse {
+        match result {
+            Ok(value) => ServiceResponse::ok(encode_service_message(&value).unwrap()),
+            Err(message) => ServiceResponse::error("provider_failed", message),
+        }
+    }
+    fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, String> {
+        decode_service_message(payload).map_err(|error| error.to_string())
+    }
+    let (views, state) = (&plugin.views, &plugin.state);
+    let input = bmux_decoration_plugin_api::decoration_input_hooks::INTERFACE_ID;
+    match (interface, operation) {
+        ("decoration-view-v1", "update-layout") => respond(
+            decode(payload).and_then(|request| views.update_layout_for(caller, state, request)),
+        ),
+        ("decoration-view-v1", "scene") => respond(views.scene_for(caller, state)),
+        ("decoration-view-v1", "close") => respond(
+            decode::<view::CloseRequest>(payload)
+                .and_then(|request| views.close_for(caller, state, request.lifetime)),
+        ),
+        ("decoration-commands", "apply-view-theme-extension") => {
+            respond(decode(payload).and_then(|request| {
+                views.apply_theme_for(caller, state, request, &crate::ScriptHostAccess::default())
+            }))
+        }
+        ("decoration-commands", "checkpoint-view-script-state") => respond(views.checkpoint_for(
+            caller,
+            Some("bmux.theme"),
+            state,
+            ViewCheckpoint::Checkpoint,
+        )),
+        (interface, "handle-input") if interface == input.as_str() => {
+            respond(
+                decode::<
+                    bmux_decoration_plugin_api::decoration_input_hooks::client::HandleInputRequest,
+                >(payload)
+                .and_then(|request| views.handle_input_for(caller, state, request.event)),
+            )
+        }
+        other => panic!("not a personal view operation: {other:?}"),
+    }
 }
 fn layout(lifetime: Uuid, pane: Uuid, width: u16, revision: u64) -> view::UpdateLayoutRequest {
     let rect = crate::Rect {
@@ -129,12 +183,13 @@ fn caller_layout_focus_theme_checkpoint_and_lifetime_are_isolated() {
     let pane = id(803);
     let life_a = id(804);
     let life_b = id(805);
-    let missing = plugin.invoke_service(&context(
+    let missing = dispatch(
+        &plugin,
         None,
         "decoration-view-v1",
         "scene",
-        encode_service_message(&()).unwrap(),
-    ));
+        &encode_service_message(&()).unwrap(),
+    );
     assert!(missing.error.is_some());
     for (caller, life, width) in [(a, life_a, 20), (b, life_b, 40)] {
         let response = call(
@@ -236,14 +291,16 @@ fn generated_versioned_input_dispatch_never_reaches_global_vm() {
     let plugin = DecorationPlugin::new();
     let interface = bmux_decoration_plugin_api::decoration_input_hooks::INTERFACE_ID;
     assert_eq!(interface.as_str(), "decoration-input-hooks/v3");
-    // A malformed private request must fail decoding in the private dispatcher,
-    // not be treated as an unknown interface and fall through to legacy state.
-    let response = plugin.views.dispatch(
-        &context(Some(id(950)), interface.as_str(), "handle-input", vec![]),
-        &plugin.state,
+    // A malformed private request must fail decoding, never reach the shared
+    // runtime.
+    let response = dispatch(
+        &plugin,
+        Some(id(950)),
+        interface.as_str(),
+        "handle-input",
+        &[],
     );
-    assert!(response.is_some());
-    assert!(response.unwrap().error.is_some());
+    assert!(response.error.is_some());
     assert!(plugin.build_scene().surfaces.is_empty());
 }
 

@@ -30,6 +30,7 @@ tracing                      = { workspace = true, features = ["std"] }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+bmux_plugin_test = { workspace = true }
 
 [package.metadata.cargo-machete]
 # `serde` is consumed by the BPDL-generated bindings re-exported from the

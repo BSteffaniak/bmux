@@ -39,28 +39,30 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::DefaultH
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use bmux_decoration_plugin_api::decoration_commands::{DecorationCommandsService, NotifyError};
+use bmux_decoration_plugin_api::decoration_commands::NotifyError;
 use bmux_decoration_plugin_api::decoration_events::{DecorationEvent, PaneEvent};
 use bmux_decoration_plugin_api::decoration_state::{
     BorderSpec, BorderStyle, DecorationComponentSpec, DecorationComponentTargetSpec,
-    DecorationInputSpec, DecorationStateService, DecorationThemeExtension,
-    DecorationVisualAdapterSpec, PaneActivity, PaneDecoration, PaneGeometry, PaneLifecycle,
-    SetStyleError, ValidationError, ValidationResult,
+    DecorationInputSpec, DecorationThemeExtension, DecorationVisualAdapterSpec, PaneActivity,
+    PaneDecoration, PaneGeometry, PaneLifecycle, SetStyleError, ValidationError, ValidationResult,
 };
 use bmux_plugin::{AttachInputEvent, AttachInputResult, ServiceCaller};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::HostAsyncHandle;
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{HostAsyncHandle, TypedServiceRegistrationContext, TypedServiceRegistry};
 use bmux_scene_protocol::scene_protocol::{
     BorderGlyphs, Color, DecorationScene, GradientAxis, InputHook, InputHookEndpoint,
     InputHookFilter, InteractiveRegion, NamedColor, PaintCommand, Rect, Style, SurfaceDecoration,
     VisualAdapterRequest,
 };
+use declaration::provides::decoration_commands::v1::DecorationCommands;
+use declaration::provides::decoration_input_hooks::v3::DecorationInputHooks;
+use declaration::provides::decoration_state::v1::DecorationState;
+use declaration::provides::decoration_view_v1::v1::DecorationViewV1;
 use switchy_uuid::Uuid;
 
 #[cfg(test)]
@@ -458,225 +460,6 @@ fn geometry_for_pane_read_model(
         .values()
         .find(|geometry| geometry.pane_id == pane_id)
         .cloned()
-}
-
-/// Typed-service provider handle.
-///
-/// Wraps the shared decoration runtime so typed service consumers read from
-/// the latest read model and send mutations through the engine command loop.
-struct DecorationServiceHandle {
-    state: SharedState,
-}
-
-impl DecorationServiceHandle {
-    fn new(state: SharedState) -> Self {
-        Self { state }
-    }
-}
-
-impl DecorationStateService for DecorationServiceHandle {
-    fn pane_decoration<'a>(
-        &'a self,
-        pane_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<PaneDecoration>> + Send + 'a>> {
-        Box::pin(async move {
-            Some(
-                self.state
-                    .read_model(|model| pane_decoration_from_read_model(model, pane_id)),
-            )
-        })
-    }
-
-    fn default_border_style<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = BorderStyle> + Send + 'a>> {
-        Box::pin(async move { self.state.read_model(|model| model.default_border) })
-    }
-
-    fn scene_snapshot<'a>(&'a self) -> Pin<Box<dyn Future<Output = DecorationScene> + Send + 'a>> {
-        Box::pin(async move { self.state.read_model(|model| model.scene.clone()) })
-    }
-
-    fn pane_geometry<'a>(
-        &'a self,
-        pane_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<PaneGeometry>> + Send + 'a>> {
-        Box::pin(async move {
-            self.state
-                .read_model(|model| geometry_for_pane_read_model(model, pane_id))
-        })
-    }
-
-    fn pane_activity<'a>(
-        &'a self,
-        pane_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<PaneActivity>> + Send + 'a>> {
-        Box::pin(async move {
-            self.state
-                .read_model(|model| model.activity.get(&pane_id).cloned())
-        })
-    }
-
-    fn current_theme_extension<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Option<DecorationThemeExtension>> + Send + 'a>> {
-        Box::pin(async move { self.state.read_model(|model| model.current_theme.clone()) })
-    }
-
-    fn validate_theme_extension<'a>(
-        &'a self,
-        toml_text: String,
-    ) -> Pin<Box<dyn Future<Output = ValidationResult> + Send + 'a>> {
-        Box::pin(async move { validate_theme_extension_toml(&toml_text) })
-    }
-}
-
-impl DecorationCommandsService for DecorationServiceHandle {
-    fn apply_view_theme_extension<'a>(
-        &'a self,
-        _toml: String,
-        _config_dir_candidates: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ValidationResult>> + Send + 'a>> {
-        Box::pin(async {
-            Err(ValidationResult::Errors {
-                errors: vec![ValidationError {
-                    path: "caller".into(),
-                    message: "view operations require identity-bearing service dispatch".into(),
-                }],
-            })
-        })
-    }
-    fn checkpoint_view_script_state<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async { Err("view operations require identity-bearing service dispatch".into()) })
-    }
-    fn restore_view_script_state<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async { Err("view operations require identity-bearing service dispatch".into()) })
-    }
-    fn discard_view_script_checkpoint<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async { Err("view operations require identity-bearing service dispatch".into()) })
-    }
-    fn discard_script_checkpoint<'a>(
-        &'a self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async {
-            Err("checkpoint operations require identity-bearing service dispatch".into())
-        })
-    }
-
-    fn checkpoint_script_state<'a>(
-        &'a self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async {
-            Err("checkpoint operations require identity-bearing service dispatch".into())
-        })
-    }
-
-    fn restore_script_state<'a>(
-        &'a self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async {
-            Err("checkpoint operations require identity-bearing service dispatch".into())
-        })
-    }
-
-    fn set_pane_border<'a>(
-        &'a self,
-        pane_id: Uuid,
-        border: BorderStyle,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SetStyleError>> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(outcome) = send_engine_command(&self.state, |reply| {
-                DecorationEngineCommand::SetPaneBorder {
-                    pane_id,
-                    border,
-                    reply,
-                }
-            })
-            .await
-            {
-                return outcome;
-            }
-            Err(SetStyleError::StyleUnsupported {
-                style: "decoration engine unavailable".to_string(),
-            })
-        })
-    }
-
-    fn set_default_border<'a>(
-        &'a self,
-        border: BorderStyle,
-    ) -> Pin<Box<dyn Future<Output = Result<(), SetStyleError>> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(outcome) = send_engine_command(&self.state, |reply| {
-                DecorationEngineCommand::SetDefaultBorder { border, reply }
-            })
-            .await
-            {
-                return outcome;
-            }
-            Err(SetStyleError::StyleUnsupported {
-                style: "decoration engine unavailable".to_string(),
-            })
-        })
-    }
-
-    fn apply_theme_extension<'a>(
-        &'a self,
-        toml_text: String,
-        config_dir_candidates: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ValidationResult>> + Send + 'a>> {
-        Box::pin(async move {
-            let candidates = config_dir_candidates
-                .into_iter()
-                .map(PathBuf::from)
-                .collect::<Vec<_>>();
-            if let Some(outcome) = send_engine_command(&self.state, |reply| {
-                DecorationEngineCommand::ApplyThemeExtension {
-                    toml_text: toml_text.clone(),
-                    config_dir_candidates: candidates.clone(),
-                    script_host_access: ScriptHostAccess::default(),
-                    reply,
-                }
-            })
-            .await
-            {
-                return outcome;
-            }
-            Err(ValidationResult::Errors {
-                errors: vec![ValidationError {
-                    path: "<engine>".to_string(),
-                    message: "decoration engine unavailable".to_string(),
-                }],
-            })
-        })
-    }
-
-    fn notify_pane_event<'a>(
-        &'a self,
-        event: PaneEvent,
-    ) -> Pin<Box<dyn Future<Output = Result<(), NotifyError>> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(outcome) = send_engine_command(&self.state, |reply| {
-                DecorationEngineCommand::NotifyPaneEvent {
-                    event: event.clone(),
-                    reply,
-                }
-            })
-            .await
-            {
-                return outcome;
-            }
-            Err(NotifyError::InvalidArgument {
-                reason: "decoration engine unavailable".to_string(),
-            })
-        })
-    }
 }
 
 // Direct mutation helper for engine dispatch, pre-engine fallback paths, and
@@ -2216,15 +1999,19 @@ fn script_service_grants(
     })
 }
 
-fn script_host_access_from_context(context: &NativeServiceContext) -> ScriptHostAccess {
-    let context = context.clone();
+/// Script service calls made under the authority of the invocation that
+/// installed the script (its host services); none without a host.
+fn script_host_access_from_host(host: Option<PluginHostServices>) -> ScriptHostAccess {
+    let Some(host) = host else {
+        return ScriptHostAccess::default();
+    };
     ScriptHostAccess {
         service_grants: Vec::new(),
         service_caller: Some(std::sync::Arc::new(move |call: ScriptServiceCall| {
             let kind = parse_script_service_kind(&call.kind)?;
             let payload = bmux_plugin_sdk::encode_service_message(&call.payload)
                 .map_err(|error| error.to_string())?;
-            let response = context
+            let response = host
                 .call_service_raw(
                     &call.capability,
                     kind,
@@ -2480,7 +2267,7 @@ fn enqueue_script_json_event_direct(
 #[derive(Default)]
 pub struct DecorationPlugin {
     state: SharedState,
-    views: views::ViewRegistry,
+    views: Arc<views::ViewRegistry>,
 }
 
 impl DecorationPlugin {
@@ -2489,7 +2276,7 @@ impl DecorationPlugin {
     pub fn new() -> Self {
         Self {
             state: SharedState::new(),
-            views: views::ViewRegistry::default(),
+            views: Arc::new(views::ViewRegistry::default()),
         }
     }
 
@@ -3125,344 +2912,435 @@ fn resolve_decoration_script(
     None
 }
 
-impl DecorationPlugin {
-    fn activate_instance(&self, context: &NativeLifecycleContext) {
-        let states = bmux_plugin::activation_state_registry(context);
-        if let Some(timeout) = startup_ready_gate_timeout(context.settings.as_ref()) {
-            bmux_plugin::StartupReadyGateRegistry::in_host(&states).register(
-                bmux_plugin::StartupReadyGate {
-                    plugin_id: context.plugin_id.clone(),
-                    signal: SCENE_PUBLISHED_SIGNAL.to_string(),
-                    timeout,
-                },
-            );
-        }
-        self.views.bind_states(Arc::clone(&states));
-        self.state.set_states(Some(states));
-        // Every channel below lives on the bus this activation was handed;
-        // without one the plugin decorates but publishes nothing.
-        self.state
-            .set_events(bmux_plugin::activation_event_bus(context));
-        let events = self.state.events();
-        // Register the retained scene channel before any mutator (including
-        // the initial publication below) tries to publish. Scene publication
-        // tolerates a missing channel.
-        if let Some(bus) = &events {
-            bus.register_state_channel::<bmux_scene_protocol::scene_protocol::DecorationScene>(
-                bmux_scene_protocol::scene_protocol::STATE_KIND,
-                empty_scene(),
-            );
-        }
-        ensure_decoration_engine(&self.state);
-        let summary_theme_loaded = self.state.read_model(|model| model.current_theme.is_some());
-        let summary_script_loaded = false;
-        let _ = send_engine_command_blocking(&self.state, |reply| {
-            DecorationEngineCommand::PublishInitialScene { reply }
-        });
-        tracing::debug!(
-            theme_loaded = summary_theme_loaded,
-            script_loaded = summary_script_loaded,
-            "decoration plugin activate complete",
+/// Bind one activation's host mechanisms, publish the initial scene and start
+/// the event subscribers. Synchronous (engine round trips), so activation runs
+/// it on the blocking pool.
+fn activate_instance(
+    state: &SharedState,
+    views: &views::ViewRegistry,
+    context: &NativeLifecycleContext,
+) {
+    let states = bmux_plugin::activation_state_registry(context);
+    if let Some(timeout) = startup_ready_gate_timeout(context.settings.as_ref()) {
+        bmux_plugin::StartupReadyGateRegistry::in_host(&states).register(
+            bmux_plugin::StartupReadyGate {
+                plugin_id: context.plugin_id.clone(),
+                signal: SCENE_PUBLISHED_SIGNAL.to_string(),
+                timeout,
+            },
         );
-        // Spawn the tabs-plugin pane-event broadcast subscriber.
-        // This captures transient focus-change / zoom / lifecycle
-        // events emitted by the windows plugin's focus-pane shim.
-        // Activation-order races can make this subscriber miss the
-        // initial focus event; the state-channel subscriber below
-        // covers that gap with `subscribe_state` semantics (new
-        // subscribers receive the current value immediately).
-        spawn_windows_pane_event_subscriber(self.state.clone());
-        // Spawn the pane-runtime focus-state subscriber. Unlike the
-        // broadcast subscriber above, this one is race-free: the
-        // event bus replays the most recently published
-        // `SessionFocusStateMap` to late subscribers before any live
-        // updates arrive.
-        spawn_pane_runtime_focus_state_subscriber(self.state.clone());
-        // Register the attach-layout state channel with a JSON
-        // decoder so the attach runtime can relay layout snapshots
-        // across the client/server boundary via
-        // `Request::EmitOnPluginBus`. The decorator plugin lives in
-        // the server process and relies on this to observe pane
-        // geometry without any client-side hardcoded push helper.
-        if let Some(bus) = &events {
-            bus.register_state_channel_with_decoder::<
-                bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot,
-            >(
-                bmux_attach_layout_protocol::attach_layout_protocol::STATE_KIND,
-                bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot {
-                    surfaces: Vec::new(),
-                    revision: 0,
-                },
-            );
-        }
-        spawn_attach_layout_subscriber(self.state.clone());
-        spawn_visual_projection_subscriber(self.state.clone());
     }
+    views.bind_states(Arc::clone(&states));
+    state.set_states(Some(states));
+    // Every channel below lives on the bus this activation was handed;
+    // without one the plugin decorates but publishes nothing. The host's
+    // in-process bus cannot be shared with a dynamic library's own copy of
+    // its channel implementation, so a packaged decoration takes none.
+    state.set_events(if bmux_plugin_sdk::rt::is_dynamic_build() {
+        None
+    } else {
+        bmux_plugin::activation_event_bus(context)
+    });
+    let events = state.events();
+    // Register the retained scene channel before any mutator (including
+    // the initial publication below) tries to publish. Scene publication
+    // tolerates a missing channel.
+    if let Some(bus) = &events {
+        bus.register_state_channel::<bmux_scene_protocol::scene_protocol::DecorationScene>(
+            bmux_scene_protocol::scene_protocol::STATE_KIND,
+            empty_scene(),
+        );
+    }
+    ensure_decoration_engine(state);
+    let summary_theme_loaded = state.read_model(|model| model.current_theme.is_some());
+    let summary_script_loaded = false;
+    let _ = send_engine_command_blocking(state, |reply| {
+        DecorationEngineCommand::PublishInitialScene { reply }
+    });
+    tracing::debug!(
+        theme_loaded = summary_theme_loaded,
+        script_loaded = summary_script_loaded,
+        "decoration plugin activate complete",
+    );
+    // Spawn the tabs-plugin pane-event broadcast subscriber.
+    // This captures transient focus-change / zoom / lifecycle
+    // events emitted by the windows plugin's focus-pane shim.
+    // Activation-order races can make this subscriber miss the
+    // initial focus event; the state-channel subscriber below
+    // covers that gap with `subscribe_state` semantics (new
+    // subscribers receive the current value immediately).
+    spawn_windows_pane_event_subscriber(state.clone());
+    // Spawn the pane-runtime focus-state subscriber. Unlike the
+    // broadcast subscriber above, this one is race-free: the
+    // event bus replays the most recently published
+    // `SessionFocusStateMap` to late subscribers before any live
+    // updates arrive.
+    spawn_pane_runtime_focus_state_subscriber(state.clone());
+    // Register the attach-layout state channel with a JSON
+    // decoder so the attach runtime can relay layout snapshots
+    // across the client/server boundary via
+    // `Request::EmitOnPluginBus`. The decorator plugin lives in
+    // the server process and relies on this to observe pane
+    // geometry without any client-side hardcoded push helper.
+    if let Some(bus) = &events {
+        bus.register_state_channel_with_decoder::<
+            bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot,
+        >(
+            bmux_attach_layout_protocol::attach_layout_protocol::STATE_KIND,
+            bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot {
+                surfaces: Vec::new(),
+                revision: 0,
+            },
+        );
+    }
+    spawn_attach_layout_subscriber(state.clone());
+    spawn_visual_projection_subscriber(state.clone());
 }
 
 impl Plugin for DecorationPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(|plugin, context, tasks| {
-            plugin.activate(context, tasks);
-            Ok(())
+        d.provide::<dyn DecorationViewV1>()
+            .provide::<dyn DecorationState>()
+            .provide::<dyn DecorationCommands>()
+            .provide::<dyn DecorationInputHooks>();
+    }
+
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        if let Some(tasks) = cx.tasks() {
+            self.state.set_host_async_handle(tasks.clone());
+        }
+        let context = cx.native_with_capabilities();
+        let state = self.state.clone();
+        let views = Arc::clone(&self.views);
+        author::blocking("decoration-activate", move || {
+            activate_instance(&state, &views, &context);
         })
-        .blocking_services(Self::invoke_service, None)
-        .typed_services(|plugin, context, registry| {
-            plugin.register_typed_services(&context, registry);
-            Ok(())
-        });
+        .await
     }
 }
 
 impl DecorationPlugin {
-    /// Activation, with the activation's task scope when the host provides one.
-    fn activate(&self, context: &NativeLifecycleContext, tasks: Option<HostAsyncHandle>) {
-        if let Some(tasks) = tasks {
-            self.state.set_host_async_handle(tasks);
-        }
-        self.activate_instance(context);
-    }
-
-    fn register_typed_services(
+    /// Run a personal-view operation on the blocking pool: views take engine
+    /// round trips and their own locks synchronously.
+    async fn on_views<T: Send + 'static>(
         &self,
-        _context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let handle = Arc::new(DecorationServiceHandle::new(self.state.clone()));
-        let state_service: Arc<dyn DecorationStateService + Send + Sync> = handle.clone();
-        let command_service: Arc<dyn DecorationCommandsService + Send + Sync> = handle;
-        let _ = bmux_decoration_plugin_api::decoration_state::register_provider(
-            registry,
-            state_service,
-        );
-        let _ = bmux_decoration_plugin_api::decoration_commands::register_provider(
-            registry,
-            command_service,
-        );
-    }
-
-    /// Serve one hand-routed service invocation (synchronous body).
-    #[allow(clippy::too_many_lines)] // route_service! naturally spans every typed op; splitting hurts readability.
-    #[must_use]
-    pub fn invoke_service(
-        &self,
-        context: &bmux_plugin_sdk::NativeServiceContext,
-    ) -> bmux_plugin_sdk::ServiceResponse {
-        if let Some(response) = self.views.dispatch(context, &self.state) {
-            return response;
-        }
-        // IPC-level dispatch for every typed op declared in the
-        // decoration BPDL. The server routes `Request::InvokeService`
-        // here when a client (attach runtime, sibling plugin, etc.)
-        // reaches the decoration plugin over the wire rather than the
-        // in-process typed registry. Each arm decodes the
-        // `bmux_codec`-encoded payload, runs the same logic the
-        // `DecorationStateService` trait methods use against the
-        // shared state, and encodes the response back.
-        // Checkpoints are owned by the theme coordinator, not arbitrary script
-        // callers which may also hold decoration.write. Enforce at dispatch
-        // before queuing any mutation of server-owned VM state.
-        if matches!(
-            context.request.operation.as_str(),
-            "checkpoint-script-state" | "restore-script-state" | "discard-script-checkpoint"
-        ) && context.request.caller_plugin_id != "bmux.theme"
-        {
-            return bmux_plugin_sdk::ServiceResponse::error(
-                "checkpoint_owner_required",
-                "only the theme coordinator may manage script checkpoints",
-            );
-        }
+        name: &'static str,
+        work: impl FnOnce(&views::ViewRegistry, &SharedState) -> Result<T, String> + Send + 'static,
+    ) -> author::Result<T> {
+        let views = Arc::clone(&self.views);
         let state = self.state.clone();
-        bmux_plugin_sdk::route_service!(context, {
-            "decoration-commands", "discard-script-checkpoint" => |_req: (), _ctx| {
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::DiscardScriptCheckpoint { reply }).unwrap_or_else(|| Err("decoration engine unavailable".into())))
-            },
-            "decoration-commands", "checkpoint-script-state" => |_req: (), _ctx| {
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::ScriptCheckpoint { restore: false, reply }).unwrap_or_else(|| Err("decoration engine unavailable".into())))
-            },
-            "decoration-commands", "restore-script-state" => |_req: (), _ctx| {
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(send_engine_command_blocking(&state, |reply| DecorationEngineCommand::ScriptCheckpoint { restore: true, reply }).unwrap_or_else(|| Err("decoration engine unavailable".into())))
-            },
-            "decoration-state", "pane-decoration" => |req: PaneDecorationArgs, _ctx| {
-                let result = state.read_model(|model| Some(pane_decoration_from_read_model(model, req.pane_id)));
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(result)
-            },
-            "decoration-state", "default-border-style" => |_req: (), _ctx| {
-                let border = state.read_model(|model| model.default_border);
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(border)
-            },
-            "decoration-state", "scene-snapshot" => |_req: (), _ctx| {
-                let scene = state.read_model(|model| model.scene.clone());
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(scene)
-            },
-            "decoration-state", "pane-geometry" => |req: PaneGeometryArgs, _ctx| {
-                let geom = state.read_model(|model| geometry_for_pane_read_model(model, req.pane_id));
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(geom)
-            },
-            "decoration-state", "pane-activity" => |req: PaneActivityArgs, _ctx| {
-                let activity = state.read_model(|model| model.activity.get(&req.pane_id).cloned());
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(activity)
-            },
-            "decoration-state", "current-theme-extension" => |_req: (), _ctx| {
-                let theme = state.read_model(|model| model.current_theme.clone());
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(theme)
-            },
-            "decoration-state", "validate-theme-extension" => |req: ValidateThemeExtensionArgs, _ctx| {
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(validate_theme_extension_toml(&req.toml))
-            },
-            "decoration-commands", "set-pane-border" => |req: SetPaneBorderArgs, _ctx| {
-                self.views.set_shared_pane_border(req.pane_id, req.border);
-                let outcome = send_engine_command_blocking(&state, |reply| {
-                    DecorationEngineCommand::SetPaneBorder {
-                        pane_id: req.pane_id,
-                        border: req.border,
-                        reply,
-                    }
-                })
-                .unwrap_or_else(|| Err(SetStyleError::StyleUnsupported {
-                    style: "decoration engine unavailable".to_string(),
-                }));
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(outcome)
-            },
-            "decoration-commands", "set-default-border" => |req: SetDefaultBorderArgs, _ctx| {
-                let outcome = send_engine_command_blocking(&state, |reply| {
-                    DecorationEngineCommand::SetDefaultBorder {
-                        border: req.border,
-                        reply,
-                    }
-                })
-                .unwrap_or_else(|| Err(SetStyleError::StyleUnsupported {
-                    style: "decoration engine unavailable".to_string(),
-                }));
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(outcome)
-            },
-            "decoration-commands", "apply-theme-extension" => |req: ApplyThemeExtensionArgs, ctx| {
-                let candidates = req
-                    .config_dir_candidates
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>();
-                let script_host_access = script_host_access_from_context(ctx);
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(apply_theme_extension_toml(
-                    &state,
-                    &req.toml,
-                    &candidates,
-                    &script_host_access,
-                ))
-            },
-            "theme-extension", "apply" => |req: ApplyThemeExtensionArgs, ctx| {
-                let candidates = req
-                    .config_dir_candidates
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>();
-                let script_host_access = script_host_access_from_context(ctx);
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(apply_theme_extension_toml(
-                    &state,
-                    &req.toml,
-                    &candidates,
-                    &script_host_access,
-                ))
-            },
-            "decoration-commands", "notify-pane-event" => |req: NotifyPaneEventArgs, _ctx| {
-                let outcome = send_engine_command_blocking(&state, |reply| {
-                    DecorationEngineCommand::NotifyPaneEvent {
-                        event: req.event.clone(),
-                        reply,
-                    }
-                })
-                .unwrap_or_else(|| Err(NotifyError::InvalidArgument {
-                    reason: "decoration engine unavailable".to_string(),
-                }));
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(outcome)
-            },
-            "decoration-input-hooks/v3", "handle-input" => |req: bmux_decoration_plugin_api::decoration_input_hooks::client::HandleInputRequest, _ctx| {
-                let req = input::event_from_wire(req.event);
-                let result = match send_attach_input_soft(&state, req.clone(), INPUT_HOOK_SOFT_WAIT) {
-                    SoftInputReply::Replied(result) => result,
-                    SoftInputReply::Deferred => {
-                        tracing::warn!(
-                            hook_id = %req.hook_id,
-                            event_kind = %req.event_kind,
-                            phase = %req.phase,
-                            soft_wait_ms = INPUT_HOOK_SOFT_WAIT.as_millis(),
-                            "decoration input deferred behind decoration engine work"
-                        );
-                        AttachInputResult {
-                            status_message: Some("decoration is busy; input was not blocked".to_string()),
-                            ..AttachInputResult::default()
-                        }
-                    }
-                    SoftInputReply::QueueFull => {
-                        tracing::warn!(
-                            hook_id = %req.hook_id,
-                            event_kind = %req.event_kind,
-                            phase = %req.phase,
-                            "decoration input dropped because decoration engine queue is full"
-                        );
-                        AttachInputResult {
-                            status_message: Some("decoration queue is full; input was not blocked".to_string()),
-                            ..AttachInputResult::default()
-                        }
-                    }
-                    SoftInputReply::Unavailable => AttachInputResult::default(),
-                };
-                Ok::<_, bmux_plugin_sdk::ServiceResponse>(input::result_to_wire(result))
-            },
+        author::blocking(name, move || work(&views, &state))
+            .await?
+            .map_err(author::Error::failed)
+    }
+
+    async fn view_checkpoint(
+        &self,
+        cx: &Call,
+        name: &'static str,
+        operation: views::ViewCheckpoint,
+    ) -> author::Result<Result<(), String>> {
+        let caller = cx.caller_client_id();
+        let caller_plugin = cx.caller_plugin_id().map(str::to_string);
+        self.on_views(name, move |views, state| {
+            views.checkpoint_for(caller, caller_plugin.as_deref(), state, operation)
         })
+        .await
+    }
+
+    /// The shared script checkpoints belong to the theme coordinator, not to
+    /// arbitrary script callers which may also hold `decoration.write`; the
+    /// check runs before any mutation of the engine's VM state is queued.
+    async fn script_checkpoint(
+        &self,
+        cx: &Call,
+        build: impl FnOnce(switchy_async::sync::oneshot::Sender<Result<(), String>>) -> DecorationEngineCommand,
+    ) -> author::Result<Result<(), String>> {
+        if cx.caller_plugin_id() != Some("bmux.theme") {
+            return Err(author::Error::failed(
+                "only the theme coordinator may manage script checkpoints",
+            ));
+        }
+        Ok(send_engine_command(&self.state, build)
+            .await
+            .unwrap_or_else(|| Err("decoration engine unavailable".into())))
     }
 }
 
-// ── Request payload structs for `invoke_service` dispatch ───────────
-//
-// BPDL ops carry named parameters; `invoke_service` receives them as a
-// single encoded struct. The structs below mirror the BPDL operation
-// signatures exactly so `bmux_codec` round-trips cleanly against the
-// client's encoded args.
+// Provider bodies run on the invocation that admitted them, inside its
+// callback entry, with the caller the host attributed (`cx`). Personal views
+// belong to the authenticated calling connection.
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct PaneDecorationArgs {
-    pane_id: Uuid,
+impl DecorationViewV1 for DecorationPlugin {
+    async fn update_layout(
+        &self,
+        cx: &Call,
+        lifetime: Uuid,
+        revision: u64,
+        surfaces: Vec<bmux_attach_layout_protocol::attach_layout_protocol::AttachSurfaceSummary>,
+        focused_pane_id: Option<Uuid>,
+    ) -> author::Result<Result<(), String>> {
+        let caller = cx.caller_client_id();
+        let request = bmux_decoration_plugin_api::decoration_view_v1::client::UpdateLayoutRequest {
+            lifetime,
+            revision,
+            surfaces,
+            focused_pane_id,
+        };
+        self.on_views("decoration-view-update-layout", move |views, state| {
+            views.update_layout_for(caller, state, request)
+        })
+        .await
+    }
+
+    async fn scene(&self, cx: &Call) -> author::Result<DecorationScene> {
+        let caller = cx.caller_client_id();
+        self.on_views("decoration-view-scene", move |views, state| {
+            views.scene_for(caller, state)
+        })
+        .await
+    }
+
+    async fn close(&self, cx: &Call, lifetime: Uuid) -> author::Result<Result<(), String>> {
+        let caller = cx.caller_client_id();
+        self.on_views("decoration-view-close", move |views, state| {
+            views.close_for(caller, state, lifetime)
+        })
+        .await
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct PaneGeometryArgs {
-    pane_id: Uuid,
+// Generated provider methods are `async fn` by signature; these queries read
+// the latest projected read model and await nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl DecorationState for DecorationPlugin {
+    async fn pane_decoration(
+        &self,
+        _cx: &Call,
+        pane_id: Uuid,
+    ) -> author::Result<Option<PaneDecoration>> {
+        Ok(Some(self.state.read_model(|model| {
+            pane_decoration_from_read_model(model, pane_id)
+        })))
+    }
+
+    async fn default_border_style(&self, _cx: &Call) -> author::Result<BorderStyle> {
+        Ok(self.state.read_model(|model| model.default_border))
+    }
+
+    async fn scene_snapshot(&self, _cx: &Call) -> author::Result<DecorationScene> {
+        Ok(self.state.read_model(|model| model.scene.clone()))
+    }
+
+    async fn pane_geometry(
+        &self,
+        _cx: &Call,
+        pane_id: Uuid,
+    ) -> author::Result<Option<PaneGeometry>> {
+        Ok(self
+            .state
+            .read_model(|model| geometry_for_pane_read_model(model, pane_id)))
+    }
+
+    async fn pane_activity(
+        &self,
+        _cx: &Call,
+        pane_id: Uuid,
+    ) -> author::Result<Option<PaneActivity>> {
+        Ok(self
+            .state
+            .read_model(|model| model.activity.get(&pane_id).cloned()))
+    }
+
+    async fn current_theme_extension(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<Option<DecorationThemeExtension>> {
+        Ok(self.state.read_model(|model| model.current_theme.clone()))
+    }
+
+    async fn validate_theme_extension(
+        &self,
+        _cx: &Call,
+        toml: String,
+    ) -> author::Result<ValidationResult> {
+        Ok(validate_theme_extension_toml(&toml))
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct PaneActivityArgs {
-    pane_id: Uuid,
+impl DecorationCommands for DecorationPlugin {
+    async fn apply_view_theme_extension(
+        &self,
+        cx: &Call,
+        toml: String,
+        config_dir_candidates: Vec<String>,
+    ) -> author::Result<Result<(), ValidationResult>> {
+        let caller = cx.caller_client_id();
+        let access = script_host_access_from_host(cx.host().cloned());
+        let request = bmux_decoration_plugin_api::decoration_commands::client::ApplyViewThemeExtensionRequest {
+            toml,
+            config_dir_candidates,
+        };
+        self.on_views("decoration-apply-view-theme", move |views, state| {
+            views.apply_theme_for(caller, state, request, &access)
+        })
+        .await
+    }
+
+    async fn checkpoint_view_script_state(&self, cx: &Call) -> author::Result<Result<(), String>> {
+        self.view_checkpoint(
+            cx,
+            "decoration-view-checkpoint",
+            views::ViewCheckpoint::Checkpoint,
+        )
+        .await
+    }
+
+    async fn restore_view_script_state(&self, cx: &Call) -> author::Result<Result<(), String>> {
+        self.view_checkpoint(
+            cx,
+            "decoration-view-restore",
+            views::ViewCheckpoint::Restore,
+        )
+        .await
+    }
+
+    async fn discard_view_script_checkpoint(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<(), String>> {
+        self.view_checkpoint(
+            cx,
+            "decoration-view-discard",
+            views::ViewCheckpoint::Discard,
+        )
+        .await
+    }
+
+    async fn checkpoint_script_state(&self, cx: &Call) -> author::Result<Result<(), String>> {
+        self.script_checkpoint(cx, |reply| DecorationEngineCommand::ScriptCheckpoint {
+            restore: false,
+            reply,
+        })
+        .await
+    }
+
+    async fn restore_script_state(&self, cx: &Call) -> author::Result<Result<(), String>> {
+        self.script_checkpoint(cx, |reply| DecorationEngineCommand::ScriptCheckpoint {
+            restore: true,
+            reply,
+        })
+        .await
+    }
+
+    async fn discard_script_checkpoint(&self, cx: &Call) -> author::Result<Result<(), String>> {
+        self.script_checkpoint(cx, |reply| {
+            DecorationEngineCommand::DiscardScriptCheckpoint { reply }
+        })
+        .await
+    }
+
+    async fn set_pane_border(
+        &self,
+        _cx: &Call,
+        pane_id: Uuid,
+        border: BorderStyle,
+    ) -> author::Result<Result<(), SetStyleError>> {
+        // Personal views follow the shared override.
+        self.views.set_shared_pane_border(pane_id, border).await;
+        Ok(send_engine_command(&self.state, |reply| {
+            DecorationEngineCommand::SetPaneBorder {
+                pane_id,
+                border,
+                reply,
+            }
+        })
+        .await
+        .unwrap_or_else(|| {
+            Err(SetStyleError::StyleUnsupported {
+                style: "decoration engine unavailable".to_string(),
+            })
+        }))
+    }
+
+    async fn set_default_border(
+        &self,
+        _cx: &Call,
+        border: BorderStyle,
+    ) -> author::Result<Result<(), SetStyleError>> {
+        Ok(send_engine_command(&self.state, |reply| {
+            DecorationEngineCommand::SetDefaultBorder { border, reply }
+        })
+        .await
+        .unwrap_or_else(|| {
+            Err(SetStyleError::StyleUnsupported {
+                style: "decoration engine unavailable".to_string(),
+            })
+        }))
+    }
+
+    async fn apply_theme_extension(
+        &self,
+        cx: &Call,
+        toml: String,
+        config_dir_candidates: Vec<String>,
+    ) -> author::Result<Result<(), ValidationResult>> {
+        let config_dir_candidates = config_dir_candidates
+            .into_iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        let script_host_access = script_host_access_from_host(cx.host().cloned());
+        Ok(send_engine_command(&self.state, |reply| {
+            DecorationEngineCommand::ApplyThemeExtension {
+                toml_text: toml,
+                config_dir_candidates,
+                script_host_access,
+                reply,
+            }
+        })
+        .await
+        .unwrap_or_else(|| {
+            Err(ValidationResult::Errors {
+                errors: vec![ValidationError {
+                    path: "<engine>".to_string(),
+                    message: "decoration engine unavailable".to_string(),
+                }],
+            })
+        }))
+    }
+
+    async fn notify_pane_event(
+        &self,
+        _cx: &Call,
+        event: PaneEvent,
+    ) -> author::Result<Result<(), NotifyError>> {
+        Ok(send_engine_command(&self.state, |reply| {
+            DecorationEngineCommand::NotifyPaneEvent { event, reply }
+        })
+        .await
+        .unwrap_or_else(|| {
+            Err(NotifyError::InvalidArgument {
+                reason: "decoration engine unavailable".to_string(),
+            })
+        }))
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ValidateThemeExtensionArgs {
-    toml: String,
+impl DecorationInputHooks for DecorationPlugin {
+    async fn handle_input(
+        &self,
+        cx: &Call,
+        event: bmux_decoration_plugin_api::decoration_input_hooks::InputEvent,
+    ) -> author::Result<bmux_decoration_plugin_api::decoration_input_hooks::InputResult> {
+        let caller = cx.caller_client_id();
+        self.on_views("decoration-view-input", move |views, state| {
+            views.handle_input_for(caller, state, event)
+        })
+        .await
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct SetPaneBorderArgs {
-    pane_id: Uuid,
-    border: BorderStyle,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct SetDefaultBorderArgs {
-    border: BorderStyle,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ApplyThemeExtensionArgs {
-    toml: String,
-    config_dir_candidates: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct NotifyPaneEventArgs {
-    event: PaneEvent,
-}
-
-// Reuse whole instance groups only: retaining half a shared instance would split
+// Reuse whole instance groups only// Reuse whole instance groups only: retaining half a shared instance would split
 // its Lua authority between an old backend and a freshly compiled backend.
 fn reuse_script_components(
     state: &mut State,
@@ -4483,8 +4361,8 @@ mod tests {
     #[test]
     fn new_plugin_has_ascii_default_border() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        let style = block_on(handle.default_border_style());
+        let handle = &plugin;
+        let style = block_on(handle.default_border_style(&Call::detached())).unwrap();
         assert_eq!(style, BorderStyle::Ascii);
     }
 
@@ -4496,8 +4374,9 @@ mod tests {
     #[test]
     fn query_unknown_pane_returns_default_style() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        let decoration = block_on(handle.pane_decoration(Uuid::nil()))
+        let handle = &plugin;
+        let decoration = block_on(handle.pane_decoration(&Call::detached(), Uuid::nil()))
+            .unwrap()
             .expect("default decoration always present");
         assert_eq!(decoration.border, BorderStyle::Ascii);
         assert_eq!(decoration.pane_id, Uuid::nil());
@@ -4507,21 +4386,25 @@ mod tests {
     #[test]
     fn set_pane_border_persists_override() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(7);
-        let res = block_on(handle.set_pane_border(pane, BorderStyle::Double));
+        let res =
+            block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Double)).unwrap();
         assert!(res.is_ok());
-        let decoration = block_on(handle.pane_decoration(pane)).unwrap();
+        let decoration = block_on(handle.pane_decoration(&Call::detached(), pane))
+            .unwrap()
+            .unwrap();
         assert_eq!(decoration.border, BorderStyle::Double);
     }
 
     #[test]
     fn set_default_border_changes_global_default() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        let res = block_on(handle.set_default_border(BorderStyle::None));
+        let handle = &plugin;
+        let res =
+            block_on(handle.set_default_border(&Call::detached(), BorderStyle::None)).unwrap();
         assert!(res.is_ok());
-        let default = block_on(handle.default_border_style());
+        let default = block_on(handle.default_border_style(&Call::detached())).unwrap();
         assert_eq!(default, BorderStyle::None);
     }
 
@@ -5022,14 +4905,16 @@ mod tests {
     #[test]
     fn build_scene_override_wins_over_theme() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(0xa6);
         seed_geometry(&plugin, pane, 20, 5);
         set_activity(&plugin, pane, false, false);
         install_theme(&plugin, sample_theme());
         // Explicit override: user chose Double. This must win even
         // though the theme's unfocused spec is SingleLine.
-        block_on(handle.set_pane_border(pane, BorderStyle::Double)).expect("set");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Double))
+            .unwrap()
+            .expect("set");
         let scene = plugin.build_scene();
         let PaintCommand::BoxBorder { glyphs, .. } = box_border_of(&scene, &pane) else {
             panic!("expected BoxBorder");
@@ -5134,7 +5019,7 @@ mod tests {
     #[test]
     fn setting_pane_border_publishes_scene() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(42);
         // Seed geometry first — `build_scene` now uses `state.geometry`
         // as the authoritative set of visible panes. Setting an
@@ -5161,7 +5046,9 @@ mod tests {
                 },
             );
         });
-        block_on(handle.set_pane_border(pane, BorderStyle::Single)).expect("set");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Single))
+            .unwrap()
+            .expect("set");
         let scene = plugin.build_scene();
         assert!(scene.revision >= 1);
         assert!(scene.surfaces.contains_key(&pane));
@@ -5180,40 +5067,14 @@ mod tests {
     }
 
     #[test]
-    fn register_typed_services_installs_decoration_state_service() {
-        let plugin = DecorationPlugin::new();
-        let mut registry = TypedServiceRegistry::new();
-        let empty_caps: Vec<String> = Vec::new();
-        let empty_services: Vec<bmux_plugin_sdk::RegisteredService> = Vec::new();
-        let settings = std::collections::BTreeMap::new();
-        let host_metadata = bmux_plugin_sdk::HostMetadata {
-            product_name: "test".to_string(),
-            product_version: "0".to_string(),
-            plugin_api_version: bmux_plugin_sdk::CURRENT_PLUGIN_API_VERSION,
-            plugin_abi_version: bmux_plugin_sdk::CURRENT_PLUGIN_ABI_VERSION,
-        };
-        let host_connection = bmux_plugin_sdk::HostConnectionInfo {
-            config_dir: "/tmp".to_string(),
-            config_dir_candidates: vec!["/tmp".to_string()],
-            runtime_dir: "/tmp".to_string(),
-            data_dir: "/tmp".to_string(),
-            state_dir: "/tmp".to_string(),
-        };
-        let context = TypedServiceRegistrationContext {
-            host_service_port: None,
-            plugin_id: "bmux.decoration",
-            host_kernel_bridge: None,
-            required_capabilities: &empty_caps,
-            provided_capabilities: &empty_caps,
-            services: &empty_services,
-            available_capabilities: &empty_caps,
-            enabled_plugins: &empty_caps,
-            plugin_search_roots: &empty_caps,
-            host: &host_metadata,
-            connection: &host_connection,
-            plugin_settings_map: &settings,
-        };
-        plugin.register_typed_services(&context, &mut registry);
+    fn generated_provider_registers_the_direct_decoration_state_client() {
+        let mut registry = bmux_plugin_sdk::TypedServiceRegistry::new();
+        crate::declaration::provides::decoration_state::v1::register(
+            Arc::new(DecorationPlugin::new()),
+            Call::detached(),
+            &mut registry,
+        )
+        .expect("register");
         let cap = bmux_plugin_sdk::HostScope::new("bmux.decoration.read").expect("cap");
         let handle = registry
             .get(
@@ -5222,10 +5083,11 @@ mod tests {
                 bmux_decoration_plugin_api::decoration_state::INTERFACE_ID.as_str(),
             )
             .expect("handle present");
-        let service = handle
-            .provider_as_trait::<dyn DecorationStateService + Send + Sync>()
-            .expect("downcast");
-        let style = block_on(service.default_border_style());
+        let client = bmux_decoration_plugin_api::decoration_state::v1::Client::<
+            bmux_plugin_sdk::PluginHostServices,
+        >::from_handle(handle)
+        .expect("direct client");
+        let style = block_on(client.default_border_style()).expect("default border");
         assert_eq!(style, BorderStyle::default());
     }
 
@@ -5293,8 +5155,10 @@ mod tests {
         });
         let after = plugin.build_scene().revision;
         assert!(after > before);
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        let geom = block_on(handle.pane_geometry(pane)).expect("geometry cached");
+        let handle = &plugin;
+        let geom = block_on(handle.pane_geometry(&Call::detached(), pane))
+            .unwrap()
+            .expect("geometry cached");
         assert_eq!(geom.rect, rect(0, 0, 20, 5));
         assert_eq!(geom.content_rect, rect(1, 1, 18, 3));
     }
@@ -5331,27 +5195,43 @@ mod tests {
     #[test]
     fn pane_event_focused_updates_activity_and_override() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(200);
         // Pre-populate an override so we can verify the focus mirror.
-        block_on(handle.set_pane_border(pane, BorderStyle::Single)).expect("set");
-        block_on(handle.notify_pane_event(PaneEvent::Focused { pane_id: pane })).expect("focus");
-        let activity = block_on(handle.pane_activity(pane)).expect("activity cached");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Single))
+            .unwrap()
+            .expect("set");
+        block_on(handle.notify_pane_event(&Call::detached(), PaneEvent::Focused { pane_id: pane }))
+            .unwrap()
+            .expect("focus");
+        let activity = block_on(handle.pane_activity(&Call::detached(), pane))
+            .unwrap()
+            .expect("activity cached");
         assert!(activity.focused);
-        let deco = block_on(handle.pane_decoration(pane)).expect("deco");
+        let deco = block_on(handle.pane_decoration(&Call::detached(), pane))
+            .unwrap()
+            .expect("deco");
         assert!(deco.focused);
     }
 
     #[test]
     fn pane_event_focused_unfocuses_other_panes() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let a = Uuid::from_u128(301);
         let b = Uuid::from_u128(302);
-        block_on(handle.notify_pane_event(PaneEvent::Focused { pane_id: a })).expect("a");
-        block_on(handle.notify_pane_event(PaneEvent::Focused { pane_id: b })).expect("b");
-        let activity_a = block_on(handle.pane_activity(a)).expect("a cached");
-        let activity_b = block_on(handle.pane_activity(b)).expect("b cached");
+        block_on(handle.notify_pane_event(&Call::detached(), PaneEvent::Focused { pane_id: a }))
+            .unwrap()
+            .expect("a");
+        block_on(handle.notify_pane_event(&Call::detached(), PaneEvent::Focused { pane_id: b }))
+            .unwrap()
+            .expect("b");
+        let activity_a = block_on(handle.pane_activity(&Call::detached(), a))
+            .unwrap()
+            .expect("a cached");
+        let activity_b = block_on(handle.pane_activity(&Call::detached(), b))
+            .unwrap()
+            .expect("b cached");
         assert!(
             !activity_a.focused,
             "a must have lost focus when b was focused"
@@ -5362,27 +5242,43 @@ mod tests {
     #[test]
     fn pane_event_zoomed_sets_zoom_flag() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(400);
-        block_on(handle.notify_pane_event(PaneEvent::Zoomed { pane_id: pane })).expect("zoom");
-        let a = block_on(handle.pane_activity(pane)).expect("cached");
+        block_on(handle.notify_pane_event(&Call::detached(), PaneEvent::Zoomed { pane_id: pane }))
+            .unwrap()
+            .expect("zoom");
+        let a = block_on(handle.pane_activity(&Call::detached(), pane))
+            .unwrap()
+            .expect("cached");
         assert!(a.zoomed);
-        block_on(handle.notify_pane_event(PaneEvent::Unzoomed { pane_id: pane })).expect("unzoom");
-        let a = block_on(handle.pane_activity(pane)).expect("cached");
+        block_on(
+            handle.notify_pane_event(&Call::detached(), PaneEvent::Unzoomed { pane_id: pane }),
+        )
+        .unwrap()
+        .expect("unzoom");
+        let a = block_on(handle.pane_activity(&Call::detached(), pane))
+            .unwrap()
+            .expect("cached");
         assert!(!a.zoomed);
     }
 
     #[test]
     fn pane_event_status_changed_sets_lifecycle() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(500);
-        block_on(handle.notify_pane_event(PaneEvent::StatusChanged {
-            pane_id: pane,
-            exited: true,
-        }))
+        block_on(handle.notify_pane_event(
+            &Call::detached(),
+            PaneEvent::StatusChanged {
+                pane_id: pane,
+                exited: true,
+            },
+        ))
+        .unwrap()
         .expect("exited");
-        let a = block_on(handle.pane_activity(pane)).expect("cached");
+        let a = block_on(handle.pane_activity(&Call::detached(), pane))
+            .unwrap()
+            .expect("cached");
         assert_eq!(a.status, PaneLifecycle::Exited);
     }
 
@@ -5392,9 +5288,11 @@ mod tests {
             AttachLayoutSnapshot, AttachSurfaceSummary,
         };
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(600);
-        block_on(handle.set_pane_border(pane, BorderStyle::Double)).expect("set");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Double))
+            .unwrap()
+            .expect("set");
         let snapshot = AttachLayoutSnapshot {
             surfaces: vec![AttachSurfaceSummary {
                 surface_id: pane,
@@ -5409,7 +5307,9 @@ mod tests {
         plugin.state.with_state(move |state| {
             apply_attach_layout_snapshot(state, &snapshot_for_apply);
         });
-        block_on(handle.notify_pane_event(PaneEvent::Focused { pane_id: pane })).expect("focus");
+        block_on(handle.notify_pane_event(&Call::detached(), PaneEvent::Focused { pane_id: pane }))
+            .unwrap()
+            .expect("focus");
         // Empty snapshot — pane disappears from the attach layout and
         // the decoration plugin drops all state for it.
         let empty = AttachLayoutSnapshot {
@@ -5419,9 +5319,19 @@ mod tests {
         plugin.state.with_state(move |state| {
             apply_attach_layout_snapshot(state, &empty);
         });
-        assert!(block_on(handle.pane_geometry(pane)).is_none());
-        assert!(block_on(handle.pane_activity(pane)).is_none());
-        let deco = block_on(handle.pane_decoration(pane)).expect("default");
+        assert!(
+            block_on(handle.pane_geometry(&Call::detached(), pane))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            block_on(handle.pane_activity(&Call::detached(), pane))
+                .unwrap()
+                .is_none()
+        );
+        let deco = block_on(handle.pane_decoration(&Call::detached(), pane))
+            .unwrap()
+            .expect("default");
         assert!(!deco.focused);
     }
 
@@ -5469,9 +5379,11 @@ mod tests {
             AttachLayoutSnapshot, AttachSurfaceSummary,
         };
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(700);
-        block_on(handle.set_pane_border(pane, BorderStyle::Single)).expect("set");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Single))
+            .unwrap()
+            .expect("set");
         let snapshot = AttachLayoutSnapshot {
             surfaces: vec![AttachSurfaceSummary {
                 surface_id: pane,
@@ -5592,9 +5504,11 @@ mod tests {
 
         let plugin = DecorationPlugin::new();
         plugin.state.set_events(Some(bus));
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
+        let handle = &plugin;
         let pane = Uuid::from_u128(900);
-        block_on(handle.set_pane_border(pane, BorderStyle::Single)).expect("set");
+        block_on(handle.set_pane_border(&Call::detached(), pane, BorderStyle::Single))
+            .unwrap()
+            .expect("set");
 
         assert!(rx.has_changed().expect("state channel open"));
         let scene = rx.borrow_and_update().clone();
@@ -5656,8 +5570,12 @@ mod tests {
     #[test]
     fn current_theme_extension_returns_none_on_fresh_plugin() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        assert!(block_on(handle.current_theme_extension()).is_none());
+        let handle = &plugin;
+        assert!(
+            block_on(handle.current_theme_extension(&Call::detached()))
+                .unwrap()
+                .is_none()
+        );
     }
 
     // ─── PR 5: Luau scripting ─────────────────────────────────────
@@ -6223,10 +6141,10 @@ exited = ""
     #[test]
     fn identity_less_typed_checkpoint_calls_are_rejected() {
         let plugin = DecorationPlugin::new();
-        let handle = DecorationServiceHandle::new(plugin.state.clone());
-        assert!(block_on(handle.checkpoint_script_state()).is_err());
-        assert!(block_on(handle.restore_script_state()).is_err());
-        assert!(block_on(handle.discard_script_checkpoint()).is_err());
+        let handle = &plugin;
+        assert!(block_on(handle.checkpoint_script_state(&Call::detached())).is_err());
+        assert!(block_on(handle.restore_script_state(&Call::detached())).is_err());
+        assert!(block_on(handle.discard_script_checkpoint(&Call::detached())).is_err());
         plugin
             .state
             .with_state(|state| assert!(state.script_checkpoint.is_none()));

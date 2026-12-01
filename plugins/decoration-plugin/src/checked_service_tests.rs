@@ -1,6 +1,5 @@
-//! Checked transport regressions execute the actual synchronous decoration handler.
+//! Checked transport regressions execute the actual generated decoration provider.
 use super::*;
-use bmux_plugin_sdk::author::{Declarations, Plugin};
 use bmux_plugin_sdk::definition::{
     LoadedInstanceId, PluginCallContext, PluginCreateContext, PluginInstance,
 };
@@ -9,7 +8,6 @@ use bmux_plugin_sdk::{
     PluginCallbackContext, PluginCallbackEntryGuard, PluginCallbackExecution,
     PluginCallbackExecutor, PluginCallbackSettlement, PluginCommandError,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Test-only host authority: always live, never cancelled. Stands in for the
 /// admitted invocation scope a real host binds per call.
@@ -73,26 +71,6 @@ fn test_callback_execution() -> PluginCallbackContext {
     )
 }
 
-#[derive(Default)]
-struct CountedDecoration {
-    plugin: DecorationPlugin,
-    effects: Arc<AtomicUsize>,
-}
-impl Plugin for CountedDecoration {
-    fn declare(d: &mut Declarations<Self>) {
-        d.blocking_services(Self::invoke_service, None);
-    }
-}
-
-impl CountedDecoration {
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if context.request.operation == "apply-view-theme-extension" {
-            self.effects.fetch_add(1, Ordering::SeqCst);
-        }
-        self.plugin.invoke_service(context)
-    }
-}
-
 fn apply_context(contract: &[u8]) -> NativeServiceContext {
     let request = commands::ApplyViewThemeExtensionRequest {
         toml: "border = 'double'".into(),
@@ -120,12 +98,14 @@ fn invocation(context: &NativeServiceContext) -> PluginCallContext {
     }
 }
 
-#[switchy_async::test]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wrong_schema_has_no_effect_and_checked_apply_executes_once() {
-    let counted = CountedDecoration::default();
-    let effects = counted.effects.clone();
+    let plugin = DecorationPlugin::new();
+    // A personal view exists only once an apply reached the provider.
+    let views = Arc::clone(&plugin.views);
+    let effects = move || views.entries.lock().unwrap().len();
     let adapter = bmux_plugin_sdk::author::DeclaredInstance::new(
-        counted,
+        plugin,
         crate::declaration::PLUGIN_MANIFEST,
         crate::declaration::SERVICE_CONTRACTS,
     )
@@ -133,12 +113,12 @@ async fn wrong_schema_has_no_effect_and_checked_apply_executes_once() {
     .for_instance(LoadedInstanceId::from_uuid(Uuid::from_u128(0x43)));
     let wrong = apply_context(&[0; 32]);
     assert!(adapter.invoke(invocation(&wrong), wrong).await.is_err());
-    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    assert_eq!(effects(), 0);
 
     let valid = apply_context(bmux_decoration_plugin_api::decoration_commands::SERVICE_CONTRACT);
     let response = adapter.invoke(invocation(&valid), valid).await.unwrap();
     assert!(response.error.is_none(), "{:?}", response.error);
-    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(effects(), 1);
     let body = bmux_plugin_sdk::service_contract::decode_response(&response.payload).unwrap();
     assert!(
         bmux_plugin_sdk::service_contract::decode_response(body).is_err(),
@@ -153,7 +133,7 @@ async fn wrong_schema_has_no_effect_and_checked_apply_executes_once() {
     );
 }
 
-#[switchy_async::test]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_definition_uses_the_same_checked_boundary() {
     let definition = crate::plugin_definition();
     let instance = definition

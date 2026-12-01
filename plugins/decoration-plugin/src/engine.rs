@@ -494,11 +494,15 @@ pub(crate) async fn send_engine_command<T: Send + 'static>(
     let tx = state.command_tx()?;
     let (reply, rx) = switchy_async::sync::oneshot::channel();
     let command = build(reply);
-    if switchy_async::runtime::Handle::try_current().is_ok() {
-        switchy_async::task::spawn_blocking(move || tx.send(command).ok())
-            .await
-            .ok()
-            .flatten()?;
+    if bmux_plugin_sdk::rt::runtime_available() {
+        // A full command queue blocks the send: wait for room off the
+        // runtime's workers.
+        bmux_plugin_sdk::rt::spawn_blocking_named("decoration.engine-send", move || {
+            tx.send(command).ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
     } else {
         tx.send(command).ok()?;
     }
@@ -553,7 +557,9 @@ pub(crate) fn send_attach_input_soft(
 fn recv_engine_reply_blocking<T: Send + 'static>(
     rx: switchy_async::sync::oneshot::Receiver<T>,
 ) -> Option<T> {
-    if switchy_async::runtime::Handle::try_current().is_ok() {
+    // A blocking receive is refused inside the runtime's context; wait on a
+    // thread of its own there.
+    if bmux_plugin_sdk::rt::runtime_available() {
         return std::thread::spawn(move || rx.blocking_recv().ok())
             .join()
             .ok()

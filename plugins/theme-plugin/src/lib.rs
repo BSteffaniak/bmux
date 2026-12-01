@@ -3449,91 +3449,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn selected_theme_checkpoint_fixture_preserves_coordinator_authority() {
-        // Drive the decoration provider's own service boundary directly: this
-        // fixture covers coordinator (caller plugin) authority. Selected callback
-        // execution authority is covered by the SDK adapter and loader tests;
-        // an unbound adapter with no admitted invocation scope must refuse calls.
-        let decoration = Arc::new(bmux_decoration_plugin::DecorationPlugin::new());
-        let selected = decoration.clone();
-        let port = bmux_plugin_sdk::PluginHostServices::new(
-            // Host callback ABI fixes PluginError by value.
-            #[allow(clippy::result_large_err)]
-            move |request| {
-                let mut context = service_context(None);
-                context.plugin_id = "bmux.decoration".into();
-                context.caller_client_id = Some(switchy_uuid::Uuid::from_u128(0x72));
-                context.request.caller_plugin_id = "bmux.theme".into();
-                context.request.service.capability = HostScope::new(request.capability)?;
-                context.request.service.interface_id = request.interface.into();
-                context.request.service.kind = request.kind;
-                context.request.operation = request.operation.into();
-                context.request.payload = request.payload.to_vec();
-                let response = invoke_decoration_checked(&selected, context)
-                    .map_err(|details| bmux_plugin_sdk::PluginError::ServiceProtocol { details })?;
-                if let Some(error) = response.error {
-                    return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
-                        details: error.message,
-                    });
-                }
-                Ok(response.payload)
-            },
+    #[switchy_async::test]
+    async fn selected_theme_checkpoint_fixture_preserves_coordinator_authority() {
+        use bmux_decoration_plugin::declaration::provides::decoration_commands::v1::DecorationCommands as _;
+        // Drive the decoration provider with the caller identity the host
+        // attributes to a call: this fixture covers coordinator (caller
+        // plugin) authority over a personal view's checkpoints.
+        let decoration = bmux_decoration_plugin::DecorationPlugin::new();
+        let coordinator = decoration_call("bmux.theme", switchy_uuid::Uuid::from_u128(0x72));
+        assert!(
+            decoration
+                .checkpoint_view_script_state(&coordinator)
+                .await
+                .expect("coordinator checkpoint")
+                .is_ok()
         );
-        let mut theme_context = picker_context();
-        theme_context.host_service_port = Some(port);
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(&theme_context);
-        assert!(bmux_plugin::block_on_typed_dispatch(
-            bmux_decoration_plugin_api::decoration_commands::client::checkpoint_view_script_state(&mut client),
-        ).unwrap().is_ok());
-        let mut foreign = service_context(None);
-        foreign.caller_client_id = Some(switchy_uuid::Uuid::from_u128(0x72));
-        foreign.request.caller_plugin_id = "other.plugin".into();
-        foreign.request.service.interface_id = "decoration-commands".into();
-        foreign.request.operation = "checkpoint-view-script-state".into();
-        foreign.request.payload = bmux_plugin_sdk::service_contract::encode(
-            "decoration-commands",
-            bmux_decoration_plugin_api::decoration_commands::SERVICE_CONTRACT,
-            &encode_service_message(&()).unwrap(),
-        )
-        .unwrap();
-        let response = invoke_decoration_checked(&decoration, foreign).unwrap();
-        assert_eq!(response.error.unwrap().code, "checkpoint_owner_required");
+        let foreign = decoration_call("other.plugin", switchy_uuid::Uuid::from_u128(0x72));
+        let refused = decoration
+            .checkpoint_view_script_state(&foreign)
+            .await
+            .expect_err("a foreign plugin may not checkpoint");
+        assert!(
+            refused.message.contains("only the theme coordinator"),
+            "{refused:?}"
+        );
     }
 
-    /// Apply the provider's checked BPDL contract boundary, then dispatch to the
-    /// decoration provider with the caller identity carried in `context`.
-    fn invoke_decoration_checked(
-        plugin: &bmux_decoration_plugin::DecorationPlugin,
-        mut context: NativeServiceContext,
-    ) -> Result<ServiceResponse, String> {
-        use bmux_plugin_sdk::{PluginContract, service_contract};
-        let checked = service_contract::is_checked(&context.request.payload);
-        if checked {
-            let interface = service_contract::interface_id_for(
-                &context.request.service.interface_id,
-                &context.request.payload,
-            )
-            .map_err(|error| error.to_string())?
-            .to_owned();
-            let evidence =
-                <bmux_decoration_plugin_api::Contract as PluginContract>::service_contract_for(
-                    &interface,
-                )
-                .ok_or_else(|| format!("decoration has no checked contract for {interface}"))?;
-            context.request.payload = service_contract::decode_for(
-                &context.request.service.interface_id,
-                evidence,
-                &context.request.payload,
-            )
-            .map_err(|error| error.to_string())?
-            .to_vec();
-        }
-        let mut response = plugin.invoke_service(&context);
-        if checked && response.error.is_none() {
-            response.payload = service_contract::encode_response(&response.payload);
-        }
-        Ok(response)
+    /// A call to the decoration provider as the host admits it: from
+    /// `caller_plugin`, on behalf of `client`.
+    fn decoration_call(caller_plugin: &str, client: switchy_uuid::Uuid) -> bmux_plugin_sdk::author::Call {
+        let mut context = service_context(None);
+        context.plugin_id = "bmux.decoration".into();
+        context.caller_client_id = Some(client);
+        context.request.caller_plugin_id = caller_plugin.into();
+        bmux_plugin_sdk::author::Call::from_service(
+            bmux_plugin_sdk::definition::PluginCallContext {
+                callback_execution: None,
+                invocation_id: context.cancellation.invocation_id.clone(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: None,
+            },
+            &context,
+        )
     }
 
     fn picker_context() -> NativeCommandContext {
@@ -4846,8 +4803,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn configured_performance_pulse_composition_has_complete_border_chrome() {
+    #[switchy_async::test]
+    async fn configured_performance_pulse_composition_has_complete_border_chrome() {
+        use bmux_decoration_plugin::declaration::provides::decoration_commands::v1::DecorationCommands as _;
         let settings: ThemePluginSettings = toml::from_str(
             r#"
             appearance_themes = ["performance", "mode-aware"]
@@ -4881,23 +4839,15 @@ mod tests {
             Some(false)
         );
         let plugin = bmux_decoration_plugin::DecorationPlugin::new();
-        let mut context = service_context(None);
-        context.caller_client_id = Some(
-            "00000000-0000-0000-0000-000000000001"
-                .parse()
-                .expect("uuid"),
-        );
-        context.request.service.interface_id = "decoration-commands".into();
-        context.request.operation = "apply-view-theme-extension".into();
-        context.request.payload = encode_service_message(&ApplyThemeExtensionArgs {
-            toml: toml::to_string(extension).expect("extension"),
-            config_dir_candidates: vec![],
-        })
-        .expect("request");
-        let response = plugin.invoke_service(&context);
-        assert!(response.error.is_none(), "{response:?}");
-        let result: Result<(), bmux_decoration_plugin_api::decoration_state::ValidationResult> =
-            decode_service_message(&response.payload).expect("response");
+        let call = decoration_call("bmux.theme", switchy_uuid::Uuid::from_u128(1));
+        let result = plugin
+            .apply_view_theme_extension(
+                &call,
+                toml::to_string(extension).expect("extension"),
+                vec![],
+            )
+            .await
+            .expect("decoration provider");
         assert!(result.is_ok(), "{result:?}");
     }
 
