@@ -1,0 +1,2634 @@
+$ bmux attach
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: None,
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach main
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "main",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach 550e8400-e29b-41d4-a716-446655440000
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "550e8400-e29b-41d4-a716-446655440000",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach --follow abc --global
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: None,
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: Some(
+                "abc",
+            ),
+            global: true,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach main --web --web-port 0 --web-allowed-hosts a.example,b.example --web-allowed-hosts c.example
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "main",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: true,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: Some(
+                [
+                    "a.example",
+                    "b.example",
+                    "c.example",
+                ],
+            ),
+            web_port: Some(
+                0,
+            ),
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach main --web-auth token --web-host 127.0.0.1
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "main",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: Some(
+                127.0.0.1,
+            ),
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: Some(
+                "token",
+            ),
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach main --observer-socket /tmp/sock --observer-cols 120 --observer-rows 40
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "main",
+            ),
+            observer_socket: Some(
+                "/tmp/sock",
+            ),
+            observer_cols: 120,
+            observer_rows: 40,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --config /tmp/x.toml attach
+builtin verbose=false
+Cli {
+    config: Some(
+        "/tmp/x.toml",
+    ),
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: None,
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach --config=/tmp/y.toml
+builtin verbose=false
+Cli {
+    config: Some(
+        "/tmp/y.toml",
+    ),
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: None,
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --target local attach
+builtin verbose=false
+Cli {
+    config: None,
+    target: Some(
+        "local",
+    ),
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: None,
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --runtime ' dev ' doctor
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: Some(
+        "dev",
+    ),
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --runtime=dev --log-level trace doctor
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: Some(
+        "dev",
+    ),
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: false,
+    log_level: Some(
+        Trace,
+    ),
+}
+
+$ bmux -v doctor
+builtin verbose=true
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: true,
+    log_level: None,
+}
+
+$ bmux --verbose doctor --json
+builtin verbose=true
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: true,
+        },
+    ),
+    verbose: true,
+    log_level: None,
+}
+
+$ bmux doctor --log-level debug
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: false,
+    log_level: Some(
+        Debug,
+    ),
+}
+
+$ bmux --log-level warn doctor --log-level error
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: false,
+    log_level: Some(
+        Error,
+    ),
+}
+
+$ bmux --core-builtins-only doctor
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: true,
+    command: Some(
+        Doctor {
+            json: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --core-builtins-only config path
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: true,
+    command: Some(
+        Config {
+            command: Path {
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server start
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Start {
+                daemon: false,
+                foreground_internal: false,
+                pane_shell_integration: false,
+                no_pane_shell_integration: false,
+                rolling_recording: false,
+                no_rolling_recording: false,
+                rolling_window_secs: None,
+                rolling_event_kind_all: false,
+                rolling_event_kind: [],
+                rolling_capture_input: false,
+                no_rolling_capture_input: false,
+                rolling_capture_output: false,
+                no_rolling_capture_output: false,
+                rolling_capture_events: false,
+                no_rolling_capture_events: false,
+                rolling_capture_protocol_replies: false,
+                no_rolling_capture_protocol_replies: false,
+                rolling_capture_images: false,
+                no_rolling_capture_images: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server start --foreground-internal
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Start {
+                daemon: false,
+                foreground_internal: true,
+                pane_shell_integration: false,
+                no_pane_shell_integration: false,
+                rolling_recording: false,
+                no_rolling_recording: false,
+                rolling_window_secs: None,
+                rolling_event_kind_all: false,
+                rolling_event_kind: [],
+                rolling_capture_input: false,
+                no_rolling_capture_input: false,
+                rolling_capture_output: false,
+                no_rolling_capture_output: false,
+                rolling_capture_events: false,
+                no_rolling_capture_events: false,
+                rolling_capture_protocol_replies: false,
+                no_rolling_capture_protocol_replies: false,
+                rolling_capture_images: false,
+                no_rolling_capture_images: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server start --rolling-recording --rolling-window-secs 30 --rolling-event-kind pane-input-raw --rolling-event-kind server-event
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Start {
+                daemon: false,
+                foreground_internal: false,
+                pane_shell_integration: false,
+                no_pane_shell_integration: false,
+                rolling_recording: true,
+                no_rolling_recording: false,
+                rolling_window_secs: Some(
+                    30,
+                ),
+                rolling_event_kind_all: false,
+                rolling_event_kind: [
+                    PaneInputRaw,
+                    ServerEvent,
+                ],
+                rolling_capture_input: false,
+                no_rolling_capture_input: false,
+                rolling_capture_output: false,
+                no_rolling_capture_output: false,
+                rolling_capture_events: false,
+                no_rolling_capture_events: false,
+                rolling_capture_protocol_replies: false,
+                no_rolling_capture_protocol_replies: false,
+                rolling_capture_images: false,
+                no_rolling_capture_images: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server start --no-rolling-recording
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Start {
+                daemon: false,
+                foreground_internal: false,
+                pane_shell_integration: false,
+                no_pane_shell_integration: false,
+                rolling_recording: false,
+                no_rolling_recording: true,
+                rolling_window_secs: None,
+                rolling_event_kind_all: false,
+                rolling_event_kind: [],
+                rolling_capture_input: false,
+                no_rolling_capture_input: false,
+                rolling_capture_output: false,
+                no_rolling_capture_output: false,
+                rolling_capture_events: false,
+                no_rolling_capture_events: false,
+                rolling_capture_protocol_replies: false,
+                no_rolling_capture_protocol_replies: false,
+                rolling_capture_images: false,
+                no_rolling_capture_images: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server status
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Status {
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server stop
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Stop,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server autostart status
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Autostart {
+                command: Status {
+                    json: false,
+                },
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server autostart install
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Server {
+            command: Autostart {
+                command: Install {
+                    no_start: false,
+                    executable: None,
+                },
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config path
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Path {
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config get behavior.pane_term
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Get {
+                key: "behavior.pane_term",
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config set behavior.pane_term xterm-256color
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Set {
+                key: "behavior.pane_term",
+                value: "xterm-256color",
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config profiles list
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Profiles {
+                command: List {
+                    json: false,
+                },
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config profiles show default
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Profiles {
+                command: Show {
+                    profile: "default",
+                    json: false,
+                },
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux logs path
+plugin bmux.plugin_cli logs-path target=None
+[]
+
+$ bmux logs level
+plugin bmux.plugin_cli logs-level target=None
+[]
+
+$ bmux keymap doctor --json
+plugin bmux.plugin_cli keymap-doctor target=None
+["--json"]
+
+$ bmux terminal doctor
+plugin bmux.plugin_cli terminal-doctor target=None
+[]
+
+$ bmux sandbox run -- bmux --version
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Run {
+                bmux_bin: None,
+                env_mode: Clean,
+                keep: false,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "bmux",
+                    "--version",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox run bmux attach --json
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Run {
+                bmux_bin: None,
+                env_mode: Clean,
+                keep: false,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "bmux",
+                    "attach",
+                    "--json",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox dev
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Dev {
+                inherit_config: false,
+                bmux_bin: None,
+                env_mode: Clean,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox dev -- --help
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Dev {
+                inherit_config: false,
+                bmux_bin: None,
+                env_mode: Clean,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "--help",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox list --status failed --limit 3 --json
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: List {
+                status: Failed,
+                source: All,
+                limit: 3,
+                json: true,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox inspect --latest
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Inspect {
+                sandbox: None,
+                latest: true,
+                latest_failed: false,
+                source: All,
+                tail: 80,
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox tail --latest-failed --tail 5
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Tail {
+                sandbox: None,
+                latest: false,
+                latest_failed: true,
+                source: All,
+                tail: 5,
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox cleanup --dry-run
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Cleanup {
+                dry_run: true,
+                failed_only: false,
+                all_status: false,
+                older_than: None,
+                source: None,
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot list --format json
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: List {
+                format: Json,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot show main --format nix
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Show {
+                name: Some(
+                    "main",
+                ),
+                format: Nix,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot install dev /usr/bin/bmux --mode copy -y --dry-run
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Install {
+                name: "dev",
+                binary: "/usr/bin/bmux",
+                no_inherit_base: false,
+                mode: Copy,
+                bin_dir: None,
+                format: Toml,
+                dry_run: true,
+                overwrite: false,
+                yes: true,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot exec dev -- bmux --version
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Exec {
+                slot: "dev",
+                argv: [
+                    "bmux",
+                    "--version",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot shell --shell fish
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Shell {
+                shell: Fish,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux slot print --format fish
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Print {
+                format: Fish,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux env list
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Env {
+            command: List {
+                format: Toml,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux env paths
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Env {
+            command: Paths {
+                name: None,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux device-seal-broker
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        DeviceSealBroker,
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux some-external-tool --flag value
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "some-external-tool",
+                "--flag",
+                "value",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --target remote some-external-tool arg
+builtin verbose=false
+Cli {
+    config: None,
+    target: Some(
+        "remote",
+    ),
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "some-external-tool",
+                "arg",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach --help
+exit 0 stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+
+$ bmux attach -h main
+exit 0 stdout
+Attach to a session by name or UUID
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+Arguments:
+  [TARGET]  Session name or UUID
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --web
+          Mirror this terminal view read-only in a browser (assets are prepared lazily)
+      --web-assets <ASSET_DIRECTORY>
+          Advanced asset-directory override; also enables browser mirroring
+      --web-host <WEB_HOST>
+          Listener IP (default 127.0.0.1); authentication is opt-in
+      --web-public-host <WEB_PUBLIC_HOST>
+          Optional URL-display IP hint (not a request host restriction)
+      --web-allowed-hosts <WEB_ALLOWED_HOSTS>
+          Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
+      --web-port <WEB_PORT>
+          Browser port (default 8080); zero selects an ephemeral port
+      --web-auth <WEB_AUTH>
+          Browser access: none (default) or token (opt-in) [possible values: none, token]
+      --web-only
+          Attach without terminal input/output; the first browser controls this view's viewport
+      --follow <FOLLOW>
+          Follow target client UUID and attach to its selected session
+      --global
+          Keep following across target session switches (requires --follow)
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+
+$ bmux server start --help --bogus
+exit 0 stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+
+$ bmux --help attach
+exit 0 stdout
+Server-backed terminal multiplexer CLI
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+Commands:
+  kiosk                            SSH kiosk profiles and token management
+  new-session                      Create a new session
+  list-sessions                    List active sessions
+  list-clients                     List connected clients
+  kill-session                     Kill a session by name or UUID
+  kill-all-sessions                Kill all sessions
+  attach                           Attach to a session by name or UUID
+  detach                           Detach from the current session
+  follow                           Follow another client's active target
+  unfollow                         Stop following a client
+  session                          Session management commands
+  remote                           Remote access: pairing, devices and saved hosts
+  server                           Server lifecycle and status tools
+  logs                             Logging diagnostics and utilities
+  diagnostics                      Structured diagnostics event viewer
+  config                           Configuration management and inspection
+  perf                             Runtime performance telemetry controls
+  doctor                           Run system-wide health checks
+  keymap                           Keymap tools and diagnostics
+  terminal                         Terminal capability tools and diagnostics
+  playbook                         Headless playbook execution and testing
+  drive                            Drive a terminal program with feedback after every action (for agents)
+  sandbox                          Run bmux in an isolated ephemeral sandbox environment
+  slot                             Manage bmux slots (multi-version installs)
+  env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
+  device-seal-broker               Internal sshenv device-seal broker used by panes
+  agents                           
+  broadcast                        Control selected live output without affecting local presentation
+  cluster-init                     Initialize durable cluster and node identities
+  cluster                          
+  cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
+  cluster-enrollment-list          List enrollment token metadata and lifecycle state
+  cluster-enrollment-revoke        Revoke an unconsumed enrollment token
+  cluster-credential-rotate        Rotate this node's cluster membership credential
+  cluster-member-revoke            Revoke a cluster member
+  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-leave                    Leave the current cluster
+  cluster-members                  List durable public cluster membership
+  cluster-up                       Start or attach a cluster session
+  cluster-status                   Show cluster status
+  cluster-gateway-reset            Clear persisted gateway selection cache
+  cluster-doctor                   Run cluster readiness checks
+  cluster-events                   Show cluster connection lifecycle events
+  cluster-hosts                    List hosts in a cluster
+  cluster-gateway-status           Show cluster gateway selection state
+  cluster-gateway-explain          Explain gateway candidate selection
+  cluster-gateway-doctor           Diagnose gateway candidate health and recommendations
+  cluster-gateway-history          Show gateway selection history
+  cluster-gateway-history-export   Export gateway selection history
+  cluster-gateway-history-clear    Clear gateway selection history
+  cluster-gateway-why              Explain current gateway choice and next actions
+  cluster-pane-new                 Create a cluster-bound pane
+  cluster-pane-move                Move a pane to another host
+  cluster-pane-retry               Retry a failed cluster pane
+  command-palette                  
+  finder                           
+  pane-padding                     
+  permissions                      Permissions provider status
+  hot-path-policy                  Inspect effective hot-path policy decision
+  permissions-current              Permissions for the currently active session
+  grant                            Grant command handled by permissions provider
+  revoke                           Revoke command handled by permissions provider
+  grant-hot-path-override          Grant scoped hot-path override
+  revoke-hot-path-override         Revoke scoped hot-path override
+  list-hot-path-overrides          List scoped hot-path overrides
+  plugin                           
+  present                          
+  prompted-action                  
+  record                           Run an interactive program with durable recording
+  recording                        
+  explain-spawn-directory          Explain pane/tab directory resolution without creating resources
+  new-tab                          Create a workspace tab
+  tab                              
+  rename-tab                       Rename the current workspace tab
+  rename-tab-by-id                 Rename a specific workspace tab by id
+  list-tabs                        List workspace tabs
+  kill-tab                         Kill a workspace tab
+  kill-all-tabs                    Kill all workspace tabs
+  switch-tab                       Switch active workspace tab
+  move-tab                         Move a workspace tab before or after another tab
+  next-tab                         Switch to the next workspace tab
+  prev-tab                         Switch to the previous workspace tab
+  last-tab                         Switch to the previously active workspace tab
+  goto-tab                         Switch to a workspace tab by 1-based index
+  close-current-tab                Close the current workspace tab
+  remove-from-view                 Remove the current tab from this attachment's tab view (it keeps running)
+  undo-remove-from-view            Put the tab this attachment last removed from its view back, if it still exists
+  open-tab                         Add a tab to this attachment's tab view if absent, then switch to it
+  add-tab-to-view                  Add a tab to this attachment's tab view without switching to it
+  list-views                       List your tab views (the default and this attachment's are marked)
+  create-view                      Create a tab view, empty or (--copy) copied from this one, and switch this attachment to it
+  switch-view                      Show another of your tab views in this attachment
+  rename-view                      Rename this attachment's tab view (or --view VIEW)
+  delete-view                      Delete a tab view (tabs keep running); its attachments switch to the default view
+  set-default-view                 Make a tab view the default that new attachments show
+  set-tab-label                    Rename a tab for you only: a label in this attachment's tab view
+  clear-tab-label                  Clear your label of a tab so this view shows its shared name again
+  reset-order                      Reset the persisted tab order and rebuild deterministically from current contexts
+  focus-pane-in-direction          Focus a pane in the given direction
+  split-pane                       Split the active pane
+  resize-pane                      Resize the active pane
+  zoom-pane                        Toggle fullscreen zoom on the active pane
+  list-floating-panes              List floating panes
+  create-floating-pane             Create a new floating pane
+  focus-floating-pane              Focus a floating pane by pane id
+  raise-floating-pane              Raise a floating pane above its peers
+  lower-floating-pane              Lower a floating pane below its peers
+  focus-next-floating-pane         Focus the next visible floating pane
+  raise-active-floating-pane       Raise the active floating pane
+  lower-active-floating-pane       Lower the active floating pane
+  close-active-floating-pane       Close the active floating pane
+  move-floating-pane               Move a floating pane
+  resize-floating-pane             Resize a floating pane
+  move-active-floating-pane        Move the active floating pane
+  resize-active-floating-pane      Resize the active floating pane
+  set-floating-pane-z              Set a floating pane z-index
+  set-floating-pane-layer          Set a floating pane layer bucket
+  close-floating-pane              Close a floating pane by pane id
+  connect                          Attach to a saved host, or pair this device with a host
+  close-active-pane                Close the active pane
+  restart-pane                     Restart the active pane's process
+  theme                            
+  workspace                        
+  help                             Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -v, --verbose                     Enable verbose logging
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+  -V, --version                     Print version
+
+$ bmux help server start
+exit 0 stdout
+Start local bmux server
+
+Usage: bmux server start [OPTIONS]
+
+Options:
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+      --daemon
+          Run server in background daemon mode
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+      --pane-shell-integration
+          Force-enable pane shell integration hooks for this server start
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+      --no-pane-shell-integration
+          Disable pane shell integration hooks for this server start
+      --rolling-recording
+          Enable hidden rolling recording on server boot for this run
+      --no-rolling-recording
+          Disable hidden rolling recording on server boot for this run
+      --rolling-window-secs <SECONDS>
+          Override rolling recording window in seconds for this run
+      --rolling-event-kind-all
+          Enable all supported rolling event kinds
+      --rolling-event-kind <ROLLING_EVENT_KIND>
+          Explicit rolling event kind allowlist (repeatable) [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+      --rolling-capture-input
+          Override rolling capture of pane input bytes for this run
+      --no-rolling-capture-input
+          Disable rolling capture of pane input bytes for this run
+      --rolling-capture-output
+          Override rolling capture of pane output bytes for this run
+      --no-rolling-capture-output
+          Disable rolling capture of pane output bytes for this run
+      --rolling-capture-events
+          Override rolling capture of lifecycle/request/custom events for this run
+      --no-rolling-capture-events
+          Disable rolling capture of lifecycle/request/custom events for this run
+      --rolling-capture-protocol-replies
+          Override rolling capture of protocol reply bytes for this run
+      --no-rolling-capture-protocol-replies
+          Disable rolling capture of protocol reply bytes for this run
+      --rolling-capture-images
+          Override rolling capture of extracted pane images for this run
+      --no-rolling-capture-images
+          Disable rolling capture of extracted pane images for this run
+      --log-level <LOG_LEVEL>
+          Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help
+          Print help
+
+$ bmux help nosuch
+exit 2 stderr
+error: unrecognized subcommand 'nosuch'
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux help server nosuch
+exit 2 stderr
+error: unrecognized subcommand 'nosuch'
+
+Usage: bmux server [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux --version
+exit 0 stdout
+bmux 0.0.1-alpha.4
+
+$ bmux -V
+exit 0 stdout
+bmux 0.0.1-alpha.4
+
+$ bmux attach --version
+exit 2 stderr
+error: unexpected argument '--version' found
+
+  tip: to pass '--version' as a value, use '-- --version'
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+For more information, try '--help'.
+
+$ bmux -hV
+exit 0 stdout
+Server-backed terminal multiplexer CLI
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+Commands:
+  kiosk                            SSH kiosk profiles and token management
+  new-session                      Create a new session
+  list-sessions                    List active sessions
+  list-clients                     List connected clients
+  kill-session                     Kill a session by name or UUID
+  kill-all-sessions                Kill all sessions
+  attach                           Attach to a session by name or UUID
+  detach                           Detach from the current session
+  follow                           Follow another client's active target
+  unfollow                         Stop following a client
+  session                          Session management commands
+  remote                           Remote access: pairing, devices and saved hosts
+  server                           Server lifecycle and status tools
+  logs                             Logging diagnostics and utilities
+  diagnostics                      Structured diagnostics event viewer
+  config                           Configuration management and inspection
+  perf                             Runtime performance telemetry controls
+  doctor                           Run system-wide health checks
+  keymap                           Keymap tools and diagnostics
+  terminal                         Terminal capability tools and diagnostics
+  playbook                         Headless playbook execution and testing
+  drive                            Drive a terminal program with feedback after every action (for agents)
+  sandbox                          Run bmux in an isolated ephemeral sandbox environment
+  slot                             Manage bmux slots (multi-version installs)
+  env                              Alias for `bmux slot ...` (same subcommand tree; useful alongside the standalone `bmux-env` binary for symmetry)
+  device-seal-broker               Internal sshenv device-seal broker used by panes
+  agents                           
+  broadcast                        Control selected live output without affecting local presentation
+  cluster-init                     Initialize durable cluster and node identities
+  cluster                          
+  cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
+  cluster-enrollment-list          List enrollment token metadata and lifecycle state
+  cluster-enrollment-revoke        Revoke an unconsumed enrollment token
+  cluster-credential-rotate        Rotate this node's cluster membership credential
+  cluster-member-revoke            Revoke a cluster member
+  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-leave                    Leave the current cluster
+  cluster-members                  List durable public cluster membership
+  cluster-up                       Start or attach a cluster session
+  cluster-status                   Show cluster status
+  cluster-gateway-reset            Clear persisted gateway selection cache
+  cluster-doctor                   Run cluster readiness checks
+  cluster-events                   Show cluster connection lifecycle events
+  cluster-hosts                    List hosts in a cluster
+  cluster-gateway-status           Show cluster gateway selection state
+  cluster-gateway-explain          Explain gateway candidate selection
+  cluster-gateway-doctor           Diagnose gateway candidate health and recommendations
+  cluster-gateway-history          Show gateway selection history
+  cluster-gateway-history-export   Export gateway selection history
+  cluster-gateway-history-clear    Clear gateway selection history
+  cluster-gateway-why              Explain current gateway choice and next actions
+  cluster-pane-new                 Create a cluster-bound pane
+  cluster-pane-move                Move a pane to another host
+  cluster-pane-retry               Retry a failed cluster pane
+  command-palette                  
+  finder                           
+  pane-padding                     
+  permissions                      Permissions provider status
+  hot-path-policy                  Inspect effective hot-path policy decision
+  permissions-current              Permissions for the currently active session
+  grant                            Grant command handled by permissions provider
+  revoke                           Revoke command handled by permissions provider
+  grant-hot-path-override          Grant scoped hot-path override
+  revoke-hot-path-override         Revoke scoped hot-path override
+  list-hot-path-overrides          List scoped hot-path overrides
+  plugin                           
+  present                          
+  prompted-action                  
+  record                           Run an interactive program with durable recording
+  recording                        
+  explain-spawn-directory          Explain pane/tab directory resolution without creating resources
+  new-tab                          Create a workspace tab
+  tab                              
+  rename-tab                       Rename the current workspace tab
+  rename-tab-by-id                 Rename a specific workspace tab by id
+  list-tabs                        List workspace tabs
+  kill-tab                         Kill a workspace tab
+  kill-all-tabs                    Kill all workspace tabs
+  switch-tab                       Switch active workspace tab
+  move-tab                         Move a workspace tab before or after another tab
+  next-tab                         Switch to the next workspace tab
+  prev-tab                         Switch to the previous workspace tab
+  last-tab                         Switch to the previously active workspace tab
+  goto-tab                         Switch to a workspace tab by 1-based index
+  close-current-tab                Close the current workspace tab
+  remove-from-view                 Remove the current tab from this attachment's tab view (it keeps running)
+  undo-remove-from-view            Put the tab this attachment last removed from its view back, if it still exists
+  open-tab                         Add a tab to this attachment's tab view if absent, then switch to it
+  add-tab-to-view                  Add a tab to this attachment's tab view without switching to it
+  list-views                       List your tab views (the default and this attachment's are marked)
+  create-view                      Create a tab view, empty or (--copy) copied from this one, and switch this attachment to it
+  switch-view                      Show another of your tab views in this attachment
+  rename-view                      Rename this attachment's tab view (or --view VIEW)
+  delete-view                      Delete a tab view (tabs keep running); its attachments switch to the default view
+  set-default-view                 Make a tab view the default that new attachments show
+  set-tab-label                    Rename a tab for you only: a label in this attachment's tab view
+  clear-tab-label                  Clear your label of a tab so this view shows its shared name again
+  reset-order                      Reset the persisted tab order and rebuild deterministically from current contexts
+  focus-pane-in-direction          Focus a pane in the given direction
+  split-pane                       Split the active pane
+  resize-pane                      Resize the active pane
+  zoom-pane                        Toggle fullscreen zoom on the active pane
+  list-floating-panes              List floating panes
+  create-floating-pane             Create a new floating pane
+  focus-floating-pane              Focus a floating pane by pane id
+  raise-floating-pane              Raise a floating pane above its peers
+  lower-floating-pane              Lower a floating pane below its peers
+  focus-next-floating-pane         Focus the next visible floating pane
+  raise-active-floating-pane       Raise the active floating pane
+  lower-active-floating-pane       Lower the active floating pane
+  close-active-floating-pane       Close the active floating pane
+  move-floating-pane               Move a floating pane
+  resize-floating-pane             Resize a floating pane
+  move-active-floating-pane        Move the active floating pane
+  resize-active-floating-pane      Resize the active floating pane
+  set-floating-pane-z              Set a floating pane z-index
+  set-floating-pane-layer          Set a floating pane layer bucket
+  close-floating-pane              Close a floating pane by pane id
+  connect                          Attach to a saved host, or pair this device with a host
+  close-active-pane                Close the active pane
+  restart-pane                     Restart the active pane's process
+  theme                            
+  workspace                        
+  help                             Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+  -v, --verbose                     Enable verbose logging
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+  -V, --version                     Print version
+
+$ bmux --bogus
+exit 2 stderr
+error: unexpected argument '--bogus' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux --verbos
+exit 2 stderr
+error: unexpected argument '--verbos' found
+
+  tip: a similar argument exists: '--verbose'
+
+Usage: bmux --verbose
+
+For more information, try '--help'.
+
+$ bmux attach --folow abc
+exit 2 stderr
+error: unexpected argument '--folow' found
+
+  tip: a similar argument exists: '--follow'
+
+Usage: bmux attach --follow <FOLLOW> [TARGET]
+
+For more information, try '--help'.
+
+$ bmux attach --web-prot 1
+exit 2 stderr
+error: unexpected argument '--web-prot' found
+
+  tip: a similar argument exists: '--web-port'
+
+Usage: bmux attach --web-port <WEB_PORT> [TARGET]
+
+For more information, try '--help'.
+
+$ bmux -x
+exit 2 stderr
+error: unexpected argument '-x' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux -vx
+exit 2 stderr
+error: unexpected argument '-x' found
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux attach -x
+exit 2 stderr
+error: unexpected argument '-x' found
+
+  tip: to pass '-x' as a value, use '-- -x'
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-recordin
+exit 2 stderr
+error: unexpected argument '--rolling-recordin' found
+
+  tip: a similar argument exists: '--rolling-recording'
+
+Usage: bmux server start --rolling-recording
+
+For more information, try '--help'.
+
+$ bmux doctor --jsno
+exit 2 stderr
+error: unexpected argument '--jsno' found
+
+  tip: a similar argument exists: '--json'
+
+Usage: bmux doctor --json
+
+For more information, try '--help'.
+
+$ bmux sandbox run --keep --bogus
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Run {
+                bmux_bin: None,
+                env_mode: Clean,
+                keep: true,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "--bogus",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux --log-level
+exit 2 stderr
+error: a value is required for '--log-level <LOG_LEVEL>' but none was supplied
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ bmux doctor --json=yes
+exit 2 stderr
+error: unexpected value 'yes' for '--json' found; no more were expected
+
+Usage: bmux doctor --json
+
+For more information, try '--help'.
+
+$ bmux doctor --json --json
+exit 2 stderr
+error: the argument '--json' cannot be used multiple times
+
+Usage: bmux doctor [OPTIONS]
+
+For more information, try '--help'.
+
+$ bmux -v -v
+exit 2 stderr
+error: the argument '--verbose' cannot be used multiple times
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux nosuch
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "nosuch",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux atach
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "atach",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux servr start
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "servr",
+                "start",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux server strat
+exit 2 stderr
+error: unrecognized subcommand 'strat'
+
+  tip: some similar subcommands exist: 'status', 'start'
+
+Usage: bmux server [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux server
+exit 2 stderr
+Server lifecycle and status tools
+
+Usage: bmux server [OPTIONS] <COMMAND>
+
+Commands:
+  start             Start local bmux server
+  status            Check server status
+  whoami-principal  Show caller and server control principal identities
+  save              Trigger immediate server snapshot save
+  restore           Validate persisted snapshot without applying restore
+  stop              Request graceful server shutdown
+  autostart         Manage native per-user server login autostart
+  recording         Control hidden rolling recording
+  help              Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux config
+exit 2 stderr
+Configuration management and inspection
+
+Usage: bmux config [OPTIONS] <COMMAND>
+
+Commands:
+  path      Print the config file path
+  show      Print the effective configuration
+  get       Get a configuration value by dotted key path
+  set       Set a configuration value in the config file
+  profiles  Manage composition profiles
+  scope     Inspect scoped configuration resolution
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux config profiles
+exit 2 stderr
+Manage composition profiles
+
+Usage: bmux config profiles [OPTIONS] <COMMAND>
+
+Commands:
+  list      List known profile ids
+  show      Show one profile patch and inheritance metadata
+  resolve   Show resolved active profile and effective layers
+  explain   Explain layer-by-layer composition changes
+  switch    Set active profile in config file
+  diff      Diff two resolved profile configurations
+  lint      Validate profile graph and layer rules
+  evaluate  Evaluate auto-select rules in current environment
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux sandbox
+exit 2 stderr
+Run bmux in an isolated ephemeral sandbox environment
+
+Usage: bmux sandbox [OPTIONS] <COMMAND>
+
+Commands:
+  dev            Run bmux in a dev-friendly isolated sandbox using the invoked binary
+  attach         Attach to a retained inherited-config sandbox
+  stop           Stop only a retained inherited-config sandbox's server
+  run            Run bmux in an isolated ephemeral environment
+  list           List known sandbox directories and runtime status
+  status         Show a summary of sandbox runtime and index health
+  inspect        Inspect a sandbox by id or absolute path
+  tail           Print sandbox log tail without full manifest output
+  open           Open sandbox paths and repro context quickly
+  rerun          Rerun command from an existing sandbox manifest
+  triage         One-shot sandbox failure triage summary
+  doctor         Diagnose sandbox readiness and health checks
+  bundle         Bundle sandbox diagnostics and logs into a single directory
+  verify-bundle  Verify a sandbox bundle against its recorded metadata
+  cleanup        Clean up sandbox temp directories from sandbox runs
+  clean          Opinionated cleanup defaults for day-to-day sandbox hygiene
+  rebuild-index  Rebuild sandbox index from discovered sandbox manifests
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux slot
+exit 2 stderr
+Manage bmux slots (multi-version installs)
+
+Usage: bmux slot [OPTIONS] <COMMAND>
+
+Commands:
+  list       List all declared slots and the presentational default
+  show       Show one slot's full resolved detail
+  paths      Print this slot's resolved paths (config/runtime/data/state/log)
+  doctor     Validate the slot manifest: names, duplicate runtime dirs, binaries, per-slot configs
+  install    Register a new slot
+  uninstall  Remove a slot from the manifest and delete its `bmux-<name>` binary
+  shell      Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+  exec       Run a command with a slot's env applied (re-execs via execvp)
+  print      Print the resolved env-var set as structured data
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux -- attach
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "attach",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach -- main
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "main",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach main extra
+exit 2 stderr
+error: unexpected argument 'extra' found
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+For more information, try '--help'.
+
+$ bmux slot install
+exit 2 stderr
+error: the following required arguments were not provided:
+  <NAME>
+  <BINARY>
+
+Usage: bmux slot install <NAME> <BINARY>
+
+For more information, try '--help'.
+
+$ bmux slot install dev
+exit 2 stderr
+error: the following required arguments were not provided:
+  <BINARY>
+
+Usage: bmux slot install <NAME> <BINARY>
+
+For more information, try '--help'.
+
+$ bmux slot exec
+exit 2 stderr
+error: the following required arguments were not provided:
+  <SLOT>
+  <ARGV>...
+
+Usage: bmux slot exec <SLOT> <ARGV>...
+
+For more information, try '--help'.
+
+$ bmux slot exec dev
+exit 2 stderr
+error: the following required arguments were not provided:
+  <ARGV>...
+
+Usage: bmux slot exec <SLOT> <ARGV>...
+
+For more information, try '--help'.
+
+$ bmux sandbox run
+exit 2 stderr
+error: the following required arguments were not provided:
+  <ARGS>...
+
+Usage: bmux sandbox run <ARGS>...
+
+For more information, try '--help'.
+
+$ bmux sandbox attach
+exit 2 stderr
+error: the following required arguments were not provided:
+  <SANDBOX>
+
+Usage: bmux sandbox attach <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux config get
+exit 2 stderr
+error: the following required arguments were not provided:
+  <KEY>
+
+Usage: bmux config get <KEY>
+
+For more information, try '--help'.
+
+$ bmux config set key
+exit 2 stderr
+error: the following required arguments were not provided:
+  <VALUE>
+
+Usage: bmux config set <KEY> <VALUE>
+
+For more information, try '--help'.
+
+$ bmux --log-level loud
+exit 2 stderr
+error: invalid value 'loud' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ bmux --log-level ''
+exit 2 stderr
+error: a value is required for '--log-level <LOG_LEVEL>' but none was supplied
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ bmux --log-level=
+exit 2 stderr
+error: a value is required for '--log-level <LOG_LEVEL>' but none was supplied
+  [possible values: error, warn, info, debug, trace]
+
+For more information, try '--help'.
+
+$ bmux --log-level Debug
+exit 2 stderr
+error: invalid value 'Debug' for '--log-level <LOG_LEVEL>'
+  [possible values: error, warn, info, debug, trace]
+
+  tip: a similar value exists: 'debug'
+
+For more information, try '--help'.
+
+$ bmux --runtime 'bad name' doctor
+exit 2 stderr
+error: invalid value 'bad name' for '--runtime <RUNTIME>': runtime name can only include letters, numbers, '-', '_' or '.'
+
+For more information, try '--help'.
+
+$ bmux --runtime '' doctor
+exit 2 stderr
+error: invalid value '' for '--runtime <RUNTIME>': runtime name cannot be empty
+
+For more information, try '--help'.
+
+$ bmux attach --observer-socket /tmp/s --observer-cols nan
+exit 2 stderr
+error: invalid value 'nan' for '--observer-cols <OBSERVER_COLS>': invalid digit found in string
+
+For more information, try '--help'.
+
+$ bmux attach --observer-socket /tmp/s --observer-cols 70000
+exit 2 stderr
+error: invalid value '70000' for '--observer-cols <OBSERVER_COLS>': 70000 is not in 0..=65535
+
+For more information, try '--help'.
+
+$ bmux attach --observer-socket /tmp/s --observer-cols=-1
+exit 2 stderr
+error: invalid value '-1' for '--observer-cols <OBSERVER_COLS>': -1 is not in 0..=65535
+
+For more information, try '--help'.
+
+$ bmux attach --web-port 99999
+exit 2 stderr
+error: invalid value '99999' for '--web-port <WEB_PORT>': 99999 is not in 0..=65535
+
+For more information, try '--help'.
+
+$ bmux attach --web-host not-an-ip
+exit 2 stderr
+error: invalid value 'not-an-ip' for '--web-host <WEB_HOST>': invalid IP address syntax
+
+For more information, try '--help'.
+
+$ bmux attach --web-auth basic
+exit 2 stderr
+error: invalid value 'basic' for '--web-auth <WEB_AUTH>'
+  [possible values: none, token]
+
+For more information, try '--help'.
+
+$ bmux attach --web-auth tokn
+exit 2 stderr
+error: invalid value 'tokn' for '--web-auth <WEB_AUTH>'
+  [possible values: none, token]
+
+  tip: a similar value exists: 'token'
+
+For more information, try '--help'.
+
+$ bmux attach --observer-socket ''
+exit 2 stderr
+error: a value is required for '--observer-socket <OBSERVER_SOCKET>' but none was supplied
+
+For more information, try '--help'.
+
+$ bmux sandbox list --limit -3
+exit 2 stderr
+error: unexpected argument '-3' found
+
+Usage: bmux sandbox list [OPTIONS]
+
+For more information, try '--help'.
+
+$ bmux sandbox list --limit x
+exit 2 stderr
+error: invalid value 'x' for '--limit <LIMIT>': invalid digit found in string
+
+For more information, try '--help'.
+
+$ bmux sandbox list --status faild
+exit 2 stderr
+error: invalid value 'faild' for '--status <STATUS>'
+  [possible values: running, stopped, failed, all]
+
+  tip: a similar value exists: 'failed'
+
+For more information, try '--help'.
+
+$ bmux slot list --format yaml
+exit 2 stderr
+error: invalid value 'yaml' for '--format <FORMAT>'
+  [possible values: toml, json, nix]
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-event-kind pane-input
+exit 2 stderr
+error: invalid value 'pane-input' for '--rolling-event-kind <ROLLING_EVENT_KIND>'
+  [possible values: pane-input-raw, pane-output-raw, protocol-reply-raw, pane-image, server-event, request-start, request-done, request-error, custom]
+
+  tip: a similar value exists: 'pane-input-raw'
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-window-secs ''
+exit 2 stderr
+error: invalid value '' for '--rolling-window-secs <SECONDS>': cannot parse integer from empty string
+
+For more information, try '--help'.
+
+$ bmux attach --global
+exit 2 stderr
+error: the following required arguments were not provided:
+  --follow <FOLLOW>
+
+Usage: bmux attach --follow <FOLLOW> --global [TARGET]
+
+For more information, try '--help'.
+
+$ bmux attach --observer-cols 10
+exit 2 stderr
+error: the following required arguments were not provided:
+  --observer-socket <OBSERVER_SOCKET>
+  <TARGET>
+
+Usage: bmux attach --observer-socket <OBSERVER_SOCKET> <TARGET>
+
+For more information, try '--help'.
+
+$ bmux attach main --observer-socket /tmp/s --web
+exit 2 stderr
+error: the argument '--observer-socket <OBSERVER_SOCKET>' cannot be used with '--web'
+
+Usage: bmux attach <TARGET>
+
+For more information, try '--help'.
+
+$ bmux attach main --observer-socket /tmp/s --follow x --global
+exit 2 stderr
+error: the argument '--observer-socket <OBSERVER_SOCKET>' cannot be used with:
+  --follow <FOLLOW>
+  --global
+
+Usage: bmux attach <TARGET>
+
+For more information, try '--help'.
+
+$ bmux sandbox inspect --latest --latest-failed
+exit 2 stderr
+error: the argument '--latest' cannot be used with '--latest-failed'
+
+Usage: bmux sandbox inspect --latest [SANDBOX]
+
+For more information, try '--help'.
+
+$ bmux sandbox inspect abc --latest
+exit 2 stderr
+error: the argument '[SANDBOX]' cannot be used with '--latest'
+
+Usage: bmux sandbox inspect <SANDBOX>
+
+For more information, try '--help'.
+
+$ bmux server start --no-rolling-recording --rolling-window-secs 5
+exit 2 stderr
+error: the argument '--no-rolling-recording' cannot be used with '--rolling-window-secs <SECONDS>'
+
+Usage: bmux server start --no-rolling-recording
+
+For more information, try '--help'.
+
+$ bmux server start --rolling-recording --no-rolling-recording
+exit 2 stderr
+error: the argument '--rolling-recording' cannot be used with '--no-rolling-recording'
+
+Usage: bmux server start --rolling-recording
+
+For more information, try '--help'.
+
+$ bmux attach main --web-auth token --web-auth none
+exit 2 stderr
+error: the argument '--web-auth <WEB_AUTH>' cannot be used multiple times
+
+Usage: bmux attach [OPTIONS] [TARGET]
+
+For more information, try '--help'.
+
+$ bmux --config a --config b doctor
+exit 2 stderr
+error: the argument '--config <PATH>' cannot be used multiple times
+
+Usage: bmux [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
+
+$ bmux slot exec dev --version
+exit 2 stderr
+error: unexpected argument '--version' found
+
+  tip: to pass '--version' as a value, use '-- --version'
+
+Usage: bmux slot exec <SLOT> <ARGV>...
+
+For more information, try '--help'.
+
+$ bmux slot exec dev -- --version
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Slot {
+            command: Exec {
+                slot: "dev",
+                argv: [
+                    "--version",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox run --json -- --help
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Run {
+                bmux_bin: None,
+                env_mode: Clean,
+                keep: false,
+                json: true,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "--help",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux sandbox run -- -x
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Sandbox {
+            command: Run {
+                bmux_bin: None,
+                env_mode: Clean,
+                keep: false,
+                json: false,
+                print_env: false,
+                timeout: None,
+                name: None,
+                command: [
+                    "-x",
+                ],
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config set key -- -value
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Set {
+                key: "key",
+                value: "-value",
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux config get -- --bogus
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Get {
+                key: "--bogus",
+                json: false,
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux attach -- --help
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Attach {
+            target: Some(
+                "--help",
+            ),
+            observer_socket: None,
+            observer_cols: 80,
+            observer_rows: 24,
+            web: false,
+            web_assets: None,
+            web_host: None,
+            web_public_host: None,
+            web_allowed_hosts: None,
+            web_port: None,
+            web_auth: None,
+            web_only: false,
+            follow: None,
+            global: false,
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux cluster up -h a1 main
+plugin bmux.cluster cluster-up target=None
+["-h", "a1", "main"]
+
+$ bmux cluster up --help
+exit 0 stdout
+Start or attach a cluster session
+
+Usage: bmux cluster up [OPTIONS] <CLUSTER> [TARGET]...
+
+Arguments:
+  <CLUSTER>    
+  [TARGET]...  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -h, --host <HOST>                 
+      --on-failure <POLICY>         
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --retries <COUNT>             
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --gateway <TARGET>            
+      --gateway-mode <MODE>         
+      --gateway-policy <PRESET>     
+      --gateway-no-failover         
+      --dry-run                     
+      --why                         
+      --format <FORMAT>             
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux events --target x --help
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "events",
+                "--target",
+                "x",
+                "--help",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+
+$ bmux events --target x
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        External(
+            [
+                "events",
+                "--target",
+                "x",
+            ],
+        ),
+    ),
+    verbose: false,
+    log_level: None,
+}
+

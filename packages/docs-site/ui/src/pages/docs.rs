@@ -166,6 +166,34 @@ mod tests {
         assert!(rolling_event_kind_line.contains("repeatable"));
     }
 
+    /// The CLI reference is pinned byte for byte; set `BMUX_UPDATE_CLI_PIN=1`
+    /// to rewrite the fixture after an intended change.
+    #[test]
+    fn cli_reference_matches_fixture() {
+        let doc = generate_cli_reference();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-reference.md");
+        if env::var_os("BMUX_UPDATE_CLI_PIN").is_some() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &doc).unwrap();
+            return;
+        }
+        let expected = fs::read_to_string(&path).unwrap();
+        if let Some(line) = expected
+            .lines()
+            .zip(doc.lines())
+            .position(|(left, right)| left != right)
+        {
+            panic!(
+                "{} differs at line {}:\nexpected: {:?}\nactual:   {:?}",
+                path.display(),
+                line + 1,
+                expected.lines().nth(line),
+                doc.lines().nth(line)
+            );
+        }
+        assert_eq!(expected, doc);
+    }
+
     #[test]
     fn markdown_section_headings_used_by_docs_routes_exist() {
         let readme = include_str!("../../../../../README.md");

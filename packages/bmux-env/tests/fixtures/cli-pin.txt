@@ -1,0 +1,525 @@
+$ bmux-env --help
+exit 0
+Pure-printer PATH + env helper for bmux slot-based installs
+
+Usage: bmux-env <COMMAND>
+
+Commands:
+  shell      Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+  exec       Run a command with a slot's env applied (re-execs via execvp)
+  print      Print the resolved env-var set as structured data
+  list       List all declared slots
+  show       Show a single slot's detail
+  paths      Print a slot's resolved paths
+  doctor     Validate the slot manifest
+  install    Install a new slot (writes to the manifest unless it is read-only)
+  uninstall  Uninstall a slot
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+$ bmux-env -h
+exit 0
+Pure-printer PATH + env helper for bmux slot-based installs
+
+Usage: bmux-env <COMMAND>
+
+Commands:
+  shell      Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+  exec       Run a command with a slot's env applied (re-execs via execvp)
+  print      Print the resolved env-var set as structured data
+  list       List all declared slots
+  show       Show a single slot's detail
+  paths      Print a slot's resolved paths
+  doctor     Validate the slot manifest
+  install    Install a new slot (writes to the manifest unless it is read-only)
+  uninstall  Uninstall a slot
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+$ bmux-env shell --help
+exit 0
+Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+
+Usage: bmux-env shell [OPTIONS]
+
+Options:
+      --shell <SHELL>  [default: auto] [possible values: auto, bash, zsh, fish, nushell, powershell, posix]
+  -h, --help           Print help
+
+$ bmux-env shell -h
+exit 0
+Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+
+Usage: bmux-env shell [OPTIONS]
+
+Options:
+      --shell <SHELL>  [default: auto] [possible values: auto, bash, zsh, fish, nushell, powershell, posix]
+  -h, --help           Print help
+
+$ bmux-env exec --help
+exit 0
+Run a command with a slot's env applied (re-execs via execvp)
+
+Usage: bmux-env exec <SLOT> <ARGV>...
+
+Arguments:
+  <SLOT>     
+  <ARGV>...  
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env exec -h
+exit 0
+Run a command with a slot's env applied (re-execs via execvp)
+
+Usage: bmux-env exec <SLOT> <ARGV>...
+
+Arguments:
+  <SLOT>     
+  <ARGV>...  
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env print --help
+exit 0
+Print the resolved env-var set as structured data
+
+Usage: bmux-env print [OPTIONS]
+
+Options:
+      --format <FORMAT>  [default: shell] [possible values: shell, json, nix, fish]
+  -h, --help             Print help
+
+$ bmux-env print -h
+exit 0
+Print the resolved env-var set as structured data
+
+Usage: bmux-env print [OPTIONS]
+
+Options:
+      --format <FORMAT>  [default: shell] [possible values: shell, json, nix, fish]
+  -h, --help             Print help
+
+$ bmux-env list --help
+exit 0
+List all declared slots
+
+Usage: bmux-env list [OPTIONS]
+
+Options:
+      --format <FORMAT>  [default: toml] [possible values: toml, json, nix]
+  -h, --help             Print help
+
+$ bmux-env list -h
+exit 0
+List all declared slots
+
+Usage: bmux-env list [OPTIONS]
+
+Options:
+      --format <FORMAT>  [default: toml] [possible values: toml, json, nix]
+  -h, --help             Print help
+
+$ bmux-env show --help
+exit 0
+Show a single slot's detail
+
+Usage: bmux-env show [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+      --format <FORMAT>  [default: toml] [possible values: toml, json, nix]
+  -h, --help             Print help
+
+$ bmux-env show -h
+exit 0
+Show a single slot's detail
+
+Usage: bmux-env show [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+      --format <FORMAT>  [default: toml] [possible values: toml, json, nix]
+  -h, --help             Print help
+
+$ bmux-env paths --help
+exit 0
+Print a slot's resolved paths
+
+Usage: bmux-env paths [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env paths -h
+exit 0
+Print a slot's resolved paths
+
+Usage: bmux-env paths [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env doctor --help
+exit 0
+Validate the slot manifest
+
+Usage: bmux-env doctor
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env doctor -h
+exit 0
+Validate the slot manifest
+
+Usage: bmux-env doctor
+
+Options:
+  -h, --help  Print help
+
+$ bmux-env install --help
+exit 0
+Install a new slot (writes to the manifest unless it is read-only)
+
+Usage: bmux-env install [OPTIONS] <NAME> <BINARY>
+
+Arguments:
+  <NAME>    New slot name
+  <BINARY>  Path to the source `bmux` binary
+
+Options:
+      --no-inherit-base    Disable base-config inheritance for this slot
+      --mode <MODE>        Symlink the binary (default) or copy it [default: symlink] [possible values: symlink, copy]
+      --bin-dir <BIN_DIR>  Destination bin dir for `bmux-<slot>`. Defaults to ~/.local/bin
+      --format <FORMAT>    Output format for the printed block [default: toml] [possible values: toml, json, nix]
+      --dry-run            Do not modify disk; just print what would happen
+      --overwrite          Replace an existing slot with the same name
+  -y, --yes                Skip interactive confirmation prompts. Requires `--overwrite` when a slot with the same name already exists
+  -h, --help               Print help
+
+$ bmux-env install -h
+exit 0
+Install a new slot (writes to the manifest unless it is read-only)
+
+Usage: bmux-env install [OPTIONS] <NAME> <BINARY>
+
+Arguments:
+  <NAME>    New slot name
+  <BINARY>  Path to the source `bmux` binary
+
+Options:
+      --no-inherit-base    Disable base-config inheritance for this slot
+      --mode <MODE>        Symlink the binary (default) or copy it [default: symlink] [possible values: symlink, copy]
+      --bin-dir <BIN_DIR>  Destination bin dir for `bmux-<slot>`. Defaults to ~/.local/bin
+      --format <FORMAT>    Output format for the printed block [default: toml] [possible values: toml, json, nix]
+      --dry-run            Do not modify disk; just print what would happen
+      --overwrite          Replace an existing slot with the same name
+  -y, --yes                Skip interactive confirmation prompts. Requires `--overwrite` when a slot with the same name already exists
+  -h, --help               Print help
+
+$ bmux-env uninstall --help
+exit 0
+Uninstall a slot
+
+Usage: bmux-env uninstall [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --purge              Also remove the slot's config/data/state/log dirs
+      --bin-dir <BIN_DIR>  Destination bin dir the slot binary lives in
+  -h, --help               Print help
+
+$ bmux-env uninstall -h
+exit 0
+Uninstall a slot
+
+Usage: bmux-env uninstall [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --purge              Also remove the slot's config/data/state/log dirs
+      --bin-dir <BIN_DIR>  Destination bin dir the slot binary lives in
+  -h, --help               Print help
+
+$ bmux-env help --help
+exit 2
+error: unrecognized subcommand '--help'
+
+Usage: bmux-env <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux-env help -h
+exit 2
+error: unrecognized subcommand '-h'
+
+Usage: bmux-env <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux-env 
+exit 2
+Pure-printer PATH + env helper for bmux slot-based installs
+
+Usage: bmux-env <COMMAND>
+
+Commands:
+  shell      Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`
+  exec       Run a command with a slot's env applied (re-execs via execvp)
+  print      Print the resolved env-var set as structured data
+  list       List all declared slots
+  show       Show a single slot's detail
+  paths      Print a slot's resolved paths
+  doctor     Validate the slot manifest
+  install    Install a new slot (writes to the manifest unless it is read-only)
+  uninstall  Uninstall a slot
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+$ bmux-env --version
+exit 0
+bmux-env 0.0.1-alpha.4
+
+$ bmux-env -V
+exit 0
+bmux-env 0.0.1-alpha.4
+
+$ bmux-env shell
+parsed
+Cli {
+    command: Shell {
+        shell: Auto,
+    },
+}
+
+$ bmux-env shell --shell zsh
+parsed
+Cli {
+    command: Shell {
+        shell: Zsh,
+    },
+}
+
+$ bmux-env shell --shell csh
+exit 2
+error: invalid value 'csh' for '--shell <SHELL>'
+  [possible values: auto, bash, zsh, fish, nushell, powershell, posix]
+
+  tip: a similar value exists: 'zsh'
+
+For more information, try '--help'.
+
+$ bmux-env exec dev
+exit 2
+error: the following required arguments were not provided:
+  <ARGV>...
+
+Usage: bmux-env exec <SLOT> <ARGV>...
+
+For more information, try '--help'.
+
+$ bmux-env exec dev -- bmux --version
+parsed
+Cli {
+    command: Exec {
+        slot: "dev",
+        argv: [
+            "bmux",
+            "--version",
+        ],
+    },
+}
+
+$ bmux-env exec dev bmux -x
+parsed
+Cli {
+    command: Exec {
+        slot: "dev",
+        argv: [
+            "bmux",
+            "-x",
+        ],
+    },
+}
+
+$ bmux-env print --format nix
+parsed
+Cli {
+    command: Print {
+        format: Nix,
+    },
+}
+
+$ bmux-env list --format yaml
+exit 2
+error: invalid value 'yaml' for '--format <FORMAT>'
+  [possible values: toml, json, nix]
+
+For more information, try '--help'.
+
+$ bmux-env show
+parsed
+Cli {
+    command: Show {
+        name: None,
+        format: Toml,
+    },
+}
+
+$ bmux-env show main --format json
+parsed
+Cli {
+    command: Show {
+        name: Some(
+            "main",
+        ),
+        format: Json,
+    },
+}
+
+$ bmux-env paths main
+parsed
+Cli {
+    command: Paths {
+        name: Some(
+            "main",
+        ),
+    },
+}
+
+$ bmux-env doctor extra
+exit 2
+error: unexpected argument 'extra' found
+
+Usage: bmux-env doctor
+
+For more information, try '--help'.
+
+$ bmux-env install
+exit 2
+error: the following required arguments were not provided:
+  <NAME>
+  <BINARY>
+
+Usage: bmux-env install <NAME> <BINARY>
+
+For more information, try '--help'.
+
+$ bmux-env install dev /usr/bin/bmux --mode copy -y --dry-run --bin-dir /tmp/bin
+parsed
+Cli {
+    command: Install {
+        name: "dev",
+        binary: "/usr/bin/bmux",
+        no_inherit_base: false,
+        mode: Copy,
+        bin_dir: Some(
+            "/tmp/bin",
+        ),
+        format: Toml,
+        dry_run: true,
+        overwrite: false,
+        yes: true,
+    },
+}
+
+$ bmux-env install dev /usr/bin/bmux --yes --yes
+exit 2
+error: the argument '--yes' cannot be used multiple times
+
+Usage: bmux-env install [OPTIONS] <NAME> <BINARY>
+
+For more information, try '--help'.
+
+$ bmux-env uninstall dev --purge
+parsed
+Cli {
+    command: Uninstall {
+        name: "dev",
+        purge: true,
+        bin_dir: None,
+    },
+}
+
+$ bmux-env instal
+exit 2
+error: unrecognized subcommand 'instal'
+
+  tip: some similar subcommands exist: 'print', 'list', 'uninstall', 'install'
+
+Usage: bmux-env <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux-env --bogus
+exit 2
+error: unexpected argument '--bogus' found
+
+Usage: bmux-env <COMMAND>
+
+For more information, try '--help'.
+
+$ bmux-env list --formt json
+exit 2
+error: unexpected argument '--formt' found
+
+  tip: a similar argument exists: '--format'
+
+Usage: bmux-env list --format <FORMAT>
+
+For more information, try '--help'.
+
+$ bmux-env help install
+exit 0
+Install a new slot (writes to the manifest unless it is read-only)
+
+Usage: bmux-env install [OPTIONS] <NAME> <BINARY>
+
+Arguments:
+  <NAME>    New slot name
+  <BINARY>  Path to the source `bmux` binary
+
+Options:
+      --no-inherit-base    Disable base-config inheritance for this slot
+      --mode <MODE>        Symlink the binary (default) or copy it [default: symlink] [possible values: symlink, copy]
+      --bin-dir <BIN_DIR>  Destination bin dir for `bmux-<slot>`. Defaults to ~/.local/bin
+      --format <FORMAT>    Output format for the printed block [default: toml] [possible values: toml, json, nix]
+      --dry-run            Do not modify disk; just print what would happen
+      --overwrite          Replace an existing slot with the same name
+  -y, --yes                Skip interactive confirmation prompts. Requires `--overwrite` when a slot with the same name already exists
+  -h, --help               Print help
+
+$ bmux-env help nosuch
+exit 2
+error: unrecognized subcommand 'nosuch'
+
+Usage: bmux-env <COMMAND>
+
+For more information, try '--help'.
+

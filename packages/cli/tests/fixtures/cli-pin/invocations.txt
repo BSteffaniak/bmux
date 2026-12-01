@@ -1,0 +1,158 @@
+# Command lines whose parse results `invocations.out` pins. One invocation per
+# line, without the program name; single quotes keep spaces or an empty value.
+
+# Valid invocations and the values they decode to.
+attach
+attach main
+attach 550e8400-e29b-41d4-a716-446655440000
+attach --follow abc --global
+attach main --web --web-port 0 --web-allowed-hosts a.example,b.example --web-allowed-hosts c.example
+attach main --web-auth token --web-host 127.0.0.1
+attach main --observer-socket /tmp/sock --observer-cols 120 --observer-rows 40
+--config /tmp/x.toml attach
+attach --config=/tmp/y.toml
+--target local attach
+--runtime ' dev ' doctor
+--runtime=dev --log-level trace doctor
+-v doctor
+--verbose doctor --json
+doctor --log-level debug
+--log-level warn doctor --log-level error
+--core-builtins-only doctor
+--core-builtins-only config path
+server start
+server start --foreground-internal
+server start --rolling-recording --rolling-window-secs 30 --rolling-event-kind pane-input-raw --rolling-event-kind server-event
+server start --no-rolling-recording
+server status
+server stop
+server autostart status
+server autostart install
+config path
+config get behavior.pane_term
+config set behavior.pane_term xterm-256color
+config profiles list
+config profiles show default
+logs path
+logs level
+keymap doctor --json
+terminal doctor
+sandbox run -- bmux --version
+sandbox run bmux attach --json
+sandbox dev
+sandbox dev -- --help
+sandbox list --status failed --limit 3 --json
+sandbox inspect --latest
+sandbox tail --latest-failed --tail 5
+sandbox cleanup --dry-run
+slot list --format json
+slot show main --format nix
+slot install dev /usr/bin/bmux --mode copy -y --dry-run
+slot exec dev -- bmux --version
+slot shell --shell fish
+slot print --format fish
+env list
+env paths
+device-seal-broker
+some-external-tool --flag value
+--target remote some-external-tool arg
+
+# Help and version anywhere in a command line.
+attach --help
+attach -h main
+server start --help --bogus
+--help attach
+help server start
+help nosuch
+help server nosuch
+--version
+-V
+attach --version
+-hV
+
+# Unknown flags, with and without a similar flag.
+--bogus
+--verbos
+attach --folow abc
+attach --web-prot 1
+-x
+-vx
+attach -x
+server start --rolling-recordin
+doctor --jsno
+sandbox run --keep --bogus
+--log-level
+doctor --json=yes
+doctor --json --json
+-v -v
+
+# Unknown and misspelled subcommands.
+nosuch
+atach
+servr start
+server strat
+server
+config
+config profiles
+sandbox
+slot
+-- attach
+attach -- main
+attach main extra
+
+# Missing required arguments.
+slot install
+slot install dev
+slot exec
+slot exec dev
+sandbox run
+sandbox attach
+config get
+config set key
+
+# Bad values.
+--log-level loud
+--log-level ''
+--log-level=
+--log-level Debug
+--runtime 'bad name' doctor
+--runtime '' doctor
+attach --observer-socket /tmp/s --observer-cols nan
+attach --observer-socket /tmp/s --observer-cols 70000
+attach --observer-socket /tmp/s --observer-cols=-1
+attach --web-port 99999
+attach --web-host not-an-ip
+attach --web-auth basic
+attach --web-auth tokn
+attach --observer-socket ''
+sandbox list --limit -3
+sandbox list --limit x
+sandbox list --status faild
+slot list --format yaml
+server start --rolling-event-kind pane-input
+server start --rolling-window-secs ''
+
+# Conflicting and dependent arguments.
+attach --global
+attach --observer-cols 10
+attach main --observer-socket /tmp/s --web
+attach main --observer-socket /tmp/s --follow x --global
+sandbox inspect --latest --latest-failed
+sandbox inspect abc --latest
+server start --no-rolling-recording --rolling-window-secs 5
+server start --rolling-recording --no-rolling-recording
+attach main --web-auth token --web-auth none
+--config a --config b doctor
+
+# Values that look like flags, `--` and trailing arguments.
+slot exec dev --version
+slot exec dev -- --version
+sandbox run --json -- --help
+sandbox run -- -x
+config set key -- -value
+config get -- --bogus
+attach -- --help
+cluster up -h a1 main
+cluster up --help
+events --target x --help
+events --target x

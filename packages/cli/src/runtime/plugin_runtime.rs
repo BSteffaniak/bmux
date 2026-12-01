@@ -112,6 +112,17 @@ pub fn bundled_cli_command_for_docs() -> Result<clap::Command> {
         .augment_clap_command(bmux_cli_schema::Cli::command())
 }
 
+/// The bundled plugin registry and the default configuration that enables it,
+/// as a fresh installation sees them, without discovering user plugins.
+#[cfg(test)]
+pub(super) fn bundled_command_inputs() -> Result<(BmuxConfig, PluginRegistry)> {
+    let mut registry = PluginRegistry::new();
+    let mut config = BmuxConfig::default();
+    register_selected_bundled_plugins(&mut registry, &config.plugins.sources)?;
+    config.plugins.enabled = effective_enabled_plugins(&config, &registry);
+    Ok((config, registry))
+}
+
 /// Declare statically-linked bundled plugins from a single table.
 ///
 /// Declares bundled implementations once for inert shared-definition registration

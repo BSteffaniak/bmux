@@ -19,6 +19,14 @@ mod bare_terminal;
 mod bootstrap;
 mod built_in_commands;
 mod cli_parse;
+#[cfg(all(
+    test,
+    feature = "bundled-plugins",
+    feature = "web",
+    feature = "device-seal",
+    not(feature = "bench")
+))]
+mod cli_pin_tests;
 mod config_cli;
 mod device_seal_broker;
 mod diagnostics_layer;

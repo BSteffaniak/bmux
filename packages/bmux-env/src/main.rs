@@ -173,6 +173,17 @@ impl From<InstallModeArg> for InstallMode {
     }
 }
 
+#[cfg(test)]
+mod cli_pin_tests;
+
+/// Parses a command line as `run` does; otherwise gives the exit code and
+/// the text printed instead of running.
+#[cfg(test)]
+fn parse_outcome<'a>(argv: impl Iterator<Item = &'a str>) -> Result<Cli, (u8, String)> {
+    Cli::try_parse_from(argv)
+        .map_err(|error| (if error.use_stderr() { 2 } else { 0 }, error.to_string()))
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
