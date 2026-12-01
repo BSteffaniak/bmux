@@ -399,7 +399,7 @@ mod tests {
 
     mod notices {
         use bcode_session_bridge::models::bcode_feedback_models::{
-            FeedbackId, FeedbackItem, FeedbackStatus, TriageDispatch, TriageState,
+            FeedbackId, FeedbackItem, FeedbackStatus, TriageDispatch, TriageOverrides, TriageState,
         };
         use bcode_session_bridge::models::{BridgeError, FeedbackIntake};
 
@@ -437,6 +437,9 @@ mod tests {
                         session_id: None,
                         turn_id: None,
                     }),
+                    overrides: TriageOverrides::default(),
+                    answers: Vec::new(),
+                    history: Vec::new(),
                 },
                 intake: intake.then(|| FeedbackIntake {
                     session_id: "s".into(),
