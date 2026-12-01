@@ -13,7 +13,7 @@ use super::abi::{
     size_u32,
 };
 use super::events::{EventPortError, EventStream, ScopeEvents, SubscribeMode};
-use super::services::{PortServices, StreamEvents, StreamSlot};
+use super::services::{PortServices, ScopeServices, StreamEvents, StreamSlot};
 use super::waker;
 use crate::background::{BackgroundTasks, Ticket};
 use std::{
@@ -71,6 +71,7 @@ pub struct PlugRtHost {
     tasks: Mutex<HashMap<u64, switchy_async::task::AbortHandle>>,
     timers: Mutex<HashMap<u64, Timer>>,
     events: Mutex<HashMap<u64, Arc<dyn ScopeEvents>>>,
+    scope_services: Mutex<HashMap<u64, Arc<dyn ScopeServices>>>,
     subscriptions: Mutex<HashMap<u64, Arc<Mutex<Subscription>>>>,
     port_services: OnceLock<Arc<dyn PortServices>>,
     calls: Mutex<HashMap<u64, Arc<Mutex<CallSlot>>>>,
@@ -134,6 +135,8 @@ impl PlugRtHost {
                 service_stream: host_service_stream,
                 service_stream_poll: host_service_stream_poll,
                 service_stream_cancel: host_service_stream_cancel,
+                scope_service_open: host_scope_service_open,
+                scope_service_provided: host_scope_service_provided,
             },
             label: label.into(),
             runtime,
@@ -142,6 +145,7 @@ impl PlugRtHost {
             tasks: Mutex::new(HashMap::new()),
             timers: Mutex::new(HashMap::new()),
             events: Mutex::new(HashMap::new()),
+            scope_services: Mutex::new(HashMap::new()),
             subscriptions: Mutex::new(HashMap::new()),
             port_services: OnceLock::new(),
             calls: Mutex::new(HashMap::new()),
@@ -243,12 +247,21 @@ impl PlugRtHost {
         lock(&self.events).insert(handle, events);
     }
 
+    /// Serve the activation services of plugin instance `handle` (see
+    /// [`ScopeServices`]); released with the scope.
+    pub fn bind_scope_services(&self, handle: u64, services: Arc<dyn ScopeServices>) {
+        lock(&self.scope_services).insert(handle, services);
+    }
+
     /// Stop resolving `handle`; later spawns from it are refused as closed,
-    /// and its event port, every subscription it holds and every host IO
-    /// object it opened are released.
+    /// and its event port, activation services, every subscription it holds
+    /// and every host IO object it opened are released.
     pub fn unbind_scope(&self, handle: u64) {
         lock(&self.scopes).remove(&handle);
         lock(&self.events).remove(&handle);
+        let services = lock(&self.scope_services).remove(&handle);
+        // Host services drop outside the registry lock.
+        drop(services);
         let released: Vec<_> = {
             let mut subscriptions = lock(&self.subscriptions);
             let ids: Vec<u64> = subscriptions
@@ -902,24 +915,96 @@ unsafe extern "C" fn host_service_stream(
         let Some(services) = host.port_services.get().cloned() else {
             return RT_UNSUPPORTED;
         };
-        let request = if length == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(request, length) }.to_vec()
+        let request = unsafe { copy_request(request, length) };
+        host.start_stream(scope, window, out, "host-service-stream", |events| {
+            services.stream(port, request, events)
+        })
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_scope_service_open(
+    host: *const c_void,
+    scope: u64,
+    name: RtStr,
+    request: *const u8,
+    length: usize,
+    window: u32,
+    out: *mut u64,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() || (request.is_null() && length != 0) {
+            return RT_INVALID;
+        }
+        let host = unsafe { host_ref(host) };
+        let Some(services) = lock(&host.scope_services).get(&scope).cloned() else {
+            return RT_UNSUPPORTED;
         };
-        let (tasks, ticket) = match host.admit(scope, "host-service-stream", false) {
+        let name = unsafe { name.as_str() }.to_string();
+        if !services.provides(&name) {
+            return RT_UNSUPPORTED;
+        }
+        let request = unsafe { copy_request(request, length) };
+        host.start_stream(scope, window, out, "scope-service-call", |events| {
+            services.open(&name, request, events)
+        })
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_scope_service_provided(
+    host: *const c_void,
+    scope: u64,
+    name: RtStr,
+) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        let host = unsafe { host_ref(host) };
+        let name = unsafe { name.as_str() };
+        match lock(&host.scope_services).get(&scope) {
+            Some(services) if services.provides(name) => RT_READY,
+            _ => RT_UNSUPPORTED,
+        }
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+/// Copy a borrowed plugin request.
+///
+/// # Safety
+/// `request` must be readable for `length` bytes (or `length` is 0).
+unsafe fn copy_request(request: *const u8, length: usize) -> Vec<u8> {
+    if length == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(request, length) }.to_vec()
+    }
+}
+
+impl PlugRtHost {
+    /// Start one stream owned by plugin scope `scope`: refused once the scope
+    /// closes, aborted with its other raw tasks at teardown, and polled
+    /// through `service_stream_poll`.
+    fn start_stream(
+        &'static self,
+        scope: u64,
+        window: u32,
+        out: *mut u64,
+        name: &str,
+        open: impl FnOnce(StreamEvents) -> Option<super::services::ServiceOutcome>,
+    ) -> RtStatus {
+        let (tasks, ticket) = match self.admit(scope, name, false) {
             Ok(Some((tasks, ticket))) => (Some(tasks), Some(ticket)),
             Ok(None) => (None, None),
             Err(status) => return status,
         };
         let slot = Arc::new(Mutex::new(StreamSlot::new(scope, window)));
-        let Some(outcome) = services.stream(port, request, StreamEvents(Arc::clone(&slot))) else {
+        let Some(outcome) = open(StreamEvents(Arc::clone(&slot))) else {
             return RT_UNSUPPORTED;
         };
-        let id = host.id();
+        let id = self.id();
         let completed = Arc::clone(&slot);
         let ticket_id = ticket.as_ref().map(Ticket::id);
-        let handle = host.runtime.spawn(async move {
+        let handle = self.runtime.spawn(async move {
             let _ticket = ticket;
             let bytes = outcome.await;
             // The terminal outcome follows every frame the provider queued.
@@ -933,11 +1018,10 @@ unsafe extern "C" fn host_service_stream(
         if let (Some(tasks), Some(ticket_id)) = (tasks, ticket_id) {
             tasks.bind_abort(ticket_id, Box::new(move || abort.abort()));
         }
-        lock(&host.streams).insert(id, slot);
+        lock(&self.streams).insert(id, slot);
         unsafe { out.write(id) };
         RT_READY
-    }))
-    .unwrap_or(RT_PANICKED)
+    }
 }
 
 unsafe extern "C" fn host_service_stream_poll(

@@ -302,6 +302,25 @@ pub struct PlugRtV1 {
     ) -> RtStatus,
     /// Cancel and release a stream; its host future is dropped.
     pub service_stream_cancel: unsafe extern "C" fn(*const c_void, u64),
+    /// Activation services (see `rt::services::ScopeServices`): named
+    /// services the host bound to the calling scope's activation, such as
+    /// the frontend prompt and action ports. Opens one call to service
+    /// `name` with a credit window, polled and cancelled like a stream
+    /// (`service_stream_poll`, `service_stream_cancel`). `RT_UNSUPPORTED`
+    /// when the scope's activation was bound no such service, `RT_CLOSED`
+    /// once the scope stopped admitting work.
+    pub scope_service_open: unsafe extern "C" fn(
+        *const c_void,
+        u64,
+        RtStr,
+        *const u8,
+        usize,
+        u32,
+        *mut u64,
+    ) -> RtStatus,
+    /// `RT_READY` when the scope's activation serves `name`,
+    /// `RT_UNSUPPORTED` otherwise.
+    pub scope_service_provided: unsafe extern "C" fn(*const c_void, u64, RtStr) -> RtStatus,
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

@@ -50,6 +50,23 @@ pub trait PortServices: Send + Sync {
     }
 }
 
+/// Named services the host binds to one plugin scope's activation.
+///
+/// These carry host capabilities that belong to the activation rather than
+/// to one invocation (the frontend prompt and action ports, for example), so
+/// a dynamic plugin reaches the same live host objects a bundled plugin is
+/// handed in process. A call is opened like a streaming service call: event
+/// frames under the plugin's credit window, then one terminal outcome. The
+/// binding is released with the scope ([`super::host::PlugRtHost::unbind_scope`]).
+pub trait ScopeServices: Send + Sync {
+    /// Whether this activation serves `name`.
+    fn provides(&self, name: &str) -> bool;
+
+    /// Open one call to service `name`, delivering its event frames to
+    /// `events`. `None` when this activation does not serve `name`.
+    fn open(&self, name: &str, request: Vec<u8>, events: StreamEvents) -> Option<ServiceOutcome>;
+}
+
 /// The most event frames a plugin may leave undelivered on one stream.
 pub const MAX_STREAM_WINDOW: u32 = 1024;
 
@@ -224,6 +241,45 @@ impl ServiceStream {
         }
     }
 
+    pub(crate) fn open_scoped(
+        table: &'static PlugRtV1,
+        matched: bool,
+        scope: u64,
+        name: &str,
+        request: &[u8],
+        window: u32,
+    ) -> Self {
+        let mut id = 0;
+        let status = unsafe {
+            (table.scope_service_open)(
+                table.host,
+                scope,
+                super::abi::RtStr::new(name),
+                request.as_ptr(),
+                request.len(),
+                window,
+                &raw mut id,
+            )
+        };
+        let accepted = status == RT_READY;
+        Self {
+            table,
+            id: accepted.then_some(id),
+            matched,
+            refused: (!accepted).then_some(status),
+            buffer: vec![0; 4096],
+        }
+    }
+
+    /// The host's synchronous refusal of this call, if it refused it.
+    #[must_use]
+    pub const fn refused(&self) -> Option<ServiceCallRefused> {
+        match self.refused {
+            Some(status) => Some(ServiceCallRefused(status)),
+            None => None,
+        }
+    }
+
     /// The next frame or the terminal outcome, woken by the host.
     ///
     /// # Errors
@@ -297,6 +353,32 @@ pub fn stream_current(port: u64, request: &[u8], window: u32) -> Option<ServiceS
     }
     let scope = super::scope::current_remote();
     super::guest::installed().map(|client| client.service_stream(scope, port, request, window))
+}
+
+/// Whether the activation of instance scope `scope` serves activation
+/// service `name`, when this image is a dynamic plugin with an installed
+/// host table.
+#[must_use]
+pub fn scope_service_provided(scope: u64, name: &str) -> bool {
+    if !super::is_dynamic_build() || scope == 0 {
+        return false;
+    }
+    super::guest::installed().is_some_and(|client| client.scope_service_provided(scope, name))
+}
+
+/// Open one call to activation service `name` of instance scope `scope`,
+/// when this image is a dynamic plugin with an installed host table.
+#[must_use]
+pub fn open_scope_service(
+    scope: u64,
+    name: &str,
+    request: &[u8],
+    window: u32,
+) -> Option<ServiceStream> {
+    if !super::is_dynamic_build() || scope == 0 {
+        return None;
+    }
+    super::guest::installed().map(|client| client.scope_service_open(scope, name, request, window))
 }
 
 /// Start a call through `port` in the instance scope entered on this thread,

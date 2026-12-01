@@ -295,6 +295,35 @@ impl Client {
         )
     }
 
+    /// Open one call to activation service `name` of instance scope
+    /// `scope`, granting the host `window` event frames of credit.
+    #[must_use]
+    pub fn scope_service_open(
+        &'static self,
+        scope: u64,
+        name: &str,
+        request: &[u8],
+        window: u32,
+    ) -> super::services::ServiceStream {
+        super::services::ServiceStream::open_scoped(
+            self.table,
+            self.matched,
+            scope,
+            name,
+            request,
+            window,
+        )
+    }
+
+    /// Whether the activation of instance scope `scope` serves `name`.
+    #[must_use]
+    pub fn scope_service_provided(&'static self, scope: u64, name: &str) -> bool {
+        let status = unsafe {
+            (self.table.scope_service_provided)(self.table.host, scope, RtStr::new(name))
+        };
+        status == RT_READY
+    }
+
     /// Host IO (sockets, child processes) opened in instance scope `scope`
     /// through this table: what [`super::net`] and [`super::process`] use
     /// inside a dynamic plugin.

@@ -609,6 +609,79 @@ async fn dynamic_streams_deliver_frames_in_order_within_credit_then_the_outcome(
     );
 }
 
+/// Serves `echo`: one event frame carrying the request, then the request
+/// reversed as the outcome.
+struct EchoScope;
+impl super::services::ScopeServices for EchoScope {
+    fn provides(&self, name: &str) -> bool {
+        name == "echo"
+    }
+    fn open(
+        &self,
+        name: &str,
+        request: Vec<u8>,
+        events: super::services::StreamEvents,
+    ) -> Option<super::services::ServiceOutcome> {
+        (name == "echo").then(|| -> super::services::ServiceOutcome {
+            Box::pin(async move {
+                let _ = events.push(request.clone());
+                request.into_iter().rev().collect()
+            })
+        })
+    }
+}
+
+#[switchy_async::test]
+async fn dynamic_scope_services_serve_only_their_scope_and_release_with_it() {
+    use super::services::StreamItem;
+    let (host, client) = dynamic(true);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(61, tasks.clone());
+    host.bind_scope(62, BackgroundTasks::new());
+    // Nothing bound yet: refused synchronously.
+    assert!(!client.scope_service_provided(61, "echo"));
+    let refused = client.scope_service_open(61, "echo", &[1], 4);
+    assert!(refused.refused().is_some());
+
+    host.bind_scope_services(61, Arc::new(EchoScope));
+    assert!(client.scope_service_provided(61, "echo"));
+    assert!(!client.scope_service_provided(61, "other"));
+    // Another scope's activation was bound nothing.
+    assert!(!client.scope_service_provided(62, "echo"));
+    assert!(
+        client
+            .scope_service_open(62, "echo", &[1], 4)
+            .refused()
+            .is_some()
+    );
+    assert!(
+        client
+            .scope_service_open(61, "other", &[1], 4)
+            .refused()
+            .is_some()
+    );
+
+    let mut call = client.scope_service_open(61, "echo", &[1, 2, 3], 4);
+    assert!(call.refused().is_none());
+    assert_eq!(call.next().await.unwrap(), StreamItem::Event(vec![1, 2, 3]));
+    assert_eq!(
+        call.next().await.unwrap(),
+        StreamItem::Terminal(vec![3, 2, 1])
+    );
+    assert_eq!(host.service_stream_count(), 0);
+
+    // Unbinding the scope releases its services.
+    host.unbind_scope(61);
+    assert!(!client.scope_service_provided(61, "echo"));
+    assert!(
+        client
+            .scope_service_open(61, "echo", &[1], 4)
+            .refused()
+            .is_some()
+    );
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
 /// An activation's cooperative tasks belong to the plugin-side owner that
 /// cancels them at deactivation: the host's drain, which runs before
 /// deactivation, must not abort them, yet they run inside the instance scope.
