@@ -138,10 +138,10 @@ moosicbox_log_watch = { workspace = true, features = [
     "tui",
     "persistence-json",
 ] }
-regex = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 switchy_digest = { workspace = true }
+switchy_regex = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }
 bmux_toml = { workspace = true }
 switchy_log = { workspace = true, features = ["fmt"] }

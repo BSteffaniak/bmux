@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use regex::Regex;
 use serde::Deserialize;
+use switchy_regex::Regex;
 
 /// The newest rule format this engine reads.
 const ENGINE_VERSION: u32 = 3;
@@ -147,7 +147,7 @@ impl Gate {
             patterns
                 .iter()
                 .map(|pattern| {
-                    regex::RegexBuilder::new(pattern)
+                    switchy_regex::RegexBuilder::new(pattern)
                         .size_limit(MAX_REGEX_SIZE)
                         .build()
                         .map_err(|error| format!("regex `{pattern}`: {error}"))

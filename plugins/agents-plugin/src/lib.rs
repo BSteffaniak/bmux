@@ -143,7 +143,7 @@ fn parse_aliases(value: &bmux_toml::Value) -> Result<Aliases, String> {
                 .and_then(|table| table.get("regex"))
                 .and_then(bmux_toml::Value::as_str)
                 .ok_or(SHAPE)?;
-            regex::Regex::new(pattern)
+            switchy_regex::Regex::new(pattern)
                 .map_err(|error| format!("aliases.{agent}: invalid regex `{pattern}`: {error}"))?;
             patterns.push((agent.clone(), pattern.to_string()));
         }
@@ -217,7 +217,7 @@ impl Knowledge {
             &extra,
         )
         .with_patterns(settings.patterns.iter().filter_map(|(agent, pattern)| {
-            regex::Regex::new(pattern)
+            switchy_regex::Regex::new(pattern)
                 .ok()
                 .map(|pattern| (pattern, agent.clone()))
         }));

@@ -38,8 +38,8 @@ use bmux_tabs_plugin_api::tabs_commands;
 use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
 };
-use regex::Regex;
 use std::sync::Arc;
+use switchy_regex::Regex;
 use switchy_uuid::Uuid;
 use switchy_log::{debug, info, warn};
 
@@ -2040,7 +2040,7 @@ fn execute_attach_sim_step(
             }
             if let Some(pattern) = matches {
                 let pattern = runtime_vars.resolve_opt(pattern);
-                let re = regex::Regex::new(&pattern)
+                let re = switchy_regex::Regex::new(&pattern)
                     .with_context(|| format!("invalid regex: {pattern}"))?;
                 ensure!(
                     re.is_match(sim.rendered()),
@@ -3972,7 +3972,7 @@ async fn execute_step_paced(
             let resolved_pattern = runtime_vars.resolve_opt(pattern);
 
             // Compile regex once, not on every poll iteration.
-            let re = regex::Regex::new(&resolved_pattern)
+            let re = switchy_regex::Regex::new(&resolved_pattern)
                 .with_context(|| format!("invalid regex: {resolved_pattern}"))?;
 
             let max_attempts = (*retry).max(1);
@@ -4500,7 +4500,7 @@ async fn execute_step_paced(
             if let Some(pattern) = matches {
                 let pattern = runtime_vars.resolve_opt(pattern);
                 ensure!(
-                    regex::Regex::new(&pattern)?.is_match(&text),
+                    switchy_regex::Regex::new(&pattern)?.is_match(&text),
                     "rendered output did not match '{pattern}':\n{text}"
                 );
             }

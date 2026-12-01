@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::RenderStyle;
 
-/// What a rule matches: a literal string, or a regular expression (the `regex` crate's syntax).
+/// What a rule matches: a literal string, or a regular expression (regex 1.x syntax, see
+/// `switchy_regex`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneTextPattern {
     Literal(String),
@@ -39,7 +40,7 @@ pub struct PaneTextRule {
 
 enum Matcher {
     Literal(String),
-    Regex(regex::Regex),
+    Regex(switchy_regex::Regex),
 }
 
 /// Compiled rules. Each set has its own identity ([`Self::id`]): the renderer draws a pane's
@@ -92,7 +93,7 @@ impl PaneTextRules {
                 let matcher = match rule.pattern {
                     PaneTextPattern::Literal(text) if text.is_empty() => return None,
                     PaneTextPattern::Literal(text) => Ok(Matcher::Literal(text)),
-                    PaneTextPattern::Regex(pattern) => regex::Regex::new(&pattern)
+                    PaneTextPattern::Regex(pattern) => switchy_regex::Regex::new(&pattern)
                         .map(Matcher::Regex)
                         .map_err(|error| format!("pane text rule {}: {error}", rule.id)),
                 };

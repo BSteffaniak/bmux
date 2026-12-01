@@ -11,8 +11,8 @@ use crate::transport::ExecutionClient as BmuxClient;
 use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_client::{AttachLayoutState, AttachSnapshotState};
 use bmux_error::{Context, Result, bail};
-use regex::Regex;
 use serde::Serialize;
+use switchy_regex::Regex;
 use switchy_uuid::Uuid;
 
 use super::types::PaneCapture;

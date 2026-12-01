@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use bmux_pty::{PtyCommand, PtyEvent, PtyExit, PtyProcess, PtySize, PtyWriter};
 use bmux_terminal_grid::{GridLimits, TerminalGridStream, visible_text_lines};
-use regex::bytes::Regex;
+use switchy_regex::bytes::Regex;
 
 use crate::support::{ServerEnv, assert_success, bmux_binary, combined_output};
 
@@ -47,7 +47,7 @@ passthrough = true
 pub const PHRASE: &str = "([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})";
 
 fn regex(pattern: &str) -> Regex {
-    // The workspace builds `regex` without Unicode classes; patterns here are ASCII only.
+    // Terminal output need not be UTF-8: match bytes, ASCII patterns.
     Regex::new(&format!("(?-u){pattern}")).expect("valid test pattern")
 }
 
@@ -720,8 +720,16 @@ impl Term {
 /// Pairing links are secrets: never print them in test failures.
 fn redact(text: &str) -> String {
     let link = regex("bmux-pair:[^ \\t\\r\\n\\x1b]+");
-    String::from_utf8_lossy(&link.replace_all(text.as_bytes(), &b"[pairing link redacted]"[..]))
-        .into_owned()
+    let bytes = text.as_bytes();
+    let mut redacted = Vec::with_capacity(bytes.len());
+    let mut copied = 0;
+    for found in link.find_iter(bytes) {
+        redacted.extend_from_slice(&bytes[copied..found.start()]);
+        redacted.extend_from_slice(b"[pairing link redacted]");
+        copied = found.end();
+    }
+    redacted.extend_from_slice(&bytes[copied..]);
+    String::from_utf8_lossy(&redacted).into_owned()
 }
 
 /// `printf '\NNN...\n'` + Enter for `marker`.

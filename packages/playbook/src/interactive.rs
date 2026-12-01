@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use crate::transport::ExecutionClient as BmuxClient;
 use bmux_error::{Context, Result};
 use bmux_recording_plugin_api::recording_commands;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use switchy_async::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use switchy_log::{info, warn};
+use switchy_regex::Regex;
 use switchy_uuid::Uuid;
 
 use super::engine::{

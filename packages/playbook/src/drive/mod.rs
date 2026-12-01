@@ -801,7 +801,7 @@ impl Driver {
         let start = Instant::now();
         let pattern = match &condition {
             WaitFor::Text(pattern) | WaitFor::Gone(pattern) => Some(
-                regex::Regex::new(pattern)
+                switchy_regex::Regex::new(pattern)
                     .with_context(|| format!("invalid regular expression {pattern:?}"))?,
             ),
             _ => None,

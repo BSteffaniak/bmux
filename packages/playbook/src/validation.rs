@@ -67,7 +67,7 @@ pub fn validate(playbook: &Playbook, target_server: bool) -> Vec<String> {
                 if timeout.is_zero() {
                     errors.push(format!("step {}: wait-for has zero timeout", step.index));
                 }
-                if let Err(e) = regex::Regex::new(pattern) {
+                if let Err(e) = switchy_regex::Regex::new(pattern) {
                     errors.push(format!(
                         "step {}: invalid regex pattern '{}': {}",
                         step.index, pattern, e
@@ -78,7 +78,7 @@ pub fn validate(playbook: &Playbook, target_server: bool) -> Vec<String> {
                 matches: Some(pattern),
                 ..
             } => {
-                if let Err(e) = regex::Regex::new(pattern) {
+                if let Err(e) = switchy_regex::Regex::new(pattern) {
                     errors.push(format!(
                         "step {}: invalid regex pattern '{}': {}",
                         step.index, pattern, e

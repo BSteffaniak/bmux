@@ -440,6 +440,7 @@ switchy_log           = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_macro_toolkit = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_regex         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -485,7 +486,6 @@ rcgen = { version = "0.14.10", default-features = false, features = [
     "pem",
     "ring",
 ] }
-regex = { version = "1.13.2", default-features = false, features = ["std"] }
 resvg = { version = "0.50.0", default-features = true }
 roxmltree = "0.21.2"
 rustc-demangle = { version = "0.1.28", default-features = false }

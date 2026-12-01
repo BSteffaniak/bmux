@@ -2192,8 +2192,8 @@ fn truncate_chars(input: &str, width: usize) -> String {
 ///
 /// For most [`PromptValidation`] variants the SDK-level
 /// [`PromptValidation::validate`] is authoritative.  The
-/// [`PromptValidation::Regex`] variant requires the `regex` crate which
-/// the SDK intentionally does not depend on, so we handle it here.
+/// [`PromptValidation::Regex`] variant needs a regex engine, which the SDK
+/// intentionally does not depend on, so we handle it here.
 fn run_prompt_validation(
     rule: &crate::runtime::prompt::PromptValidation,
     value: &str,
@@ -2202,7 +2202,7 @@ fn run_prompt_validation(
 
     match rule {
         PromptValidation::Regex { pattern, message } => {
-            regex::Regex::new(pattern).map_or_else(
+            switchy_regex::Regex::new(pattern).map_or_else(
                 // Invalid pattern — treat as validation error so the user
                 // (or config author) notices rather than silently accepting.
                 |_| Err(format!("invalid regex pattern: {pattern}")),

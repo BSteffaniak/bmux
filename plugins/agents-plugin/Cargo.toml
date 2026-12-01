@@ -18,11 +18,11 @@ bmux_plugin                  = { workspace = true, features = ["tui"] }
 bmux_plugin_schema_macros    = { workspace = true }
 bmux_plugin_sdk              = { workspace = true }
 bmux_tabs_plugin_api         = { workspace = true }
-# Screen rules use Unicode classes, case folding and code point ranges.
-regex      = { workspace = true, features = ["perf", "unicode"] }
 serde      = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 switchy_log = { workspace = true }
+# Screen rules use Unicode classes, case folding and code point ranges.
+switchy_regex = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]

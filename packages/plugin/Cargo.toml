@@ -25,11 +25,11 @@ bmux_keyboard           = { workspace = true, optional = true }
 bmux_perf_telemetry     = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true, features = ["serde"], optional = true }
-regex                   = { workspace = true, features = ["perf", "unicode"] }
 serde                   = { workspace = true, features = ["derive", "std"] }
 serde_json              = { workspace = true }
 switchy_digest          = { workspace = true }
 switchy_error_derive    = { workspace = true }
+switchy_regex           = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 switchy_log             = { workspace = true }
 switchy_uuid            = { workspace = true, features = ["serde"] }

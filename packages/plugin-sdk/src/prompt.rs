@@ -174,12 +174,12 @@ impl PromptValidation {
             }
             Self::Regex { pattern, message } => {
                 // Best-effort regex validation using a simple approach.
-                // The full regex crate is intentionally not a dependency of
-                // the SDK — callers that need regex validation should ensure
+                // A regex engine is intentionally not a dependency of the
+                // SDK — callers that need regex validation should ensure
                 // the pattern is valid before constructing the prompt.
                 //
                 // At the SDK level we store the pattern; the host (bmux_cli)
-                // performs the actual regex match with the `regex` crate.
+                // performs the actual regex match.
                 //
                 // This method always returns Ok for Regex variants — the host
                 // prompt UI is responsible for the actual match.

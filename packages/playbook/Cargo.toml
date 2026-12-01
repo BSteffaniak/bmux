@@ -49,8 +49,8 @@ clap = { workspace = true, optional = true, features = [
     "usage",
 ] }
 fontdb = { workspace = true, optional = true }
-regex = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+switchy_regex = { workspace = true, optional = true }
 
 bmux_unicode_segmentation = { workspace = true, optional = true }
 
@@ -100,7 +100,7 @@ runtime = [
     "dep:clap",
     "dep:fontdb",
     "dep:bmux_unicode_segmentation",
-    "dep:regex",
+    "dep:switchy_regex",
     "dep:bmux_appearance",
     "dep:bmux_attach_layout_protocol",
     "dep:bmux_attach_pipeline",

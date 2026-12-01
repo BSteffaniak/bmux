@@ -46,7 +46,7 @@ pub struct Catalog {
     paths: HashMap<String, String>,
     /// Patterns of whole command lines, and the agent each names; they are
     /// tried before names.
-    patterns: Vec<(regex::Regex, String)>,
+    patterns: Vec<(switchy_regex::Regex, String)>,
 }
 
 impl Catalog {
@@ -93,7 +93,7 @@ impl Catalog {
     #[must_use]
     pub fn with_patterns(
         mut self,
-        patterns: impl IntoIterator<Item = (regex::Regex, String)>,
+        patterns: impl IntoIterator<Item = (switchy_regex::Regex, String)>,
     ) -> Self {
         self.patterns.extend(patterns);
         self
