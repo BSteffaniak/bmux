@@ -38,6 +38,11 @@ fn offline_commands_route_to_sessions_without_starting_a_server() {
     ] {
         let mut cmd = Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")));
         cmd.env_clear()
+            // Executable digests are proofs shared by the run, not configuration.
+            .envs(
+                std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE")
+                    .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
+            )
             .current_dir(&root)
             .env("HOME", &root)
             .env("BMUX_CONFIG", &config)

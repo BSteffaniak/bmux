@@ -137,6 +137,11 @@ fn isolated_command(env: &support::ServerEnv, args: &[&str]) -> Command {
     let mut command = env.command(args);
     command
         .env_clear()
+        // Executable digests are proofs shared by the run, not configuration.
+        .envs(
+            std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE")
+                .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
+        )
         .current_dir(env.root())
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("HOME", env.root().join("home"))

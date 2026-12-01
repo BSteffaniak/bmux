@@ -64,7 +64,10 @@ pub fn reserve_udp_port() -> u16 {
 /// nothing reads or writes the developer's own bmux, shell or SSH state.
 fn isolated_env(root: &Path, dirs: &Dirs) -> Vec<(OsString, Option<OsString>)> {
     let mut env: Vec<(OsString, Option<OsString>)> = std::env::vars_os()
-        .filter(|(key, _)| key.to_string_lossy().starts_with("BMUX_"))
+        // Executable digests are proofs shared by the run, not configuration.
+        .filter(|(key, _)| {
+            key.to_string_lossy().starts_with("BMUX_") && key != "BMUX_EXECUTABLE_DIGEST_CACHE"
+        })
         .map(|(key, _)| (key, None))
         .collect();
     let home = root.join("home");

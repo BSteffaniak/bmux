@@ -155,7 +155,8 @@ impl Fixture {
 
     fn isolate(&self, command: &mut Command) {
         for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("BMUX_") {
+            // Executable digests are proofs shared by the run, not configuration.
+            if key.to_string_lossy().starts_with("BMUX_") && key != "BMUX_EXECUTABLE_DIGEST_CACHE" {
                 command.env_remove(key);
             }
         }

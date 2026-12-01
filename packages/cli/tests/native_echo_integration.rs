@@ -50,6 +50,11 @@ fn isolated_command(env: &support::ServerEnv, args: &[&str]) -> Command {
     // shell startup hooks, and managed-bundle authority. Never mutate test-process env.
     command
         .env_clear()
+        // Executable digests are proofs shared by the run, not configuration.
+        .envs(
+            std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE")
+                .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
+        )
         .current_dir(env.root())
         // The caller's PATH: the workload needs `stty`, which is not under the
         // FHS directories on every system (NixOS).

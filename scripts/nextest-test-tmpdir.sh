@@ -29,3 +29,7 @@ fi
 chmod 700 "$dir"
 dir="$(cd "$dir" && pwd -P)"
 printf 'TMPDIR=%s\n' "$dir" >>"$NEXTEST_ENV"
+# Every test and the servers it starts remember executable digests in one place, so
+# a build is hashed once per run rather than by every process; never in the user's
+# own cache.
+printf 'BMUX_EXECUTABLE_DIGEST_CACHE=%s\n' "$dir/executable-digests" >>"$NEXTEST_ENV"

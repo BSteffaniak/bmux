@@ -210,8 +210,8 @@ impl ServerEnv {
     /// a debug bmux (over a gigabyte) takes seconds: a nested shell's first prompt
     /// waited on it for each new server. Images are content-addressed and published
     /// without clobbering, so concurrent servers share one safely. Opt in only where
-    /// nested shells run the callback: a server finding an existing image verifies
-    /// it, which costs a read of the executable.
+    /// nested shells run the callback. (Elsewhere each server's image is a hard link
+    /// of the first verified one, so it is cheap on Linux, but a new path.)
     #[allow(dead_code)] // This shared fixture module is compiled separately by each integration target.
     pub fn share_shell_callback_images(&mut self) {
         let shared = shared_shell_callback_images();
@@ -235,7 +235,9 @@ impl ServerEnv {
     pub fn command_with_binary(&self, binary: &Path, args: &[&str]) -> Command {
         let mut command = Command::new(binary);
         for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("BMUX_") {
+            // The executable digest cache is shared by the whole run (see
+            // scripts/nextest-test-tmpdir.sh): it holds proofs, not configuration.
+            if key.to_string_lossy().starts_with("BMUX_") && key != "BMUX_EXECUTABLE_DIGEST_CACHE" {
                 command.env_remove(key);
             }
         }

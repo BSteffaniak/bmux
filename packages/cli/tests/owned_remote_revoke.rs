@@ -15,6 +15,11 @@ fn revoke_without_device_on_a_fresh_install_reports_usage_not_lifecycle_failure(
     command
         .current_dir(&root)
         .env_clear()
+        // Executable digests are proofs shared by the run, not configuration.
+        .envs(
+            std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE")
+                .map(|cache| ("BMUX_EXECUTABLE_DIGEST_CACHE", cache)),
+        )
         .env("HOME", &root)
         .env("BMUX_CONFIG", config)
         .env("BMUX_LOG_LEVEL", "error")
