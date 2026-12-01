@@ -1,5 +1,4 @@
 use super::*;
-use sha2::Digest as _;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -51,7 +50,7 @@ fn outcome(bytes: &[u8]) -> String {
         return "decode".into();
     }
     let mut digest = String::new();
-    for byte in &sha2::Sha256::digest(&samples)[..8] {
+    for byte in &switchy_digest::sha256(&samples)[..8] {
         write!(digest, "{byte:02x}").unwrap();
     }
     format!("{w}\t{h}\t{c}\t{digest}")

@@ -16,4 +16,4 @@ fail-on-warnings = []
 
 [dev-dependencies]
 # Fixtures record decompressed outputs as SHA-256 digests.
-sha2 = { workspace = true }
+switchy_digest = { workspace = true }

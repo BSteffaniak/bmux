@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use bmux_deflate::{Format, InflateError, Inflater, Status, decompress, inflate::HISTORY};
-use sha2::Digest as _;
 
 fn fixtures() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
@@ -21,10 +20,7 @@ fn format(name: &str) -> Format {
 }
 
 fn digest(data: &[u8]) -> String {
-    sha2::Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    switchy_digest::sha256_hex(data)
 }
 
 /// The reference tool's `mutate`, which produced `mutations.tsv`.

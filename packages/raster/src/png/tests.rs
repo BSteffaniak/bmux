@@ -131,7 +131,6 @@ fn checks_dimensions_frame_data_and_allocation_before_conversion() {
 /// corruptions of each, through every decode path BMUX has.
 mod reference {
     use super::super::*;
-    use sha2::Digest as _;
 
     const DIGEST: usize = 16;
     const BUDGETS: [u64; 6] = [0, 100, 300, 1000, 5000, 1 << 20];
@@ -141,7 +140,7 @@ mod reference {
     }
 
     fn digest(data: &[u8]) -> String {
-        sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect::<String>()[..DIGEST].to_owned()
+        switchy_digest::sha256_hex(data)[..DIGEST].to_owned()
     }
 
     /// `tools/codec-reference`'s `mutate`.

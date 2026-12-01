@@ -8,7 +8,6 @@
 //! the GIF written for deterministic RGBA animations.
 
 use super::{DEFAULT_MEMORY_LIMIT, Decoder, Disposal, Encoder, IndexedFrame, Repeat};
-use sha2::Digest as _;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/gif/fixtures");
 /// Hex digits of SHA-256 kept per decoded result.
@@ -18,10 +17,7 @@ const ROOMY: (u32, u32, u64) = (65535, 65535, 1 << 26);
 const TIGHT: (u32, u32, u64) = (65535, 65535, 5000);
 
 fn hex_digest(data: &[u8]) -> String {
-    sha2::Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    switchy_digest::sha256_hex(data)
 }
 
 /// The corruption `tools/codec-reference` applies for mutation `index`.

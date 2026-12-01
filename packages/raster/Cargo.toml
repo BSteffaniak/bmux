@@ -18,7 +18,7 @@ png          = { workspace = true }
 
 [dev-dependencies]
 # Fixtures record decoded pixels as SHA-256 digests.
-sha2 = { workspace = true }
+switchy_digest = { workspace = true }
 
 [features]
 default          = []
