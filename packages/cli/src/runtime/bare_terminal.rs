@@ -1,12 +1,23 @@
 //! Local single-terminal transport for a server with no activated backends.
 //! A disconnected reader leaves the PTY and its bounded output queue in the server.
-use anyhow::{Result, ensure};
+//!
+//! The attachment passes bytes through: it does not track the modes the shell's programs
+//! set, so a mode one leaves on (mouse reporting, the alternate screen) stays on in the
+//! outer terminal after a detach, and is not set again by the next attachment.
+use anyhow::{Context as _, Result, ensure};
 use bmux_config::ConfigPaths;
 use bmux_ipc::{
     IpcEndpoint,
     transport::{LocalIpcListener, LocalIpcStream},
 };
-use bmux_terminal::terminal;
+use bmux_terminal::{
+    QueueableCommand as _,
+    event::{
+        DisableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    terminal,
+};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -17,10 +28,6 @@ use std::{
 use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 use bmux_local_terminal::{HELLO, LIMIT, serve_attachment};
-
-fn address(paths: &ConfigPaths, pid: u32, started: u64) -> PathBuf {
-    paths.runtime_dir.join(format!("t-{pid:x}-{started:x}"))
-}
 
 /// Unknown and dynamically supplied plugins cannot opt into an unmediated
 /// local shell. The coexistence declaration must come from packaged metadata.
@@ -39,10 +46,21 @@ pub(super) struct Listener {
     path: PathBuf,
 }
 impl Listener {
-    pub(super) fn bind(paths: &ConfigPaths, pid: u32, started: u64) -> Result<Self> {
-        let path = address(paths, pid, started);
+    /// Bind after this server owns the runtime directory: a socket left there by a server
+    /// that died is removed first.
+    pub(super) fn bind(paths: &ConfigPaths) -> Result<Self> {
+        let path = paths.local_terminal_socket();
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| {
+                    format!("remove stale local terminal socket {}", path.display())
+                });
+            }
+            _ => {}
+        }
         // Never honor permissive gateway/peer settings for a local shell.
-        let listener = LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path))?;
+        let listener = LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path))
+            .with_context(|| format!("bind local terminal socket {}", path.display()))?;
         Ok(Self { listener, path })
     }
     pub(super) async fn serve(&self, shell: &str) -> Result<()> {
@@ -60,10 +78,36 @@ impl Drop for Listener {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-struct RawMode;
-impl Drop for RawMode {
+/// The terminal state an attachment owns: raw mode and plain key input.
+///
+/// The outer terminal may already report keys in the kitty keyboard protocol or report the
+/// mouse (a line editor can leave either on while it runs a command). The shell would read
+/// those reports as text, and Ctrl-] would never arrive as its byte. Kitty flags are a
+/// stack, so pushing an empty level and popping it restores the outer state exactly; mouse
+/// reporting has no stack and stays off, for a shell that wants it turns it on at its prompt.
+struct Attached {
+    tty: File,
+}
+impl Attached {
+    fn enter() -> Result<Self> {
+        let mut tty = File::options().write(true).open("/dev/tty")?;
+        tty.queue(PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::empty(),
+        ))?
+        .queue(DisableMouseCapture)?
+        .flush()?;
+        let attached = Self { tty };
+        terminal::enable_raw_mode()?;
+        Ok(attached)
+    }
+}
+impl Drop for Attached {
     fn drop(&mut self) {
         let _ = terminal::disable_raw_mode();
+        let _ = self
+            .tty
+            .queue(PopKeyboardEnhancementFlags)
+            .and_then(Write::flush);
     }
 }
 fn dimensions() -> Result<[u8; 4]> {
@@ -72,16 +116,11 @@ fn dimensions() -> Result<[u8; 4]> {
     let [height_hi, height_lo] = height.to_be_bytes();
     Ok([width_hi, width_lo, height_hi, height_lo])
 }
-pub(super) async fn attach(
-    paths: &ConfigPaths,
-    meta: &crate::connection::ServerRuntimeMetadata,
-) -> Result<u8> {
-    let mut stream = LocalIpcStream::connect(&IpcEndpoint::unix_socket(address(
-        paths,
-        meta.pid,
-        meta.started_at_epoch_ms,
-    )))
-    .await?;
+pub(super) async fn attach(paths: &ConfigPaths) -> Result<u8> {
+    let path = paths.local_terminal_socket();
+    let mut stream = LocalIpcStream::connect(&IpcEndpoint::unix_socket(&path))
+        .await
+        .with_context(|| format!("connect to local terminal socket {}", path.display()))?;
     let mut tty = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -92,11 +131,14 @@ pub(super) async fn attach(
     let mut ack = [0; 8];
     switchy_async::time::timeout(Duration::from_secs(5), stream.read_exact(&mut ack)).await??;
     ensure!(&ack == HELLO, "incompatible local terminal server");
-    let mut resize = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::window_change())?;
-    let mut terminate = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::terminate())?;
-    let mut hangup = switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::hangup())?;
-    terminal::enable_raw_mode()?;
-    let guard = RawMode;
+    let mut resize = switchy_async::signal::unix::signal(
+        switchy_async::signal::unix::SignalKind::window_change(),
+    )?;
+    let mut terminate =
+        switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::terminate())?;
+    let mut hangup =
+        switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::hangup())?;
+    let attached = Attached::enter()?;
     let (mut read, mut write) = switchy_async::io::split(stream);
     let output = async {
         loop {
@@ -145,7 +187,6 @@ pub(super) async fn attach(
         _ = terminate.recv() => Ok(143),
         _ = hangup.recv() => Ok(129),
     };
-    terminal::disable_raw_mode()?;
-    drop(guard);
+    drop(attached);
     result
 }

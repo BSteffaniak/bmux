@@ -264,6 +264,15 @@ impl ConfigPaths {
         self.runtime_dir.join("server.sock")
     }
 
+    /// Get the plugin-less local terminal socket path.
+    ///
+    /// No longer than [`Self::server_socket`]'s name, so wherever the server
+    /// socket fits the platform's socket path limit, this one does too.
+    #[must_use]
+    pub fn local_terminal_socket(&self) -> PathBuf {
+        self.runtime_dir.join("local.sock")
+    }
+
     /// Get the server pid file path.
     #[must_use]
     pub fn server_pid_file(&self) -> PathBuf {
@@ -861,6 +870,20 @@ mod tests {
             PathBuf::from("/state"),
         );
         assert!(paths.server_socket().ends_with("server.sock"));
+    }
+
+    #[test]
+    fn runtime_sockets_are_no_longer_than_the_server_socket() {
+        let paths = ConfigPaths::new(
+            PathBuf::from("/config"),
+            PathBuf::from("/runtime"),
+            PathBuf::from("/data"),
+            PathBuf::from("/state"),
+        );
+        let limit = paths.server_socket().as_os_str().len();
+        let local = paths.local_terminal_socket();
+        assert!(local.starts_with(&paths.runtime_dir));
+        assert!(local.as_os_str().len() <= limit, "{}", local.display());
     }
 
     #[test]

@@ -69,7 +69,7 @@ pub(super) async fn run_default_server_attach(
                 crate::connection::read_server_runtime_metadata()?.as_ref() == Some(&identity),
                 "local terminal server changed during handshake"
             );
-            return super::bare_terminal::attach(&paths, &identity).await;
+            return super::bare_terminal::attach(&paths).await;
         }
         client
     } else {
@@ -941,11 +941,7 @@ async fn run_server_start_inner(
     let listener = ownership.bind_endpoint(server.endpoint())?;
     #[cfg(unix)]
     let neutral = if loaded_plugins.iter().all(super::bare_terminal::compatible) {
-        Some(super::bare_terminal::Listener::bind(
-            &paths,
-            server_identity.pid,
-            server_identity.started_at_epoch_ms,
-        )?)
+        Some(super::bare_terminal::Listener::bind(&paths)?)
     } else {
         None
     };
