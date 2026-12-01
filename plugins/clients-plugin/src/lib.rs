@@ -1459,8 +1459,12 @@ fn spawn_follow_observer(
                 let kind = contexts_events::EVENT_KIND;
                 let mut receiver = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
-                    ready = bus.subscribe_when_registered::<ContextEvent>(&kind) => {
-                        ready.map_err(|error| error.to_string())?
+                    ready = bus.subscribe_when_registered::<ContextEvent>(&kind) => match ready {
+                        Ok(receiver) => receiver,
+                        // Deactivation closes the activation's bus view; that
+                        // can win the race with this task's cancellation.
+                        Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                        Err(error) => return Err(error.to_string()),
                     }
                 };
                 loop {

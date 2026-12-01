@@ -1841,11 +1841,23 @@ impl TabsPlugin {
                 let event = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<ContextEvent>(&contexts_kind), if contexts.is_none() => {
-                        contexts = Some(ready.map_err(|error| error.to_string())?);
+                        contexts = Some(match ready {
+                            Ok(receiver) => receiver,
+                            // Deactivation closes the activation's bus view;
+                            // that can win the race with cancellation.
+                            Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                            Err(error) => return Err(error.to_string()),
+                        });
                         None
                     }
                     ready = bus.subscribe_when_registered::<WorkspaceEvent>(&workspaces_kind), if workspaces.is_none() => {
-                        workspaces = Some(ready.map_err(|error| error.to_string())?);
+                        workspaces = Some(match ready {
+                            Ok(receiver) => receiver,
+                            // Deactivation closes the activation's bus view;
+                            // that can win the race with cancellation.
+                            Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                            Err(error) => return Err(error.to_string()),
+                        });
                         None
                     }
                     event = receive_catalog_event(&mut contexts) => {
