@@ -615,9 +615,15 @@ they are removed when the view drops or its activation scope closes, and
 every operation through a closed view fails with `EventBusError::Closed`.
 Keep the view in plugin instance state and pass it to the code that
 publishes or subscribes; never cache a bus in a `static`. A dynamically
-loaded artifact receives no bus (in-process values cannot cross the native
-ABI) and activates with its events disabled rather than reaching a
-private copy.
+loaded artifact receives the same view as a remote `EventBus` over its
+instance's plug-rt event port, so the code above is identical in both
+packaging modes: registrations are made on the host and owned by the
+activation, and typed values cross serialized. Every payload type is an
+`EventPayload` (BPDL generates the impl for every declared type) whose
+schema identity the host checks on each typed registration, publication
+and subscription; a mismatch is an `EventBusError::PayloadTypeMismatch`,
+never a guess from the JSON's shape. Channels with a binary wire format
+carry `bmux_plugin_sdk::EventBytes`.
 
 ## Context model (canonical)
 

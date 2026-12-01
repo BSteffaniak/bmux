@@ -1285,9 +1285,8 @@ struct TabRuntimeState {
     #[cfg(test)]
     tab_order_dirty: bool,
     known_contexts: BTreeMap<Uuid, Option<String>>,
-    /// The in-process bus this activation received. `None` (a dynamic
-    /// artifact, handed only the serialized remote bus) drops tab events and
-    /// snapshots; there is no process-wide bus.
+    /// The bus this activation received. `None` (a host that supplied no
+    /// bus) drops tab events and snapshots; there is no process-wide bus.
     events: Option<Arc<bmux_plugin::EventBus>>,
     /// This activation's view of the host state registry; an empty private
     /// one before activation, never a process-wide one.
@@ -1353,11 +1352,9 @@ impl Plugin for TabsPlugin {
         let data_dir = native.connection.data_dir.clone();
         durable_storage::configure(&data_dir).map_err(author::Error::failed)?;
         let host = cx.host()?;
-        // Typed channels need the host's in-process bus. A dynamic artifact
-        // is handed only the serialized remote bus, which refuses typed
-        // registration, publication and subscription, so it gets none.
-        let events =
-            bmux_plugin::activation_event_bus(&native).filter(|events| !events.is_remote());
+        // The activation's bus: in-process, or the host's over plug-rt as a
+        // dynamic library; both serve the typed channels below.
+        let events = bmux_plugin::activation_event_bus(&native);
         let states = bmux_plugin::activation_state_registry(&native);
         {
             let mut runtime_state = self

@@ -62,15 +62,9 @@ async fn contract(mode: Mode) -> author::Result<()> {
         refused.is_err_and(|error| error.message.contains("--client must be a UUID")),
         "an invalid follower is refused"
     );
-    match mode {
-        Mode::Bundled => host.shutdown().await,
-        // Known gap: as a dylib the follow observer's typed
-        // `subscribe_when_registered::<ContextEvent>` is refused by the
-        // remote event bus (it serves only the serialized JSON API), so the
-        // observer task ends with that error and deactivation reports it.
-        // The clients plugin ships bundled.
-        Mode::Dylib => Ok(()),
-    }
+    // The follow observer waits for the contexts event channel through the
+    // activation's bus in both modes and stops cleanly at deactivation.
+    host.shutdown().await
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

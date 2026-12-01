@@ -256,8 +256,11 @@ packaging modes:
 - Publishing: `PluginHostServices::register_event_channel(kind, state)` and
   `publish_event(kind, json)`. In process they use the activation's scoped
   view of the host `EventBus`. Inside a dylib they use the instance's plug-rt
-  event port. The port's `event_register_state` carries retained state
-  channels across the boundary. `DeclaredInstance` registers every `emits`
+  event port, which carries registrations (retained state channels with
+  their initial value), publications and subscriptions, each with the
+  caller's payload schema for the host to check. The legacy typed
+  `EventBus` API (`activation_event_bus`) rides the same port, so typed
+  channels work identically from a dylib. `DeclaredInstance` registers every `emits`
   channel before `activate` and binds `Call::emit` to the route. A channel
   emitted without a declaration is registered on first use. Without a
   route (a host that bound no event bus), events stay unbound as before.

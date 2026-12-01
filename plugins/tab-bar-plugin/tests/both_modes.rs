@@ -4,11 +4,12 @@
 //! Status items and toasts are namespaced by the caller the host attributes
 //! to each call (here the test host itself), the same bundled and as checked
 //! frames from a dynamic library. Visibility commands belong to the attach
-//! client's presentation, so the plugin refuses them.
+//! client's presentation, so the plugin refuses them. The plugin publishes
+//! its retained snapshots on the activation's event bus in both modes.
 
 use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TEST_CALLER, TestHost, both_modes};
-use bmux_tab_bar_plugin_api::status_items_list::Severity;
+use bmux_tab_bar_plugin_api::status_items_list::{self, Severity};
 use bmux_tab_bar_plugin_api::{
     notifications, presentation_actions, status_items, status_items_state,
 };
@@ -42,7 +43,25 @@ async fn contract(mode: Mode) -> author::Result<()> {
         [(TEST_CALLER, "build", "ok")],
         "{mode:?}: items belong to the caller the host attributed"
     );
+    // The retained status item snapshot is published on the activation's
+    // bus in both modes (over plug-rt as a dylib).
+    let mut published = host.subscribe::<status_items_list::StatusItemSnapshot>()?;
+    let snapshot = published
+        .next()
+        .await
+        .expect("the retained snapshot replays")?;
+    assert_eq!(
+        snapshot
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["build"],
+        "{mode:?}: the snapshot carries the caller's item"
+    );
     assert!(items.clear_status_item("build".into()).await?);
+    let cleared = published.next().await.expect("the clear is published")?;
+    assert!(cleared.items.is_empty(), "{mode:?}: {cleared:?}");
     assert_eq!(items.clear_status_items().await?, 0);
 
     let toasts = host.remote::<notifications::v1::Client>();

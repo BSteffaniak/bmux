@@ -7,11 +7,8 @@
 //! carry no client identity, so caller-scoped personal views answer
 //! `no-principal`.
 //!
-//! Known dylib limit, pinned below: a dynamic artifact is handed only the
-//! serialized remote bus, which refuses typed channels, so it takes no bus:
-//! it publishes no tab list (nor status, bells or pane events) and observes
-//! no catalog events. Its services and commands still work, and it shuts
-//! down cleanly.
+//! Both modes publish the tab list on the activation's event bus (a dynamic
+//! artifact reaches the host's over plug-rt).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -322,22 +319,18 @@ async fn contract(mode: Mode) -> author::Result<()> {
     assert_eq!(host.command("bmux.tabs", "goto-tab", &["2"]).await?, 0);
     assert_eq!(contexts.selected(), Some(ALPHA));
 
-    // The tab list, status and bell snapshots live on the in-process bus.
-    // Bundled, the plugin registered the typed `tabs-list` state channel (it
-    // carries no JSON projection, so the test's serialized subscription is
-    // refused for that reason); a dynamic artifact has no bus, so the channel
-    // does not exist at all.
-    let snapshot = host
-        .subscribe::<tabs_list::TabListSnapshot>()
-        .err()
-        .map(|error| error.message);
-    let registered = snapshot
-        .as_deref()
-        .is_some_and(|message| message.contains("registered without a JSON projection"));
-    assert_eq!(
-        registered,
-        mode == Mode::Bundled,
-        "{mode:?}: the tab list channel exists only with an in-process bus: {snapshot:?}"
+    // The tab list, status and bell snapshots live on the activation's bus
+    // in both modes (over plug-rt as a dylib): the plugin registered the
+    // retained tab list, which replays to a new serialized subscriber. (The
+    // fakes publish no catalog events, so it stays the registered snapshot.)
+    let mut tab_list = host.subscribe::<tabs_list::TabListSnapshot>()?;
+    let replayed =
+        switchy_async::time::timeout(std::time::Duration::from_secs(10), tab_list.next())
+            .await
+            .map_err(|_| author::Error::failed(format!("{mode:?}: the tab list did not replay")))?;
+    assert!(
+        matches!(replayed, Some(Ok(_))),
+        "{mode:?}: the tab list replays its retained value: {replayed:?}"
     );
     host.shutdown().await
 }

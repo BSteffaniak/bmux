@@ -3,7 +3,8 @@
 //!
 //! The test's calls carry no client identity, so every personal-view
 //! operation is refused; the shared decoration state answers and its
-//! mutations go through the decoration engine.
+//! mutations go through the decoration engine, which publishes the scene on
+//! the activation's event bus in both modes.
 
 use bmux_decoration_plugin_api::decoration_commands;
 use bmux_decoration_plugin_api::decoration_state::{self, BorderStyle, ValidationResult};
@@ -30,6 +31,14 @@ async fn contract(mode: Mode) -> author::Result<()> {
         Ok(())
     );
     assert_eq!(state.default_border_style().await?, BorderStyle::Double);
+    // The retained decoration scene is published on the activation's bus in
+    // both modes (over plug-rt as a dylib).
+    let mut scenes = host.subscribe::<bmux_scene_protocol::scene_protocol::DecorationScene>()?;
+    let scene = switchy_async::time::timeout(std::time::Duration::from_secs(10), scenes.next())
+        .await
+        .map_err(|_| author::Error::failed(format!("{mode:?}: no decoration scene")))?
+        .expect("the retained scene replays")?;
+    assert!(scene.revision > 0, "{mode:?}: the plugin published a scene");
     // Script checkpoints belong to the theme coordinator.
     assert!(commands.checkpoint_script_state().await.is_err());
 
