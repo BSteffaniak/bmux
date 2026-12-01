@@ -1185,7 +1185,7 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 name = "switchy_regex"
 version = "*"
 verdict = "pure"
-reason = "Regular expressions: matches are pure functions of pattern and haystack. Its lazy DFA caches (behind a std mutex, a spare taken when busy) only memoize; which cache a search uses never changes its result, and its state map is looked up, never iterated."
+reason = "Regular expressions: matches are pure functions of pattern and haystack. Its search caches (one owned by the first searching thread behind an atomic, spares behind a std mutex) and its lazily built one-pass DFA only memoize; which cache a search uses never changes its result, and its state maps are looked up, never iterated."
 
 [[audit]]
 name = "switchy_simulation"
