@@ -80,8 +80,11 @@ impl Session {
         let sid = i32::try_from(leader)?;
         // SAFETY: getsid has no memory-safety preconditions.
         let actual = unsafe { libc::getsid(sid) };
+        // A leader that already exited still leads its session until it is reaped, but
+        // macOS answers getsid only for live processes. Spawning made it a session leader
+        // before exec, and while it is unreaped its pid (the session's ID) cannot be reused.
         bmux_error::ensure!(
-            actual == sid,
+            actual == sid || (actual == -1 && super::exited_unreaped_child(leader)),
             "pane process is not its own session leader (session {actual})"
         );
         let start = crate::platform::process_start_identity(leader);

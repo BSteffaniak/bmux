@@ -50,6 +50,24 @@ pub(crate) fn parse_ps_process_entry(line: &str) -> Option<PsProcessEntry> {
     })
 }
 
+/// Whether `pid` is our child and has exited without being reaped yet (so neither its pid
+/// nor the session it led can have been reused).
+pub(crate) fn exited_unreaped_child(pid: u32) -> bool {
+    // SAFETY: zeroed siginfo is valid output storage.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: asking about our own child; WNOWAIT leaves it to child.wait(), and with
+    // WNOHANG a child that has not exited leaves `info` zeroed.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            libc::id_t::from(pid),
+            &raw mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    result == 0 && info.si_signo == libc::SIGCHLD
+}
+
 /// Block until `pid` (our child) has exited, without reaping it.
 pub(crate) fn wait_for_exit_without_reaping(pid: u32) {
     let pid = libc::id_t::from(pid);

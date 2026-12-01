@@ -151,6 +151,15 @@ fn session_of(pid: u32) -> Option<u32> {
         .map(|process| process.session)
 }
 
+/// Whether `pid` exited unreaped while leading its own session.
+fn exited_leading_own_session(pid: u32) -> bool {
+    simulator::snapshot().processes.into_iter().any(|process| {
+        process.pid == pid
+            && process.session == pid
+            && matches!(process.state, ProcessState::Zombie(_))
+    })
+}
+
 /// The running members of session `sid`.
 fn members(sid: u32) -> Vec<u32> {
     simulator::snapshot()
@@ -231,8 +240,9 @@ impl Session {
         _master: &bmux_pty::PtyMaster,
     ) -> bmux_error::Result<Self> {
         let actual = session_of(leader);
+        // A leader that already exited leads its session until it is reaped.
         bmux_error::ensure!(
-            actual == Some(leader),
+            actual == Some(leader) || exited_leading_own_session(leader),
             "pane process is not its own session leader (session {actual:?})"
         );
         Ok(Self {

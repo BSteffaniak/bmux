@@ -39,6 +39,10 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
         "process identities only where processes have them",
         process_identities_only_where_processes_have_them,
     ),
+    (
+        "a leader that exited before adoption is adopted",
+        a_leader_that_exited_before_adoption_is_adopted,
+    ),
 ];
 
 /// A program that starts a descendant and runs until stopped.
@@ -58,6 +62,23 @@ fn with_descendant() -> bmux_pty::SpawnCommand {
         command.args(["/D", "/C", "ping -n 60 127.0.0.1 >nul"]);
     }
     command
+}
+
+/// A program that exits as soon as it starts.
+fn exits_at_once() -> bmux_pty::SpawnCommand {
+    if cfg!(feature = "simulator") {
+        bmux_pty::SpawnCommand::new("exit")
+    } else if bmux_pty::behavior().process_groups {
+        let mut command = bmux_pty::SpawnCommand::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        command
+    } else {
+        let mut command = bmux_pty::SpawnCommand::new(
+            switchy_env::var_os("COMSPEC").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into()),
+        );
+        command.args(["/D", "/C", "exit 0"]);
+        command
+    }
 }
 
 /// A terminal whose output is drained, answering the console's cursor query where it asks.
@@ -217,6 +238,25 @@ fn process_identities_only_where_processes_have_them() -> Result<(), String> {
             "identity {identity}, directory {directory}, expected {expected}"
         ))
     }
+}
+
+/// A pane's program can exit before the runtime adopts its session (a command that runs
+/// briefly). Until it is reaped it still leads that session, so adoption takes it over
+/// rather than failing the pane's startup.
+fn a_leader_that_exited_before_adoption_is_adopted() -> Result<(), String> {
+    let pair = terminal()?;
+    let preparation = prepare().map_err(text)?;
+    let mut child = preparation
+        .spawn(&pair.slave, &exits_at_once())
+        .map_err(text)?;
+    let leader = child.process_id().ok_or("the program has no process id")?;
+    crate::platform::wait_for_exit_without_reaping(leader);
+    let adopted = Session::adopt(preparation, leader, &pair.master).map_err(text);
+    let _ = child.wait();
+    let session = adopted?;
+    session.release();
+    drop(pair);
+    Ok(())
 }
 
 #[cfg(all(test, not(feature = "simulator")))]
