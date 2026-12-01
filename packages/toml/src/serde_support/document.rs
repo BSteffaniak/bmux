@@ -622,7 +622,11 @@ impl<'d> ser::Serializer for ArrayOfTablesSerializer<'d> {
         Ok(self)
     }
 
-    fn serialize_tuple_struct(self, _name: &'static str, _len: usize) -> Result<Self, SerializeError> {
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self, SerializeError> {
         Ok(self)
     }
 
@@ -806,7 +810,11 @@ impl ser::Serializer for StrategyProbe {
         Ok(ArrayProbe { empty: true })
     }
 
-    fn serialize_tuple_struct(self, _name: &'static str, _len: usize) -> Result<ArrayProbe, Strategy> {
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<ArrayProbe, Strategy> {
         Ok(ArrayProbe { empty: true })
     }
 

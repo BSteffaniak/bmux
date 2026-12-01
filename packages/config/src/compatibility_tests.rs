@@ -63,8 +63,8 @@ fn repeated_selected_file_paths_preserve_every_document() {
     std::fs::remove_dir(root).unwrap();
 }
 
-fn value(text: &str) -> toml::Value {
-    toml::from_str(text).unwrap()
+fn value(text: &str) -> bmux_toml::Value {
+    bmux_toml::from_str(text).unwrap()
 }
 
 #[cfg(unix)]
@@ -182,9 +182,9 @@ fn first_matching_auto_rule_uses_captured_context_and_explicit_profile_wins() {
 
 #[test]
 fn scalar_root_merge_adapter_does_not_require_document_table_root() {
-    let mut base = toml::Value::Integer(1);
-    merge_toml_value(&mut base, toml::Value::Array(vec![]));
-    assert_eq!(base, toml::Value::Array(vec![]));
+    let mut base = bmux_toml::Value::Integer(1);
+    merge_toml_value(&mut base, bmux_toml::Value::Array(vec![]));
+    assert_eq!(base, bmux_toml::Value::Array(vec![]));
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn profile_diamond_reapplies_shared_ancestor_and_canonicalizes_parent_ids() {
             "right".into(),
             CompositionProfile {
                 extends: vec!["root".into()],
-                patch: toml::Table::new(),
+                patch: bmux_toml::Table::new(),
             },
         ),
         (
@@ -300,7 +300,7 @@ fn repeated_parent_chain_uses_cached_complete_patches_and_preserves_replacement(
     assert_eq!(resolved["answer"].as_integer(), Some(99));
     assert_eq!(
         resolved["items"],
-        toml::Value::Array(vec![toml::Value::Integer(99)])
+        bmux_toml::Value::Array(vec![bmux_toml::Value::Integer(99)])
     );
 }
 
@@ -353,7 +353,7 @@ fn unknown_profile_and_cycle_preserve_legacy_error_fields() {
         "cycle".into(),
         CompositionProfile {
             extends: vec![" CYCLE ".into()],
-            patch: toml::Table::new(),
+            patch: bmux_toml::Table::new(),
         },
     )]);
     for (name, expected) in [

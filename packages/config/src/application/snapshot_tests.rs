@@ -8,7 +8,7 @@ fn snapshot_family() -> ConfigFamily {
                 required: true,
             },
             value: Some(
-                toml::from_str(
+                bmux_toml::from_str(
                     r#"
                 [plugins]
                 search_paths = ["~/plugins", "$HOME", "$$HOME", "${MISSING}"]
@@ -26,7 +26,7 @@ fn snapshot_family() -> ConfigFamily {
     }
 }
 
-fn snapshot() -> toml::Value {
+fn snapshot() -> bmux_toml::Value {
     let context = ConfigEvaluationContext {
         cwd: Some(PathBuf::from("/captured")),
         environment: [("HOME".into(), "/captured/$TOKEN/~/home".into())].into(),
@@ -56,7 +56,7 @@ fn ordinary_loader_preserves_captured_literal_tokens_in_marked_snapshot() {
     ));
     std::fs::create_dir(&root).unwrap();
     let path = root.join("snapshot.toml");
-    std::fs::write(&path, toml::to_string(&snapshot).unwrap()).unwrap();
+    std::fs::write(&path, bmux_toml::to_string(&snapshot).unwrap()).unwrap();
     let config = BmuxConfig::load_from_path(&path).unwrap();
     assert_eq!(
         config.plugins.search_paths,
@@ -84,11 +84,13 @@ fn ordinary_loader_preserves_captured_literal_tokens_in_marked_snapshot() {
 fn marker_is_strict_versioned_and_composition_free() {
     let key = super::super::STARTUP_SNAPSHOT_MARKER;
     for marker in [
-        toml::Value::String("SECRET-CANARY".to_owned()),
-        toml::from_str("version = 2\nrepresentation = 'SECRET-CANARY'").unwrap(),
-        toml::from_str("version = 1\nrepresentation = 'resolved-paths'\nextra = 'SECRET-CANARY'")
-            .unwrap(),
-        toml::from_str("version = 1").unwrap(),
+        bmux_toml::Value::String("SECRET-CANARY".to_owned()),
+        bmux_toml::from_str("version = 2\nrepresentation = 'SECRET-CANARY'").unwrap(),
+        bmux_toml::from_str(
+            "version = 1\nrepresentation = 'resolved-paths'\nextra = 'SECRET-CANARY'",
+        )
+        .unwrap(),
+        bmux_toml::from_str("version = 1").unwrap(),
     ] {
         let mut raw = snapshot();
         raw[key] = marker;
@@ -101,25 +103,26 @@ fn marker_is_strict_versioned_and_composition_free() {
         assert!(!format!("{error:?}").contains("SECRET-CANARY"));
     }
     let mut raw = snapshot();
-    raw.as_table_mut()
-        .unwrap()
-        .insert("composition".into(), toml::Value::Table(toml::Table::new()));
+    raw.as_table_mut().unwrap().insert(
+        "composition".into(),
+        bmux_toml::Value::Table(bmux_toml::Table::new()),
+    );
     assert!(BmuxConfig::load_from_raw_value_with_resolution(Some(raw), None).is_err());
 }
 
 #[test]
 fn marked_snapshot_still_repairs_and_validates_without_value_diagnostics() {
     let mut raw = snapshot();
-    raw["general"]["scrollback_limit"] = toml::Value::Integer(0);
+    raw["general"]["scrollback_limit"] = bmux_toml::Value::Integer(0);
     let repaired = BmuxConfig::load_from_raw_value_with_resolution(Some(raw.clone()), None)
         .unwrap()
         .0;
     assert_eq!(repaired.general.scrollback_limit, 10_000);
     raw.as_table_mut().unwrap().insert(
         "appearance".into(),
-        toml::Value::Table(toml::Table::from_iter([(
+        bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
             "pane_border_style".to_owned(),
-            toml::Value::String("SECRET-CANARY".to_owned()),
+            bmux_toml::Value::String("SECRET-CANARY".to_owned()),
         )])),
     );
     let error = BmuxConfig::load_from_raw_value_with_resolution(Some(raw), None).unwrap_err();
@@ -128,7 +131,7 @@ fn marked_snapshot_still_repairs_and_validates_without_value_diagnostics() {
 
 #[test]
 fn unmarked_loader_keeps_ordinary_interpolation() {
-    let raw = toml::from_str("[plugins]\nsearch_paths = ['$$HOME']").unwrap();
+    let raw = bmux_toml::from_str("[plugins]\nsearch_paths = ['$$HOME']").unwrap();
     let config = BmuxConfig::load_from_raw_value_with_resolution(Some(raw), None)
         .unwrap()
         .0;

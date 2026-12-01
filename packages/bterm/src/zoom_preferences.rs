@@ -488,7 +488,7 @@ mod tests {
         );
         let selected = PreferenceStore::for_configuration(&config, "runtime").unwrap();
         config.inputs.bterm.documents[0].value =
-            Some(toml::from_str("[bterm.typography]\nsize = 18.5").unwrap());
+            Some(bmux_toml::from_str("[bterm.typography]\nsize = 18.5").unwrap());
         assert_eq!(
             selected.key,
             PreferenceStore::for_configuration(&config, "runtime")

@@ -309,16 +309,20 @@ mod tests {
 
     #[test]
     fn presenter_defaults_preserve_existing_serialization_and_modes_round_trip() {
-        let defaults: crate::BmuxConfig = toml::from_str("").unwrap();
+        let defaults: crate::BmuxConfig = bmux_toml::from_str("").unwrap();
         assert_eq!(defaults.presenter.web.mode, crate::PresenterWebMode::Off);
         assert!(defaults.presenter.web.assets.is_none());
-        assert!(!toml::to_string(&defaults).unwrap().contains("[presenter"));
+        assert!(
+            !bmux_toml::to_string(&defaults)
+                .unwrap()
+                .contains("[presenter")
+        );
         for (mode, expected) in [
             ("off", crate::PresenterWebMode::Off),
             ("mirror", crate::PresenterWebMode::Mirror),
             ("only", crate::PresenterWebMode::Only),
         ] {
-            let config: crate::BmuxConfig = toml::from_str(&format!(
+            let config: crate::BmuxConfig = bmux_toml::from_str(&format!(
                 "[presenter.web]\nmode = '{mode}'\nassets = '/browser/assets'\n"
             ))
             .unwrap();
@@ -328,11 +332,12 @@ mod tests {
                 Some(PathBuf::from("/browser/assets"))
             );
             let round_trip: crate::BmuxConfig =
-                toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+                bmux_toml::from_str(&bmux_toml::to_string(&config).unwrap()).unwrap();
             assert_eq!(round_trip.presenter, config.presenter);
         }
         assert!(
-            toml::from_str::<crate::BmuxConfig>("[presenter.web]\nmode = 'invalid'\n").is_err()
+            bmux_toml::from_str::<crate::BmuxConfig>("[presenter.web]\nmode = 'invalid'\n")
+                .is_err()
         );
     }
 
@@ -407,12 +412,13 @@ mod tests {
             Some("::1".parse().unwrap())
         );
         let config: WebConfig =
-            toml::from_str("host = '0.0.0.0'\npublic_host = '192.0.2.10'\nauth = 'token'").unwrap();
+            bmux_toml::from_str("host = '0.0.0.0'\npublic_host = '192.0.2.10'\nauth = 'token'")
+                .unwrap();
         assert_eq!(config.host, wildcard);
         assert_eq!(config.public_host, Some(lan));
         assert_eq!(config.port, 8080);
         assert_eq!(config.auth, WebAuth::Token);
-        assert!(toml::from_str::<WebConfig>("host = 'bad'").is_err());
+        assert!(bmux_toml::from_str::<WebConfig>("host = 'bad'").is_err());
     }
 
     #[test]

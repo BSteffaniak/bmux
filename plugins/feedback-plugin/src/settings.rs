@@ -46,13 +46,11 @@ impl Settings {
     ///
     /// # Errors
     /// Describes an unknown key or a value of the wrong type.
-    pub fn parse(value: Option<&toml::Value>) -> Result<Self, String> {
+    pub fn parse(value: Option<&bmux_toml::Value>) -> Result<Self, String> {
         value.map_or_else(
             || Ok(Self::default()),
             |value| {
-                value
-                    .clone()
-                    .try_into()
+                bmux_toml::from_value(value.clone())
                     .map_err(|error| format!("invalid bmux.feedback settings: {error}"))
             },
         )
@@ -100,7 +98,7 @@ mod tests {
 
     #[test]
     fn settings_name_the_runtime_and_executable() {
-        let value: toml::Value = toml::from_str(
+        let value: bmux_toml::Value = bmux_toml::from_str(
             "runtime = \"installed\"\nbcode = \"/opt/bcode\"\nmax_capture_seconds = 30\n",
         )
         .unwrap();
@@ -115,7 +113,7 @@ mod tests {
 
     #[test]
     fn unknown_settings_are_refused() {
-        let value: toml::Value = toml::from_str("runtme = \"auto\"\n").unwrap();
+        let value: bmux_toml::Value = bmux_toml::from_str("runtme = \"auto\"\n").unwrap();
         assert!(Settings::parse(Some(&value)).is_err());
     }
 }

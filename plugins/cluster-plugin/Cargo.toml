@@ -24,6 +24,7 @@ bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
+bmux_toml = { workspace = true }
 iroh = { workspace = true }
 redb = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
@@ -42,7 +43,6 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-toml = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 

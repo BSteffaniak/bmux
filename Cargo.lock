@@ -4501,13 +4501,13 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_plugin_test",
  "bmux_tabs_plugin_api",
+ "bmux_toml",
  "regex",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -4636,13 +4636,13 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_replay_marker",
  "bmux_terminal_grid",
+ "bmux_toml",
  "bmux_tui",
  "libc",
  "rustc-demangle",
  "serde",
  "serde_json",
  "switchy_digest",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -4808,6 +4808,7 @@ dependencies = [
  "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_theme_plugin",
+ "bmux_toml",
  "bmux_tui",
  "bmux_tui_components",
  "bmux_unicode_segmentation",
@@ -4832,8 +4833,6 @@ dependencies = [
  "switchy_digest",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
- "toml_edit 0.25.20+spec-1.1.0",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
@@ -4961,6 +4960,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_sessions_plugin_api",
+ "bmux_toml",
  "iroh",
  "redb",
  "serde",
@@ -4971,7 +4971,6 @@ dependencies = [
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
  "tokio",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5063,11 +5062,11 @@ dependencies = [
  "bmux_ipc",
  "bmux_keybind",
  "bmux_slots",
+ "bmux_toml",
  "libc",
  "serde",
  "switchy 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5075,10 +5074,10 @@ dependencies = [
 name = "bmux_config_composition"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_toml",
  "libc",
  "serde",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -5123,6 +5122,7 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_toml",
  "clap",
  "iroh",
  "libc",
@@ -5137,7 +5137,6 @@ dependencies = [
  "switchy_random",
  "switchy_uuid",
  "tokio",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
  "url 2.5.9",
  "windows-sys 0.61.2",
@@ -5240,13 +5239,13 @@ dependencies = [
  "bmux_plugin_test",
  "bmux_scene_protocol",
  "bmux_tabs_plugin_api",
+ "bmux_toml",
  "mlua",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5322,6 +5321,7 @@ dependencies = [
  "bmux_cli_schema",
  "bmux_config",
  "bmux_config_doc",
+ "bmux_toml",
  "clap",
  "hyperchad",
  "hyperchad_color",
@@ -5332,7 +5332,6 @@ dependencies = [
  "hyperchad_transformer_models",
  "serde",
  "serde_json",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -5445,11 +5444,11 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_recording_plugin_api",
  "bmux_tab_bar_plugin_api",
+ "bmux_toml",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "tokio",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5463,10 +5462,10 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_tabs_plugin_api",
+ "bmux_toml",
  "bmux_workspaces_plugin_api",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5666,6 +5665,7 @@ dependencies = [
  "bmux_tabs_plugin_api",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
+ "bmux_toml",
  "libc",
  "memchr",
  "serde",
@@ -5680,8 +5680,6 @@ dependencies = [
  "switchy_thread",
  "switchy_time 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
- "toml_edit 0.25.20+spec-1.1.0",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5733,12 +5731,12 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_sdk",
  "bmux_server",
+ "bmux_toml",
  "bmux_tui",
  "bmux_tui_runtime",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -5848,6 +5846,7 @@ dependencies = [
  "bmux_tabs_plugin_api",
  "bmux_terminal",
  "bmux_terminal_grid",
+ "bmux_toml",
  "bmux_unicode_segmentation",
  "clap",
  "fontdb",
@@ -5859,7 +5858,6 @@ dependencies = [
  "switchy_digest",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -5903,6 +5901,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
  "bmux_presentation_scene",
+ "bmux_toml",
  "bmux_tui",
  "libc",
  "regex",
@@ -5914,7 +5913,6 @@ dependencies = [
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5952,10 +5950,10 @@ name = "bmux_plugin_schema"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_codec",
+ "bmux_toml",
  "serde",
  "switchy_digest",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
  "wit-parser",
 ]
 
@@ -5983,13 +5981,13 @@ dependencies = [
  "bmux_perf_telemetry",
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
+ "bmux_toml",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_random",
  "switchy_uuid",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6160,9 +6158,9 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_toml",
  "serde",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6402,6 +6400,7 @@ dependencies = [
  "bmux_presentation_scene",
  "bmux_presentation_state",
  "bmux_tabs_plugin_api",
+ "bmux_toml",
  "bmux_tui",
  "bmux_tui_components",
  "bmux_unicode_segmentation",
@@ -6409,7 +6408,6 @@ dependencies = [
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6430,11 +6428,11 @@ dependencies = [
 name = "bmux_slots"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_toml",
  "serde",
  "switchy 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "thiserror 2.0.21",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -6521,6 +6519,7 @@ dependencies = [
  "bmux_tab_bar_plugin_api",
  "bmux_tabs_plugin_api",
  "bmux_text_edit",
+ "bmux_toml",
  "bmux_tui",
  "bmux_tui_components",
  "bmux_unicode_segmentation",
@@ -6529,7 +6528,6 @@ dependencies = [
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6570,13 +6568,13 @@ dependencies = [
  "bmux_snapshot_runtime",
  "bmux_tab_bar_plugin",
  "bmux_tabs_plugin_api",
+ "bmux_toml",
  "bmux_workspaces_plugin_api",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_digest",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6653,12 +6651,12 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_toml",
  "serde",
  "serde_json",
  "serial_test",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
 ]
 
@@ -6787,6 +6785,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_deflate",
  "bmux_error",
+ "bmux_toml",
  "bmux_tui",
  "bmux_web_renderer",
  "flate2",
@@ -6800,7 +6799,6 @@ dependencies = [
  "switchy_http",
  "switchy_random",
  "tokio",
- "toml 1.2.2+spec-1.1.0",
  "windows-sys 0.61.2",
 ]
 
@@ -6964,6 +6962,7 @@ dependencies = [
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin_sdk",
  "bmux_terminal_protocol",
+ "bmux_toml",
  "bmux_tui",
  "bterm_native_platform",
  "bterm_native_renderer",
@@ -6975,7 +6974,6 @@ dependencies = [
  "switchy_digest",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_uuid",
- "toml 1.2.2+spec-1.1.0",
 ]
 
 [[package]]
@@ -19510,7 +19508,6 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
- "toml_writer",
  "winnow 1.0.5",
 ]
 

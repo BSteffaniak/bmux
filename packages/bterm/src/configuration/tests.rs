@@ -8,7 +8,7 @@ fn family(path: &str, value: &str) -> ConfigFamily {
                 path: PathBuf::from(path),
                 required: true,
             },
-            value: Some(toml::from_str(value).unwrap()),
+            value: Some(bmux_toml::from_str(value).unwrap()),
             local: false,
             inline_origin: None,
         }],
@@ -38,7 +38,7 @@ fn captured_shell_is_pinned_in_config_snapshot_and_runtime_identity() {
         first.bmux.general.default_shell.as_deref(),
         Some("/captured/shell-a")
     );
-    let snapshot: toml::Value = toml::from_str(&first.bmux_toml).unwrap();
+    let snapshot: bmux_toml::Value = bmux_toml::from_str(&first.bmux_toml).unwrap();
     assert_eq!(
         snapshot["general"]["default_shell"].as_str(),
         Some("/captured/shell-a")
@@ -57,7 +57,7 @@ fn captured_shell_is_pinned_in_config_snapshot_and_runtime_identity() {
         second.runtime_configuration_id
     );
     assert_ne!(first.generation, second.generation);
-    let snapshot: toml::Value = toml::from_str(&second.bmux_toml).unwrap();
+    let snapshot: bmux_toml::Value = bmux_toml::from_str(&second.bmux_toml).unwrap();
     assert_eq!(
         snapshot["general"]["default_shell"].as_str(),
         Some("/captured/shell-b")
@@ -88,7 +88,7 @@ fn configured_shell_takes_precedence_over_captured_environment() {
         first.runtime_configuration_id,
         second.runtime_configuration_id
     );
-    let snapshot: toml::Value = toml::from_str(&first.bmux_toml).unwrap();
+    let snapshot: bmux_toml::Value = bmux_toml::from_str(&first.bmux_toml).unwrap();
     assert_eq!(
         snapshot["general"]["default_shell"].as_str(),
         Some("/configured/shell")
@@ -113,7 +113,7 @@ fn blank_shells_use_captured_environment_then_platform_fallback() {
                 resolved.bmux.general.default_shell.as_deref(),
                 Some(fallback)
             );
-            let snapshot: toml::Value = toml::from_str(&resolved.bmux_toml).unwrap();
+            let snapshot: bmux_toml::Value = bmux_toml::from_str(&resolved.bmux_toml).unwrap();
             assert_eq!(
                 snapshot["general"]["default_shell"].as_str(),
                 Some(fallback)

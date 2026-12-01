@@ -13,12 +13,12 @@ version     = { workspace = true }
 [dependencies]
 bmux_replay_marker = { workspace = true }
 bmux_terminal_grid = { workspace = true, optional = true }
+bmux_toml          = { workspace = true }
 bmux_tui           = { workspace = true, optional = true }
 rustc-demangle     = { workspace = true }
 serde              = { workspace = true, features = ["derive"] }
 serde_json         = { workspace = true }
 switchy_digest     = { workspace = true }
-toml               = { workspace = true, features = ["parse"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

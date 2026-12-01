@@ -19,7 +19,7 @@ use super::types::{
 ///
 /// Returns an error if the TOML input is malformed or contains invalid fields.
 pub fn parse_toml(input: &str) -> Result<(Playbook, Vec<(usize, String)>)> {
-    let raw: RawPlaybook = toml::from_str(input).context("invalid playbook TOML")?;
+    let raw: RawPlaybook = bmux_toml::from_str(input).context("invalid playbook TOML")?;
     let includes: Vec<(usize, String)> = raw
         .playbook
         .as_ref()

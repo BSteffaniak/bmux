@@ -9,21 +9,21 @@ use std::collections::BTreeMap;
 use crate::{CompositionProfile, canonical_profile_id};
 use crate::{ConfigError, Result};
 
-fn into_engine(value: toml::Value) -> ConfigValue {
+fn into_engine(value: bmux_toml::Value) -> ConfigValue {
     TomlCodec::from_toml(value).expect("configuration TOML respects codec depth bounds")
 }
 
-fn from_engine(value: &ConfigValue) -> toml::Value {
+fn from_engine(value: &ConfigValue) -> bmux_toml::Value {
     TomlCodec::to_toml(value).expect("engine values originated from valid TOML")
 }
 
-pub fn merge(base: &mut toml::Value, overlay: toml::Value) {
+pub fn merge(base: &mut bmux_toml::Value, overlay: bmux_toml::Value) {
     let mut merged = into_engine(base.clone());
     bmux_config_composition::merge_recursive_replace(&mut merged, into_engine(overlay));
     *base = from_engine(&merged);
 }
 
-pub fn capture(path: &std::path::Path) -> Result<Option<toml::Value>> {
+pub fn capture(path: &std::path::Path) -> Result<Option<bmux_toml::Value>> {
     use bmux_config_composition::{Layer, LoadContext, Loader, Requirement};
     let cwd = path.parent().ok_or_else(|| ConfigError::ReadError {
         error: "configuration path has no parent".into(),
@@ -59,7 +59,7 @@ pub fn capture(path: &std::path::Path) -> Result<Option<toml::Value>> {
 /// Compose already selected documents through the canonical ordered layer engine.
 pub fn compose(
     layers: Vec<(String, bmux_config_composition::Layer)>,
-) -> Result<Option<toml::Value>> {
+) -> Result<Option<bmux_toml::Value>> {
     use bmux_config_composition::{LoadContext, Loader};
     let cwd = std::env::current_dir()
         .or_else(|error| {
@@ -105,7 +105,7 @@ pub fn compose(
 pub fn profile(
     requested: &str,
     profiles: &BTreeMap<String, CompositionProfile>,
-) -> Result<toml::Table> {
+) -> Result<bmux_toml::Table> {
     let profiles = profiles
         .iter()
         .map(|(id, profile)| {
@@ -117,7 +117,7 @@ pub fn profile(
                         .iter()
                         .map(|id| canonical_profile_id(id))
                         .collect(),
-                    value: into_engine(toml::Value::Table(profile.patch.clone())),
+                    value: into_engine(bmux_toml::Value::Table(profile.patch.clone())),
                 },
             )
         })
@@ -150,7 +150,7 @@ pub fn profile(
             error.to_string()
         },
     })?;
-    let toml::Value::Table(table) = from_engine(&resolved) else {
+    let bmux_toml::Value::Table(table) = from_engine(&resolved) else {
         unreachable!("profile patches are tables and recursive merges preserve tables")
     };
     Ok(table)

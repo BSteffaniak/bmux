@@ -449,8 +449,9 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _guard = register_host(tx);
 
-        let client_task =
-            switchy_async::task::spawn(async { request(PromptRequest::confirm("quit session?")).await });
+        let client_task = switchy_async::task::spawn(async {
+            request(PromptRequest::confirm("quit session?")).await
+        });
 
         let host_request = rx.recv().await.expect("host should receive request");
         assert_eq!(host_request.request.title, "quit session?");

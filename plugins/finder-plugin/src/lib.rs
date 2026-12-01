@@ -525,14 +525,14 @@ impl Default for FinderSettings {
 }
 
 impl FinderSettings {
-    fn parse(settings: Option<&toml::Value>) -> Result<Self, String> {
+    fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let Some(settings) = settings else {
             return Ok(Self::default());
         };
         let Some(table) = settings.as_table() else {
             return Err("finder settings must be a table".to_string());
         };
-        let scope = match table.get("scope").and_then(toml::Value::as_str) {
+        let scope = match table.get("scope").and_then(bmux_toml::Value::as_str) {
             None | Some("all_workspaces") => FinderScope::AllWorkspaces,
             Some("current_workspace") => FinderScope::CurrentWorkspace,
             Some(other) => {
@@ -549,7 +549,7 @@ impl FinderSettings {
                         "invalid include_workspace_name value (expected boolean)".to_string()
                     })
                 })?;
-        let match_mode = match table.get("match_mode").and_then(toml::Value::as_str) {
+        let match_mode = match table.get("match_mode").and_then(bmux_toml::Value::as_str) {
             None | Some("fuzzy") => MatchMode::Fuzzy,
             Some("prefix") => MatchMode::Prefix,
             Some("substring") => MatchMode::Substring,
@@ -1192,12 +1192,15 @@ mod tests {
 
     #[test]
     fn settings_parse_supported_values() {
-        let settings = toml::toml! {
+        let settings = bmux_toml::from_str::<bmux_toml::Table>(
+            r#"
             scope = "current_workspace"
             include_workspace_name = false
             match_mode = "substring"
             entry_format = "{tab} ({workspace})"
-        }
+            "#,
+        )
+        .unwrap()
         .into();
         let parsed = FinderSettings::parse(Some(&settings)).unwrap();
 
@@ -1331,9 +1334,12 @@ mod tests {
     #[test]
     fn ordering_settings_reject_unknown_values_and_wrong_types() {
         for key in ["sort_order", "filtered_sort_order", "current_tab"] {
-            for value in [toml::Value::String("bogus".into()), toml::Value::Integer(1)] {
+            for value in [
+                bmux_toml::Value::String("bogus".into()),
+                bmux_toml::Value::Integer(1),
+            ] {
                 let settings =
-                    toml::Value::Table(std::iter::once((key.to_string(), value)).collect());
+                    bmux_toml::Value::Table(std::iter::once((key.to_string(), value)).collect());
                 assert!(FinderSettings::parse(Some(&settings)).is_err());
             }
         }
@@ -1343,23 +1349,32 @@ mod tests {
     fn wrapping_defaults_on_and_requires_a_boolean() {
         assert!(FinderSettings::parse(None).unwrap().wrap_selection);
         for enabled in [true, false] {
-            let value = toml::Value::Table(
-                std::iter::once(("wrap_selection".into(), toml::Value::Boolean(enabled))).collect(),
+            let value = bmux_toml::Value::Table(
+                std::iter::once(("wrap_selection".into(), bmux_toml::Value::Boolean(enabled)))
+                    .collect(),
             );
             assert_eq!(
                 FinderSettings::parse(Some(&value)).unwrap().wrap_selection,
                 enabled
             );
         }
-        let value: toml::Value = toml::toml! { wrap_selection = "true" }.into();
+        let value: bmux_toml::Value =
+            bmux_toml::from_str::<bmux_toml::Table>(r#"wrap_selection = "true""#)
+                .unwrap()
+                .into();
         assert!(FinderSettings::parse(Some(&value)).is_err());
     }
 
     #[test]
     fn unknown_settings_are_rejected() {
-        let invalid_scope = toml::toml! { scope = "nearby" }.into();
+        let invalid_scope = bmux_toml::from_str::<bmux_toml::Table>(r#"scope = "nearby""#)
+            .unwrap()
+            .into();
         assert!(FinderSettings::parse(Some(&invalid_scope)).is_err());
-        let invalid_format = toml::toml! { entry_format = "{session}/{tab}" }.into();
+        let invalid_format =
+            bmux_toml::from_str::<bmux_toml::Table>(r#"entry_format = "{session}/{tab}""#)
+                .unwrap()
+                .into();
         assert!(FinderSettings::parse(Some(&invalid_format)).is_err());
     }
     #[test]

@@ -203,12 +203,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn parse(value: Option<&toml::Value>) -> Result<Self, PluginCommandError> {
+    fn parse(value: Option<&bmux_toml::Value>) -> Result<Self, PluginCommandError> {
         let mut settings = Self::default();
-        let Some(table) = value.and_then(toml::Value::as_table) else {
+        let Some(table) = value.and_then(bmux_toml::Value::as_table) else {
             return Ok(settings);
         };
-        if let Some(placement) = table.get("placement").and_then(toml::Value::as_str) {
+        if let Some(placement) = table.get("placement").and_then(bmux_toml::Value::as_str) {
             settings.placement = match placement {
                 "left" => Placement::Left,
                 "right" => Placement::Right,
@@ -222,12 +222,12 @@ impl Settings {
         parse_widths(table, &mut settings)?;
         parse_organization(table, &mut settings)?;
         parse_look(table, &mut settings)?;
-        if let Some(order) = table.get("order").and_then(toml::Value::as_integer) {
+        if let Some(order) = table.get("order").and_then(bmux_toml::Value::as_integer) {
             settings.order = i32::try_from(order).map_err(|_| {
                 PluginCommandError::invalid_arguments("bmux.sidebar order must fit in an i32")
             })?;
         }
-        if let Some(show_index) = table.get("show_index").and_then(toml::Value::as_bool) {
+        if let Some(show_index) = table.get("show_index").and_then(bmux_toml::Value::as_bool) {
             settings.show_index = show_index;
         }
         for (key, target) in [
@@ -236,7 +236,7 @@ impl Settings {
             ("description_template", &mut settings.description_template),
             ("status_template", &mut settings.status_template),
         ] {
-            if let Some(value) = table.get(key).and_then(toml::Value::as_str) {
+            if let Some(value) = table.get(key).and_then(bmux_toml::Value::as_str) {
                 if value.len() > 4_096 {
                     return Err(PluginCommandError::invalid_arguments(format!(
                         "bmux.sidebar {key} must not exceed 4096 bytes"
@@ -245,7 +245,10 @@ impl Settings {
                 *target = value.to_string();
             }
         }
-        if let Some(content_height) = table.get("content_height").and_then(toml::Value::as_bool) {
+        if let Some(content_height) = table
+            .get("content_height")
+            .and_then(bmux_toml::Value::as_bool)
+        {
             settings.content_height = content_height;
         }
         for (key, target) in [
@@ -265,7 +268,7 @@ impl Settings {
         }
         if let Some(count) = table
             .get("maximum_visible_items")
-            .and_then(toml::Value::as_integer)
+            .and_then(bmux_toml::Value::as_integer)
         {
             settings.maximum_visible_items = usize::try_from(count)
                 .ok()
@@ -283,7 +286,7 @@ impl Settings {
 /// `width`, `maximum_width`, `collapse_below_width` and `collapsed_width`,
 /// and the removed `minimum_width`.
 fn parse_widths(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     settings: &mut Settings,
 ) -> Result<(), PluginCommandError> {
     if table.contains_key("minimum_width") {
@@ -298,7 +301,7 @@ fn parse_widths(
         ("collapse_below_width", &mut settings.collapse_below_width),
         ("collapsed_width", &mut settings.collapsed_width),
     ] {
-        if let Some(value) = table.get(key).and_then(toml::Value::as_integer) {
+        if let Some(value) = table.get(key).and_then(bmux_toml::Value::as_integer) {
             *target = u16::try_from(value)
                 .ok()
                 .filter(|value| *value > 0)
@@ -324,10 +327,7 @@ fn parse_widths(
 }
 
 /// `working_indicator`, `density` and `workspace_colors`: how the sidebar looks.
-fn parse_look(
-    table: &toml::map::Map<String, toml::Value>,
-    settings: &mut Settings,
-) -> Result<(), PluginCommandError> {
+fn parse_look(table: &bmux_toml::Table, settings: &mut Settings) -> Result<(), PluginCommandError> {
     if let Some(indicator) = table.get("working_indicator") {
         settings.working_indicator = match indicator.as_str() {
             Some("spinner") => WorkingIndicator::Spinner,
@@ -374,7 +374,7 @@ fn parse_look(
 
 /// `grouping` and `scope`: how the sidebar organizes its tabs and which it lists.
 fn parse_organization(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     settings: &mut Settings,
 ) -> Result<(), PluginCommandError> {
     if let Some(grouping) = table.get("grouping") {
@@ -459,8 +459,10 @@ impl FactSource {
 
     fn subscribe(
         &self,
-    ) -> Result<switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
-    {
+    ) -> Result<
+        switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>,
+        String,
+    > {
         self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
             .ok_or_else(|| "presentation facts unavailable".to_string())
     }
@@ -1861,7 +1863,7 @@ impl SidebarPresentation {
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install_for_runtime(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
     ) -> Result<Self, String> {
         let host = resources
@@ -1878,7 +1880,7 @@ impl SidebarPresentation {
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install_scoped(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
         facts: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
     ) -> Result<Self, String> {
@@ -1886,7 +1888,7 @@ impl SidebarPresentation {
     }
 
     fn install_with_facts(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
         facts: FactSource,
     ) -> Result<Self, String> {
@@ -1987,7 +1989,7 @@ impl SidebarPresentation {
     /// # Errors
     /// Returns invalid settings or layout publication errors.
     pub fn install(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
         allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
         input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
@@ -1997,7 +1999,7 @@ impl SidebarPresentation {
     }
 
     fn install_with_state(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
         allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
         input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
@@ -3837,8 +3839,8 @@ mod tests {
     use bmux_plugin::RenderOp;
 
     /// Most tests exercise a shown sidebar; the shipped default is hidden.
-    fn shown_toml() -> toml::Value {
-        toml::Value::Table(toml::toml! { visible = true })
+    fn shown_toml() -> bmux_toml::Value {
+        bmux_toml::Value::Table(bmux_toml::from_str::<bmux_toml::Table>("visible = true").unwrap())
     }
 
     /// A tab doing nothing, with no signals.
@@ -4170,8 +4172,15 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("bmux-sidebar-visibility-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let remember = toml::Value::Table(toml::toml! { visible = true
-        remember_visibility = true });
+        let remember = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                "
+            visible = true
+                   remember_visibility = true 
+            ",
+            )
+            .unwrap(),
+        );
         let resources = runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
         let presentation =
             SidebarPresentation::install_for_runtime(Some(&remember), &resources).unwrap();
@@ -4193,8 +4202,15 @@ mod tests {
         assert!(!sidebar_split_visible(&by_default));
 
         // Turned off, the configured default applies.
-        let forget = toml::Value::Table(toml::toml! { visible = true
-        remember_visibility = false });
+        let forget = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                "
+            visible = true
+                   remember_visibility = false 
+            ",
+            )
+            .unwrap(),
+        );
         let forgetful = runtime_resources(one_tab(Uuid::from_u128(0x500)), Some(directory.clone()));
         let _forgetful =
             SidebarPresentation::install_for_runtime(Some(&forget), &forgetful).unwrap();
@@ -4204,28 +4220,34 @@ mod tests {
 
     #[test]
     fn configured_hidden_sidebar_starts_hidden_and_rejects_non_boolean_settings() {
-        let hidden = toml::Value::Table(toml::toml! { visible = false });
+        let hidden = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>("visible = false").unwrap(),
+        );
         assert!(!Settings::parse(Some(&hidden)).unwrap().visibility.visible);
-        let invalid = toml::Value::Table(toml::toml! { remember_visibility = "yes" });
+        let invalid = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(r#"remember_visibility = "yes""#).unwrap(),
+        );
         assert!(Settings::parse(Some(&invalid)).is_err());
     }
 
     #[test]
     fn settings_validate_width_bounds() {
-        let settings: toml::Value =
-            toml::from_str("placement = 'right'\nwidth = 24\nmaximum_width = 40").unwrap();
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str("placement = 'right'\nwidth = 24\nmaximum_width = 40").unwrap();
         let settings = Settings::parse(Some(&settings)).unwrap();
         assert_eq!(settings.placement, Placement::Right);
         assert_eq!(settings.title_template, "{state_icon} {name}");
         assert_eq!(settings.collapse_below_width, 80);
-        let invalid: toml::Value =
-            toml::from_str("width = 10\ncollapsed_width = 12\nmaximum_width = 40").unwrap();
+        let invalid: bmux_toml::Value =
+            bmux_toml::from_str("width = 10\ncollapsed_width = 12\nmaximum_width = 40").unwrap();
         assert!(Settings::parse(Some(&invalid)).is_err());
         // A strip as wide as the expanded sidebar could not be told from it.
-        let equal: toml::Value = toml::from_str("width = 12\ncollapsed_width = 12").unwrap();
+        let equal: bmux_toml::Value =
+            bmux_toml::from_str("width = 12\ncollapsed_width = 12").unwrap();
         assert!(Settings::parse(Some(&equal)).is_err());
         // The removed `minimum_width` is ignored (with a warning).
-        let removed: toml::Value = toml::from_str("width = 24\nminimum_width = 12").unwrap();
+        let removed: bmux_toml::Value =
+            bmux_toml::from_str("width = 24\nminimum_width = 12").unwrap();
         assert_eq!(Settings::parse(Some(&removed)).unwrap().width, 24);
     }
 
@@ -4293,7 +4315,9 @@ mod tests {
         };
         assert_eq!(render(true), format!("{FOLDER_ICON}~/bmux "));
         assert_eq!(render(false), "~/bmux ");
-        let off = toml::Value::Table(toml::toml! { icons = false });
+        let off = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>("icons = false").unwrap(),
+        );
         assert!(!Settings::parse(Some(&off)).unwrap().icons);
         assert!(Settings::default().icons);
     }
@@ -5005,9 +5029,14 @@ mod tests {
         });
         assert!(('⠀'..='⣿').contains(&spinning), "{spinning:?}");
         assert_eq!(glyph(grouped()), '◉');
-        let parsed = Settings::parse(Some(&toml::Value::Table(toml::toml! {
+        let parsed = Settings::parse(Some(&bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             working_indicator = "static"
-        })))
+            "#,
+            )
+            .unwrap(),
+        )))
         .unwrap();
         assert_eq!(parsed.working_indicator, WorkingIndicator::Static);
         assert_eq!(
@@ -5015,9 +5044,14 @@ mod tests {
             WorkingIndicator::Spinner
         );
         assert!(
-            Settings::parse(Some(&toml::Value::Table(toml::toml! {
+            Settings::parse(Some(&bmux_toml::Value::Table(
+                bmux_toml::from_str::<bmux_toml::Table>(
+                    r#"
                 working_indicator = "blink"
-            })))
+                "#,
+                )
+                .unwrap()
+            )))
             .is_err()
         );
         // The spinner animates only while a working tab can be on screen.
@@ -5054,9 +5088,14 @@ mod tests {
         assert_eq!(card_rows(&state), 1 + 2);
         let text = surface_text(&build_surface(&state, 1), 16, 3);
         assert_eq!(text[2], "  ◆ review", "no summary beside the name");
-        let parsed = Settings::parse(Some(&toml::Value::Table(toml::toml! {
+        let parsed = Settings::parse(Some(&bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             density = "compact"
-        })))
+            "#,
+            )
+            .unwrap(),
+        )))
         .unwrap();
         assert_eq!(parsed.density, Density::Compact);
     }
@@ -5147,11 +5186,16 @@ mod tests {
     /// Workspaces take their configured colors, others one from their name.
     #[test]
     fn workspace_colors_can_be_configured() {
-        let parsed = Settings::parse(Some(&toml::Value::Table(toml::toml! {
+        let parsed = Settings::parse(Some(&bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r##"
             [workspace_colors]
             bmux = "bright-green"
             notes = "#ff8800"
-        })))
+            "##,
+            )
+            .unwrap(),
+        )))
         .unwrap();
         assert_eq!(
             parsed.workspace_colors.get("bmux"),
@@ -5174,10 +5218,15 @@ mod tests {
             Some(RenderColor::Named(RenderNamedColor::BrightGreen))
         );
         assert!(
-            Settings::parse(Some(&toml::Value::Table(toml::toml! {
+            Settings::parse(Some(&bmux_toml::Value::Table(
+                bmux_toml::from_str::<bmux_toml::Table>(
+                    r#"
                 [workspace_colors]
                 bmux = "teal"
-            })))
+                "#,
+                )
+                .unwrap()
+            )))
             .is_err()
         );
     }
@@ -5371,11 +5420,16 @@ mod tests {
 
     #[test]
     fn follow_focus_keeps_pins_open_and_reapplies_on_workspace_change() {
-        let options = toml::Value::Table(toml::toml! {
+        let options = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             grouping = "workspace"
             workspace_visibility = "follow_focus"
             pinned_workspaces = ["notes"]
-        });
+            "#,
+            )
+            .unwrap(),
+        );
         let mut state = grouped_state(Settings::parse(Some(&options)).unwrap(), None);
         let text =
             |state: &CompanionState| surface_text(&build_surface(state, 1), 32, 12).join("\n");
@@ -5419,11 +5473,16 @@ mod tests {
 
     #[test]
     fn follow_attention_opens_background_groups_and_filter_keeps_their_full_counts() {
-        let options = toml::Value::Table(toml::toml! {
+        let options = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             grouping = "workspace"
             workspace_visibility = "follow_focus_and_attention"
             other_workspace_tabs = "active"
-        });
+            "#,
+            )
+            .unwrap(),
+        );
         let settings = Settings::parse(Some(&options)).unwrap();
         let mut state = grouped_state(settings, None);
         let text =
@@ -5888,11 +5947,14 @@ mod tests {
                 std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default());
             let input = std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new());
             let surfaces = std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4));
-            let mut settings = toml::map::Map::new();
-            settings.insert("visible".into(), toml::Value::Boolean(true));
-            settings.insert("placement".into(), toml::Value::String(placement.into()));
+            let mut settings = bmux_toml::Table::new();
+            settings.insert("visible".into(), bmux_toml::Value::Boolean(true));
+            settings.insert(
+                "placement".into(),
+                bmux_toml::Value::String(placement.into()),
+            );
             let presentation = SidebarPresentation::install_with_state(
-                Some(&toml::Value::Table(settings)),
+                Some(&bmux_toml::Value::Table(settings)),
                 layouts.clone(),
                 allocations.clone(),
                 input.clone(),
@@ -6260,8 +6322,10 @@ mod tests {
             "grouping = 'workspace'\nworkspace_visibility = 'follow_focus'",
             "grouping = 'workspace'\nother_workspace_tabs = 'active'",
         ] {
-            let mut settings =
-                Settings::parse(Some(&toml::from_str::<toml::Value>(options).unwrap())).unwrap();
+            let mut settings = Settings::parse(Some(
+                &bmux_toml::from_str::<bmux_toml::Value>(options).unwrap(),
+            ))
+            .unwrap();
             settings.visibility.visible = true;
             settings.working_indicator = WorkingIndicator::Static;
             let mut state = CompanionState::new(settings, None);

@@ -56,14 +56,14 @@ fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn snapshot(bterm_snapshot: &[u8]) -> Result<toml::Value> {
+fn snapshot(bterm_snapshot: &[u8]) -> Result<bmux_toml::Value> {
     let value = crate::application_execution::inherited_application_configuration(
         bterm_snapshot,
         &ConfigPaths::default(),
         &bmux_config::ConfigLoadOverrides::for_process(),
     )?;
     // Reading plugin artifacts is distinct from sharing their writable state.
-    let config: BmuxConfig = value.clone().try_into()?;
+    let config: BmuxConfig = bmux_toml::from_value(value.clone())?;
     let roots = super::super::plugin_runtime::resolve_plugin_search_paths(
         &config,
         &ConfigPaths::default(),
@@ -71,21 +71,21 @@ fn snapshot(bterm_snapshot: &[u8]) -> Result<toml::Value> {
     snapshot_value(value, roots)
 }
 
-fn snapshot_value(mut value: toml::Value, roots: Vec<PathBuf>) -> Result<toml::Value> {
+fn snapshot_value(mut value: bmux_toml::Value, roots: Vec<PathBuf>) -> Result<bmux_toml::Value> {
     let plugins = value
         .as_table_mut()
         .context("configuration must be a table")?
-        .entry("plugins")
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        .entry("plugins".to_owned())
+        .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
     plugins
         .as_table_mut()
         .context("plugins must be a table")?
         .insert(
             "search_paths".into(),
-            toml::Value::Array(
+            bmux_toml::Value::Array(
                 roots
                     .into_iter()
-                    .map(|path| toml::Value::String(path.to_string_lossy().into_owned()))
+                    .map(|path| bmux_toml::Value::String(path.to_string_lossy().into_owned()))
                     .collect(),
             ),
         );
@@ -98,16 +98,16 @@ fn snapshot_value(mut value: toml::Value, roots: Vec<PathBuf>) -> Result<toml::V
         .context("configuration must be a table")?;
     for key in ["plugins", "settings", "bmux.connections", "remote"] {
         table = table
-            .entry(key)
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .entry(key.to_owned())
+            .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()))
             .as_table_mut()
             .with_context(|| format!("{key} must be a table"))?;
     }
     table.insert(
         "allow_full_runtime_ingress".into(),
-        toml::Value::Boolean(false),
+        bmux_toml::Value::Boolean(false),
     );
-    table.insert("auto_start".into(), toml::Value::Boolean(false));
+    table.insert("auto_start".into(), bmux_toml::Value::Boolean(false));
     Ok(value)
 }
 
@@ -157,7 +157,7 @@ pub async fn run_inherited_sandbox(
     }
     private_write(
         &sandbox.config_paths.config_file(),
-        toml::to_string(&config)?.as_bytes(),
+        bmux_toml::to_string(&config)?.as_bytes(),
     )?;
     private_write(
         &sandbox.root_dir.join("bterm-configuration.json"),
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn snapshot_preserves_unknown_settings_and_disables_remote_access() {
-        let original: toml::Value = toml::from_str(
+        let original: bmux_toml::Value = bmux_toml::from_str(
             "[plugins.settings.\"bmux.connections\".remote]\nallow_full_runtime_ingress = true\nauto_start = true\n[plugins.custom]\nopaque = ['one', 'two']\n",
         ).unwrap();
         let value = snapshot_value(original.clone(), vec![PathBuf::from("/plugins")]).unwrap();

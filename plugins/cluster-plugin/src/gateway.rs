@@ -1550,9 +1550,8 @@ fn cluster_gateway_settings_from_context(
         .settings
         .clone()
         .or_else(|| config.plugins.settings.get("bmux.cluster").cloned())
-        .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
-    settings
-        .try_into()
+        .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+    bmux_toml::from_value(settings)
         .map_err(|error| bmux_error::err!("invalid bmux.cluster settings: {error}"))
 }
 

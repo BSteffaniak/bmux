@@ -8,8 +8,9 @@ use switchy_digest::Sha256;
 
 pub fn inputs(root: &Path) -> io::Result<Vec<PathBuf>> {
     confined_file(root, Path::new("Cargo.toml"))?;
-    let workspace = toml::from_str::<toml::Value>(&fs::read_to_string(root.join("Cargo.toml"))?)
-        .map_err(io::Error::other)?;
+    let workspace =
+        bmux_toml::from_str::<bmux_toml::Value>(&fs::read_to_string(root.join("Cargo.toml"))?)
+            .map_err(io::Error::other)?;
     let mut files = BTreeSet::new();
     for name in [
         "Cargo.toml",
@@ -32,8 +33,9 @@ pub fn inputs(root: &Path) -> io::Result<Vec<PathBuf>> {
         }
         let manifest = package.join("Cargo.toml");
         confined_file(root, &manifest)?;
-        let value = toml::from_str::<toml::Value>(&fs::read_to_string(root.join(&manifest))?)
-            .map_err(io::Error::other)?;
+        let value =
+            bmux_toml::from_str::<bmux_toml::Value>(&fs::read_to_string(root.join(&manifest))?)
+                .map_err(io::Error::other)?;
         files.insert(manifest);
         for name in ["src", "browser", "build.rs"] {
             collect(root, &package.join(name), &mut files)?;
@@ -50,8 +52,8 @@ pub fn inputs(root: &Path) -> io::Result<Vec<PathBuf>> {
 
 fn dependencies(
     root: &Path,
-    value: &toml::Value,
-    workspace: &toml::Value,
+    value: &bmux_toml::Value,
+    workspace: &bmux_toml::Value,
     package: &Path,
     pending: &mut VecDeque<PathBuf>,
 ) -> io::Result<()> {
@@ -63,13 +65,13 @@ fn dependencies(
             if let Some(deps) = value.as_table() {
                 for (name, spec) in deps {
                     let inherited =
-                        spec.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+                        spec.get("workspace").and_then(bmux_toml::Value::as_bool) == Some(true);
                     let spec = if inherited {
                         &workspace["workspace"]["dependencies"][name]
                     } else {
                         spec
                     };
-                    if let Some(path) = spec.get("path").and_then(toml::Value::as_str) {
+                    if let Some(path) = spec.get("path").and_then(bmux_toml::Value::as_str) {
                         let base = if inherited { Path::new("") } else { package };
                         pending.push_back(dependency_path(root, base, Path::new(path))?);
                     }

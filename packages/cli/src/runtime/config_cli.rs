@@ -58,14 +58,15 @@ pub(super) fn run_config_show(as_json: bool) -> Result<u8> {
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &toml::Value::try_from(&config).context("failed to serialize config")?
+                &bmux_toml::to_value(&config).context("failed to serialize config")?
             )
             .context("failed to encode config json")?
         );
         return Ok(0);
     }
 
-    let toml_str = toml::to_string_pretty(&config).context("failed to serialize config to TOML")?;
+    let toml_str =
+        bmux_toml::to_string_pretty(&config).context("failed to serialize config to TOML")?;
     print!("{toml_str}");
     Ok(0)
 }
@@ -103,7 +104,7 @@ pub(super) fn run_config_scope_explain(
                 "sources": explain.sources,
                 "composition": explain.resolution,
                 "config": toml_value_to_json(
-                    &toml::Value::try_from(&config).context("failed to serialize config")?,
+                    &bmux_toml::to_value(&config).context("failed to serialize config")?,
                 ),
             }))
             .context("failed to encode scoped config explain json")?
@@ -136,8 +137,7 @@ pub(super) fn run_config_scope_explain(
 
 pub(super) fn run_config_get(key: &str, as_json: bool) -> Result<u8> {
     let config = BmuxConfig::load().map_err(|e| bmux_error::err!("{e}"))?;
-    let table =
-        toml::Value::try_from(&config).context("failed to serialize config to TOML value")?;
+    let table = bmux_toml::to_value(&config).context("failed to serialize config to TOML value")?;
 
     let value = resolve_dotted_key(&table, key).with_context(|| format!("key not found: {key}"))?;
 
@@ -151,17 +151,17 @@ pub(super) fn run_config_get(key: &str, as_json: bool) -> Result<u8> {
     }
 
     match value {
-        toml::Value::String(s) => println!("{s}"),
-        toml::Value::Integer(i) => println!("{i}"),
-        toml::Value::Float(f) => println!("{f}"),
-        toml::Value::Boolean(b) => println!("{b}"),
-        toml::Value::Array(_) | toml::Value::Table(_) => {
+        bmux_toml::Value::String(s) => println!("{s}"),
+        bmux_toml::Value::Integer(i) => println!("{i}"),
+        bmux_toml::Value::Float(f) => println!("{f}"),
+        bmux_toml::Value::Boolean(b) => println!("{b}"),
+        bmux_toml::Value::Array(_) | bmux_toml::Value::Table(_) => {
             print!(
                 "{}",
-                toml::to_string_pretty(value).context("failed to format value as TOML")?
+                bmux_toml::to_string_pretty(value).context("failed to format value as TOML")?
             );
         }
-        toml::Value::Datetime(dt) => println!("{dt}"),
+        bmux_toml::Value::Datetime(dt) => println!("{dt}"),
     }
     Ok(0)
 }
@@ -177,7 +177,7 @@ pub(super) fn run_config_set(key: &str, raw_value: &str) -> Result<u8> {
         String::new()
     };
 
-    let mut doc: toml_edit::DocumentMut = source
+    let mut doc: bmux_toml::edit::Document = source
         .parse()
         .with_context(|| format!("failed to parse {}", path.display()))?;
 
@@ -220,7 +220,7 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
     let path = config_file_path();
     let (config, resolution) = BmuxConfig::load_from_path_with_resolution(&path, Some(profile))
         .map_err(|e| bmux_error::err!("{e}"))?;
-    let value = toml::Value::try_from(&config).context("failed to serialize config")?;
+    let value = bmux_toml::to_value(&config).context("failed to serialize config")?;
     if as_json {
         println!(
             "{}",
@@ -236,7 +236,8 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
         if let Some(source) = resolution.selected_profile_source {
             println!("source: {source}");
         }
-        let rendered = toml::to_string_pretty(&value).context("failed to render profile config")?;
+        let rendered =
+            bmux_toml::to_string_pretty(&value).context("failed to render profile config")?;
         print!("{rendered}");
     }
     Ok(0)
@@ -334,8 +335,8 @@ pub(super) fn run_config_profiles_diff(from: &str, to: &str, as_json: bool) -> R
     let (to_config, _) = BmuxConfig::load_from_path_with_resolution(&path, Some(to))
         .map_err(|e| bmux_error::err!("{e}"))?;
     let from_value =
-        toml::Value::try_from(&from_config).context("failed to serialize from config")?;
-    let to_value = toml::Value::try_from(&to_config).context("failed to serialize to config")?;
+        bmux_toml::to_value(&from_config).context("failed to serialize from config")?;
+    let to_value = bmux_toml::to_value(&to_config).context("failed to serialize to config")?;
     let changed_paths = diff_toml_paths(&from_value, &to_value);
     let top_level_changes = summarize_top_level_changes(&changed_paths);
     if as_json {
@@ -482,9 +483,9 @@ pub(super) fn run_config_profiles_switch(
             .map_err(|e| bmux_error::err!("{e}"))?;
 
     let before_value =
-        toml::Value::try_from(&before_config).context("failed to serialize previous config")?;
+        bmux_toml::to_value(&before_config).context("failed to serialize previous config")?;
     let after_value =
-        toml::Value::try_from(&after_config).context("failed to serialize switched config")?;
+        bmux_toml::to_value(&after_config).context("failed to serialize switched config")?;
     let changed_paths = diff_toml_paths(&before_value, &after_value);
 
     if !dry_run {
@@ -540,15 +541,13 @@ pub(super) fn run_config_profiles_set_active_at_path(
         String::new()
     };
 
-    let mut doc: toml_edit::DocumentMut = source
+    let mut doc: bmux_toml::edit::Document = source
         .parse()
         .with_context(|| format!("failed to parse {}", path.display()))?;
     set_dotted_key(
         &mut doc,
         "composition.active_profile",
-        toml_edit::value(profile)
-            .into_value()
-            .expect("string value"),
+        bmux_toml::edit::Value::from(profile),
     )
     .context("failed setting composition.active_profile")?;
 
@@ -561,7 +560,7 @@ pub(super) fn run_config_profiles_set_active_at_path(
     Ok(())
 }
 
-fn resolve_dotted_key<'a>(table: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+fn resolve_dotted_key<'a>(table: &'a bmux_toml::Value, key: &str) -> Option<&'a bmux_toml::Value> {
     let mut current = table;
     for segment in key.split('.') {
         current = current.as_table()?.get(segment)?;
@@ -569,17 +568,17 @@ fn resolve_dotted_key<'a>(table: &'a toml::Value, key: &str) -> Option<&'a toml:
     Some(current)
 }
 
-fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
+fn toml_value_to_json(value: &bmux_toml::Value) -> serde_json::Value {
     match value {
-        toml::Value::String(s) => serde_json::Value::String(s.clone()),
-        toml::Value::Integer(i) => serde_json::json!(i),
-        toml::Value::Float(f) => serde_json::json!(f),
-        toml::Value::Boolean(b) => serde_json::json!(b),
-        toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
-        toml::Value::Array(arr) => {
+        bmux_toml::Value::String(s) => serde_json::Value::String(s.clone()),
+        bmux_toml::Value::Integer(i) => serde_json::json!(i),
+        bmux_toml::Value::Float(f) => serde_json::json!(f),
+        bmux_toml::Value::Boolean(b) => serde_json::json!(b),
+        bmux_toml::Value::Datetime(dt) => serde_json::Value::String(dt.to_string()),
+        bmux_toml::Value::Array(arr) => {
             serde_json::Value::Array(arr.iter().map(toml_value_to_json).collect())
         }
-        toml::Value::Table(tbl) => {
+        bmux_toml::Value::Table(tbl) => {
             let map = tbl
                 .iter()
                 .map(|(k, v)| (k.clone(), toml_value_to_json(v)))
@@ -590,15 +589,15 @@ fn toml_value_to_json(value: &toml::Value) -> serde_json::Value {
 }
 
 fn collect_toml_diff_paths(
-    before: Option<&toml::Value>,
-    after: Option<&toml::Value>,
+    before: Option<&bmux_toml::Value>,
+    after: Option<&bmux_toml::Value>,
     prefix: &str,
     out: &mut BTreeSet<String>,
 ) {
     match (before, after) {
         (None, None) => {}
         (Some(left), Some(right)) if left == right => {}
-        (Some(toml::Value::Table(left)), Some(toml::Value::Table(right))) => {
+        (Some(bmux_toml::Value::Table(left)), Some(bmux_toml::Value::Table(right))) => {
             let keys = left
                 .keys()
                 .chain(right.keys())
@@ -623,7 +622,7 @@ fn collect_toml_diff_paths(
     }
 }
 
-fn diff_toml_paths(before: &toml::Value, after: &toml::Value) -> Vec<String> {
+fn diff_toml_paths(before: &bmux_toml::Value, after: &bmux_toml::Value) -> Vec<String> {
     let mut out = BTreeSet::new();
     collect_toml_diff_paths(Some(before), Some(after), "", &mut out);
     out.into_iter().collect()
@@ -709,41 +708,44 @@ fn global_vs_mode_conflict_warnings(config: &BmuxConfig) -> Vec<String> {
     warnings
 }
 
-fn parse_cli_value(raw: &str) -> toml_edit::Value {
+fn parse_cli_value(raw: &str) -> bmux_toml::edit::Value {
     if raw.eq_ignore_ascii_case("true") {
-        return toml_edit::value(true).into_value().unwrap();
+        return bmux_toml::edit::Value::from(true);
     }
     if raw.eq_ignore_ascii_case("false") {
-        return toml_edit::value(false).into_value().unwrap();
+        return bmux_toml::edit::Value::from(false);
     }
     if let Ok(i) = raw.parse::<i64>() {
-        return toml_edit::value(i).into_value().unwrap();
+        return bmux_toml::edit::Value::from(i);
     }
     if let Ok(f) = raw.parse::<f64>()
         && raw.contains('.')
     {
-        return toml_edit::value(f).into_value().unwrap();
+        return bmux_toml::edit::Value::from(f);
     }
-    toml_edit::value(raw).into_value().unwrap()
+    bmux_toml::edit::Value::from(raw)
 }
 
 fn set_dotted_key(
-    doc: &mut toml_edit::DocumentMut,
+    doc: &mut bmux_toml::edit::Document,
     key: &str,
-    value: toml_edit::Value,
+    value: bmux_toml::edit::Value,
 ) -> Result<()> {
     let segments: Vec<&str> = key.split('.').collect();
     if segments.is_empty() {
         bmux_error::bail!("key must not be empty");
     }
 
-    let mut table = doc.as_table_mut();
+    let mut table = doc.root_mut();
     for &segment in &segments[..segments.len() - 1] {
         if !table.contains_key(segment) {
-            table.insert(segment, toml_edit::Item::Table(toml_edit::Table::new()));
+            table.insert(
+                segment,
+                bmux_toml::edit::Item::Table(bmux_toml::edit::Table::new()),
+            );
         }
         match table.get_mut(segment) {
-            Some(toml_edit::Item::Table(t)) => table = t,
+            Some(bmux_toml::edit::Item::Table(t)) => table = t,
             Some(_) => bmux_error::bail!(
                 "cannot traverse into non-table key '{segment}' while setting '{key}'"
             ),
@@ -752,7 +754,7 @@ fn set_dotted_key(
     }
 
     let leaf = segments.last().unwrap();
-    table[*leaf] = toml_edit::Item::Value(value);
+    table[*leaf] = bmux_toml::edit::Item::Value(value);
     Ok(())
 }
 
@@ -762,7 +764,7 @@ mod tests {
     use super::*;
     #[test]
     fn resolve_dotted_key_traverses_nested_tables() {
-        let input: toml::Value = toml::from_str(
+        let input: bmux_toml::Value = bmux_toml::from_str(
             r"
             [plugins]
             max_loaded = 2
@@ -775,11 +777,11 @@ mod tests {
 
         assert_eq!(
             resolve_dotted_key(&input, "plugins.max_loaded"),
-            Some(&toml::Value::Integer(2))
+            Some(&bmux_toml::Value::Integer(2))
         );
         assert_eq!(
             resolve_dotted_key(&input, "behavior.mouse.enabled"),
-            Some(&toml::Value::Boolean(true))
+            Some(&bmux_toml::Value::Boolean(true))
         );
         assert!(resolve_dotted_key(&input, "nonexistent.key").is_none());
     }
@@ -797,11 +799,11 @@ mod tests {
 
     #[test]
     fn set_dotted_key_creates_intermediate_tables() {
-        let mut doc: toml_edit::DocumentMut = "".parse().unwrap();
+        let mut doc: bmux_toml::edit::Document = "".parse().unwrap();
         set_dotted_key(
             &mut doc,
             "plugins.max_loaded",
-            toml_edit::value(20).into_value().unwrap(),
+            bmux_toml::edit::Value::from(20),
         )
         .unwrap();
         let output = doc.to_string();
@@ -811,11 +813,11 @@ mod tests {
 
     #[test]
     fn set_dotted_key_preserves_existing_content() {
-        let mut doc: toml_edit::DocumentMut = "[general]\nshell = \"bash\"\n".parse().unwrap();
+        let mut doc: bmux_toml::edit::Document = "[general]\nshell = \"bash\"\n".parse().unwrap();
         set_dotted_key(
             &mut doc,
             "general.scrollback_limit",
-            toml_edit::value(5000).into_value().unwrap(),
+            bmux_toml::edit::Value::from(5000),
         )
         .unwrap();
         let output = doc.to_string();

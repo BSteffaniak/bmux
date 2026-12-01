@@ -655,15 +655,15 @@ pub fn metadata_with_host_io(
     services: &[ServiceInterfaceDescriptor],
     host_io: &[crate::rt::io::HostIo],
 ) -> Result<crate::definition::PluginMetadata> {
-    let mut value: toml::Table =
-        toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+    let mut value: bmux_toml::Table =
+        bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
     if !host_io.is_empty() {
         let mut declared = host_io.to_vec();
         declared.sort_unstable();
         declared.dedup();
         value.insert(
             "host_io".into(),
-            toml::Value::try_from(&declared).map_err(|error| Error::failed(error.to_string()))?,
+            bmux_toml::to_value(&declared).map_err(|error| Error::failed(error.to_string()))?,
         );
     }
     let modeled = services
@@ -682,17 +682,18 @@ pub fn metadata_with_host_io(
     if !modeled.is_empty() {
         value.insert(
             "modeled_service_contracts".into(),
-            toml::Value::try_from(&modeled).map_err(|error| Error::failed(error.to_string()))?,
+            bmux_toml::to_value(&modeled).map_err(|error| Error::failed(error.to_string()))?,
         );
     }
     let contracts = negotiation_contracts(&value, &modeled)?;
     if !contracts.is_empty() {
         value.insert(
             "contracts".into(),
-            toml::Value::try_from(&contracts).map_err(|error| Error::failed(error.to_string()))?,
+            bmux_toml::to_value(&contracts).map_err(|error| Error::failed(error.to_string()))?,
         );
     }
-    let manifest = toml::to_string(&value).map_err(|error| Error::failed(error.to_string()))?;
+    let manifest =
+        bmux_toml::to_string(&value).map_err(|error| Error::failed(error.to_string()))?;
     identity_metadata(&manifest)
 }
 
@@ -700,13 +701,13 @@ pub fn metadata_with_host_io(
 /// modeled `<name>/v<N>` interface (major `N`). An explicit entry for the same
 /// interface must agree.
 fn negotiation_contracts(
-    manifest: &toml::Table,
+    manifest: &bmux_toml::Table,
     modeled: &[crate::definition::DeclaredServiceContract],
 ) -> Result<Vec<crate::definition::ContractDescriptor>> {
     let mut contracts = manifest
         .get("contracts")
         .cloned()
-        .map(toml::Value::try_into::<Vec<crate::definition::ContractDescriptor>>)
+        .map(bmux_toml::from_value::<Vec<crate::definition::ContractDescriptor>>)
         .transpose()
         .map_err(|error| Error::failed(error.to_string()))?
         .unwrap_or_default();
@@ -753,7 +754,7 @@ fn identity_metadata(manifest: &str) -> Result<crate::definition::PluginMetadata
         contracts: Vec<crate::definition::ContractDescriptor>,
     }
     let mut identity: Identity =
-        toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+        bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
     // Capabilities are a set; hosts read them in canonical (sorted) order.
     identity.required_capabilities.sort();
     identity.required_capabilities.dedup();

@@ -162,7 +162,7 @@ struct ThemeView {
     preview: std::sync::Arc<std::sync::Mutex<Option<ThemePreview>>>,
     preview_sequence: std::sync::Arc<std::sync::atomic::AtomicU64>,
     recovery_required: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    refreshed_settings: std::sync::Mutex<Option<toml::Value>>,
+    refreshed_settings: std::sync::Mutex<Option<bmux_toml::Value>>,
 }
 
 impl ThemeView {
@@ -529,13 +529,13 @@ impl ThemeView {
             .settings
             .get("bmux.theme")
             .cloned()
-            .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
+            .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
         let settings: ThemePluginSettings = config
             .plugins
             .settings
             .get("bmux.theme")
             .cloned()
-            .map(toml::Value::try_into)
+            .map(bmux_toml::from_value)
             .transpose()
             .map_err(|error| format!("invalid theme settings: {error}"))?
             .unwrap_or_default();
@@ -777,7 +777,7 @@ struct ThemeConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     modes: BTreeMap<String, Self>,
     #[serde(rename = "plugins", skip_serializing_if = "BTreeMap::is_empty")]
-    plugins: BTreeMap<String, toml::Value>,
+    plugins: BTreeMap<String, bmux_toml::Value>,
     #[serde(skip_serializing_if = "ThemeSettingsConfig::is_empty")]
     settings: ThemeSettingsConfig,
 }
@@ -855,7 +855,7 @@ struct ThemeSettingsFormFieldSpec {
     label: String,
     #[serde(rename = "type")]
     field_type: ThemeSettingsFormFieldType,
-    default: Option<toml::Value>,
+    default: Option<bmux_toml::Value>,
     min: Option<i64>,
     max: Option<i64>,
     placeholder: Option<String>,
@@ -1012,11 +1012,11 @@ struct ThemePluginSettings {
     #[serde(default)]
     persistence: ThemePersistence,
     #[serde(default)]
-    components: BTreeMap<String, toml::Value>,
+    components: BTreeMap<String, bmux_toml::Value>,
     #[serde(default)]
-    component_targets: BTreeMap<String, toml::Value>,
+    component_targets: BTreeMap<String, bmux_toml::Value>,
     #[serde(default)]
-    theme_settings: BTreeMap<String, toml::Value>,
+    theme_settings: BTreeMap<String, bmux_toml::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -1029,7 +1029,7 @@ struct ThemeCatalogEntry {
 struct ResolvedTheme {
     external_payloads: BTreeMap<String, ThemeSettingsPayload>,
     appearance: RuntimeAppearance,
-    plugins: BTreeMap<String, toml::Value>,
+    plugins: BTreeMap<String, bmux_toml::Value>,
     settings: ThemeSettingsConfig,
 }
 
@@ -1063,13 +1063,13 @@ struct ApplyThemeExtensionArgs {
 }
 
 trait ThemeHostContext: HostRuntimeApi {
-    fn settings_value(&self) -> Option<&toml::Value>;
+    fn settings_value(&self) -> Option<&bmux_toml::Value>;
 
     fn connection_info(&self) -> &HostConnectionInfo;
 }
 
 impl ThemeHostContext for NativeLifecycleContext {
-    fn settings_value(&self) -> Option<&toml::Value> {
+    fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
 
@@ -1079,7 +1079,7 @@ impl ThemeHostContext for NativeLifecycleContext {
 }
 
 impl ThemeHostContext for NativeCommandContext {
-    fn settings_value(&self) -> Option<&toml::Value> {
+    fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
 
@@ -1089,7 +1089,7 @@ impl ThemeHostContext for NativeCommandContext {
 }
 
 impl ThemeHostContext for NativeServiceContext {
-    fn settings_value(&self) -> Option<&toml::Value> {
+    fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
 
@@ -1815,18 +1815,18 @@ fn component_theme_settings_defaults(
     let Some(components) = theme
         .plugins
         .get("bmux.decoration")
-        .and_then(toml::Value::as_table)
+        .and_then(bmux_toml::Value::as_table)
         .and_then(|extension| extension.get("components"))
-        .and_then(toml::Value::as_table)
+        .and_then(bmux_toml::Value::as_table)
     else {
         return ThemeSettingsPayload { json: Vec::new() };
     };
     for component_id in &spec.components {
         let Some(settings) = components
             .get(component_id)
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|component| component.get("settings"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
         else {
             continue;
         };
@@ -1915,7 +1915,7 @@ fn builtin_theme_settings_form_field(
         ThemeSettingsFormFieldType::Integer => bmux_plugin_sdk::PromptFormFieldKind::Integer {
             initial_value: default
                 .as_ref()
-                .and_then(toml::Value::as_integer)
+                .and_then(bmux_toml::Value::as_integer)
                 .unwrap_or(0),
             min: field.min,
             max: field.max,
@@ -1932,45 +1932,45 @@ fn builtin_theme_settings_form_field(
     bmux_plugin_sdk::PromptFormField::new(field.key.clone(), field.label.clone(), kind)
 }
 
-fn json_to_toml_value(value: &serde_json::Value) -> toml::Value {
+fn json_to_toml_value(value: &serde_json::Value) -> bmux_toml::Value {
     match value {
-        serde_json::Value::Bool(value) => toml::Value::Boolean(*value),
+        serde_json::Value::Bool(value) => bmux_toml::Value::Boolean(*value),
         serde_json::Value::Number(value) => value.as_i64().map_or_else(
-            || toml::Value::String(value.to_string()),
-            toml::Value::Integer,
+            || bmux_toml::Value::String(value.to_string()),
+            bmux_toml::Value::Integer,
         ),
-        serde_json::Value::String(value) => toml::Value::String(value.clone()),
-        other => toml::Value::String(other.to_string()),
+        serde_json::Value::String(value) => bmux_toml::Value::String(value.clone()),
+        other => bmux_toml::Value::String(other.to_string()),
     }
 }
 
-fn toml_to_json_value(value: &toml::Value) -> serde_json::Value {
+fn toml_to_json_value(value: &bmux_toml::Value) -> serde_json::Value {
     match value {
-        toml::Value::Boolean(value) => serde_json::Value::Bool(*value),
-        toml::Value::Integer(value) => serde_json::Value::Number((*value).into()),
-        toml::Value::Float(value) => serde_json::Number::from_f64(*value).map_or_else(
+        bmux_toml::Value::Boolean(value) => serde_json::Value::Bool(*value),
+        bmux_toml::Value::Integer(value) => serde_json::Value::Number((*value).into()),
+        bmux_toml::Value::Float(value) => serde_json::Number::from_f64(*value).map_or_else(
             || serde_json::Value::String(value.to_string()),
             serde_json::Value::Number,
         ),
-        toml::Value::String(value) => serde_json::Value::String(value.clone()),
-        toml::Value::Array(values) => {
+        bmux_toml::Value::String(value) => serde_json::Value::String(value.clone()),
+        bmux_toml::Value::Array(values) => {
             serde_json::Value::Array(values.iter().map(toml_to_json_value).collect())
         }
-        toml::Value::Table(values) => serde_json::Value::Object(
+        bmux_toml::Value::Table(values) => serde_json::Value::Object(
             values
                 .iter()
                 .map(|(key, value)| (key.clone(), toml_to_json_value(value)))
                 .collect(),
         ),
-        toml::Value::Datetime(value) => serde_json::Value::String(value.to_string()),
+        bmux_toml::Value::Datetime(value) => serde_json::Value::String(value.to_string()),
     }
 }
 
-fn toml_value_as_bool(value: &toml::Value) -> Option<bool> {
+fn toml_value_as_bool(value: &bmux_toml::Value) -> Option<bool> {
     match value {
-        toml::Value::Boolean(value) => Some(*value),
-        toml::Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
-        toml::Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
+        bmux_toml::Value::Boolean(value) => Some(*value),
+        bmux_toml::Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
+        bmux_toml::Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
         _ => None,
     }
 }
@@ -2010,9 +2010,9 @@ fn prompt_value_to_json(value: &bmux_plugin_sdk::PromptFormValue) -> serde_json:
     }
 }
 
-fn json_settings_to_toml(value: &serde_json::Value) -> toml::Value {
+fn json_settings_to_toml(value: &serde_json::Value) -> bmux_toml::Value {
     match value {
-        serde_json::Value::Object(map) => toml::Value::Table(
+        serde_json::Value::Object(map) => bmux_toml::Value::Table(
             map.iter()
                 .map(|(key, value)| (key.clone(), json_to_toml_value(value)))
                 .collect(),
@@ -2101,10 +2101,10 @@ where
     bmux_plugin_sdk::decode_service_message(&response)
 }
 
-fn try_parse_settings(settings: Option<&toml::Value>) -> Result<ThemePluginSettings, String> {
+fn try_parse_settings(settings: Option<&bmux_toml::Value>) -> Result<ThemePluginSettings, String> {
     settings
         .cloned()
-        .map(toml::Value::try_into)
+        .map(bmux_toml::from_value)
         .transpose()
         .map_err(|error| format!("invalid theme settings: {error}"))
         .map(Option::unwrap_or_default)
@@ -2428,7 +2428,7 @@ fn normalize_theme_name_list(names: &[String]) -> Vec<String> {
 
 fn apply_settings_component_overrides(
     theme: &mut ResolvedTheme,
-    components: &BTreeMap<String, toml::Value>,
+    components: &BTreeMap<String, bmux_toml::Value>,
 ) {
     if components.is_empty() {
         return;
@@ -2438,7 +2438,7 @@ fn apply_settings_component_overrides(
 
 fn apply_settings_component_target_overrides(
     theme: &mut ResolvedTheme,
-    targets: &BTreeMap<String, toml::Value>,
+    targets: &BTreeMap<String, bmux_toml::Value>,
 ) {
     if targets.is_empty() {
         return;
@@ -2452,7 +2452,7 @@ fn apply_settings_component_target_overrides(
             if component_target_pattern_matches(pattern, &component_id) {
                 components.insert(
                     component_id.clone(),
-                    toml::Value::Table(toml::map::Map::from_iter([(
+                    bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                         "target".to_string(),
                         target.clone(),
                     )])),
@@ -2487,7 +2487,7 @@ fn component_target_pattern_matches(pattern: &str, component_id: &str) -> bool {
 
 fn apply_theme_settings_component_overrides(
     theme: &mut ResolvedTheme,
-    theme_settings: &BTreeMap<String, toml::Value>,
+    theme_settings: &BTreeMap<String, bmux_toml::Value>,
 ) {
     if theme_settings.is_empty() {
         return;
@@ -2503,9 +2503,9 @@ fn apply_theme_settings_component_overrides(
         for component_id in &spec.components {
             components.insert(
                 component_id.clone(),
-                toml::Value::Table(toml::map::Map::from_iter([(
+                bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                     "settings".to_string(),
-                    toml::Value::Table(settings_table.clone()),
+                    bmux_toml::Value::Table(settings_table.clone()),
                 )])),
             );
         }
@@ -2513,7 +2513,7 @@ fn apply_theme_settings_component_overrides(
     merge_decoration_component_overrides(theme, &components);
 }
 
-fn component_settings_table(value: &toml::Value) -> Option<toml::map::Map<String, toml::Value>> {
+fn component_settings_table(value: &bmux_toml::Value) -> Option<bmux_toml::Table> {
     let table = value.as_table()?;
     Some(
         table
@@ -2521,26 +2521,26 @@ fn component_settings_table(value: &toml::Value) -> Option<toml::map::Map<String
             .map(|(key, value)| {
                 (
                     key.clone(),
-                    toml::Value::String(component_setting_string(value)),
+                    bmux_toml::Value::String(component_setting_string(value)),
                 )
             })
             .collect(),
     )
 }
 
-fn component_setting_string(value: &toml::Value) -> String {
+fn component_setting_string(value: &bmux_toml::Value) -> String {
     match value {
-        toml::Value::String(value) => value.clone(),
-        toml::Value::Integer(value) => value.to_string(),
-        toml::Value::Float(value) => value.to_string(),
-        toml::Value::Boolean(value) => value.to_string(),
+        bmux_toml::Value::String(value) => value.clone(),
+        bmux_toml::Value::Integer(value) => value.to_string(),
+        bmux_toml::Value::Float(value) => value.to_string(),
+        bmux_toml::Value::Boolean(value) => value.to_string(),
         other => other.to_string(),
     }
 }
 
 fn merge_decoration_component_overrides(
     theme: &mut ResolvedTheme,
-    components: &BTreeMap<String, toml::Value>,
+    components: &BTreeMap<String, bmux_toml::Value>,
 ) {
     if components.is_empty() {
         return;
@@ -2548,21 +2548,21 @@ fn merge_decoration_component_overrides(
     let components_table = components
         .iter()
         .map(|(id, value)| (id.clone(), value.clone()))
-        .collect::<toml::map::Map<_, _>>();
-    let overlay = toml::Value::Table(toml::map::Map::from_iter([(
+        .collect::<bmux_toml::Table>();
+    let overlay = bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
         "components".to_string(),
-        toml::Value::Table(components_table),
+        bmux_toml::Value::Table(components_table),
     )]));
     let extension = theme
         .plugins
         .entry("bmux.decoration".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+        .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
     merge_toml_value(extension, &overlay);
 }
 
 fn apply_theme_layer(
     appearance: &mut RuntimeAppearance,
-    plugins: &mut BTreeMap<String, toml::Value>,
+    plugins: &mut BTreeMap<String, bmux_toml::Value>,
     settings: &mut ThemeSettingsConfig,
     theme: &ThemeConfig,
 ) {
@@ -2583,7 +2583,7 @@ fn apply_theme_appearance_layer(appearance: &mut RuntimeAppearance, theme: &Them
 }
 
 fn apply_theme_component_layer(
-    plugins: &mut BTreeMap<String, toml::Value>,
+    plugins: &mut BTreeMap<String, bmux_toml::Value>,
     settings: &mut ThemeSettingsConfig,
     theme: &ThemeConfig,
 ) {
@@ -2603,8 +2603,8 @@ fn apply_theme_component_layer(
 }
 
 fn apply_theme_plugin_layer(
-    plugins: &mut BTreeMap<String, toml::Value>,
-    plugin_extensions: &BTreeMap<String, toml::Value>,
+    plugins: &mut BTreeMap<String, bmux_toml::Value>,
+    plugin_extensions: &BTreeMap<String, bmux_toml::Value>,
 ) {
     for (plugin_id, extension) in plugin_extensions {
         match plugins.get_mut(plugin_id) {
@@ -2616,7 +2616,7 @@ fn apply_theme_plugin_layer(
     }
 }
 
-fn appearance_only_plugin_extensions(theme: &ThemeConfig) -> BTreeMap<String, toml::Value> {
+fn appearance_only_plugin_extensions(theme: &ThemeConfig) -> BTreeMap<String, bmux_toml::Value> {
     theme
         .plugins
         .iter()
@@ -2630,7 +2630,10 @@ fn appearance_only_plugin_extensions(theme: &ThemeConfig) -> BTreeMap<String, to
         .collect()
 }
 
-fn appearance_only_plugin_extension(plugin_id: &str, extension: &toml::Value) -> toml::Value {
+fn appearance_only_plugin_extension(
+    plugin_id: &str,
+    extension: &bmux_toml::Value,
+) -> bmux_toml::Value {
     if plugin_id != "bmux.decoration" {
         return extension.clone();
     }
@@ -2647,10 +2650,13 @@ fn appearance_only_plugin_extension(plugin_id: &str, extension: &toml::Value) ->
     ] {
         filtered.remove(key);
     }
-    toml::Value::Table(filtered)
+    bmux_toml::Value::Table(filtered)
 }
 
-fn component_only_plugin_extension(plugin_id: &str, extension: &toml::Value) -> toml::Value {
+fn component_only_plugin_extension(
+    plugin_id: &str,
+    extension: &bmux_toml::Value,
+) -> bmux_toml::Value {
     if plugin_id != "bmux.decoration" {
         return extension.clone();
     }
@@ -2659,9 +2665,9 @@ fn component_only_plugin_extension(plugin_id: &str, extension: &toml::Value) -> 
     };
     let has_components = table
         .get("components")
-        .and_then(toml::Value::as_table)
+        .and_then(bmux_toml::Value::as_table)
         .is_some_and(|components| !components.is_empty());
-    let mut filtered = toml::map::Map::new();
+    let mut filtered = bmux_toml::Table::new();
     for key in [
         "components",
         "script",
@@ -2676,11 +2682,11 @@ fn component_only_plugin_extension(plugin_id: &str, extension: &toml::Value) -> 
             filtered.insert(key.to_string(), value.clone());
         }
     }
-    toml::Value::Table(filtered)
+    bmux_toml::Value::Table(filtered)
 }
 
-fn extension_is_empty(extension: &toml::Value) -> bool {
-    extension.as_table().is_some_and(toml::map::Map::is_empty)
+fn extension_is_empty(extension: &bmux_toml::Value) -> bool {
+    extension.as_table().is_some_and(bmux_toml::Table::is_empty)
 }
 
 fn apply_theme_settings_layer(
@@ -2702,7 +2708,7 @@ fn apply_theme_settings_layer(
     }
 }
 
-fn merge_toml_value(base: &mut toml::Value, overlay: &toml::Value) {
+fn merge_toml_value(base: &mut bmux_toml::Value, overlay: &bmux_toml::Value) {
     use bmux_config_composition::TomlCodec;
     let mut value = TomlCodec::from_toml(base.clone()).expect("theme values respect TOML bounds");
     value.overlay_replace(
@@ -2746,7 +2752,7 @@ fn load_theme_catalog(config_dir_candidates: &[std::path::PathBuf]) -> Vec<Theme
     }];
 
     for (name, text) in bundled_theme_presets() {
-        if let Ok(theme) = toml::from_str::<ThemeConfig>(text) {
+        if let Ok(theme) = bmux_toml::from_str::<ThemeConfig>(text) {
             upsert_theme_catalog_entry(&mut entries, (*name).to_string(), theme);
         }
     }
@@ -2782,7 +2788,7 @@ fn load_theme_file(path: &Path, entries: &mut Vec<ThemeCatalogEntry>) {
             return;
         }
     };
-    match toml::from_str::<ThemeConfig>(&text) {
+    match bmux_toml::from_str::<ThemeConfig>(&text) {
         Ok(theme) => upsert_theme_catalog_entry(entries, name.to_string(), theme),
         Err(error) => {
             warn!(path = %path.display(), %error, "invalid theme file");
@@ -2941,7 +2947,7 @@ fn try_apply_theme_extensions(
         }
         let toml = match theme.plugins.get(plugin_id) {
             Some(extension) => {
-                toml::to_string(extension).map_err(|error| format!("{plugin_id}: {error}"))?
+                bmux_toml::to_string(extension).map_err(|error| format!("{plugin_id}: {error}"))?
             }
             None => String::new(),
         };
@@ -3341,7 +3347,7 @@ mod tests {
 
     #[test]
     fn configured_picker_resolves_full_split_composition() {
-        let settings: ThemePluginSettings = toml::from_str(
+        let settings: ThemePluginSettings = bmux_toml::from_str(
             r#"
             appearance_themes = ["performance", "mode-aware"]
             component_themes = ["performance", "pulse-border"]
@@ -3477,7 +3483,10 @@ mod tests {
 
     /// A call to the decoration provider as the host admits it: from
     /// `caller_plugin`, on behalf of `client`.
-    fn decoration_call(caller_plugin: &str, client: switchy_uuid::Uuid) -> bmux_plugin_sdk::author::Call {
+    fn decoration_call(
+        caller_plugin: &str,
+        client: switchy_uuid::Uuid,
+    ) -> bmux_plugin_sdk::author::Call {
         let mut context = service_context(None);
         context.plugin_id = "bmux.decoration".into();
         context.caller_client_id = Some(client);
@@ -3678,8 +3687,9 @@ mod tests {
         let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let mut context = picker_context();
-        context.settings =
-            Some(toml::from_str("persistence = 'persist_between_connects'").expect("settings"));
+        context.settings = Some(
+            bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
+        );
         let host = async {
             let request = requests.recv().await.expect("prompt");
             request
@@ -3764,8 +3774,9 @@ mod tests {
         let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
         let _host = prompt::register_host(sender);
         let mut context = picker_context();
-        context.settings =
-            Some(toml::from_str("persistence = 'persist_between_connects'").expect("settings"));
+        context.settings = Some(
+            bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
+        );
         let host = async {
             let request = requests.recv().await.expect("prompt");
             request
@@ -3819,13 +3830,14 @@ mod tests {
     #[test]
     fn control_current_retains_selection_across_config_changes() {
         let plugin = ThemePlugin::default();
-        let mut context =
-            service_context(Some(toml::from_str("theme = 'hacker'").expect("settings")));
+        let mut context = service_context(Some(
+            bmux_toml::from_str("theme = 'hacker'").expect("settings"),
+        ));
         context.request.service.interface_id = "theme-control-v1".to_string();
         context.request.operation = "current".to_string();
         let first = plugin.invoke_service(&context);
         assert!(first.error.is_none());
-        context.settings = Some(toml::from_str("theme = 'minimal'").expect("settings"));
+        context.settings = Some(bmux_toml::from_str("theme = 'minimal'").expect("settings"));
         let second = plugin.invoke_service(&context);
         assert!(second.error.is_none());
         assert_eq!(first.payload, second.payload);
@@ -3905,7 +3917,7 @@ mod tests {
         });
         let _router = install_test_service_router(checked_test_router(router));
         let context = service_context(Some(
-            toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
+            bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
         ));
         assert!(
             plugin
@@ -4167,8 +4179,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn failed_preview_restoration_blocks_authoritative_queries() {
         let plugin = ThemePlugin::default();
-        let mut context =
-            service_context(Some(toml::from_str("theme = 'hacker'").expect("settings")));
+        let mut context = service_context(Some(
+            bmux_toml::from_str("theme = 'hacker'").expect("settings"),
+        ));
         context.caller_client_id = Some(
             "00000000-0000-0000-0000-000000000001"
                 .parse()
@@ -4204,8 +4217,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn rejected_preview_restores_original_before_returning() {
         let plugin = ThemePlugin::default();
-        let mut context =
-            service_context(Some(toml::from_str("theme = 'hacker'").expect("settings")));
+        let mut context = service_context(Some(
+            bmux_toml::from_str("theme = 'hacker'").expect("settings"),
+        ));
         context.caller_client_id = Some(
             "00000000-0000-0000-0000-000000000001"
                 .parse()
@@ -4276,13 +4290,13 @@ mod tests {
     fn invalid_theme_settings_are_rejected_by_control_initialization() {
         let plugin = ThemePlugin::default();
         let mut context = service_context(Some(
-            toml::from_str("appearance_themes = 42").expect("valid TOML"),
+            bmux_toml::from_str("appearance_themes = 42").expect("valid TOML"),
         ));
         context.request.service.interface_id = "theme-control-v1".into();
         context.request.operation = "current".into();
         assert!(plugin.invoke_service(&context).error.is_some());
         assert!(plugin.selection.lock().expect("selection").is_none());
-        assert!(try_parse_settings(Some(&toml::Value::String("bad".into()))).is_err());
+        assert!(try_parse_settings(Some(&bmux_toml::Value::String("bad".into()))).is_err());
         assert!(try_parse_settings(None).is_ok());
     }
 
@@ -4290,7 +4304,7 @@ mod tests {
     fn component_settings_mutation_rejects_stale_revision() {
         let plugin = ThemePlugin::default();
         let mut context = service_context(Some(
-            toml::from_str("theme = 'performance'").expect("settings"),
+            bmux_toml::from_str("theme = 'performance'").expect("settings"),
         ));
         context.request.service.interface_id = "theme-control-v1".into();
         context.request.operation = "current".into();
@@ -4463,7 +4477,7 @@ mod tests {
         });
         let _router = install_test_service_router(checked_test_router(router));
         let context = service_context(Some(
-            toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
+            bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
         ));
         assert!(
             plugin
@@ -4578,8 +4592,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn committed_selection_is_not_reverted_after_checkpoint_disposal_failure() {
         let plugin = ThemePlugin::default();
-        let mut context =
-            service_context(Some(toml::from_str("theme = 'hacker'").expect("settings")));
+        let mut context = service_context(Some(
+            bmux_toml::from_str("theme = 'hacker'").expect("settings"),
+        ));
         context.caller_client_id = Some(
             "00000000-0000-0000-0000-000000000001"
                 .parse()
@@ -4637,7 +4652,7 @@ mod tests {
     fn failed_confirmation_restores_checkpoint_and_releases_preview() {
         let plugin = ThemePlugin::default();
         let mut context = service_context(Some(
-            toml::from_str("theme = 'hacker'\npersistence = 'persist_between_connects'")
+            bmux_toml::from_str("theme = 'hacker'\npersistence = 'persist_between_connects'")
                 .expect("settings"),
         ));
         context.caller_client_id = Some(
@@ -4783,8 +4798,8 @@ mod tests {
 
     #[test]
     fn performance_provider_is_not_required_for_theme_activation() {
-        let declaration: toml::Value =
-            toml::from_str(crate::control_contract::PLUGIN_MANIFEST).expect("valid manifest");
+        let declaration: bmux_toml::Value =
+            bmux_toml::from_str(crate::control_contract::PLUGIN_MANIFEST).expect("valid manifest");
         let required = declaration["required_capabilities"]
             .as_array()
             .expect("required capabilities");
@@ -4806,7 +4821,7 @@ mod tests {
     #[switchy_async::test]
     async fn configured_performance_pulse_composition_has_complete_border_chrome() {
         use bmux_decoration_plugin::declaration::provides::decoration_commands::v1::DecorationCommands as _;
-        let settings: ThemePluginSettings = toml::from_str(
+        let settings: ThemePluginSettings = bmux_toml::from_str(
             r#"
             appearance_themes = ["performance", "mode-aware"]
             component_themes = ["performance", "pulse-border"]
@@ -4843,7 +4858,7 @@ mod tests {
         let result = plugin
             .apply_view_theme_extension(
                 &call,
-                toml::to_string(extension).expect("extension"),
+                bmux_toml::to_string(extension).expect("extension"),
                 vec![],
             )
             .await
@@ -4854,10 +4869,12 @@ mod tests {
     #[test]
     fn active_appearance_service_uses_declared_theme() {
         let plugin = ThemePlugin::default();
-        let context = service_context(Some(toml::Value::Table(toml::map::Map::from_iter([(
-            "theme".to_string(),
-            toml::Value::String("rainbow-snake".to_string()),
-        )]))));
+        let context = service_context(Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter(
+            [(
+                "theme".to_string(),
+                bmux_toml::Value::String("rainbow-snake".to_string()),
+            )],
+        ))));
 
         let response = plugin.invoke_service(&context);
 
@@ -4873,7 +4890,7 @@ mod tests {
     fn malformed_stored_selection_does_not_resolve_configured_appearance() {
         let _router = install_persisted_theme_router(Some(r#"{"version":1}"#));
         let context = service_context(Some(
-            toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
+            bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
         ));
         assert!(configured_theme(&context).is_none());
         let response = ThemePlugin::default().invoke_service(&context);
@@ -4884,7 +4901,7 @@ mod tests {
     fn configured_record_restores_declared_split_stacks() {
         let _router = install_persisted_theme_router(Some(r#"{"version":1,"preset":null}"#));
         let context = service_context(Some(
-            toml::from_str(
+            bmux_toml::from_str(
                 r#"
             persistence = "persist_between_connects"
             appearance_themes = ["performance", "mode-aware"]
@@ -4907,16 +4924,18 @@ mod tests {
     fn active_appearance_service_uses_persisted_theme_when_enabled() {
         let _router = install_persisted_theme_router(Some("hacker"));
         let plugin = ThemePlugin::default();
-        let context = service_context(Some(toml::Value::Table(toml::map::Map::from_iter([
-            (
-                "theme".to_string(),
-                toml::Value::String("pulse-border".to_string()),
-            ),
-            (
-                "persistence".to_string(),
-                toml::Value::String("persist_between_connects".to_string()),
-            ),
-        ]))));
+        let context = service_context(Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter(
+            [
+                (
+                    "theme".to_string(),
+                    bmux_toml::Value::String("pulse-border".to_string()),
+                ),
+                (
+                    "persistence".to_string(),
+                    bmux_toml::Value::String("persist_between_connects".to_string()),
+                ),
+            ],
+        ))));
 
         let response = plugin.invoke_service(&context);
 
@@ -4930,16 +4949,18 @@ mod tests {
     #[test]
     fn configured_theme_uses_persisted_plugin_extensions_when_enabled() {
         let _router = install_persisted_theme_router(Some("hacker"));
-        let context = service_context(Some(toml::Value::Table(toml::map::Map::from_iter([
-            (
-                "theme".to_string(),
-                toml::Value::String("pulse-border".to_string()),
-            ),
-            (
-                "persistence".to_string(),
-                toml::Value::String("persist_between_connects".to_string()),
-            ),
-        ]))));
+        let context = service_context(Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter(
+            [
+                (
+                    "theme".to_string(),
+                    bmux_toml::Value::String("pulse-border".to_string()),
+                ),
+                (
+                    "persistence".to_string(),
+                    bmux_toml::Value::String("persist_between_connects".to_string()),
+                ),
+            ],
+        ))));
 
         let active = configured_theme(&context).expect("active theme should resolve");
 
@@ -4949,15 +4970,15 @@ mod tests {
             .theme
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("hacker decoration extension should resolve");
         assert!(decoration.get("script").is_none());
         assert_eq!(
             decoration
                 .get("focused")
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|table| table.get("style"))
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("thick"),
         );
     }
@@ -4965,16 +4986,20 @@ mod tests {
     #[test]
     fn explicit_theme_stack_allows_persisted_preset_override() {
         let _router = install_persisted_theme_router(Some("hacker"));
-        let context = service_context(Some(toml::Value::Table(toml::map::Map::from_iter([
-            (
-                "themes".to_string(),
-                toml::Value::Array(vec![toml::Value::String("rainbow-snake".to_string())]),
-            ),
-            (
-                "persistence".to_string(),
-                toml::Value::String("persist_between_connects".to_string()),
-            ),
-        ]))));
+        let context = service_context(Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter(
+            [
+                (
+                    "themes".to_string(),
+                    bmux_toml::Value::Array(vec![bmux_toml::Value::String(
+                        "rainbow-snake".to_string(),
+                    )]),
+                ),
+                (
+                    "persistence".to_string(),
+                    bmux_toml::Value::String("persist_between_connects".to_string()),
+                ),
+            ],
+        ))));
 
         let active = configured_theme(&context).expect("active theme should resolve");
 
@@ -4985,7 +5010,7 @@ mod tests {
     #[test]
     fn persisted_preset_overrides_split_stacks() {
         let _router = install_persisted_theme_router(Some("hacker"));
-        let settings = toml::from_str::<toml::Value>(
+        let settings = bmux_toml::from_str::<bmux_toml::Value>(
             r#"
             appearance_themes = ["performance", "mode-aware"]
             component_themes = ["performance", "pulse-border"]
@@ -5008,16 +5033,18 @@ mod tests {
     #[test]
     fn unknown_persisted_theme_falls_back_to_declared_theme() {
         let _router = install_persisted_theme_router(Some("missing-theme"));
-        let context = service_context(Some(toml::Value::Table(toml::map::Map::from_iter([
-            (
-                "theme".to_string(),
-                toml::Value::String("pulse-border".to_string()),
-            ),
-            (
-                "persistence".to_string(),
-                toml::Value::String("persist_between_connects".to_string()),
-            ),
-        ]))));
+        let context = service_context(Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter(
+            [
+                (
+                    "theme".to_string(),
+                    bmux_toml::Value::String("pulse-border".to_string()),
+                ),
+                (
+                    "persistence".to_string(),
+                    bmux_toml::Value::String("persist_between_connects".to_string()),
+                ),
+            ],
+        ))));
 
         let active = configured_theme(&context).expect("active theme should resolve");
 
@@ -5030,16 +5057,18 @@ mod tests {
         let applied = Arc::new(Mutex::new(Vec::new()));
         let _router =
             install_persisted_theme_extension_router(Some("hacker"), Arc::clone(&applied));
-        let context = lifecycle_context(Some(toml::Value::Table(toml::map::Map::from_iter([
-            (
-                "theme".to_string(),
-                toml::Value::String("pulse-border".to_string()),
-            ),
-            (
-                "persistence".to_string(),
-                toml::Value::String("persist_between_connects".to_string()),
-            ),
-        ]))));
+        let context = lifecycle_context(Some(bmux_toml::Value::Table(
+            bmux_toml::Table::from_iter([
+                (
+                    "theme".to_string(),
+                    bmux_toml::Value::String("pulse-border".to_string()),
+                ),
+                (
+                    "persistence".to_string(),
+                    bmux_toml::Value::String("persist_between_connects".to_string()),
+                ),
+            ]),
+        )));
 
         apply_configured_theme_extensions(&context);
 
@@ -5048,8 +5077,8 @@ mod tests {
             assert_eq!(applied.len(), 1);
             applied[0].toml.clone()
         };
-        let extension =
-            toml::from_str::<toml::Value>(&extension_toml).expect("extension toml should parse");
+        let extension = bmux_toml::from_str::<bmux_toml::Value>(&extension_toml)
+            .expect("extension toml should parse");
         let table = extension
             .as_table()
             .expect("extension should be a toml table");
@@ -5057,9 +5086,9 @@ mod tests {
         assert_eq!(
             table
                 .get("focused")
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|focused| focused.get("style"))
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("thick"),
         );
     }
@@ -5109,7 +5138,7 @@ mod tests {
 
     #[test]
     fn theme_stack_layers_are_additive() {
-        let base: ThemeConfig = toml::from_str(
+        let base: ThemeConfig = bmux_toml::from_str(
             r##"
             foreground = "#111111"
             background = "#222222"
@@ -5120,7 +5149,7 @@ mod tests {
             "##,
         )
         .expect("base theme parses");
-        let overlay: ThemeConfig = toml::from_str(
+        let overlay: ThemeConfig = bmux_toml::from_str(
             r##"
             cursor = "#555555"
 
@@ -5177,7 +5206,7 @@ mod tests {
 
     #[test]
     fn content_effect_layers_merge_by_name() {
-        let lower: ThemeConfig = toml::from_str(
+        let lower: ThemeConfig = bmux_toml::from_str(
             r##"
             [content_effects.default_bg_wash]
             enabled = true
@@ -5187,7 +5216,7 @@ mod tests {
             "##,
         )
         .expect("lower theme parses");
-        let upper: ThemeConfig = toml::from_str(
+        let upper: ThemeConfig = bmux_toml::from_str(
             r"
             [content_effects.default_bg_wash]
             background_blend = { amount = 0.08 }
@@ -5223,7 +5252,7 @@ mod tests {
 
     #[test]
     fn plugin_extensions_merge_deeply() {
-        let lower: ThemeConfig = toml::from_str(
+        let lower: ThemeConfig = bmux_toml::from_str(
             r##"
             [plugins."bmux.decoration".focused]
             fg = "#111111"
@@ -5231,7 +5260,7 @@ mod tests {
             "##,
         )
         .expect("lower theme parses");
-        let upper: ThemeConfig = toml::from_str(
+        let upper: ThemeConfig = bmux_toml::from_str(
             r##"
             [plugins."bmux.decoration".focused]
             fg = "#222222"
@@ -5260,18 +5289,18 @@ mod tests {
             .expect("focused extension exists");
 
         assert_eq!(
-            extension.get("fg").and_then(toml::Value::as_str),
+            extension.get("fg").and_then(bmux_toml::Value::as_str),
             Some("#222222")
         );
         assert_eq!(
-            extension.get("style").and_then(toml::Value::as_str),
+            extension.get("style").and_then(bmux_toml::Value::as_str),
             Some("rounded")
         );
     }
 
     #[test]
     fn settings_components_apply_final_decoration_component_overrides() {
-        let base: ThemeConfig = toml::from_str(
+        let base: ThemeConfig = bmux_toml::from_str(
             r#"
             [plugins."bmux.decoration".components."performance.border"]
             script = "performance_header"
@@ -5288,16 +5317,16 @@ mod tests {
         let settings = ThemePluginSettings {
             components: BTreeMap::from([(
                 "snake".to_string(),
-                toml::Value::Table(toml::map::Map::from_iter([
+                bmux_toml::Value::Table(bmux_toml::Table::from_iter([
                     (
                         "above".to_string(),
-                        toml::Value::Array(vec![toml::Value::String(
+                        bmux_toml::Value::Array(vec![bmux_toml::Value::String(
                             "performance.border".to_string(),
                         )]),
                     ),
                     (
                         "below".to_string(),
-                        toml::Value::Array(vec![toml::Value::String(
+                        bmux_toml::Value::Array(vec![bmux_toml::Value::String(
                             "performance.header".to_string(),
                         )]),
                     ),
@@ -5312,37 +5341,37 @@ mod tests {
         let snake = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|table| table.get("components"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|components| components.get("snake"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("snake component exists");
 
         assert_eq!(
-            snake.get("script").and_then(toml::Value::as_str),
+            snake.get("script").and_then(bmux_toml::Value::as_str),
             Some("rainbow_snake")
         );
         assert_eq!(
             snake
                 .get("above")
-                .and_then(toml::Value::as_array)
+                .and_then(bmux_toml::Value::as_array)
                 .and_then(|values| values.first())
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("performance.border")
         );
         assert_eq!(
             snake
                 .get("below")
-                .and_then(toml::Value::as_array)
+                .and_then(bmux_toml::Value::as_array)
                 .and_then(|values| values.first())
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("performance.header")
         );
     }
 
     fn performance_theme_with_component() -> ThemeConfig {
-        toml::from_str(
+        bmux_toml::from_str(
             r##"
             name = "performance"
             foreground = "#ffffff"
@@ -5389,7 +5418,7 @@ mod tests {
     }
 
     fn pong_theme_with_component() -> ThemeConfig {
-        toml::from_str(
+        bmux_toml::from_str(
             r##"
             name = "pong"
             foreground = "#00ffff"
@@ -5424,7 +5453,7 @@ mod tests {
 
     #[test]
     fn picker_selection_ignores_configured_split_theme_providers() {
-        let selected_theme: ThemeConfig = toml::from_str(
+        let selected_theme: ThemeConfig = bmux_toml::from_str(
             r##"
             name = "tetris"
             foreground = "#00ffff"
@@ -5441,7 +5470,7 @@ mod tests {
             "##,
         )
         .expect("selected theme parses");
-        let configured_component_theme: ThemeConfig = toml::from_str(
+        let configured_component_theme: ThemeConfig = bmux_toml::from_str(
             r##"
             name = "performance"
             foreground = "#ffffff"
@@ -5486,9 +5515,9 @@ mod tests {
         let components = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|decoration| decoration.get("components"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("selected theme components exist");
         assert!(components.contains_key("tetris.board"));
         assert!(!components.contains_key("performance.header"));
@@ -5527,14 +5556,16 @@ mod tests {
         let catalog = vec![
             ThemeCatalogEntry {
                 name: "performance".to_string(),
-                theme: toml::from_str(include_str!("../assets/themes/performance.toml")).unwrap(),
+                theme: bmux_toml::from_str(include_str!("../assets/themes/performance.toml"))
+                    .unwrap(),
             },
             ThemeCatalogEntry {
                 name: "pulse-border".to_string(),
-                theme: toml::from_str(include_str!("../assets/themes/pulse-border.toml")).unwrap(),
+                theme: bmux_toml::from_str(include_str!("../assets/themes/pulse-border.toml"))
+                    .unwrap(),
             },
         ];
-        let settings: ThemePluginSettings = toml::from_str(
+        let settings: ThemePluginSettings = bmux_toml::from_str(
             r#"
             appearance_themes = ["performance"]
             component_themes = ["performance", "pulse-border"]
@@ -5583,9 +5614,9 @@ mod tests {
             component_themes: vec!["performance".to_string(), "pong".to_string()],
             component_targets: BTreeMap::from([(
                 "pong.*".to_string(),
-                toml::Value::Table(toml::map::Map::from_iter([(
+                bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                     "kind".to_string(),
-                    toml::Value::String("unfocused-panes".to_string()),
+                    bmux_toml::Value::String("unfocused-panes".to_string()),
                 )])),
             )]),
             ..ThemePluginSettings::default()
@@ -5599,20 +5630,20 @@ mod tests {
         let decoration = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("decoration extension exists");
         let components = decoration
             .get("components")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("components exist");
 
         assert_eq!(resolved.appearance.foreground, "#ffffff");
         assert_eq!(
             decoration
                 .get("focused")
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|focused| focused.get("style"))
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("thick")
         );
         assert!(components.contains_key("performance.border"));
@@ -5620,20 +5651,20 @@ mod tests {
         assert_eq!(
             decoration
                 .get("script_access")
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|access| access.get("state_channels"))
-                .and_then(toml::Value::as_array)
+                .and_then(bmux_toml::Value::as_array)
                 .map(Vec::len),
             Some(1)
         );
         assert_eq!(
             components
                 .get("pong.ball")
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|component| component.get("target"))
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|target| target.get("kind"))
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("unfocused-panes")
         );
     }
@@ -5654,9 +5685,9 @@ mod tests {
         let components = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|decoration| decoration.get("components"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("component stack components exist");
 
         assert!(!components.contains_key("performance.border"));
@@ -5665,7 +5696,7 @@ mod tests {
 
     #[test]
     fn builtin_component_settings_form_defaults_follow_declared_component_settings() {
-        let theme: ThemeConfig = toml::from_str(
+        let theme: ThemeConfig = bmux_toml::from_str(
             r#"
             [settings.providers.pong]
             storage_key = "theme_settings.pong"
@@ -5723,9 +5754,9 @@ mod tests {
         let settings = ThemePluginSettings {
             theme_settings: BTreeMap::from([(
                 "pong".to_string(),
-                toml::Value::Table(toml::map::Map::from_iter([(
+                bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                     "content_bounce".to_string(),
-                    toml::Value::Boolean(false),
+                    bmux_toml::Value::Boolean(false),
                 )])),
             )]),
             ..ThemePluginSettings::default()
@@ -5752,7 +5783,7 @@ mod tests {
 
     #[test]
     fn theme_settings_can_override_declared_component_settings() {
-        let theme: ThemeConfig = toml::from_str(
+        let theme: ThemeConfig = bmux_toml::from_str(
             r#"
             [settings.component_settings.pong]
             components = ["pong.ball", "pong.paddles"]
@@ -5772,9 +5803,9 @@ mod tests {
         let settings = ThemePluginSettings {
             theme_settings: BTreeMap::from([(
                 "pong".to_string(),
-                toml::Value::Table(toml::map::Map::from_iter([(
+                bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                     "rally_ms".to_string(),
-                    toml::Value::Integer(8_000),
+                    bmux_toml::Value::Integer(8_000),
                 )])),
             )]),
             ..ThemePluginSettings::default()
@@ -5786,27 +5817,27 @@ mod tests {
         let decoration = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("decoration extension exists");
         let components = decoration
             .get("components")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("components exist");
         for component_id in ["pong.ball", "pong.paddles"] {
             let rally_ms = components
                 .get(component_id)
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|component| component.get("settings"))
-                .and_then(toml::Value::as_table)
+                .and_then(bmux_toml::Value::as_table)
                 .and_then(|settings| settings.get("rally_ms"))
-                .and_then(toml::Value::as_str);
+                .and_then(bmux_toml::Value::as_str);
             assert_eq!(rally_ms, Some("8000"));
         }
     }
 
     #[test]
     fn decoration_component_extensions_merge_by_component_id() {
-        let lower: ThemeConfig = toml::from_str(
+        let lower: ThemeConfig = bmux_toml::from_str(
             r#"
             [plugins."bmux.decoration".components."performance.header"]
             script = "performance_header"
@@ -5814,7 +5845,7 @@ mod tests {
             "#,
         )
         .expect("lower theme parses");
-        let upper: ThemeConfig = toml::from_str(
+        let upper: ThemeConfig = bmux_toml::from_str(
             r#"
             [plugins."bmux.decoration".components."performance.header"]
             enabled = false
@@ -5838,35 +5869,35 @@ mod tests {
         let component = resolved
             .plugins
             .get("bmux.decoration")
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|table| table.get("components"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .and_then(|components| components.get("performance.header"))
-            .and_then(toml::Value::as_table)
+            .and_then(bmux_toml::Value::as_table)
             .expect("component extension exists");
 
         assert_eq!(
-            component.get("script").and_then(toml::Value::as_str),
+            component.get("script").and_then(bmux_toml::Value::as_str),
             Some("performance_header")
         );
         assert_eq!(
-            component.get("enabled").and_then(toml::Value::as_bool),
+            component.get("enabled").and_then(bmux_toml::Value::as_bool),
             Some(false)
         );
         assert_eq!(
             component
                 .get("above")
-                .and_then(toml::Value::as_array)
+                .and_then(bmux_toml::Value::as_array)
                 .and_then(|values| values.first())
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("performance.border")
         );
         assert_eq!(
             component
                 .get("below")
-                .and_then(toml::Value::as_array)
+                .and_then(bmux_toml::Value::as_array)
                 .and_then(|values| values.first())
-                .and_then(toml::Value::as_str),
+                .and_then(bmux_toml::Value::as_str),
             Some("snake.body")
         );
     }
@@ -5898,7 +5929,7 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    pub fn service_context(settings: Option<toml::Value>) -> NativeServiceContext {
+    pub fn service_context(settings: Option<bmux_toml::Value>) -> NativeServiceContext {
         NativeServiceContext {
             plugin_id: "bmux.theme".to_string(),
             request: ServiceRequest {
@@ -5940,7 +5971,7 @@ mod tests {
         }
     }
 
-    fn lifecycle_context(settings: Option<toml::Value>) -> NativeLifecycleContext {
+    fn lifecycle_context(settings: Option<bmux_toml::Value>) -> NativeLifecycleContext {
         NativeLifecycleContext {
             host_service_port: None,
             capabilities: bmux_plugin_sdk::definition::ActivationCapabilities::default(),

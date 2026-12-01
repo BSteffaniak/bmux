@@ -98,7 +98,7 @@ impl ExecutionSettings {
     ///
     /// # Errors
     /// Unknown keys or values of the wrong type.
-    pub(crate) fn parse(settings: Option<&toml::Value>) -> Result<Self, String> {
+    pub(crate) fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let mut parsed = Self::default();
         let Some(table) = settings.and_then(|settings| settings.get("execution")) else {
             return Ok(parsed);
@@ -372,7 +372,8 @@ mod tests {
 
     #[test]
     fn settings_parse_sweep_on_exit() {
-        let settings: toml::Value = toml::from_str("[execution]\nsweep_on_exit = false\n").unwrap();
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str("[execution]\nsweep_on_exit = false\n").unwrap();
         assert!(
             !ExecutionSettings::parse(Some(&settings))
                 .unwrap()
@@ -382,18 +383,20 @@ mod tests {
 
     #[test]
     fn settings_reject_unknown_keys_and_wrong_types() {
-        let unknown: toml::Value = toml::from_str("[execution]\nnope = true\n").unwrap();
+        let unknown: bmux_toml::Value = bmux_toml::from_str("[execution]\nnope = true\n").unwrap();
         assert!(ExecutionSettings::parse(Some(&unknown)).is_err());
-        let wrong: toml::Value = toml::from_str("[execution]\nsweep_on_exit = 1\n").unwrap();
+        let wrong: bmux_toml::Value =
+            bmux_toml::from_str("[execution]\nsweep_on_exit = 1\n").unwrap();
         assert!(ExecutionSettings::parse(Some(&wrong)).is_err());
-        let not_table: toml::Value = toml::from_str("execution = true\n").unwrap();
+        let not_table: bmux_toml::Value = bmux_toml::from_str("execution = true\n").unwrap();
         assert!(ExecutionSettings::parse(Some(&not_table)).is_err());
     }
 
     #[test]
     fn execution_and_padding_settings_parse_together() {
-        let settings: toml::Value =
-            toml::from_str("[execution]\nsweep_on_exit = false\n[padding]\nleft = 2\n").unwrap();
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str("[execution]\nsweep_on_exit = false\n[padding]\nleft = 2\n")
+                .unwrap();
         assert!(
             !ExecutionSettings::parse(Some(&settings))
                 .unwrap()
@@ -404,7 +407,8 @@ mod tests {
 
     #[test]
     fn settings_ignore_other_tables() {
-        let settings: toml::Value = toml::from_str("[padding]\nenabled = true\n").unwrap();
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str("[padding]\nenabled = true\n").unwrap();
         assert_eq!(
             ExecutionSettings::parse(Some(&settings)).unwrap(),
             ExecutionSettings::default()

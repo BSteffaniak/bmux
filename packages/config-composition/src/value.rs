@@ -213,9 +213,7 @@ impl Document {
     }
     /// Decode without text roundtripping; returns Decode for serde failures or Limit for excessive depth.
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T> {
-        to_toml(&self.value)?
-            .try_into()
-            .map_err(|_| Error::new(ErrorKind::Decode))
+        bmux_toml::from_value(to_toml(&self.value)?).map_err(|_| Error::new(ErrorKind::Decode))
     }
     /// Decode like [`Document::decode`], additionally reporting where it failed.
     /// Successful results match `decode`. Failures carry the best-effort path of the
@@ -340,19 +338,23 @@ pub trait Codec {
 /// TOML codec and direct serde adapters with redacted errors.
 pub struct TomlCodec;
 impl TomlCodec {
-    /// Convert a TOML value directly, preserving datetime identity.
-    pub fn from_toml(value: toml::Value) -> Result<ConfigValue> {
-        checked_from_toml(value)
+    /// Convert a TOML value directly, preserving datetime identity. Accepts any TOML value
+    /// model (a [`bmux_toml::Value`], or another library's value type).
+    pub fn from_toml<V: serde::Serialize>(value: V) -> Result<ConfigValue> {
+        bmux_toml::to_value(&value)
+            .map_err(|_| Error::new(ErrorKind::Decode))
+            .and_then(checked_from_toml)
     }
-    /// Convert directly to TOML, preserving datetime identity and validating bounds.
-    pub fn to_toml(value: &ConfigValue) -> Result<toml::Value> {
-        to_toml(value)
+    /// Convert directly to TOML, preserving datetime identity and validating bounds. Produces
+    /// any TOML value model (a [`bmux_toml::Value`], or another library's value type).
+    pub fn to_toml<V: DeserializeOwned>(value: &ConfigValue) -> Result<V> {
+        bmux_toml::convert(to_toml(value)?).map_err(|_| Error::new(ErrorKind::Decode))
     }
     /// Convert serde data without encoding/parsing text. TOML's data model applies:
     /// unsupported values (for example None or out-of-range integers) return Decode.
     /// Raw serializer diagnostics are discarded, including custom error messages.
     pub fn from_serde<T: serde::Serialize + ?Sized>(value: &T) -> Result<ConfigValue> {
-        toml::Value::try_from(value)
+        bmux_toml::to_value(&value)
             .map_err(|_| Error::new(ErrorKind::Decode))
             .and_then(checked_from_toml)
     }
@@ -360,9 +362,7 @@ impl TomlCodec {
     /// Generic serde consumers may erase format-specific datetime identity;
     /// use explicit ConfigValue variants when preserving that identity is required.
     pub fn to_serde<T: DeserializeOwned>(value: &ConfigValue) -> Result<T> {
-        to_toml(value)?
-            .try_into()
-            .map_err(|_| Error::new(ErrorKind::Decode))
+        bmux_toml::from_value(to_toml(value)?).map_err(|_| Error::new(ErrorKind::Decode))
     }
     /// Parse one UTF-8 document; returns Parse or Limit without parser messages.
     pub fn parse(text: &str) -> Result<ConfigValue> {
@@ -370,12 +370,12 @@ impl TomlCodec {
     }
     /// Encode trusted data; returns Decode for unsupported data and Limit for excessive depth.
     pub fn encode(value: &ConfigValue) -> Result<String> {
-        toml::to_string(&to_toml(value)?).map_err(|_| Error::new(ErrorKind::Decode))
+        bmux_toml::to_string(&to_toml(value)?).map_err(|_| Error::new(ErrorKind::Decode))
     }
 }
 impl Codec for TomlCodec {
     fn parse(&self, text: &str) -> Result<ConfigValue> {
-        toml::from_str::<toml::Value>(text)
+        bmux_toml::from_str::<bmux_toml::Value>(text)
             .map_err(|error| Error {
                 location: error
                     .span()
@@ -397,7 +397,7 @@ pub fn discard_value(value: ConfigValue) {
         }
     }
 }
-fn checked_from_toml(value: toml::Value) -> Result<ConfigValue> {
+fn checked_from_toml(value: bmux_toml::Value) -> Result<ConfigValue> {
     let mut stack = vec![(&value, 0usize)];
     let mut too_deep = false;
     while let Some((value, depth)) = stack.pop() {
@@ -406,10 +406,10 @@ fn checked_from_toml(value: toml::Value) -> Result<ConfigValue> {
             break;
         }
         match value {
-            toml::Value::Array(values) => {
+            bmux_toml::Value::Array(values) => {
                 stack.extend(values.iter().map(|value| (value, depth + 1)))
             }
-            toml::Value::Table(values) => {
+            bmux_toml::Value::Table(values) => {
                 stack.extend(values.values().map(|value| (value, depth + 1)))
             }
             _ => {}
@@ -419,10 +419,8 @@ fn checked_from_toml(value: toml::Value) -> Result<ConfigValue> {
         let mut stack = vec![value];
         while let Some(value) = stack.pop() {
             match value {
-                toml::Value::Array(values) => stack.extend(values),
-                toml::Value::Table(values) => {
-                    stack.extend(values.into_iter().map(|(_, value)| value))
-                }
+                bmux_toml::Value::Array(values) => stack.extend(values),
+                bmux_toml::Value::Table(values) => stack.extend(values.into_values()),
                 _ => {}
             }
         }
@@ -431,36 +429,36 @@ fn checked_from_toml(value: toml::Value) -> Result<ConfigValue> {
         Ok(from_toml(value))
     }
 }
-fn from_toml(value: toml::Value) -> ConfigValue {
+fn from_toml(value: bmux_toml::Value) -> ConfigValue {
     match value {
-        toml::Value::String(v) => ConfigValue::String(v),
-        toml::Value::Integer(v) => ConfigValue::Integer(v),
-        toml::Value::Float(v) => ConfigValue::Float(v),
-        toml::Value::Boolean(v) => ConfigValue::Boolean(v),
-        toml::Value::Datetime(v) => ConfigValue::Datetime(v.to_string()),
-        toml::Value::Array(v) => ConfigValue::Array(v.into_iter().map(from_toml).collect()),
-        toml::Value::Table(v) => {
+        bmux_toml::Value::String(v) => ConfigValue::String(v),
+        bmux_toml::Value::Integer(v) => ConfigValue::Integer(v),
+        bmux_toml::Value::Float(v) => ConfigValue::Float(v),
+        bmux_toml::Value::Boolean(v) => ConfigValue::Boolean(v),
+        bmux_toml::Value::Datetime(v) => ConfigValue::Datetime(v.to_string()),
+        bmux_toml::Value::Array(v) => ConfigValue::Array(v.into_iter().map(from_toml).collect()),
+        bmux_toml::Value::Table(v) => {
             ConfigValue::Table(v.into_iter().map(|(k, v)| (k, from_toml(v))).collect())
         }
     }
 }
-fn to_toml(value: &ConfigValue) -> Result<toml::Value> {
+fn to_toml(value: &ConfigValue) -> Result<bmux_toml::Value> {
     validate_value(value, 128, usize::MAX)?;
     to_toml_bounded(value)
 }
-fn to_toml_bounded(value: &ConfigValue) -> Result<toml::Value> {
+fn to_toml_bounded(value: &ConfigValue) -> Result<bmux_toml::Value> {
     Ok(match value {
-        ConfigValue::String(v) => toml::Value::String(v.clone()),
-        ConfigValue::Integer(v) => toml::Value::Integer(*v),
-        ConfigValue::Float(v) => toml::Value::Float(*v),
-        ConfigValue::Boolean(v) => toml::Value::Boolean(*v),
+        ConfigValue::String(v) => bmux_toml::Value::String(v.clone()),
+        ConfigValue::Integer(v) => bmux_toml::Value::Integer(*v),
+        ConfigValue::Float(v) => bmux_toml::Value::Float(*v),
+        ConfigValue::Boolean(v) => bmux_toml::Value::Boolean(*v),
         ConfigValue::Datetime(v) => {
-            toml::Value::Datetime(v.parse().map_err(|_| Error::new(ErrorKind::Decode))?)
+            bmux_toml::Value::Datetime(v.parse().map_err(|_| Error::new(ErrorKind::Decode))?)
         }
         ConfigValue::Array(v) => {
-            toml::Value::Array(v.iter().map(to_toml_bounded).collect::<Result<_>>()?)
+            bmux_toml::Value::Array(v.iter().map(to_toml_bounded).collect::<Result<_>>()?)
         }
-        ConfigValue::Table(v) => toml::Value::Table(
+        ConfigValue::Table(v) => bmux_toml::Value::Table(
             v.iter()
                 .map(|(k, v)| Ok((k.clone(), to_toml_bounded(v)?)))
                 .collect::<Result<_>>()?,

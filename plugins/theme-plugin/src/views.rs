@@ -376,7 +376,7 @@ impl View {
             .refreshed_settings
             .lock()
             .map_err(|_| "settings require recovery")? =
-            Some(toml::Value::try_from(&settings).map_err(|error| error.to_string())?);
+            Some(bmux_toml::to_value(&settings).map_err(|error| error.to_string())?);
         if target.is_some() {
             scope.clone_from(&target);
         }
@@ -415,7 +415,7 @@ impl View {
             .refreshed_settings
             .lock()
             .map_err(|_| "settings require recovery")? =
-            Some(toml::Value::try_from(settings).map_err(|error| error.to_string())?);
+            Some(bmux_toml::to_value(&settings).map_err(|error| error.to_string())?);
         *state = Some(LiveTheme {
             snapshot: control_contract::theme_control_v1::Snapshot {
                 revision,

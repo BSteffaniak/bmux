@@ -1647,8 +1647,8 @@ fn scene_snapshot_from_state(state: &mut State) -> DecorationScene {
 // Theme layers may supply only components or individual border fields. Fill
 // omitted TOML fields from the owner's defaults, without relaxing wire decoding
 // or replacing explicitly supplied (including invalid) values.
-fn fill_decoration_defaults(value: &mut toml::Value, defaults: toml::Value) {
-    if let (toml::Value::Table(value), toml::Value::Table(defaults)) = (value, defaults) {
+fn fill_decoration_defaults(value: &mut bmux_toml::Value, defaults: bmux_toml::Value) {
+    if let (bmux_toml::Value::Table(value), bmux_toml::Value::Table(defaults)) = (value, defaults) {
         for (key, default) in defaults {
             if let Some(existing) = value.get_mut(&key) {
                 fill_decoration_defaults(existing, default);
@@ -1660,13 +1660,14 @@ fn fill_decoration_defaults(value: &mut toml::Value, defaults: toml::Value) {
 }
 
 fn parse_decoration_extension(text: &str) -> Result<DecorationThemeExtension, ValidationResult> {
-    let mut parsed =
-        toml::from_str::<toml::Value>(text).map_err(|error| ValidationResult::Errors {
+    let mut parsed = bmux_toml::from_str::<bmux_toml::Value>(text).map_err(|error| {
+        ValidationResult::Errors {
             errors: vec![ValidationError {
                 path: "<root>".into(),
                 message: error.to_string(),
             }],
-        })?;
+        }
+    })?;
     let border = || BorderSpec {
         style: "single-line".into(),
         fg: "#ffffff".into(),
@@ -1676,7 +1677,7 @@ fn parse_decoration_extension(text: &str) -> Result<DecorationThemeExtension, Va
         gradient_axis: String::new(),
         glyphs_custom: Vec::new(),
     };
-    let defaults = toml::Value::try_from(DecorationThemeExtension {
+    let defaults = bmux_toml::to_value(&DecorationThemeExtension {
         unfocused: border(),
         focused: border(),
         zoomed: border(),
@@ -1697,14 +1698,12 @@ fn parse_decoration_extension(text: &str) -> Result<DecorationThemeExtension, Va
         }],
     })?;
     fill_decoration_defaults(&mut parsed, defaults);
-    parsed
-        .try_into()
-        .map_err(|error: toml::de::Error| ValidationResult::Errors {
-            errors: vec![ValidationError {
-                path: "<schema>".into(),
-                message: error.to_string(),
-            }],
-        })
+    bmux_toml::from_value(parsed).map_err(|error: bmux_toml::Error| ValidationResult::Errors {
+        errors: vec![ValidationError {
+            path: "<schema>".into(),
+            message: error.to_string(),
+        }],
+    })
 }
 
 fn validate_theme_extension_toml(text: &str) -> ValidationResult {
@@ -3049,7 +3048,9 @@ impl DecorationPlugin {
     async fn script_checkpoint(
         &self,
         cx: &Call,
-        build: impl FnOnce(switchy_async::sync::oneshot::Sender<Result<(), String>>) -> DecorationEngineCommand,
+        build: impl FnOnce(
+            switchy_async::sync::oneshot::Sender<Result<(), String>>,
+        ) -> DecorationEngineCommand,
     ) -> author::Result<Result<(), String>> {
         if cx.caller_plugin_id() != Some("bmux.theme") {
             return Err(author::Error::failed(
@@ -4169,20 +4170,20 @@ fn translate_windows_event(event: &bmux_tabs_plugin_api::tabs_events::PaneEvent)
     }
 }
 
-fn startup_ready_gate_timeout(settings: Option<&toml::Value>) -> Option<Duration> {
-    let Some(table) = settings.and_then(toml::Value::as_table) else {
+fn startup_ready_gate_timeout(settings: Option<&bmux_toml::Value>) -> Option<Duration> {
+    let Some(table) = settings.and_then(bmux_toml::Value::as_table) else {
         return Some(DEFAULT_STARTUP_READY_GATE_TIMEOUT);
     };
     if table
         .get("startup_ready_gate")
-        .and_then(toml::Value::as_bool)
+        .and_then(bmux_toml::Value::as_bool)
         == Some(false)
     {
         return None;
     }
     let timeout = table
         .get("startup_ready_timeout_ms")
-        .and_then(toml::Value::as_integer)
+        .and_then(bmux_toml::Value::as_integer)
         .and_then(|value| u64::try_from(value).ok())
         .map_or(DEFAULT_STARTUP_READY_GATE_TIMEOUT, Duration::from_millis);
     Some(timeout)
@@ -4631,14 +4632,13 @@ mod tests {
     }
 
     fn decoration_extension_from_theme(theme: &str) -> DecorationThemeExtension {
-        let parsed = toml::from_str::<toml::Value>(theme).expect("theme TOML parses");
-        parsed
+        let parsed = bmux_toml::from_str::<bmux_toml::Value>(theme).expect("theme TOML parses");
+        let slice = parsed
             .get("plugins")
             .and_then(|plugins| plugins.get("bmux.decoration"))
             .expect("theme contains bmux.decoration plugin slice")
-            .clone()
-            .try_into()
-            .expect("bmux.decoration plugin slice matches schema")
+            .clone();
+        bmux_toml::from_value(slice).expect("bmux.decoration plugin slice matches schema")
     }
 
     #[test]
@@ -5096,18 +5096,18 @@ mod tests {
 
     #[test]
     fn startup_ready_gate_settings_can_disable_gate() {
-        let settings = toml::Value::Table(toml::map::Map::from_iter([(
+        let settings = bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
             "startup_ready_gate".to_string(),
-            toml::Value::Boolean(false),
+            bmux_toml::Value::Boolean(false),
         )]));
         assert_eq!(startup_ready_gate_timeout(Some(&settings)), None);
     }
 
     #[test]
     fn startup_ready_gate_settings_can_override_timeout() {
-        let settings = toml::Value::Table(toml::map::Map::from_iter([(
+        let settings = bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
             "startup_ready_timeout_ms".to_string(),
-            toml::Value::Integer(75),
+            bmux_toml::Value::Integer(75),
         )]));
         assert_eq!(
             startup_ready_gate_timeout(Some(&settings)),
@@ -5577,8 +5577,9 @@ mod tests {
 
     #[test]
     fn theme_without_script_field_still_parses() {
-        let extension: DecorationThemeExtension = toml::from_str::<toml::Value>(
-            r##"
+        let extension: DecorationThemeExtension = bmux_toml::from_value(
+            bmux_toml::from_str::<bmux_toml::Value>(
+                r##"
 [unfocused]
 style = "rounded"
 fg = "#606060"
@@ -5607,9 +5608,9 @@ glyphs_custom = []
 running = ""
 exited = ""
 "##,
+            )
+            .expect("parse extension"),
         )
-        .expect("parse extension")
-        .try_into()
         .expect("extension parses");
         assert!(
             extension.script.is_none(),
@@ -5853,13 +5854,13 @@ exited = ""
                 let base = decoration_extension_from_theme(include_str!(
                     "../../theme-plugin/assets/themes/pulse-border.toml"
                 ));
-                let mut value = toml::Value::try_from(base).expect("serialize extension");
-                let patch: toml::Value = toml::from_str(text).expect("parse patch");
+                let mut value = bmux_toml::to_value(&base).expect("serialize extension");
+                let patch: bmux_toml::Value = bmux_toml::from_str(text).expect("parse patch");
                 value
                     .as_table_mut()
                     .expect("table")
                     .extend(patch.as_table().expect("patch table").clone());
-                let text = toml::to_string(&value).expect("serialize patched extension");
+                let text = bmux_toml::to_string(&value).expect("serialize patched extension");
                 let result = apply_theme_extension_toml_direct(
                     &shared,
                     state,
@@ -5903,7 +5904,7 @@ exited = ""
             let extension = decoration_extension_from_theme(include_str!(
                 "../../theme-plugin/assets/themes/rainbow-snake.toml"
             ));
-            let text = toml::to_string(&extension).expect("serialize extension");
+            let text = bmux_toml::to_string(&extension).expect("serialize extension");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6000,7 +6001,7 @@ exited = ""
             components.clear();
             components.insert("first".to_string(), spec.clone());
             components.insert("second".to_string(), spec);
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6015,7 +6016,7 @@ exited = ""
                 .expect("backend");
             let components = extension.components.as_mut().expect("components");
             components.get_mut("second").expect("second").script = Some("pulse".to_string());
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6056,7 +6057,7 @@ exited = ""
                     ],
                 },
             );
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6068,7 +6069,7 @@ exited = ""
             state.script_started_at = Instant::now().checked_sub(Duration::from_mins(1));
             let previous_start = state.script_started_at;
             extension.script_access = None;
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6089,7 +6090,7 @@ exited = ""
             let extension = decoration_extension_from_theme(include_str!(
                 "../../theme-plugin/assets/themes/pulse-border.toml"
             ));
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6153,7 +6154,7 @@ exited = ""
             let extension = decoration_extension_from_theme(include_str!(
                 "../../theme-plugin/assets/themes/pulse-border.toml"
             ));
-            let text = toml::to_string(&extension).expect("serialize");
+            let text = bmux_toml::to_string(&extension).expect("serialize");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,
@@ -6208,7 +6209,7 @@ exited = ""
         let path = dir.join("test.lua");
         std::fs::write(&path, "function decorate(message) return {} end").expect("write script");
         plugin.state.with_state(move |state| {
-            let mut value = toml::Value::try_from(decoration_extension_from_theme(include_str!(
+            let mut value = bmux_toml::to_value(&decoration_extension_from_theme(include_str!(
                 "../../theme-plugin/assets/themes/pulse-border.toml"
             )))
             .expect("serialize extension");
@@ -6216,7 +6217,7 @@ exited = ""
                 .as_table_mut()
                 .expect("table")
                 .insert("script".into(), "test.lua".into());
-            let extension = toml::to_string(&value).expect("serialize extension");
+            let extension = bmux_toml::to_string(&value).expect("serialize extension");
             apply_theme_extension_toml_direct(
                 &shared,
                 state,

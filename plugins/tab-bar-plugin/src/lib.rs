@@ -254,7 +254,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn parse(value: Option<&toml::Value>) -> Result<Self, PluginCommandError> {
+    fn parse(value: Option<&bmux_toml::Value>) -> Result<Self, PluginCommandError> {
         settings::parse_settings(value)
     }
 }
@@ -825,7 +825,7 @@ struct Fixture {
 
 #[cfg(test)]
 impl Fixture {
-    fn install(settings: Option<&toml::Value>) -> Result<Self, String> {
+    fn install(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
         let request = companion_layout_request(&settings, settings.visibility.visible);
         let resources = bmux_plugin::AttachPresentationResources::isolated(64);
@@ -1056,8 +1056,10 @@ impl FactSource {
 
     fn subscribe(
         &self,
-    ) -> Result<switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>, String>
-    {
+    ) -> Result<
+        switchy_async::sync::watch::Receiver<bmux_presentation_state::PresentationFactChange>,
+        String,
+    > {
         self.with(bmux_presentation_state::PresentationFactRegistry::subscribe_changes)
             .ok_or_else(|| "presentation facts unavailable".to_string())
     }
@@ -1073,7 +1075,7 @@ impl TabBarPresentation {
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
     ) -> Result<Self, String> {
         // Facts live in the fact host of this runtime's shared registry, where
@@ -1093,7 +1095,7 @@ impl TabBarPresentation {
     /// # Errors
     /// Returns configuration, subscription, publication or runtime errors.
     pub fn install_scoped(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
         facts: std::sync::Arc<bmux_presentation_state::PresentationFactRegistry>,
     ) -> Result<Self, String> {
@@ -1101,7 +1103,7 @@ impl TabBarPresentation {
     }
 
     fn install_with_facts(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &bmux_plugin::AttachPresentationResources,
         fact_registry: FactSource,
     ) -> Result<Self, String> {
@@ -1266,11 +1268,13 @@ where
 struct ExternalFeeds {
     status_items:
         switchy_async::sync::watch::Receiver<std::sync::Arc<status_items_list::StatusItemSnapshot>>,
-    notifications:
-        switchy_async::sync::watch::Receiver<std::sync::Arc<notifications_list::NotificationSnapshot>>,
+    notifications: switchy_async::sync::watch::Receiver<
+        std::sync::Arc<notifications_list::NotificationSnapshot>,
+    >,
     /// Delivered only to this attachment by the tabs plugin; the runtime's
     /// generic forwarded-event path decodes it into this channel.
-    personal: switchy_async::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
+    personal:
+        switchy_async::sync::watch::Receiver<std::sync::Arc<personal_view::PersonalViewProjection>>,
 }
 
 impl ExternalFeeds {
@@ -2962,7 +2966,8 @@ mod tests {
 
     #[test]
     fn manifest_declares_workspace_query_and_mutation_capabilities() {
-        let manifest: toml::Value = toml::from_str(crate::declaration::PLUGIN_MANIFEST).unwrap();
+        let manifest: bmux_toml::Value =
+            bmux_toml::from_str(crate::declaration::PLUGIN_MANIFEST).unwrap();
         let required = manifest["required_capabilities"].as_array().unwrap();
         for capability in [
             workspaces_state::client::ListWorkspacesEndpoint::CAPABILITY,
@@ -3093,7 +3098,9 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("bmux-tab-bar-visibility-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let remember = toml::Value::Table(toml::toml! { remember_visibility = true });
+        let remember = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>("remember_visibility = true").unwrap(),
+        );
         let resources = || {
             let mut resources = scoped_resources();
             resources.local_state_dir = Some(directory.clone());
@@ -3116,12 +3123,16 @@ mod tests {
         assert!(!bar_layout_shown(&by_default));
 
         // Turned off, the configured default applies.
-        let forgetful = toml::Value::Table(toml::toml! { remember_visibility = false });
+        let forgetful = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>("remember_visibility = false").unwrap(),
+        );
         let configured = resources();
         let _configured = TabBarPresentation::install(Some(&forgetful), &configured).unwrap();
         assert!(bar_layout_shown(&configured));
 
-        let starts_hidden = toml::Value::Table(toml::toml! { visible = false });
+        let starts_hidden = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>("visible = false").unwrap(),
+        );
         let hidden = scoped_resources();
         let _hidden = TabBarPresentation::install(Some(&starts_hidden), &hidden).unwrap();
         assert!(!bar_layout_shown(&hidden));
@@ -3130,7 +3141,9 @@ mod tests {
 
     #[test]
     fn visibility_settings_must_be_booleans() {
-        let invalid = toml::Value::Table(toml::toml! { visible = "no" });
+        let invalid = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(r#"visible = "no""#).unwrap(),
+        );
         assert!(Settings::parse(Some(&invalid)).is_err());
     }
 
@@ -3924,7 +3937,7 @@ mod tests {
 
     #[test]
     fn status_item_and_notification_settings_parse_and_validate() {
-        let value: toml::Value = toml::from_str(
+        let value: bmux_toml::Value = bmux_toml::from_str(
             r"
 [status_items]
 show_external = false
@@ -3955,7 +3968,7 @@ width = 60
             "[notifications]\nmax_visible = 0",
             "status_items = 3",
         ] {
-            let value: toml::Value = toml::from_str(invalid).unwrap();
+            let value: bmux_toml::Value = bmux_toml::from_str(invalid).unwrap();
             assert!(Settings::parse(Some(&value)).is_err(), "{invalid}");
         }
     }
@@ -3963,7 +3976,8 @@ width = 60
     #[test]
     fn manifest_declares_external_services_and_forwarded_state() {
         use bmux_tab_bar_plugin_api::capabilities;
-        let manifest: toml::Value = toml::from_str(crate::declaration::PLUGIN_MANIFEST).unwrap();
+        let manifest: bmux_toml::Value =
+            bmux_toml::from_str(crate::declaration::PLUGIN_MANIFEST).unwrap();
         let provided = manifest["provided_capabilities"].as_array().unwrap();
         for capability in [
             capabilities::STATUS_READ,
@@ -4332,7 +4346,7 @@ width = 60
 
     #[test]
     fn settings_validate_canonical_defaults_and_nested_values() {
-        let value: toml::Value = toml::from_str(
+        let value: bmux_toml::Value = bmux_toml::from_str(
             r##"
 placement = "bottom"
 height = 2
@@ -4370,10 +4384,10 @@ bar_bg = "#112233"
         assert!(settings.force_ascii);
         assert_eq!(settings.colors.bar_bg.as_deref(), Some("#112233"));
 
-        let invalid: toml::Value = toml::from_str("height = 0").unwrap();
+        let invalid: bmux_toml::Value = bmux_toml::from_str("height = 0").unwrap();
         assert!(Settings::parse(Some(&invalid)).is_err());
-        let invalid_color: toml::Value =
-            toml::from_str("[colors]\nbar_bg = 'not-a-color'").unwrap();
+        let invalid_color: bmux_toml::Value =
+            bmux_toml::from_str("[colors]\nbar_bg = 'not-a-color'").unwrap();
         assert!(Settings::parse(Some(&invalid_color)).is_err());
     }
 
@@ -4451,7 +4465,7 @@ bar_bg = "#112233"
             ("[layout]\nwrap = false", false, 1),
             ("[layout]\nmin_rows = 2\nmax_rows = 5", true, 1),
         ] {
-            let value = toml::from_str(config).unwrap();
+            let value = bmux_toml::from_str(config).unwrap();
             let settings = Settings::parse(Some(&value)).unwrap();
             assert_eq!(settings.wrap, wrap);
             assert_eq!(settings.height, height);
@@ -4464,7 +4478,7 @@ bar_bg = "#112233"
             "[layout]\nmin_rows = 0",
             "[layout]\nwrap = 1",
         ] {
-            let value = toml::from_str(config).unwrap();
+            let value = bmux_toml::from_str(config).unwrap();
             assert!(Settings::parse(Some(&value)).is_err(), "{config}");
         }
     }
@@ -4478,14 +4492,14 @@ bar_bg = "#112233"
             ("1", Some(1)),
             ("65535", Some(u16::MAX)),
         ] {
-            let config = toml::from_str(&format!("tab_label_max_width = {value}")).unwrap();
+            let config = bmux_toml::from_str(&format!("tab_label_max_width = {value}")).unwrap();
             assert_eq!(
                 Settings::parse(Some(&config)).unwrap().maximum_label_width,
                 expected
             );
         }
         for value in ["0", "-1", "65536", "true", "1.5", "\"auto\""] {
-            let config = toml::from_str(&format!("tab_label_max_width = {value}")).unwrap();
+            let config = bmux_toml::from_str(&format!("tab_label_max_width = {value}")).unwrap();
             assert!(Settings::parse(Some(&config)).is_err(), "{value}");
         }
     }

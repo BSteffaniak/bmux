@@ -47,8 +47,9 @@ fn router(preferences: &Preferences, writes: &Arc<Mutex<usize>>) -> TestServiceR
 }
 
 fn context(owner: u8) -> NativeServiceContext {
-    let mut context =
-        crate::tests::service_context(Some(toml::from_str("theme = 'minimal'").expect("settings")));
+    let mut context = crate::tests::service_context(Some(
+        bmux_toml::from_str("theme = 'minimal'").expect("settings"),
+    ));
     context.caller_client_id = Some(
         format!("00000000-0000-0000-0000-{owner:012}")
             .parse()
@@ -212,7 +213,7 @@ fn reset_preserves_configured_split_composition() {
     let plugin = ThemePlugin::default();
     let mut a = context(1);
     a.settings = Some(
-        toml::from_str("appearance_themes=['hacker']\ncomponent_themes=['pulse-border']")
+        bmux_toml::from_str("appearance_themes=['hacker']\ncomponent_themes=['pulse-border']")
             .expect("settings"),
     );
     current(&plugin, &a);

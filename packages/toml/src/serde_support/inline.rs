@@ -198,7 +198,9 @@ impl<'d> ser::Serializer for InlineSerializer<'d> {
     }
 
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, SerializeError> {
-        Ok(MapSerializer::Table(TableSerializer::open(self.out, self.style)))
+        Ok(MapSerializer::Table(TableSerializer::open(
+            self.out, self.style,
+        )))
     }
 
     fn serialize_struct(
@@ -411,10 +413,13 @@ impl<'d> TableSerializer<'d> {
             .pending_key
             .take()
             .expect("serde sends a key before its value");
-        self.entry(|out| {
-            out.push_str(&key);
-            Ok(())
-        }, value)
+        self.entry(
+            |out| {
+                out.push_str(&key);
+                Ok(())
+            },
+            value,
+        )
     }
 
     fn field<T: Serialize + ?Sized>(

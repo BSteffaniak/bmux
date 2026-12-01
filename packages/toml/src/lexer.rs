@@ -55,7 +55,6 @@ pub(crate) enum Encoding {
     MlBasic,
 }
 
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Token {
     pub(crate) kind: TokenKind,
@@ -86,7 +85,11 @@ pub(crate) fn lex(input: &str) -> Vec<Token> {
                 TokenKind::Comment
             }
             b'\r' => {
-                pos += if bytes.get(pos + 1) == Some(&b'\n') { 2 } else { 1 };
+                pos += if bytes.get(pos + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
                 TokenKind::Newline
             }
             b'\n' => single(&mut pos, TokenKind::Newline),

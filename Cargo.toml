@@ -212,9 +212,9 @@ accesskit_winit = { version = "0.34.2", default-features = false }
 arc-swap = { version = "1.9", default-features = false }
 bmux_bench = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bench" }
 bmux_bench_cli = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bench-cli" }
+bmux_frontend_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/frontend-runtime" }
 bmux_replay_marker = { version = "0.0.1-alpha.4", default-features = false, path = "packages/replay-marker" }
 bmux_wipe = { version = "0.0.1-alpha.4", default-features = false, path = "packages/wipe" }
-bmux_frontend_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/frontend-runtime" }
 bterm_native_platform = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-platform" }
 bterm_native_renderer = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bterm-native-renderer" }
 bytemuck = { version = "1.25", default-features = false }
@@ -281,7 +281,6 @@ bmux_config_doc = { version = "0.0.1-alpha.4", default-features = false, path = 
 bmux_config_doc_derive = { version = "0.0.1-alpha.4", default-features = false, path = "packages/config-doc-derive" }
 bmux_context_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/context-state" }
 bmux_deflate = { version = "0.0.1-alpha.4", default-features = false, path = "packages/deflate" }
-bmux_toml = { version = "0.0.1-alpha.4", default-features = false, path = "packages/toml" }
 bmux_diagnostic_log = { version = "0.0.1-alpha.4", default-features = false, path = "packages/diagnostic-log" }
 bmux_env = { version = "0.0.1-alpha.4", default-features = false, path = "packages/bmux-env" }
 bmux_error = { version = "0.0.1-alpha.4", default-features = false, path = "packages/error" }
@@ -337,6 +336,7 @@ bmux_terminal = { version = "0.0.1-alpha.4", default-features = false, path = "p
 bmux_terminal_grid = { version = "0.0.1-alpha.4", default-features = false, path = "packages/terminal-grid" }
 bmux_terminal_protocol = { version = "0.0.1-alpha.4", default-features = false, path = "packages/terminal_protocol" }
 bmux_text_edit = { version = "0.0.1-alpha.4", default-features = false, path = "packages/text-edit" }
+bmux_toml = { version = "0.0.1-alpha.4", default-features = false, path = "packages/toml" }
 bmux_tui = { version = "0.0.1-alpha.4", default-features = false, path = "packages/tui" }
 bmux_tui_components = { version = "0.0.1-alpha.4", default-features = false, path = "packages/tui-components" }
 bmux_tui_runtime = { version = "0.0.1-alpha.4", default-features = false, path = "packages/tui-runtime" }
@@ -423,7 +423,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
 two-face = { version = "0.5.2", default-features = false }
 url = { version = "2.5.9", default-features = false }
 
-switchy               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 moosicbox_log_runtime = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 moosicbox_log_watch   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -437,8 +437,8 @@ switchy_http          = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_http_wire     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_log           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_simulation    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -506,14 +506,6 @@ syn = { version = "3.0.10", default-features = false }
 sysinfo = { version = "0.40.4" }
 thiserror = { version = "2.0.21", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
-toml = { version = "1.2.2", default-features = false, features = [
-    "display",
-    "serde",
-] }
-toml_edit = { version = "0.25.20", default-features = false, features = [
-    "parse",
-    "display",
-] }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }
@@ -604,3 +596,4 @@ sshenv_vault               = { git = "https://github.com/BSteffaniak/sshenv", br
 # git_sshripped_recipient    = { path = "../git-ssh-crypt/packages/recipient" }
 # git_sshripped_ssh_agent    = { path = "../git-ssh-crypt/packages/ssh_agent" }
 # git_sshripped_ssh_identity = { path = "../git-ssh-crypt/packages/ssh_identity" }
+

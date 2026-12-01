@@ -174,7 +174,10 @@ impl<'de> de::Deserializer<'de> for ValueDeserializer<'de> {
     }
 }
 
-fn validate_struct_keys(table: &NodeTable<'_>, fields: &'static [&'static str]) -> Result<(), Error> {
+fn validate_struct_keys(
+    table: &NodeTable<'_>,
+    fields: &'static [&'static str],
+) -> Result<(), Error> {
     let extra: Vec<(&str, &Entry<'_>)> = table
         .entries
         .iter()
@@ -244,14 +247,15 @@ impl<'de> Entries<'de> {
 impl<'de> MapAccess<'de> for Entries<'de> {
     type Error = Error;
 
-    fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Error> {
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Error> {
         let Some((key, entry)) = self.entries.next() else {
             return Ok(None);
         };
         let key_span = entry.key_span.range();
-        let result = seed.deserialize(KeyDeserializer {
-            key: key.clone(),
-        });
+        let result = seed.deserialize(KeyDeserializer { key: key.clone() });
         self.pending = Some((key, entry));
         located(result, &key_span).map(Some)
     }
@@ -316,7 +320,10 @@ impl<'de> VariantDeserializer<'de> {
                 items: items.into_iter(),
             })
         } else {
-            Err(Error::custom(format!("expected tuple with length {len}"), span))
+            Err(Error::custom(
+                format!("expected tuple with length {len}"),
+                span,
+            ))
         }
     }
 }

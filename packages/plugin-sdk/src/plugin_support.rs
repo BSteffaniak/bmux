@@ -109,8 +109,8 @@ impl From<serde_json::Error> for PluginCommandError {
     }
 }
 
-impl From<toml::de::Error> for PluginCommandError {
-    fn from(error: toml::de::Error) -> Self {
+impl From<bmux_toml::Error> for PluginCommandError {
+    fn from(error: bmux_toml::Error) -> Self {
         Self::failed(error.to_string())
     }
 }
@@ -167,7 +167,7 @@ pub struct TypedServiceRegistrationContext<'a> {
     /// Host connection paths (config dir, runtime dir, data dir, state dir).
     pub connection: &'a crate::HostConnectionInfo,
     /// Settings map for all plugins (keyed by plugin ID).
-    pub plugin_settings_map: &'a std::collections::BTreeMap<String, toml::Value>,
+    pub plugin_settings_map: &'a std::collections::BTreeMap<String, bmux_toml::Value>,
 }
 
 /// The activation's task scope, handed to async activation hooks.

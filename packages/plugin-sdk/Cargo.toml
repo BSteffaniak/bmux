@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_toml           = { workspace = true }
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_codec          = { workspace = true }
 bmux_ipc            = { workspace = true }
@@ -22,7 +23,6 @@ switchy_random      = { workspace = true }
 thiserror           = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
-toml    = { workspace = true, features = ["parse"] }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 

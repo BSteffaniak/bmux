@@ -149,7 +149,10 @@ pub(super) enum FirstKey {
 
 pub(super) fn first_key<'de, M: MapAccess<'de>>(map: &mut M) -> Result<Option<FirstKey>, M::Error> {
     let mut key = None;
-    if map.next_key_seed(DatetimeOrKey { key: &mut key })?.is_none() {
+    if map
+        .next_key_seed(DatetimeOrKey { key: &mut key })?
+        .is_none()
+    {
         return Ok(None);
     }
     Ok(Some(match key {
@@ -320,7 +323,10 @@ impl ser::Serializer for DatetimeText {
         Err(DatetimeSerializeError::InvalidProtocol)
     }
 
-    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, DatetimeSerializeError> {
+    fn serialize_seq(
+        self,
+        _len: Option<usize>,
+    ) -> Result<Self::SerializeSeq, DatetimeSerializeError> {
         Err(DatetimeSerializeError::InvalidProtocol)
     }
 
@@ -346,7 +352,10 @@ impl ser::Serializer for DatetimeText {
         Err(DatetimeSerializeError::InvalidProtocol)
     }
 
-    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, DatetimeSerializeError> {
+    fn serialize_map(
+        self,
+        _len: Option<usize>,
+    ) -> Result<Self::SerializeMap, DatetimeSerializeError> {
         Err(DatetimeSerializeError::InvalidProtocol)
     }
 

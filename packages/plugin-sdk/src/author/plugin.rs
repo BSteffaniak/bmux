@@ -545,7 +545,7 @@ impl<P: Send + Sync + 'static> Declarations<P> {
             commands: Vec<Commands>,
         }
         let manifest: Manifest =
-            toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+            bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
         let mut provided = BTreeSet::new();
         for entry in &self.provided {
             let id = entry.descriptor.interface_id.as_str();
@@ -678,7 +678,7 @@ impl Activation {
 
     /// This plugin's settings, if configured.
     #[must_use]
-    pub const fn settings(&self) -> Option<&toml::Value> {
+    pub const fn settings(&self) -> Option<&bmux_toml::Value> {
         self.context.native.settings.as_ref()
     }
 
@@ -1768,14 +1768,15 @@ pub fn packaged(
 
 /// `manifest` declaring only `role`, when it declares `role` among others.
 fn manifest_declaring_only(manifest: &str, role: crate::ComponentRole) -> Option<String> {
-    let mut table: toml::Table = toml::from_str(manifest).ok()?;
-    let roles: Vec<crate::ComponentRole> = table.get("component_roles")?.clone().try_into().ok()?;
+    let mut table: bmux_toml::Table = bmux_toml::from_str(manifest).ok()?;
+    let roles: Vec<crate::ComponentRole> =
+        bmux_toml::from_value(table.get("component_roles")?.clone()).ok()?;
     if !roles.contains(&role) || roles.iter().all(|candidate| *candidate == role) {
         return None;
     }
     table.insert(
         "component_roles".to_owned(),
-        toml::Value::try_from([role]).ok()?,
+        bmux_toml::to_value(&[role]).ok()?,
     );
-    toml::to_string(&table).ok()
+    bmux_toml::to_string(&table).ok()
 }

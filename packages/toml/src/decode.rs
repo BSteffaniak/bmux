@@ -330,9 +330,7 @@ fn literal_string<'i>(raw: &mut Raw<'i, '_>, output: &mut Output<'i>) {
             let at = start + index;
             raw.report(
                 Diagnostic::new(INVALID)
-                    .expected(&[Expected::Description(
-                        "non-single-quote visible characters",
-                    )])
+                    .expected(&[Expected::Description("non-single-quote visible characters")])
                     .at(Span::new(at, at)),
             );
         }
@@ -384,7 +382,11 @@ fn ml_literal_string<'i>(raw: &mut Raw<'i, '_>, output: &mut Output<'i>) {
         if b == b'\r' {
             if bytes.get(index + 1) != Some(&b'\n') {
                 let at = start + index + 1;
-                raw.report(Diagnostic::new(CR_WITHOUT_LF).expected(LF).at(Span::new(at, at)));
+                raw.report(
+                    Diagnostic::new(CR_WITHOUT_LF)
+                        .expected(LF)
+                        .at(Span::new(at, at)),
+                );
             }
         } else if !is_literal_char(b) {
             let at = start + index;
@@ -550,14 +552,17 @@ fn ml_basic_string<'i>(raw: &mut Raw<'i, '_>, output: &mut Output<'i>) {
                 2
             } else {
                 let at = cursor.at + 1;
-                raw.report(Diagnostic::new(CR_WITHOUT_LF).expected(LF).at(Span::new(at, at)));
+                raw.report(
+                    Diagnostic::new(CR_WITHOUT_LF)
+                        .expected(LF)
+                        .at(Span::new(at, at)),
+                );
                 1
             };
             output.push_str(cursor.take(newline_len));
         } else {
             let invalid_start = cursor.at;
-            let invalid =
-                cursor.take_while(|b| !(is_unescaped(b) || b == b'\\' || b == b'\r'));
+            let invalid = cursor.take_while(|b| !(is_unescaped(b) || b == b'\\' || b == b'\r'));
             raw.report(
                 Diagnostic::new(INVALID)
                     .expected(&[Expected::Literal("\\"), Expected::Description("characters")])
@@ -580,7 +585,11 @@ fn escaped_line_ending(cursor: &mut Cursor<'_>, raw: &mut Raw<'_, '_>) {
             if cursor.first_byte() == Some(b'\n') {
                 cursor.take(1);
             } else {
-                raw.report(Diagnostic::new(CR_WITHOUT_LF).expected(LF).at(cursor.here()));
+                raw.report(
+                    Diagnostic::new(CR_WITHOUT_LF)
+                        .expected(LF)
+                        .at(cursor.here()),
+                );
             }
         }
         _ => {
@@ -600,7 +609,11 @@ fn escaped_line_ending(cursor: &mut Cursor<'_>, raw: &mut Raw<'_, '_>) {
                 2
             } else {
                 let at = cursor.at + 1;
-                raw.report(Diagnostic::new(CR_WITHOUT_LF).expected(LF).at(Span::new(at, at)));
+                raw.report(
+                    Diagnostic::new(CR_WITHOUT_LF)
+                        .expected(LF)
+                        .at(Span::new(at, at)),
+                );
                 1
             };
             cursor.take(newline_len);

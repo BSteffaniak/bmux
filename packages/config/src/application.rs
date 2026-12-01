@@ -78,7 +78,7 @@ pub struct ConfigSource {
 pub struct ConfigDocument {
     pub source: ConfigSource,
     /// `None` records a missing optional source (and therefore its identity).
-    pub value: Option<toml::Value>,
+    pub value: Option<bmux_toml::Value>,
     /// Local sources use the existing scoped-local policy; ordinary sources do not.
     pub local: bool,
     /// Named memory/environment source; its path anchors relative values only.
@@ -385,8 +385,8 @@ pub struct ConfigFamilyResolution {
 #[derive(Debug, Clone)]
 pub struct ApplicationConfiguration {
     pub bmux: BmuxConfig,
-    pub application: toml::Value,
-    pub bmux_raw: toml::Value,
+    pub application: bmux_toml::Value,
+    pub bmux_raw: bmux_toml::Value,
     pub application_family: ConfigFamilyResolution,
     pub bmux_family: ConfigFamilyResolution,
     /// Captured documents, including unused optional inputs, for fingerprinting.
@@ -404,22 +404,23 @@ impl ApplicationConfiguration {
     /// # Errors
     /// Returns a redacted error if the public result has been mutated into an
     /// inconsistent or unserializable BMUX configuration.
-    pub fn startup_snapshot(&self) -> Result<toml::Value> {
+    pub fn startup_snapshot(&self) -> Result<bmux_toml::Value> {
         let error = || ConfigError::ParseError {
             error: "invalid startup snapshot (source values redacted)".to_owned(),
         };
         super::is_startup_snapshot(&self.bmux_raw)?;
-        let before: BmuxConfig = self.bmux_raw.clone().try_into().map_err(|_| error())?;
-        let before = toml::Value::try_from(before).map_err(|_| error())?;
-        let after = toml::Value::try_from(&self.bmux).map_err(|_| error())?;
+        let before: BmuxConfig =
+            bmux_toml::from_value(self.bmux_raw.clone()).map_err(|_| error())?;
+        let before = bmux_toml::to_value(&before).map_err(|_| error())?;
+        let after = bmux_toml::to_value(&self.bmux).map_err(|_| error())?;
         let mut snapshot = reconcile_snapshot(self.bmux_raw.clone(), Some(&before), &after);
         snapshot.as_table_mut().ok_or_else(error)?.insert(
             super::STARTUP_SNAPSHOT_MARKER.to_owned(),
-            toml::Value::Table(toml::Table::from_iter([
-                ("version".to_owned(), toml::Value::Integer(1)),
+            bmux_toml::Value::Table(bmux_toml::Table::from_iter([
+                ("version".to_owned(), bmux_toml::Value::Integer(1)),
                 (
                     "representation".to_owned(),
-                    toml::Value::String("resolved-paths".to_owned()),
+                    bmux_toml::Value::String("resolved-paths".to_owned()),
                 ),
             ])),
         );
@@ -431,13 +432,13 @@ impl ApplicationConfiguration {
 // removed by repairs from unknown extension keys. A blanket raw/typed merge
 // either resurrects repaired fields or loses unknown nested array members.
 fn reconcile_snapshot(
-    mut raw: toml::Value,
-    before: Option<&toml::Value>,
-    after: &toml::Value,
-) -> toml::Value {
+    mut raw: bmux_toml::Value,
+    before: Option<&bmux_toml::Value>,
+    after: &bmux_toml::Value,
+) -> bmux_toml::Value {
     match (&mut raw, before, after) {
-        (toml::Value::Table(raw), before, toml::Value::Table(after)) => {
-            if let Some(before) = before.and_then(toml::Value::as_table) {
+        (bmux_toml::Value::Table(raw), before, bmux_toml::Value::Table(after)) => {
+            if let Some(before) = before.and_then(bmux_toml::Value::as_table) {
                 for key in before.keys() {
                     if !after.contains_key(key) {
                         raw.remove(key);
@@ -450,8 +451,8 @@ fn reconcile_snapshot(
                 raw.insert(key.clone(), reconcile_snapshot(original, previous, value));
             }
         }
-        (toml::Value::Array(raw), before, toml::Value::Array(after)) => {
-            let previous = before.and_then(toml::Value::as_array);
+        (bmux_toml::Value::Array(raw), before, bmux_toml::Value::Array(after)) => {
+            let previous = before.and_then(bmux_toml::Value::as_array);
             *raw = after
                 .iter()
                 .enumerate()
@@ -466,8 +467,8 @@ fn reconcile_snapshot(
     raw
 }
 
-fn empty_table() -> toml::Value {
-    toml::Value::Table(toml::Table::new())
+const fn empty_table() -> bmux_toml::Value {
+    bmux_toml::Value::Table(bmux_toml::Table::new())
 }
 
 fn resolve_family(
@@ -475,7 +476,7 @@ fn resolve_family(
     forced_profile: Option<&str>,
     target: Option<&ConfigScopeTarget>,
     context: &ConfigEvaluationContext,
-) -> Result<(toml::Value, ConfigFamilyResolution)> {
+) -> Result<(bmux_toml::Value, ConfigFamilyResolution)> {
     use bmux_config_composition::{
         ConfigValue, Document, MergePolicy, PathSegment, SourceId, TomlCodec,
     };
@@ -548,12 +549,12 @@ fn resolve_family(
 }
 
 fn resolve_origin_paths(
-    value: &mut toml::Value,
+    value: &mut bmux_toml::Value,
     metadata: &ConfigFamilyResolution,
     context: &ConfigEvaluationContext,
 ) {
     fn visit(
-        value: &mut toml::Value,
+        value: &mut bmux_toml::Value,
         path: &mut Vec<String>,
         metadata: &ConfigFamilyResolution,
         context: &ConfigEvaluationContext,
@@ -581,7 +582,7 @@ fn resolve_origin_paths(
             .origins
             .get(path)
             .and_then(|origin| origin.parent());
-        let resolve = |value: &mut toml::Value| {
+        let resolve = |value: &mut bmux_toml::Value| {
             if let Some(text) = value.as_str() {
                 if text.is_empty() {
                     return;
@@ -594,7 +595,7 @@ fn resolve_origin_paths(
                 {
                     expanded = parent.join(expanded);
                 }
-                *value = toml::Value::String(expanded.to_string_lossy().into_owned());
+                *value = bmux_toml::Value::String(expanded.to_string_lossy().into_owned());
             }
         };
         if let Some(array) = value.as_array_mut() {
@@ -694,16 +695,16 @@ fn resolve_application_configuration_inner(
     resolve_origin_paths(&mut overlay, &bmux_family, context);
     merge_toml_value(&mut raw, overlay);
     let mut defaults =
-        toml::Value::try_from(BmuxConfig::default()).map_err(|error| ConfigError::ParseError {
+        bmux_toml::to_value(&BmuxConfig::default()).map_err(|error| ConfigError::ParseError {
             error: error.to_string(),
         })?;
     merge_toml_value(&mut defaults, raw.clone());
     let mut bmux: BmuxConfig =
-        defaults
-            .try_into()
-            .map_err(|error: toml::de::Error| ConfigError::ParseError {
+        bmux_toml::from_value(defaults).map_err(|error: bmux_toml::Error| {
+            ConfigError::ParseError {
                 error: error.to_string(),
-            })?;
+            }
+        })?;
     // Paths have already been interpolated exactly once with the captured context.
     // Avoid legacy interpolation and its ambient reads/value-bearing diagnostics.
     bmux.sanitize_invalid_values();

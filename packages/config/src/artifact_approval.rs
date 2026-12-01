@@ -19,7 +19,7 @@ pub enum ArtifactApprovalError {
     #[error("artifact approval I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid artifact approval document: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(#[from] bmux_toml::Error),
     #[error("artifact approval authority rejected: {0}")]
     Invalid(String),
 }
@@ -94,7 +94,7 @@ impl ArtifactApprovalStore {
     }
 
     fn parse_for_runtime(text: &str, runtime: &Path) -> Result<Self, ArtifactApprovalError> {
-        let mut document: Document = toml::from_str(text)?;
+        let mut document: Document = bmux_toml::from_str(text)?;
         if document.schema_version != 1 {
             return Err(invalid("unsupported schema_version"));
         }

@@ -328,7 +328,7 @@ struct Everything {
     tuple: (i64, String),
     map: HashMap<String, Mode>,
     keyed: BTreeMap<Mode, bool>,
-    when: toml::value::Datetime,
+    when: bmux_toml::Datetime,
     when_text: String,
     shapes: Vec<Shape>,
     unit: Mode,
@@ -396,5 +396,5 @@ fn decode_located_matches_decode_on_success_and_failure_kinds() {
 #[derive(Deserialize, Debug, PartialEq)]
 struct ConfigValueShadowRoot {
     #[serde(flatten)]
-    all: BTreeMap<String, toml::Value>,
+    all: BTreeMap<String, bmux_toml::Value>,
 }

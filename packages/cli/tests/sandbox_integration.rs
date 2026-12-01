@@ -217,8 +217,8 @@ fn inherited_config_snapshot_is_private_and_keeps_normal_state_untouched() {
     );
     let report = parse_json_stdout(&output);
     let root = Path::new(report["sandbox_root"].as_str().unwrap());
-    let config: toml::Value =
-        toml::from_str(&std::fs::read_to_string(root.join("config/bmux/bmux.toml")).unwrap())
+    let config: bmux_toml::Value =
+        bmux_toml::from_str(&std::fs::read_to_string(root.join("config/bmux/bmux.toml")).unwrap())
             .unwrap();
     assert_eq!(
         config["plugins"]["settings"]["bmux.connections"]["remote"]["allow_full_runtime_ingress"]

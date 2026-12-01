@@ -238,7 +238,7 @@ struct Descriptor {
 struct FrozenDocument {
     origin: PathBuf,
     required: bool,
-    value: Option<toml::Value>,
+    value: Option<bmux_toml::Value>,
     #[serde(default)]
     inline_origin: Option<String>,
 }
@@ -555,7 +555,7 @@ pub(crate) fn inherited_application_configuration(
     frozen_bterm: &[u8],
     paths: &ConfigPaths,
     overrides: &bmux_config::ConfigLoadOverrides,
-) -> Result<toml::Value> {
+) -> Result<bmux_toml::Value> {
     use bmux_config::{ConfigDocument, ConfigFamily, ConfigSource};
     let documents: Vec<FrozenDocument> = serde_json::from_slice(frozen_bterm)?;
     let family = ConfigFamily {
@@ -737,13 +737,13 @@ fn validate_configuration(descriptor: &Descriptor) -> Result<()> {
                     && development.binary_digest == descriptor.bmux_artifact.sha256,
                 "development artifact mismatch"
             );
-            let config: toml::Value = toml::from_str(&std::fs::read_to_string(path)?)?;
+            let config: bmux_toml::Value = bmux_toml::from_str(&std::fs::read_to_string(path)?)?;
             ensure!(
                 config
                     .get("server")
                     .and_then(|v| v.get("gateway"))
                     .and_then(|v| v.get("enabled"))
-                    .and_then(toml::Value::as_bool)
+                    .and_then(bmux_toml::Value::as_bool)
                     == Some(false),
                 "snapshot gateway must remain disabled"
             );
@@ -846,12 +846,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut slot = toml::Table::new();
+        let mut slot = bmux_toml::Table::new();
         slot.insert(
             "binary".into(),
-            toml::Value::String(binary.to_string_lossy().into_owned()),
+            bmux_toml::Value::String(binary.to_string_lossy().into_owned()),
         );
-        slot.insert("inherit_base".into(), toml::Value::Boolean(false));
+        slot.insert("inherit_base".into(), bmux_toml::Value::Boolean(false));
         for field in [
             "config_dir",
             "runtime_dir",
@@ -863,18 +863,18 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             slot.insert(
                 field.into(),
-                toml::Value::String(path.to_string_lossy().into_owned()),
+                bmux_toml::Value::String(path.to_string_lossy().into_owned()),
             );
         }
         let manifest = root.join("slots.toml");
-        let table = toml::Table::from_iter([(
+        let table = bmux_toml::Table::from_iter([(
             "slots".into(),
-            toml::Value::Table(toml::Table::from_iter([(
+            bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                 "explicit-test".into(),
-                toml::Value::Table(slot),
+                bmux_toml::Value::Table(slot),
             )])),
         )]);
-        std::fs::write(&manifest, toml::to_string(&table).unwrap()).unwrap();
+        std::fs::write(&manifest, bmux_toml::to_string(&table).unwrap()).unwrap();
         let context =
             capture_slot("explicit-test", &manifest, &CapturedEnvironment::capture()).unwrap();
         assert_eq!(context.name, "explicit-test");

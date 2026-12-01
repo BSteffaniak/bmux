@@ -63,7 +63,7 @@ pub struct TypedServiceCaller {
     host: HostMetadata,
     connection: HostConnectionInfo,
     host_kernel_bridge: Option<HostKernelBridge>,
-    plugin_settings_map: BTreeMap<String, toml::Value>,
+    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
 }
 
 impl TypedServiceCaller {

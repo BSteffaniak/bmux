@@ -10,6 +10,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_toml = { workspace = true }
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_appearance = { workspace = true }
 bmux_cell_geometry = { workspace = true }
@@ -28,7 +29,6 @@ bmux_tui_components = { workspace = true, features = [
 ] }
 bmux_unicode_segmentation = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
-toml = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true }
 

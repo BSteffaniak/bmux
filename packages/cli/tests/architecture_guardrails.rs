@@ -2987,7 +2987,7 @@ fn resolve_const_reference(
 /// Required and provided capabilities in the plugin's generated manifest.
 fn declared_capabilities(plugin_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
     let source = generated_manifest::generated_manifest(plugin_dir);
-    let parsed: toml::Value = toml::from_str(&source).unwrap_or_else(|err| {
+    let parsed: bmux_toml::Value = bmux_toml::from_str(&source).unwrap_or_else(|err| {
         panic!(
             "failed parsing generated manifest of {}: {err}",
             plugin_dir.display()
@@ -3057,16 +3057,17 @@ fn every_plugin_declares_capabilities_it_calls() {
 /// binds them.
 fn granted_capabilities(plugin_dir: &std::path::Path) -> Vec<bmux_plugin_sdk::HostScope> {
     let source = generated_manifest::generated_manifest(plugin_dir);
-    let parsed: toml::Value = toml::from_str(&source).expect("generated manifest is TOML");
+    let parsed: bmux_toml::Value =
+        bmux_toml::from_str(&source).expect("generated manifest is TOML");
     [
         "required_capabilities",
         "optional_capabilities",
         "provided_capabilities",
     ]
     .iter()
-    .filter_map(|key| parsed.get(*key).and_then(toml::Value::as_array))
+    .filter_map(|key| parsed.get(*key).and_then(bmux_toml::Value::as_array))
     .flatten()
-    .filter_map(toml::Value::as_str)
+    .filter_map(bmux_toml::Value::as_str)
     .map(|capability| bmux_plugin_sdk::HostScope::new(capability).expect("valid capability"))
     .collect()
 }
@@ -3982,12 +3983,13 @@ fn core_crates_have_no_personal_tab_view_types() {
 #[test]
 fn personal_view_projections_are_never_broadcast() {
     let root = repo_root();
-    let publications = |dir: &std::path::Path| -> Vec<toml::Value> {
-        let manifest: toml::Table =
-            toml::from_str(&generated_manifest::generated_manifest(dir)).expect("manifest TOML");
+    let publications = |dir: &std::path::Path| -> Vec<bmux_toml::Value> {
+        let manifest: bmux_toml::Table =
+            bmux_toml::from_str(&generated_manifest::generated_manifest(dir))
+                .expect("manifest TOML");
         manifest
             .get("event_publications")
-            .and_then(toml::Value::as_array)
+            .and_then(bmux_toml::Value::as_array)
             .cloned()
             .unwrap_or_default()
     };

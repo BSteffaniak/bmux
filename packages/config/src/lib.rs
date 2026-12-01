@@ -39,7 +39,7 @@ fn startup_snapshot_error() -> ConfigError {
 
 // This is a representation selector, not an authorization or provenance claim.
 // Exact matching prevents future versions from silently inheriting v1 behavior.
-fn is_startup_snapshot(value: &toml::Value) -> Result<bool> {
+fn is_startup_snapshot(value: &bmux_toml::Value) -> Result<bool> {
     let Some(marker) = value.get(STARTUP_SNAPSHOT_MARKER) else {
         return Ok(false);
     };
@@ -47,8 +47,11 @@ fn is_startup_snapshot(value: &toml::Value) -> Result<bool> {
         return Err(startup_snapshot_error());
     };
     if table.len() != 2
-        || table.get("version").and_then(toml::Value::as_integer) != Some(1)
-        || table.get("representation").and_then(toml::Value::as_str) != Some("resolved-paths")
+        || table.get("version").and_then(bmux_toml::Value::as_integer) != Some(1)
+        || table
+            .get("representation")
+            .and_then(bmux_toml::Value::as_str)
+            != Some("resolved-paths")
         || value.get("composition").is_some()
     {
         return Err(startup_snapshot_error());
@@ -278,7 +281,7 @@ struct CompositionConfig {
 #[serde(default)]
 struct CompositionProfile {
     extends: Vec<String>,
-    patch: toml::Table,
+    patch: bmux_toml::Table,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -376,7 +379,7 @@ fn scope_matches(scopes: &[String], target: &ConfigScopeTarget) -> bool {
         .any(|scope| scope == "*" || scope == "all" || scope == &target_name)
 }
 
-fn remove_bmux_metadata(root: &mut toml::Table) -> Result<Option<BmuxConfigMetadata>> {
+fn remove_bmux_metadata(root: &mut bmux_toml::Table) -> Result<Option<BmuxConfigMetadata>> {
     let Some(bmux_value) = root.get_mut("bmux") else {
         return Ok(None);
     };
@@ -388,11 +391,11 @@ fn remove_bmux_metadata(root: &mut toml::Table) -> Result<Option<BmuxConfigMetad
     let metadata = bmux_table
         .remove("config")
         .map(|value| {
-            value
-                .try_into::<BmuxConfigMetadata>()
-                .map_err(|error| ConfigError::ParseError {
+            bmux_toml::from_value::<BmuxConfigMetadata>(value).map_err(|error| {
+                ConfigError::ParseError {
                     error: format!("invalid [bmux.config] metadata: {error}"),
-                })
+                }
+            })
         })
         .transpose()?;
     if bmux_table.is_empty() {
@@ -402,9 +405,9 @@ fn remove_bmux_metadata(root: &mut toml::Table) -> Result<Option<BmuxConfigMetad
 }
 
 fn scoped_overlay_for_target(
-    root: &mut toml::Table,
+    root: &mut bmux_toml::Table,
     target: &ConfigScopeTarget,
-) -> Result<Option<toml::Value>> {
+) -> Result<Option<bmux_toml::Value>> {
     let Some(bmux_value) = root.get_mut("bmux") else {
         return Ok(None);
     };
@@ -426,7 +429,7 @@ fn scoped_overlay_for_target(
     };
 
     let target_scope = normalize_scope_name(&target.name);
-    let mut merged = toml::Value::Table(toml::Table::new());
+    let mut merged = bmux_toml::Value::Table(bmux_toml::Table::new());
     let mut loaded_any = false;
     for (scope_key, scope_value) in scopes_table.iter_mut() {
         let overlay_scope = normalize_scope_name(scope_key);
@@ -453,17 +456,17 @@ fn scoped_overlay_for_target(
 }
 
 fn scoped_local_overlay_for_target(
-    value: toml::Value,
+    value: bmux_toml::Value,
     target: &ConfigScopeTarget,
-) -> Result<Option<toml::Value>> {
+) -> Result<Option<bmux_toml::Value>> {
     let (overlay, _scopes) = scoped_local_overlay_for_target_with_scopes(value, target)?;
     Ok(overlay)
 }
 
 fn scoped_local_overlay_for_target_with_scopes(
-    mut value: toml::Value,
+    mut value: bmux_toml::Value,
     target: &ConfigScopeTarget,
-) -> Result<(Option<toml::Value>, Vec<String>)> {
+) -> Result<(Option<bmux_toml::Value>, Vec<String>)> {
     let Some(root) = value.as_table_mut() else {
         return Err(ConfigError::ParseError {
             error: "config root must be a table".to_string(),
@@ -478,7 +481,7 @@ fn scoped_local_overlay_for_target_with_scopes(
     );
     let mut matched_scopes = Vec::new();
 
-    let mut merged = toml::Value::Table(toml::Table::new());
+    let mut merged = bmux_toml::Value::Table(bmux_toml::Table::new());
     let mut loaded_any = scope_matches(&default_scopes, target) && !root.is_empty();
     if loaded_any {
         matched_scopes.extend(default_scopes);
@@ -493,8 +496,8 @@ fn scoped_local_overlay_for_target_with_scopes(
 }
 
 fn built_in_composition_profiles() -> BTreeMap<String, CompositionProfile> {
-    fn parse_builtin_patch(profile_id: &str, source: &str) -> toml::Table {
-        match toml::from_str::<toml::Table>(source) {
+    fn parse_builtin_patch(profile_id: &str, source: &str) -> bmux_toml::Table {
+        match bmux_toml::from_str::<bmux_toml::Table>(source) {
             Ok(table) => table,
             Err(error) => {
                 panic!("invalid built-in composition profile '{profile_id}': {error}")
@@ -582,20 +585,20 @@ fn evaluate_auto_select_rule(
     true
 }
 
-fn merge_toml_value(base: &mut toml::Value, overlay: toml::Value) {
+fn merge_toml_value(base: &mut bmux_toml::Value, overlay: bmux_toml::Value) {
     engine::merge(base, overlay);
 }
 
 fn collect_changed_paths(
-    before: Option<&toml::Value>,
-    after: Option<&toml::Value>,
+    before: Option<&bmux_toml::Value>,
+    after: Option<&bmux_toml::Value>,
     prefix: &str,
     out: &mut std::collections::BTreeSet<String>,
 ) {
     match (before, after) {
         (None, None) => {}
         (Some(left), Some(right)) if left == right => {}
-        (Some(toml::Value::Table(left)), Some(toml::Value::Table(right))) => {
+        (Some(bmux_toml::Value::Table(left)), Some(bmux_toml::Value::Table(right))) => {
             let keys = left
                 .keys()
                 .chain(right.keys())
@@ -620,7 +623,7 @@ fn collect_changed_paths(
     }
 }
 
-fn changed_paths(before: &toml::Value, after: &toml::Value) -> Vec<String> {
+fn changed_paths(before: &bmux_toml::Value, after: &bmux_toml::Value) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     collect_changed_paths(Some(before), Some(after), "", &mut out);
     out.into_iter().collect()
@@ -634,7 +637,7 @@ fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
     std::env::current_dir().map_or_else(|_| path.clone(), |cwd| cwd.join(path.clone()))
 }
 
-fn reject_removed_presentation_settings(value: &toml::Value, path: &str) -> Result<()> {
+fn reject_removed_presentation_settings(value: &bmux_toml::Value, path: &str) -> Result<()> {
     let Some(table) = value.as_table() else {
         return Ok(());
     };
@@ -663,7 +666,7 @@ fn reject_removed_presentation_settings(value: &toml::Value, path: &str) -> Resu
     Ok(())
 }
 
-fn load_toml_file(path: &std::path::Path) -> Result<toml::Value> {
+fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
     // Anchor relative paths exactly as legacy capture does; never lexically
     // normalize parent components across a symlink.
     let path = crate::resolve_config_override_path(path.as_os_str());
@@ -677,7 +680,7 @@ fn load_toml_file(path: &std::path::Path) -> Result<toml::Value> {
 fn merged_raw_config_value_with_overrides(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
-) -> Result<Option<toml::Value>> {
+) -> Result<Option<bmux_toml::Value>> {
     let mut source_paths = Vec::new();
     if base_path.exists() {
         source_paths.push(base_path.to_path_buf());
@@ -797,10 +800,10 @@ fn merged_raw_config_value_for_scope(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
     request: &ScopedConfigLoadRequest,
-) -> Result<Option<toml::Value>> {
+) -> Result<Option<bmux_toml::Value>> {
     let mut merged = merged_raw_config_value_with_overrides(base_path, explicit_overrides)?
-        .unwrap_or_else(|| toml::Value::Table(toml::Table::new()));
-    let mut loaded_any = !matches!(&merged, toml::Value::Table(table) if table.is_empty());
+        .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+    let mut loaded_any = !matches!(&merged, bmux_toml::Value::Table(table) if table.is_empty());
 
     if let Some(cwd) = request.target.cwd_path() {
         for document in
@@ -828,7 +831,7 @@ fn base_config_disabled() -> bool {
 }
 
 fn apply_forced_profile(
-    raw_value: &mut toml::Value,
+    raw_value: &mut bmux_toml::Value,
     forced_profile: Option<&str>,
 ) -> std::result::Result<(), ConfigError> {
     if let Some(profile_id) = forced_profile
@@ -836,7 +839,7 @@ fn apply_forced_profile(
     {
         let composition_value = root
             .entry("composition".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
         let composition_table =
             composition_value
                 .as_table_mut()
@@ -845,25 +848,22 @@ fn apply_forced_profile(
                 })?;
         composition_table.insert(
             "active_profile".to_string(),
-            toml::Value::String(profile_id.to_string()),
+            bmux_toml::Value::String(profile_id.to_string()),
         );
     }
     Ok(())
 }
 
 fn parse_composition_config(
-    root: &toml::Table,
+    root: &bmux_toml::Table,
 ) -> std::result::Result<CompositionConfig, ConfigError> {
     let Some(value) = root.get("composition") else {
         return Ok(CompositionConfig::default());
     };
     let parsed: CompositionConfig =
-        value
-            .clone()
-            .try_into()
-            .map_err(|error| ConfigError::ParseError {
-                error: format!("invalid [composition] config: {error}"),
-            })?;
+        bmux_toml::from_value(value.clone()).map_err(|error| ConfigError::ParseError {
+            error: format!("invalid [composition] config: {error}"),
+        })?;
     Ok(parsed)
 }
 
@@ -871,7 +871,7 @@ fn parse_composition_config(
 fn resolve_profile_patch(
     requested_profile_id: &str,
     profiles: &BTreeMap<String, CompositionProfile>,
-) -> std::result::Result<toml::Table, ConfigError> {
+) -> std::result::Result<bmux_toml::Table, ConfigError> {
     engine::profile(requested_profile_id, profiles)
 }
 
@@ -879,17 +879,17 @@ fn resolve_profile_patch(
 // Composition resolution intentionally keeps validation and merge flow in one place
 // so precedence behavior is easy to audit end-to-end.
 fn resolve_composed_config_value(
-    raw: &toml::Value,
-) -> std::result::Result<(toml::Value, CompositionResolution), ConfigError> {
+    raw: &bmux_toml::Value,
+) -> std::result::Result<(bmux_toml::Value, CompositionResolution), ConfigError> {
     let (resolved, resolution, _applied_layers) = resolve_composed_config_value_with_explain(raw)?;
     Ok((resolved, resolution))
 }
 
 fn resolve_composed_config_value_with_explain(
-    raw: &toml::Value,
+    raw: &bmux_toml::Value,
 ) -> std::result::Result<
     (
-        toml::Value,
+        bmux_toml::Value,
         CompositionResolution,
         Vec<CompositionLayerChange>,
     ),
@@ -897,7 +897,7 @@ fn resolve_composed_config_value_with_explain(
 > {
     resolve_composed_config_value_with_initial(
         raw,
-        toml::Value::try_from(BmuxConfig::default()).map_err(|error| ConfigError::ParseError {
+        bmux_toml::to_value(&BmuxConfig::default()).map_err(|error| ConfigError::ParseError {
             error: format!("failed to serialize default config: {error}"),
         })?,
     )
@@ -907,10 +907,10 @@ fn resolve_composed_config_value_with_explain(
 // Supplying an empty table keeps a family sparse until cross-family precedence
 // has been applied; supplying defaults preserves standalone BMUX behavior.
 fn resolve_composed_config_value_with_initial(
-    raw: &toml::Value,
-    resolved: toml::Value,
+    raw: &bmux_toml::Value,
+    resolved: bmux_toml::Value,
 ) -> Result<(
-    toml::Value,
+    bmux_toml::Value,
     CompositionResolution,
     Vec<CompositionLayerChange>,
 )> {
@@ -918,11 +918,11 @@ fn resolve_composed_config_value_with_initial(
 }
 
 fn resolve_composed_config_value_with_context(
-    raw: &toml::Value,
-    resolved: toml::Value,
+    raw: &bmux_toml::Value,
+    resolved: bmux_toml::Value,
     context: &ConfigEvaluationContext,
 ) -> Result<(
-    toml::Value,
+    bmux_toml::Value,
     CompositionResolution,
     Vec<CompositionLayerChange>,
 )> {
@@ -2561,7 +2561,7 @@ pub struct PluginConfig {
     pub sources: BTreeMap<String, PluginSourceConfig>,
     /// Per-plugin settings keyed by plugin ID. Each plugin defines its own
     /// accepted keys and values.
-    pub settings: BTreeMap<String, toml::Value>,
+    pub settings: BTreeMap<String, bmux_toml::Value>,
     /// Command routing policy for plugin ownership and startup validation.
     #[config_doc(nested)]
     pub routing: PluginRoutingPolicyConfig,
@@ -2952,12 +2952,12 @@ impl BmuxConfig {
     ///
     /// # Errors
     /// Returns an error if any configuration layer cannot be read or parsed.
-    pub fn snapshot_raw_configuration() -> Result<toml::Value> {
+    pub fn snapshot_raw_configuration() -> Result<bmux_toml::Value> {
         merged_raw_config_value_with_overrides(
             &ConfigPaths::default().config_file(),
             Some(&ConfigLoadOverrides::for_process()),
         )
-        .map(|value| value.unwrap_or_else(|| toml::Value::Table(toml::Table::new())))
+        .map(|value| value.unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new())))
     }
 
     /// Load layered configuration with explicit overrides.
@@ -2999,7 +2999,7 @@ impl BmuxConfig {
         paths: &ConfigPaths,
         overrides: &ConfigLoadOverrides,
     ) -> Result<Self> {
-        let mut merged = toml::Value::Table(toml::Table::new());
+        let mut merged = bmux_toml::Value::Table(bmux_toml::Table::new());
         let mut loaded_any = false;
         let optional_paths = [
             overrides.base_config_path.clone(),
@@ -3236,7 +3236,7 @@ impl BmuxConfig {
     }
 
     fn load_from_raw_value_with_resolution(
-        raw_value: Option<toml::Value>,
+        raw_value: Option<bmux_toml::Value>,
         forced_profile: Option<&str>,
     ) -> Result<(Self, CompositionResolution)> {
         let Some(mut raw_value) = raw_value else {
@@ -3261,9 +3261,9 @@ impl BmuxConfig {
     ///
     /// # Errors
     /// Returns an error for malformed or invalid BMUX configuration.
-    pub fn from_resolved_raw_value(resolved_value: toml::Value) -> Result<Self> {
+    pub fn from_resolved_raw_value(resolved_value: bmux_toml::Value) -> Result<Self> {
         let mut defaults =
-            toml::Value::try_from(Self::default()).map_err(|error| ConfigError::ParseError {
+            bmux_toml::to_value(&Self::default()).map_err(|error| ConfigError::ParseError {
                 error: format!("failed to serialize default config: {error}"),
             })?;
         reject_removed_presentation_settings(&resolved_value, "")?;
@@ -3271,9 +3271,9 @@ impl BmuxConfig {
         Self::deserialize_resolved_value(defaults)
     }
 
-    fn deserialize_resolved_value(resolved_value: toml::Value) -> Result<Self> {
+    fn deserialize_resolved_value(resolved_value: bmux_toml::Value) -> Result<Self> {
         let snapshot = is_startup_snapshot(&resolved_value)?;
-        let mut config: Self = resolved_value.try_into().map_err(|e| {
+        let mut config: Self = bmux_toml::from_value(resolved_value).map_err(|e| {
             if snapshot {
                 startup_snapshot_error()
             } else {
@@ -3394,7 +3394,7 @@ impl BmuxConfig {
             std::fs::create_dir_all(parent)?;
         }
 
-        let contents = toml::to_string_pretty(self).map_err(|e| ConfigError::ParseError {
+        let contents = bmux_toml::to_string_pretty(self).map_err(|e| ConfigError::ParseError {
             error: e.to_string(),
         })?;
 
@@ -3674,16 +3674,16 @@ impl BmuxConfig {
 
     /// Merge another configuration into this one
     pub fn merge(&mut self, other: Self) {
-        let Ok(mut base) = toml::Value::try_from(&*self) else {
+        let Ok(mut base) = bmux_toml::to_value(&*self) else {
             *self = other;
             return;
         };
-        let Ok(overlay) = toml::Value::try_from(&other) else {
+        let Ok(overlay) = bmux_toml::to_value(&other) else {
             *self = other;
             return;
         };
         merge_toml_value(&mut base, overlay);
-        if let Ok(merged) = base.try_into() {
+        if let Ok(merged) = bmux_toml::from_value(base) {
             *self = merged;
         } else {
             *self = other;
@@ -3797,7 +3797,7 @@ mod tests {
     #[test]
     fn retired_native_service_section_is_ignored_like_other_unknown_keys() {
         // The section only configured the removed native v1 service buffers.
-        let config: BmuxConfig = toml::from_str(
+        let config: BmuxConfig = bmux_toml::from_str(
             "[plugins.native_service]\ninitial_response_bytes = 0\nmax_response_bytes = 1\n",
         )
         .expect("stale retired section must not break config loading");
@@ -4299,26 +4299,27 @@ server_timeout = 1234
 
     #[test]
     fn bracketed_paste_behavior_defaults_enabled_and_parses_explicit_values() {
-        let omitted: BmuxConfig = toml::from_str("").expect("default config should parse");
+        let omitted: BmuxConfig = bmux_toml::from_str("").expect("default config should parse");
         assert!(omitted.behavior.bracketed_paste);
 
-        let enabled: BmuxConfig = toml::from_str("[behavior]\nbracketed_paste = true\n")
+        let enabled: BmuxConfig = bmux_toml::from_str("[behavior]\nbracketed_paste = true\n")
             .expect("enabled bracketed paste should parse");
         assert!(enabled.behavior.bracketed_paste);
 
-        let disabled: BmuxConfig = toml::from_str("[behavior]\nbracketed_paste = false\n")
+        let disabled: BmuxConfig = bmux_toml::from_str("[behavior]\nbracketed_paste = false\n")
             .expect("disabled bracketed paste should parse");
         assert!(!disabled.behavior.bracketed_paste);
     }
 
     #[test]
     fn redact_patterns_default_empty_and_parse_as_a_list() {
-        let omitted: BmuxConfig = toml::from_str("").expect("default config should parse");
+        let omitted: BmuxConfig = bmux_toml::from_str("").expect("default config should parse");
         assert_eq!(omitted.behavior.redact_patterns, Vec::<String>::new());
 
-        let set: BmuxConfig =
-            toml::from_str("[behavior]\nredact_patterns = ['AKIA[0-9A-Z]{16}', 'token=\\S+']\n")
-                .expect("redact patterns should parse");
+        let set: BmuxConfig = bmux_toml::from_str(
+            "[behavior]\nredact_patterns = ['AKIA[0-9A-Z]{16}', 'token=\\S+']\n",
+        )
+        .expect("redact patterns should parse");
         assert_eq!(
             set.behavior.redact_patterns,
             vec!["AKIA[0-9A-Z]{16}".to_string(), "token=\\S+".to_string()]
@@ -4556,15 +4557,16 @@ timeout_profile = "missing"
     fn pointer_shapes_default_enabled_and_round_trip_independently_of_capture() {
         assert!(MouseBehaviorConfig::default().pointer_shapes);
         let mouse: MouseBehaviorConfig =
-            toml::from_str("enabled = false\n").expect("legacy mouse config");
+            bmux_toml::from_str("enabled = false\n").expect("legacy mouse config");
         assert!(mouse.pointer_shapes);
         assert!(!mouse.enabled);
         let disabled: MouseBehaviorConfig =
-            toml::from_str("pointer_shapes = false\n").expect("pointer shapes config");
+            bmux_toml::from_str("pointer_shapes = false\n").expect("pointer shapes config");
         assert!(!disabled.pointer_shapes);
         assert!(disabled.enabled);
-        let encoded = toml::to_string(&disabled).expect("serialize mouse config");
-        let restored: MouseBehaviorConfig = toml::from_str(&encoded).expect("restore mouse config");
+        let encoded = bmux_toml::to_string(&disabled).expect("serialize mouse config");
+        let restored: MouseBehaviorConfig =
+            bmux_toml::from_str(&encoded).expect("restore mouse config");
         assert_eq!(restored, disabled);
     }
 

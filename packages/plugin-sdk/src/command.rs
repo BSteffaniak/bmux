@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn caller_process_execution_deserializes_from_manifest_value() {
-        let command: PluginCommand = toml::from_str(
+        let command: PluginCommand = bmux_toml::from_str(
             r#"
 name = "pick-theme"
 summary = "Open picker"

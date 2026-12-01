@@ -2195,13 +2195,12 @@ fn require_membership_state(
 }
 
 pub fn configured_consensus_endpoint(
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
 ) -> Result<Option<String>, String> {
     settings
         .cloned()
         .map(|value| {
-            value
-                .try_into::<ClusterSettings>()
+            bmux_toml::from_value::<ClusterSettings>(value)
                 .map(|settings| settings.consensus_endpoint)
                 .map_err(|error| format!("invalid bmux.cluster settings: {error}"))
         })
@@ -2795,7 +2794,7 @@ pub fn load_cluster_inventory(context: &NativeCommandContext) -> Result<ClusterI
 pub fn load_cluster_inventory_for_context(
     caller: &impl ClusterRuntimeOps,
     config_dir: &str,
-    settings: Option<toml::Value>,
+    settings: Option<bmux_toml::Value>,
 ) -> Result<ClusterInventory, String> {
     Ok(ClusterInventory {
         clusters: load_cluster_definitions(config_dir, settings)?,
@@ -2806,7 +2805,7 @@ pub fn load_cluster_inventory_for_context(
 /// Cluster name -> member endpoint names from `[plugins.settings."bmux.cluster"]`.
 pub fn load_cluster_definitions(
     config_dir: &str,
-    settings: Option<toml::Value>,
+    settings: Option<bmux_toml::Value>,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let config_path = PathBuf::from(config_dir).join("bmux.toml");
     let settings_value = match settings {
@@ -2817,10 +2816,9 @@ pub fn load_cluster_definitions(
             .settings
             .get("bmux.cluster")
             .cloned()
-            .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new())),
+            .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new())),
     };
-    let settings: ClusterSettings = settings_value
-        .try_into()
+    let settings: ClusterSettings = bmux_toml::from_value(settings_value)
         .map_err(|error| format!("invalid bmux.cluster settings: {error}"))?;
 
     let mut clusters = BTreeMap::new();

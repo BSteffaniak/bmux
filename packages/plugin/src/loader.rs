@@ -755,12 +755,12 @@ pub struct CorePluginSettingsResponse {
         serialize_with = "serialize_toml_option",
         deserialize_with = "deserialize_toml_option"
     )]
-    pub(crate) settings: Option<toml::Value>,
+    pub(crate) settings: Option<bmux_toml::Value>,
 }
 
 #[allow(clippy::ref_option)]
 fn serialize_toml_option<S: serde::Serializer>(
-    value: &Option<toml::Value>,
+    value: &Option<bmux_toml::Value>,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     let text: Option<String> = value
@@ -773,7 +773,7 @@ fn serialize_toml_option<S: serde::Serializer>(
 
 fn deserialize_toml_option<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<toml::Value>, D::Error> {
+) -> std::result::Result<Option<bmux_toml::Value>, D::Error> {
     let text: Option<String> = Option::deserialize(deserializer)?;
     text.map(|s| serde_json::from_str(&s))
         .transpose()
@@ -1080,7 +1080,7 @@ pub fn call_service_raw(
     host: &HostMetadata,
     connection: &HostConnectionInfo,
     host_kernel_bridge: Option<HostKernelBridge>,
-    plugin_settings_map: &BTreeMap<String, toml::Value>,
+    plugin_settings_map: &BTreeMap<String, bmux_toml::Value>,
     cancellation: Option<&bmux_plugin_sdk::CancellationToken>,
     capability: &str,
     kind: ServiceKind,
@@ -1288,7 +1288,7 @@ fn handle_core_service_call(
     operation: &str,
     payload: &[u8],
     host_kernel_bridge: Option<&HostKernelBridge>,
-    plugin_settings_map: &BTreeMap<String, toml::Value>,
+    plugin_settings_map: &BTreeMap<String, bmux_toml::Value>,
 ) -> Result<Vec<u8>> {
     crate::host_builtins::handle_core_service_call(&crate::host_builtins::BuiltinCall {
         owner: caller_plugin_id,
@@ -3035,7 +3035,7 @@ minimum = "1.0"
                 data_dir: "/data".to_string(),
                 state_dir: "/state".to_string(),
             },
-            settings: Some(toml::Value::String("enabled".to_string())),
+            settings: Some(bmux_toml::Value::String("enabled".to_string())),
             plugin_settings_map: BTreeMap::new(),
             host_kernel_bridge: None,
         };
@@ -3233,9 +3233,9 @@ minimum = "1.0"
         let mut plugin_settings_map = BTreeMap::new();
         plugin_settings_map.insert(
             "caller.plugin".to_string(),
-            toml::Value::Table(toml::map::Map::from_iter([(
+            bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                 "greeting".to_string(),
-                toml::Value::String("hello".to_string()),
+                bmux_toml::Value::String("hello".to_string()),
             )])),
         );
         let context = super::NativeCommandContext {
@@ -3318,9 +3318,9 @@ minimum = "1.0"
             decode_service_message(&response).expect("response should decode");
         assert_eq!(
             response.settings,
-            Some(toml::Value::Table(toml::map::Map::from_iter([(
+            Some(bmux_toml::Value::Table(bmux_toml::Table::from_iter([(
                 "greeting".to_string(),
-                toml::Value::String("hello".to_string()),
+                bmux_toml::Value::String("hello".to_string()),
             )])))
         );
     }
@@ -3771,10 +3771,16 @@ minimum = "1.0"
                 data_dir: "/data".to_string(),
                 state_dir: "/state".to_string(),
             },
-            settings: Some(toml::toml! { mode = "service" }.into()),
+            settings: Some(
+                bmux_toml::from_str::<bmux_toml::Table>(r#"mode = "service""#)
+                    .unwrap()
+                    .into(),
+            ),
             plugin_settings_map: BTreeMap::from([(
                 "example.native".to_string(),
-                toml::toml! { mode = "service" }.into(),
+                bmux_toml::from_str::<bmux_toml::Table>(r#"mode = "service""#)
+                    .unwrap()
+                    .into(),
             )]),
             caller_client_id: None,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),

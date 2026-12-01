@@ -764,9 +764,9 @@ pub(super) fn command_handlers(
     manifest: &str,
     root: &str,
 ) -> Result<String, String> {
-    let table: toml::Table =
-        toml::from_str(manifest).map_err(|error| format!("invalid manifest TOML: {error}"))?;
-    let Some(commands) = table.get("commands").and_then(toml::Value::as_array) else {
+    let table: bmux_toml::Table =
+        bmux_toml::from_str(manifest).map_err(|error| format!("invalid manifest TOML: {error}"))?;
+    let Some(commands) = table.get("commands").and_then(bmux_toml::Value::as_array) else {
         return Ok(String::new());
     };
     let mut entries = Vec::new();
@@ -774,7 +774,7 @@ pub(super) fn command_handlers(
     for command in commands {
         let name = command
             .get("name")
-            .and_then(toml::Value::as_str)
+            .and_then(bmux_toml::Value::as_str)
             .ok_or("every manifest command needs a `name`")?;
         let method = command_method(name);
         if let Some(previous) = methods.insert(method.clone(), name) {
@@ -784,7 +784,7 @@ pub(super) fn command_handlers(
         }
         let summary = command
             .get("summary")
-            .and_then(toml::Value::as_str)
+            .and_then(bmux_toml::Value::as_str)
             .unwrap_or(name);
         let typed = package
             .commands

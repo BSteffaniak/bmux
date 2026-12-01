@@ -468,7 +468,7 @@ fn split_pane(
     target: Option<&Selector>,
     direction: PaneDirection,
     ratio_pct: Option<u32>,
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
 ) -> Result<api_pane_runtime_commands::PaneAck, String> {
     let policy = cwd::CwdSettings::parse(settings)?.new_pane;
     split_pane_with_policy(
@@ -700,7 +700,7 @@ impl FloatingPaneCommandOptions {
 }
 
 fn floating_pane_defaults(
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
 ) -> Result<FloatingPaneCommandOptions, String> {
     let Some(section) = floating_pane_defaults_section(settings) else {
         return Ok(FloatingPaneCommandOptions::default());
@@ -718,7 +718,9 @@ fn floating_pane_defaults(
     })
 }
 
-fn floating_pane_defaults_section(settings: Option<&toml::Value>) -> Option<&toml::Value> {
+fn floating_pane_defaults_section(
+    settings: Option<&bmux_toml::Value>,
+) -> Option<&bmux_toml::Value> {
     let settings = settings?;
     let floating = settings
         .get("floating_pane")
@@ -726,51 +728,54 @@ fn floating_pane_defaults_section(settings: Option<&toml::Value>) -> Option<&tom
     floating.get("defaults").or(Some(floating))
 }
 
-fn toml_u16_field(section: &toml::Value, key: &str) -> Result<Option<u16>, String> {
+fn toml_u16_field(section: &bmux_toml::Value, key: &str) -> Result<Option<u16>, String> {
     let Some(value) = section.get(key) else {
         return Ok(None);
     };
     match value {
-        toml::Value::Integer(raw) => u16::try_from(*raw)
+        bmux_toml::Value::Integer(raw) => u16::try_from(*raw)
             .map(Some)
             .map_err(|_| format!("invalid floating_pane.{key}: expected u16")),
-        toml::Value::String(raw) => parse_u16_arg(raw, key).map(Some),
+        bmux_toml::Value::String(raw) => parse_u16_arg(raw, key).map(Some),
         _ => Err(format!("invalid floating_pane.{key}: expected integer")),
     }
 }
 
-fn toml_i32_field(section: &toml::Value, key: &str) -> Result<Option<i32>, String> {
+fn toml_i32_field(section: &bmux_toml::Value, key: &str) -> Result<Option<i32>, String> {
     let Some(value) = section.get(key) else {
         return Ok(None);
     };
     match value {
-        toml::Value::Integer(raw) => i32::try_from(*raw)
+        bmux_toml::Value::Integer(raw) => i32::try_from(*raw)
             .map(Some)
             .map_err(|_| format!("invalid floating_pane.{key}: expected i32")),
-        toml::Value::String(raw) => parse_i32_arg(raw, key).map(Some),
+        bmux_toml::Value::String(raw) => parse_i32_arg(raw, key).map(Some),
         _ => Err(format!("invalid floating_pane.{key}: expected integer")),
     }
 }
 
-fn toml_string_field(section: &toml::Value, key: &str) -> Result<Option<String>, String> {
+fn toml_string_field(section: &bmux_toml::Value, key: &str) -> Result<Option<String>, String> {
     let Some(value) = section.get(key) else {
         return Ok(None);
     };
     match value {
-        toml::Value::String(raw) => Ok(Some(raw.clone())),
+        bmux_toml::Value::String(raw) => Ok(Some(raw.clone())),
         _ => Err(format!("invalid floating_pane.{key}: expected string")),
     }
 }
 
-fn toml_string_list_field(section: &toml::Value, key: &str) -> Result<Option<Vec<String>>, String> {
+fn toml_string_list_field(
+    section: &bmux_toml::Value,
+    key: &str,
+) -> Result<Option<Vec<String>>, String> {
     let Some(value) = section.get(key) else {
         return Ok(None);
     };
     match value {
-        toml::Value::Array(values) => values
+        bmux_toml::Value::Array(values) => values
             .iter()
             .map(|value| match value {
-                toml::Value::String(raw) => Ok(raw.clone()),
+                bmux_toml::Value::String(raw) => Ok(raw.clone()),
                 _ => Err(format!(
                     "invalid floating_pane.{key}: expected string array"
                 )),
@@ -3791,7 +3796,7 @@ fn create_tab_with_settings(
     caller: &(impl HostRuntimeApi + Sync),
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
     bound: BoundView,
 ) -> Result<TabAck, String> {
     let policy = cwd::CwdSettings::parse(settings)?.new_tab;
@@ -4398,7 +4403,7 @@ fn goto_tab_in_order(
     )
 }
 
-fn on_last_tab_closed_setting(settings: Option<&toml::Value>) -> Result<&'static str, String> {
+fn on_last_tab_closed_setting(settings: Option<&bmux_toml::Value>) -> Result<&'static str, String> {
     let Some(value) = settings.and_then(|settings| settings.get("on_last_tab_closed")) else {
         return Ok("delete");
     };
@@ -4440,7 +4445,7 @@ fn close_current_tab(
     runtime_state: &TabRuntimeStateHandle,
     last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
 ) -> Result<TabAck, String> {
     close_current_tab_in_order(
         caller,
@@ -4467,7 +4472,7 @@ fn close_current_tab_in_order(
     runtime_state: &TabRuntimeStateHandle,
     last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
-    settings: Option<&toml::Value>,
+    settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
     let workspace_tabs = list_contexts_in_active_workspace(caller)?;
@@ -4784,7 +4789,7 @@ fn encode_stored_tab_order_lines(order_ids: &[Uuid]) -> Vec<u8> {
 /// encoded dispatch path.
 #[derive(Clone)]
 struct TabsSharedState {
-    settings: Option<toml::Value>,
+    settings: Option<bmux_toml::Value>,
     caller: Arc<TypedServiceCaller>,
     last_selected_by_client: LastSelectedByClient,
     runtime_state: TabRuntimeStateHandle,
@@ -8047,7 +8052,7 @@ mod tests {
             ServiceKind::Command,
         );
         context.settings = Some(
-            toml::from_str("[cwd.new_tab]\nsource = 'path'\npath = '/execution/project'\n")
+            bmux_toml::from_str("[cwd.new_tab]\nsource = 'path'\npath = '/execution/project'\n")
                 .unwrap(),
         );
         let response = plugin.invoke_service(&context);
@@ -8391,7 +8396,7 @@ mod tests {
                 local_state_dir: None,
                 states: Arc::new(bmux_plugin::PluginStateRegistry::new()),
             };
-            let settings: toml::Value = toml::from_str("preset = 'classic'\ntab_template = '{name}'").unwrap();
+            let settings: bmux_toml::Value = bmux_toml::from_str("preset = 'classic'\ntab_template = '{name}'").unwrap();
             let _installation =
                 bmux_tab_bar_plugin::TabBarPresentation::install(Some(&settings), &resources).unwrap();
             for (target, expected_id) in [("alpha", alpha), ("beta", beta)] {
@@ -8668,12 +8673,17 @@ mod tests {
     #[test]
     fn last_tab_closed_setting_defaults_to_delete_and_accepts_keep_empty() {
         assert_eq!(on_last_tab_closed_setting(None).unwrap(), "delete");
-        let keep_empty = toml::toml! { on_last_tab_closed = "keep_empty" }.into();
+        let keep_empty =
+            bmux_toml::from_str::<bmux_toml::Table>(r#"on_last_tab_closed = "keep_empty""#)
+                .unwrap()
+                .into();
         assert_eq!(
             on_last_tab_closed_setting(Some(&keep_empty)).unwrap(),
             "keep_empty"
         );
-        let invalid = toml::toml! { on_last_tab_closed = "invalid" }.into();
+        let invalid = bmux_toml::from_str::<bmux_toml::Table>(r#"on_last_tab_closed = "invalid""#)
+            .unwrap()
+            .into();
         assert!(on_last_tab_closed_setting(Some(&invalid)).is_err());
     }
 

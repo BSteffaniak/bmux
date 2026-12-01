@@ -60,7 +60,7 @@ pub struct PromptDef {
     pub validation: Option<ValidationRule>,
     /// Default value: string for text, bool for confirm, option index for
     /// single-select, array of option indices for multi-toggle.
-    pub default: Option<toml::Value>,
+    pub default: Option<bmux_toml::Value>,
     /// Options list for single-select and multi-toggle prompts.
     pub options: Option<Vec<String>>,
     /// Minimum number of selected options for multi-toggle.
@@ -94,15 +94,13 @@ pub enum ValidationRule {
 // ── Config loading ───────────────────────────────────────────────────────────
 
 /// Parse the plugin config from the `settings` value injected by the host.
-pub fn parse_config(settings: Option<&toml::Value>) -> Result<PluginConfig, String> {
+pub fn parse_config(settings: Option<&bmux_toml::Value>) -> Result<PluginConfig, String> {
     let Some(value) = settings else {
         return Ok(PluginConfig {
             actions: Vec::new(),
         });
     };
-    value
-        .clone()
-        .try_into::<PluginConfig>()
+    bmux_toml::from_value::<PluginConfig>(value.clone())
         .map_err(|e| format!("failed to parse prompted_actions config: {e}"))
 }
 
@@ -126,9 +124,9 @@ fn options(def: &PromptDef) -> Vec<PromptOption> {
         .collect()
 }
 
-fn index_default(value: Option<&toml::Value>) -> usize {
+fn index_default(value: Option<&bmux_toml::Value>) -> usize {
     match value {
-        Some(toml::Value::Integer(index)) => usize::try_from(*index).unwrap_or(0),
+        Some(bmux_toml::Value::Integer(index)) => usize::try_from(*index).unwrap_or(0),
         _ => 0,
     }
 }
@@ -145,8 +143,8 @@ pub fn build_form_field(def: &PromptDef, form_title: &str) -> PromptFormField {
     let mut field = match def.field_type {
         PromptFieldType::Text => {
             let initial = match &def.default {
-                Some(toml::Value::String(initial)) => initial.clone(),
-                Some(toml::Value::Integer(initial)) => initial.to_string(),
+                Some(bmux_toml::Value::String(initial)) => initial.clone(),
+                Some(bmux_toml::Value::Integer(initial)) => initial.to_string(),
                 _ => String::new(),
             };
             let mut field = PromptFormField::text(&def.key, label, initial)
@@ -160,7 +158,7 @@ pub fn build_form_field(def: &PromptDef, form_title: &str) -> PromptFormField {
             field
         }
         PromptFieldType::Confirm => {
-            let default = matches!(def.default, Some(toml::Value::Boolean(true)));
+            let default = matches!(def.default, Some(bmux_toml::Value::Boolean(true)));
             if def.yes_label.is_some() || def.no_label.is_some() {
                 // Custom wording reads better as a labelled choice.
                 let yes = def.yes_label.as_deref().unwrap_or("Yes");
@@ -186,9 +184,9 @@ pub fn build_form_field(def: &PromptDef, form_title: &str) -> PromptFormField {
         ),
         PromptFieldType::MultiToggle => {
             let defaults = match &def.default {
-                Some(toml::Value::Array(indices)) => indices
+                Some(bmux_toml::Value::Array(indices)) => indices
                     .iter()
-                    .filter_map(toml::Value::as_integer)
+                    .filter_map(bmux_toml::Value::as_integer)
                     .filter_map(|index| usize::try_from(index).ok())
                     .collect(),
                 _ => Vec::new(),
@@ -290,7 +288,7 @@ title = "Enter Value"
 placeholder = "type here"
 validation = "positive_integer"
 "#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
+        let value: bmux_toml::Value = bmux_toml::from_str(toml_str).unwrap();
         let config = parse_config(Some(&value)).unwrap();
         assert_eq!(config.actions.len(), 1);
         assert_eq!(config.actions[0].name, "test-action");
@@ -316,7 +314,7 @@ type = "confirm"
 title = "Continue?"
 default = true
 "#;
-        let value: toml::Value = toml::from_str(toml_str).unwrap();
+        let value: bmux_toml::Value = bmux_toml::from_str(toml_str).unwrap();
         let config = parse_config(Some(&value)).unwrap();
         assert_eq!(config.actions[0].prompts.len(), 2);
     }
@@ -366,7 +364,7 @@ default = true
             ..def("seconds", PromptFieldType::Text, "Seconds")
         };
         let fps = PromptDef {
-            default: Some(toml::Value::String("24".into())),
+            default: Some(bmux_toml::Value::String("24".into())),
             ..def("fps", PromptFieldType::Text, "GIF Frame Rate")
         };
         let request = build_form_request(&action(vec![seconds, fps]));
@@ -428,7 +426,7 @@ default = true
     fn confirm_select_and_toggle_map_to_form_kinds() {
         use bmux_plugin_sdk::PromptFormFieldKind as Kind;
         let confirm = PromptDef {
-            default: Some(toml::Value::Boolean(true)),
+            default: Some(bmux_toml::Value::Boolean(true)),
             ..def("open", PromptFieldType::Confirm, "Open")
         };
         let labelled = PromptDef {
@@ -438,12 +436,12 @@ default = true
         };
         let format = PromptDef {
             options: Some(vec!["gif".into(), "mp4".into()]),
-            default: Some(toml::Value::Integer(1)),
+            default: Some(bmux_toml::Value::Integer(1)),
             ..def("format", PromptFieldType::SingleSelect, "Format")
         };
         let tracks = PromptDef {
             options: Some(vec!["video".into(), "audio".into()]),
-            default: Some(toml::Value::Array(vec![toml::Value::Integer(1)])),
+            default: Some(bmux_toml::Value::Array(vec![bmux_toml::Value::Integer(1)])),
             min_selected: Some(1),
             ..def("tracks", PromptFieldType::MultiToggle, "Tracks")
         };

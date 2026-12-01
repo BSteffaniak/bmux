@@ -374,8 +374,8 @@ impl ConfigInputs {
             self.options.scope.as_ref(),
             &context,
         )?;
-        let native: NativeConfiguration =
-            resolved.application.clone().try_into().map_err(|_| {
+        let native: NativeConfiguration = bmux_toml::from_value(resolved.application.clone())
+            .map_err(|_| {
                 bmux_error::err!("invalid [bterm] configuration (source values redacted)")
             })?;
         native.typography.validate()?;
@@ -401,7 +401,7 @@ impl ConfigInputs {
         // Pin the complete effective BMUX configuration so companion-side legacy
         // primary/state layers cannot reintroduce values omitted from a sparse
         // source document. Composition has already resolved exactly once.
-        let bmux_toml = toml::to_string(&resolved.startup_snapshot()?)
+        let bmux_toml = bmux_toml::to_string(&resolved.startup_snapshot()?)
             .context("serialize captured BMUX configuration")?;
         let mut sources = Vec::new();
         for (name, family) in [("bterm", &self.bterm), ("bmux", &self.bmux)] {

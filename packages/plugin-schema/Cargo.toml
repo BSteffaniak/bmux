@@ -13,10 +13,10 @@ version     = { workspace = true }
 [dependencies]
 # Encodes contribution data into manifest extension payloads.
 bmux_codec = { workspace = true }
+bmux_toml  = { workspace = true }
 serde      = { workspace = true, features = ["derive", "std"] }
 switchy_digest = { workspace = true }
 thiserror  = { workspace = true }
-toml       = { workspace = true, features = ["parse", "serde"] }
 
 [dev-dependencies]
 # The reference WIT parser checks that every BPDL schema lowers to valid WIT.

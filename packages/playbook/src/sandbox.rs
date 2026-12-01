@@ -632,11 +632,9 @@ fn read_sandbox_config(source: Option<&Path>) -> Result<String> {
     let mut copied = std::fs::read_to_string(source)
         .with_context(|| format!("failed reading sandbox config source {}", source.display()))?;
     // Reject corrupt copied authority before generating or launching anything.
-    let parsed: toml::Value =
-        toml::from_str(&copied).context("invalid copied sandbox configuration")?;
-    let _: bmux_config::BmuxConfig = parsed
-        .clone()
-        .try_into()
+    let parsed: bmux_toml::Value =
+        bmux_toml::from_str(&copied).context("invalid copied sandbox configuration")?;
+    let _: bmux_config::BmuxConfig = bmux_toml::from_value(parsed.clone())
         .context("invalid copied sandbox configuration schema")?;
     if !copied.ends_with('\n') {
         copied.push('\n');
@@ -645,17 +643,15 @@ fn read_sandbox_config(source: Option<&Path>) -> Result<String> {
 }
 
 fn enable_requested_recording(source: &str) -> Result<String> {
-    let mut config: toml::Value =
-        toml::from_str(source).context("invalid copied sandbox configuration")?;
+    let mut config: bmux_toml::Value =
+        bmux_toml::from_str(source).context("invalid copied sandbox configuration")?;
     let root = config
         .as_table_mut()
         .context("sandbox configuration must be a table")?;
     let plugins = root
-        .entry("plugins")
-        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-    let parsed: bmux_config::PluginConfig = plugins
-        .clone()
-        .try_into()
+        .entry("plugins".to_owned())
+        .or_insert_with(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+    let parsed: bmux_config::PluginConfig = bmux_toml::from_value(plugins.clone())
         .context("invalid copied sandbox plugin configuration")?;
     bmux_error::ensure!(
         !parsed.disabled.iter().any(|id| id == "bmux.recording"),
@@ -665,8 +661,8 @@ fn enable_requested_recording(source: &str) -> Result<String> {
         .as_table_mut()
         .context("sandbox plugins must be a table")?;
     let enabled = table
-        .entry("enabled")
-        .or_insert_with(|| toml::Value::Array(Vec::new()));
+        .entry("enabled".to_owned())
+        .or_insert_with(|| bmux_toml::Value::Array(Vec::new()));
     let enabled = enabled
         .as_array_mut()
         .context("sandbox plugins.enabled must be an array")?;
@@ -674,9 +670,9 @@ fn enable_requested_recording(source: &str) -> Result<String> {
         .iter()
         .any(|id| id.as_str() == Some("bmux.recording"))
     {
-        enabled.push(toml::Value::String("bmux.recording".to_owned()));
+        enabled.push(bmux_toml::Value::String("bmux.recording".to_owned()));
     }
-    toml::to_string(&config).context("failed serializing recording sandbox configuration")
+    bmux_toml::to_string(&config).context("failed serializing recording sandbox configuration")
 }
 
 fn toml_contains_table(toml: &str, table: &str) -> bool {
@@ -1120,8 +1116,8 @@ mod tests {
             .collect();
         bundled.extend(["bmux.recording".to_owned(), "bmux.tab_bar".to_owned()]);
         recording_config(&paths, &PluginConfig::default(), None, &bundled).unwrap();
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
+        let config: bmux_toml::Value =
+            bmux_toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
         let enabled = config["plugins"]["enabled"].as_array().unwrap();
         assert_eq!(enabled.len(), REQUIRED_SANDBOX_PLUGINS.len() + 1);
         assert!(
@@ -1162,21 +1158,21 @@ mod tests {
     #[test]
     fn requested_recording_preserves_copied_config_and_exact_selection() {
         let source = "[general]\ndefault_shell = 'sh'\n[plugins]\nenabled = ['bmux.finder']\ndisabled = ['bmux.cluster']\nsearch_paths = ['/selected/plugins']\n[plugins.sources.'bmux.recording']\nsource = 'dynamic'\nmanifest = '/selected/recording/plugin.toml'\n[plugins.settings.'bmux.recording']\ncustom = 'retained'\n";
-        let mut original: toml::Value = toml::from_str(source).unwrap();
-        let actual: toml::Value =
-            toml::from_str(&enable_requested_recording(source).unwrap()).unwrap();
+        let mut original: bmux_toml::Value = bmux_toml::from_str(source).unwrap();
+        let actual: bmux_toml::Value =
+            bmux_toml::from_str(&enable_requested_recording(source).unwrap()).unwrap();
         original["plugins"]["enabled"]
             .as_array_mut()
             .unwrap()
-            .push(toml::Value::String("bmux.recording".to_owned()));
+            .push(bmux_toml::Value::String("bmux.recording".to_owned()));
         assert_eq!(actual, original);
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let paths = test_paths(root.path());
         let source_path = root.path().join("source.toml");
         std::fs::write(&source_path, source).unwrap();
         recording_config(&paths, &PluginConfig::default(), Some(&source_path), &[]).unwrap();
-        let written: toml::Value =
-            toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
+        let written: bmux_toml::Value =
+            bmux_toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
         assert_eq!(written, original);
         assert_eq!(std::fs::read_to_string(source_path).unwrap(), source);
         assert_eq!(
@@ -1281,8 +1277,8 @@ mod tests {
             &[],
         )
         .unwrap();
-        let value: toml::Value =
-            toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
+        let value: bmux_toml::Value =
+            bmux_toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
         assert_eq!(
             value["composition"]["active_profile"].as_str(),
             Some("tmux_compat")
@@ -1316,8 +1312,8 @@ mod tests {
             .collect();
         bundled.push("bmux.tab_bar".into());
         write_sandbox_config(&paths, None, None, &PluginConfig::default(), None, &bundled).unwrap();
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
+        let config: bmux_toml::Value =
+            bmux_toml::from_str(&std::fs::read_to_string(paths.config_file()).unwrap()).unwrap();
         let enabled = config["plugins"]["enabled"].as_array().unwrap();
         let disabled = config["plugins"]["disabled"].as_array().unwrap();
         for required in REQUIRED_SANDBOX_PLUGINS {

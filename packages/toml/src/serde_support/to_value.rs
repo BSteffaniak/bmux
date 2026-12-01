@@ -3,6 +3,7 @@
 use serde::ser::{self, Serialize};
 
 use super::SerializeError;
+use super::datetime::{DatetimeCollector, is_datetime};
 use crate::{Table, Value};
 
 pub(super) struct ValueSerializer;
@@ -62,7 +63,11 @@ impl ser::Serializer for ValueSerializer {
 
     fn serialize_f64(self, value: f64) -> Result<Value, SerializeError> {
         // A NaN's sign is rarely intended; `-nan` would surprise readers.
-        Ok(Value::Float(if value.is_nan() { value.abs() } else { value }))
+        Ok(Value::Float(if value.is_nan() {
+            value.abs()
+        } else {
+            value
+        }))
     }
 
     fn serialize_char(self, value: char) -> Result<Value, SerializeError> {
@@ -75,7 +80,10 @@ impl ser::Serializer for ValueSerializer {
 
     fn serialize_bytes(self, value: &[u8]) -> Result<Value, SerializeError> {
         Ok(Value::Array(
-            value.iter().map(|&byte| Value::Integer(byte.into())).collect(),
+            value
+                .iter()
+                .map(|&byte| Value::Integer(byte.into()))
+                .collect(),
         ))
     }
 
@@ -161,10 +169,13 @@ impl ser::Serializer for ValueSerializer {
 
     fn serialize_struct(
         self,
-        _name: &'static str,
-        len: usize,
+        name: &'static str,
+        _len: usize,
     ) -> Result<TableBuilder, SerializeError> {
-        self.serialize_map(Some(len))
+        Ok(TableBuilder {
+            datetime: is_datetime(name).then(DatetimeCollector::default),
+            ..TableBuilder::default()
+        })
     }
 
     fn serialize_struct_variant(
@@ -209,11 +220,13 @@ array_builder_like!(
     SerializeTupleStruct::serialize_field
 );
 
-/// Builds a table; `None` values are left out, keys must be strings.
+/// Builds a table; `None` values are left out, keys must be strings. A date-time's struct
+/// disguise becomes a date-time value.
 #[derive(Default)]
 pub(super) struct TableBuilder {
     table: Table,
     pending_key: Option<String>,
+    datetime: Option<DatetimeCollector>,
 }
 
 impl TableBuilder {
@@ -224,7 +237,11 @@ impl TableBuilder {
         }
     }
 
-    fn insert<T: Serialize + ?Sized>(&mut self, key: String, value: &T) -> Result<(), SerializeError> {
+    fn insert<T: Serialize + ?Sized>(
+        &mut self,
+        key: String,
+        value: &T,
+    ) -> Result<(), SerializeError> {
         match convert(value) {
             Ok(value) => {
                 self.table.insert(key, value);
@@ -276,11 +293,17 @@ impl ser::SerializeStruct for TableBuilder {
         key: &'static str,
         value: &T,
     ) -> Result<(), SerializeError> {
-        ser::SerializeMap::serialize_entry(self, key, value)
+        match &mut self.datetime {
+            Some(collector) => Ok(collector.field(key, value)?),
+            None => ser::SerializeMap::serialize_entry(self, key, value),
+        }
     }
 
     fn end(self) -> Result<Value, SerializeError> {
-        ser::SerializeMap::end(self)
+        match self.datetime {
+            Some(collector) => Ok(Value::Datetime(collector.finish()?)),
+            None => ser::SerializeMap::end(self),
+        }
     }
 }
 
@@ -299,7 +322,10 @@ impl ser::SerializeTupleVariant for Variant<ArrayBuilder> {
     }
 
     fn end(self) -> Result<Value, SerializeError> {
-        Ok(single_entry(self.variant, ser::SerializeSeq::end(self.inner)?))
+        Ok(single_entry(
+            self.variant,
+            ser::SerializeSeq::end(self.inner)?,
+        ))
     }
 }
 
@@ -316,6 +342,9 @@ impl ser::SerializeStructVariant for Variant<TableBuilder> {
     }
 
     fn end(self) -> Result<Value, SerializeError> {
-        Ok(single_entry(self.variant, ser::SerializeStruct::end(self.inner)?))
+        Ok(single_entry(
+            self.variant,
+            ser::SerializeStruct::end(self.inner)?,
+        ))
     }
 }

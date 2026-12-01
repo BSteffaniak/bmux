@@ -7,6 +7,7 @@ mod datetime;
 mod de;
 mod document;
 mod inline;
+mod model;
 mod to_value;
 mod value_de;
 
@@ -18,6 +19,7 @@ use serde::de::DeserializeOwned;
 use crate::{Error, Value};
 
 pub use de::from_str;
+pub use model::convert;
 
 /// Serializes `value` as a TOML document.
 ///
@@ -38,7 +40,8 @@ pub fn to_string_pretty<T: Serialize + ?Sized>(value: &T) -> Result<String, Seri
     document::to_string(value, true)
 }
 
-/// Converts any serializable value into a [`Value`].
+/// Converts any serializable value into a [`Value`]. Date-times (this crate's or another TOML
+/// value model's, which share the date-time serde protocol) become [`Value::Datetime`].
 ///
 /// # Errors
 ///

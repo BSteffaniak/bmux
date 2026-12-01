@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
+bmux_toml                     = { workspace = true }
 switchy_async = { workspace = true, features = ["tokio"] }
 bcode_bundled_plugins         = { workspace = true, optional = true }
 bcode_session_bridge          = { workspace = true }
@@ -30,7 +31,6 @@ bmux_tab_bar_plugin_api       = { workspace = true }
 serde                         = { workspace = true, features = ["derive", "std"] }
 serde_json                    = { workspace = true, features = ["std"] }
 tokio                         = { workspace = true, features = ["macros", "rt", "sync", "time"] }
-toml                          = { workspace = true }
 switchy_log                   = { workspace = true }
 
 [package.metadata.cargo-machete]

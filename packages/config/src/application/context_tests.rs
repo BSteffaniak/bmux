@@ -7,7 +7,7 @@ fn document(value: &str) -> ConfigFamily {
                 path: PathBuf::from("/original/config.toml"),
                 required: true,
             },
-            value: Some(toml::from_str(value).unwrap()),
+            value: Some(bmux_toml::from_str(value).unwrap()),
             local: false,
             inline_origin: None,
         }],
@@ -285,10 +285,10 @@ fn startup_snapshot_pins_defaults_repairs_and_keeps_unknown_nested_fields() {
         result.bmux_raw["general"]["scrollback_limit"].as_integer(),
         Some(0)
     );
-    let typed: BmuxConfig = snapshot.try_into().unwrap();
+    let typed: BmuxConfig = bmux_toml::from_value(snapshot).unwrap();
     assert_eq!(
-        toml::Value::try_from(typed).unwrap(),
-        toml::Value::try_from(&result.bmux).unwrap()
+        bmux_toml::to_value(&typed).unwrap(),
+        bmux_toml::to_value(&result.bmux).unwrap()
     );
 }
 

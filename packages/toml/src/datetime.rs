@@ -424,7 +424,10 @@ fn parse_offset(pieces: &mut Pieces<'_>) -> Result<Option<Offset>, DatetimeParse
 /// Fraction digits as nanoseconds; digits past the ninth are dropped.
 fn nanoseconds(digits: &str) -> u32 {
     (0..9).fold(0, |value, index| {
-        let digit = digits.as_bytes().get(index).map_or(0, |&b| u32::from(b - b'0'));
+        let digit = digits
+            .as_bytes()
+            .get(index)
+            .map_or(0, |&b| u32::from(b - b'0'));
         value * 10 + digit
     })
 }

@@ -23,9 +23,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-// ── Serde helpers for toml::Value over binary codecs ─────────────────────────
+// ── Serde helpers for bmux_toml::Value over binary codecs ─────────────────────────
 //
-// `toml::Value` requires `deserialize_any` which is unsupported by
+// `bmux_toml::Value` requires `deserialize_any` which is unsupported by
 // non-self-describing formats like bincode/bmux_codec.  These modules
 // serialize values as JSON text strings so they survive the binary round-trip.
 
@@ -34,7 +34,7 @@ mod toml_value_option {
 
     #[allow(clippy::ref_option)] // serde `with` modules require `&T` for the field type
     pub fn serialize<S: Serializer>(
-        value: &Option<toml::Value>,
+        value: &Option<bmux_toml::Value>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let text: Option<String> = value
@@ -47,7 +47,7 @@ mod toml_value_option {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Option<toml::Value>, D::Error> {
+    ) -> Result<Option<bmux_toml::Value>, D::Error> {
         let text: Option<String> = Option::deserialize(deserializer)?;
         text.map(|s| serde_json::from_str(&s))
             .transpose()
@@ -60,7 +60,7 @@ mod toml_value_map {
     use std::collections::BTreeMap;
 
     pub fn serialize<S: Serializer>(
-        map: &BTreeMap<String, toml::Value>,
+        map: &BTreeMap<String, bmux_toml::Value>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let text_map: BTreeMap<String, String> = map
@@ -73,7 +73,7 @@ mod toml_value_map {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<BTreeMap<String, toml::Value>, D::Error> {
+    ) -> Result<BTreeMap<String, bmux_toml::Value>, D::Error> {
         let text_map: BTreeMap<String, String> = BTreeMap::deserialize(deserializer)?;
         text_map
             .into_iter()
@@ -148,10 +148,10 @@ pub struct NativeLifecycleContext {
     pub connection: HostConnectionInfo,
     /// Plugin-specific settings from the host configuration.
     #[serde(default, with = "toml_value_option")]
-    pub settings: Option<toml::Value>,
+    pub settings: Option<bmux_toml::Value>,
     /// Settings map for all plugins (keyed by plugin ID).
     #[serde(default, with = "toml_value_map")]
-    pub plugin_settings_map: BTreeMap<String, toml::Value>,
+    pub plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
     /// Opaque handle for dispatching calls to the host kernel (internal use).
     #[serde(default)]
     pub host_kernel_bridge: Option<HostKernelBridge>,
@@ -184,9 +184,9 @@ pub struct NativeLifecycleContextV1 {
     pub host: HostMetadata,
     pub connection: HostConnectionInfo,
     #[serde(default, with = "toml_value_option")]
-    pub settings: Option<toml::Value>,
+    pub settings: Option<bmux_toml::Value>,
     #[serde(default, with = "toml_value_map")]
-    pub plugin_settings_map: BTreeMap<String, toml::Value>,
+    pub plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
     #[serde(default)]
     pub host_kernel_bridge: Option<HostKernelBridge>,
 }
@@ -253,10 +253,10 @@ pub struct NativeCommandContext {
     pub connection: HostConnectionInfo,
     /// Plugin-specific settings from the host configuration.
     #[serde(default, with = "toml_value_option")]
-    pub settings: Option<toml::Value>,
+    pub settings: Option<bmux_toml::Value>,
     /// Settings map for all plugins (keyed by plugin ID).
     #[serde(default, with = "toml_value_map")]
-    pub plugin_settings_map: BTreeMap<String, toml::Value>,
+    pub plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
     /// Identifier of the client that issued this command (the
     /// connected-client id, not a plugin id). `None` for
     /// server-internal invocations where no specific client is
@@ -376,10 +376,10 @@ pub struct NativeServiceContext {
     pub connection: HostConnectionInfo,
     /// Plugin-specific settings from the host configuration.
     #[serde(default, with = "toml_value_option")]
-    pub settings: Option<toml::Value>,
+    pub settings: Option<bmux_toml::Value>,
     /// Settings map for all plugins (keyed by plugin ID).
     #[serde(default, with = "toml_value_map")]
-    pub plugin_settings_map: BTreeMap<String, toml::Value>,
+    pub plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
     /// Identifier of the client that issued this service request (the
     /// connected-client id, not a plugin id). `None` for
     /// server-internal invocations where no specific client is

@@ -226,7 +226,7 @@ impl PluginManifest {
     ///
     /// Returns an error when the manifest cannot be parsed.
     pub fn from_toml_str(value: &str) -> Result<Self> {
-        let manifest: Self = toml::from_str(value)?;
+        let manifest: Self = bmux_toml::from_str(value)?;
         manifest.validate_component_identity()?;
         Ok(manifest)
     }

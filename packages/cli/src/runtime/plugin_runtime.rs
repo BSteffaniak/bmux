@@ -1744,7 +1744,7 @@ fn install_typed_service_registry(
         data_dir: paths.data_dir.to_string_lossy().into_owned(),
         state_dir: paths.state_dir.to_string_lossy().into_owned(),
     };
-    let plugin_settings_map: std::collections::BTreeMap<String, toml::Value> =
+    let plugin_settings_map: std::collections::BTreeMap<String, bmux_toml::Value> =
         config.plugins.settings.clone();
 
     let mut map: std::collections::BTreeMap<
@@ -3687,7 +3687,7 @@ mod tests {
 
     #[test]
     fn source_configuration_round_trips_and_rejects_unknown_policy() {
-        let config: BmuxConfig = toml::from_str(
+        let config: BmuxConfig = bmux_toml::from_str(
             "[plugins.sources.'example.plugin']\nsource='dynamic'\nmanifest='plugins/example/plugin.toml'\n",
         ).unwrap();
         assert_eq!(
@@ -3696,17 +3696,17 @@ mod tests {
                 manifest: PathBuf::from("plugins/example/plugin.toml"),
             })
         );
-        let encoded = toml::to_string(&config).unwrap();
-        let decoded: BmuxConfig = toml::from_str(&encoded).unwrap();
+        let encoded = bmux_toml::to_string(&config).unwrap();
+        let decoded: BmuxConfig = bmux_toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.plugins.sources, config.plugins.sources);
         assert!(
-            toml::from_str::<BmuxConfig>(
+            bmux_toml::from_str::<BmuxConfig>(
                 "[plugins.sources.'example.plugin']\nsource='automatic_fallback'\n"
             )
             .is_err()
         );
         assert!(
-            toml::from_str::<BmuxConfig>(
+            bmux_toml::from_str::<BmuxConfig>(
                 "[plugins.sources.'example.plugin']\nsource='bundled'\nmanifest='ignored.toml'\n"
             )
             .is_err()

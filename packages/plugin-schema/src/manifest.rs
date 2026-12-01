@@ -277,12 +277,18 @@ pub fn world_declarations(set: &PackageSet, package: &Package) -> Result<WorldDe
     Ok(declarations)
 }
 
-fn strings(values: &[String]) -> toml::Value {
-    toml::Value::Array(values.iter().cloned().map(toml::Value::String).collect())
+fn strings(values: &[String]) -> bmux_toml::Value {
+    bmux_toml::Value::Array(
+        values
+            .iter()
+            .cloned()
+            .map(bmux_toml::Value::String)
+            .collect(),
+    )
 }
 
-fn command_argument(param: &crate::ir::Field) -> toml::Table {
-    let mut argument = toml::Table::new();
+fn command_argument(param: &crate::ir::Field) -> bmux_toml::Table {
+    let mut argument = bmux_toml::Table::new();
     let (inner, optional, multiple) = match &param.ty {
         Type::Option(inner) => (inner.as_ref(), true, false),
         Type::List(inner) => (inner.as_ref(), true, true),
@@ -317,13 +323,13 @@ fn command_argument(param: &crate::ir::Field) -> toml::Table {
     argument
 }
 
-fn typed_commands(package: &Package) -> impl Iterator<Item = toml::Value> + '_ {
+fn typed_commands(package: &Package) -> impl Iterator<Item = bmux_toml::Value> + '_ {
     package.commands.iter().map(|command| {
-        let mut entry = toml::Table::new();
+        let mut entry = bmux_toml::Table::new();
         entry.insert("name".into(), command.name.clone().into());
         entry.insert(
             "path".into(),
-            toml::Value::Array(vec![command.name.clone().into()]),
+            bmux_toml::Value::Array(vec![command.name.clone().into()]),
         );
         let summary = command
             .title
@@ -334,20 +340,20 @@ fn typed_commands(package: &Package) -> impl Iterator<Item = toml::Value> + '_ {
         entry.insert("expose_in_cli".into(), true.into());
         entry.insert(
             "arguments".into(),
-            toml::Value::Array(
+            bmux_toml::Value::Array(
                 command
                     .params
                     .iter()
-                    .map(|param| toml::Value::Table(command_argument(param)))
+                    .map(|param| bmux_toml::Value::Table(command_argument(param)))
                     .collect(),
             ),
         );
-        toml::Value::Table(entry)
+        bmux_toml::Value::Table(entry)
     })
 }
 
 /// One generated `[[services]]` table.
-fn service_table(service: &ServiceEntry) -> toml::Value {
+fn service_table(service: &ServiceEntry) -> bmux_toml::Value {
     let mut entry = BTreeMap::new();
     entry.insert("capability", service.capability.clone().into());
     entry.insert("interface_id", service.interface_id.clone().into());
@@ -355,12 +361,12 @@ fn service_table(service: &ServiceEntry) -> toml::Value {
     if !service.reentrant_operations.is_empty() {
         entry.insert(
             "reentrant_operations",
-            toml::Value::Array(
+            bmux_toml::Value::Array(
                 service
                     .reentrant_operations
                     .iter()
                     .cloned()
-                    .map(toml::Value::String)
+                    .map(bmux_toml::Value::String)
                     .collect(),
             ),
         );
@@ -371,7 +377,7 @@ fn service_table(service: &ServiceEntry) -> toml::Value {
     if !service.operation_access.is_empty() {
         entry.insert(
             "operation_access",
-            toml::Value::Table(
+            bmux_toml::Value::Table(
                 service
                     .operation_access
                     .iter()
@@ -380,7 +386,7 @@ fn service_table(service: &ServiceEntry) -> toml::Value {
             ),
         );
     }
-    toml::Value::Table(
+    bmux_toml::Value::Table(
         entry
             .into_iter()
             .map(|(key, value)| (key.to_string(), value))
@@ -395,32 +401,32 @@ pub struct Release {
     pub version: String,
 }
 
-fn string_list<'a>(values: impl IntoIterator<Item = &'a String>) -> toml::Value {
-    toml::Value::Array(
+fn string_list<'a>(values: impl IntoIterator<Item = &'a String>) -> bmux_toml::Value {
+    bmux_toml::Value::Array(
         values
             .into_iter()
             .cloned()
-            .map(toml::Value::String)
+            .map(bmux_toml::Value::String)
             .collect(),
     )
 }
 
 /// Insert `value` under `key` when it is present.
-fn put(table: &mut toml::Table, key: &str, value: Option<impl Into<toml::Value>>) {
+fn put(table: &mut bmux_toml::Table, key: &str, value: Option<impl Into<bmux_toml::Value>>) {
     if let Some(value) = value {
         table.insert(key.to_string(), value.into());
     }
 }
 
 /// Insert `true` under `key` when `flag` is set.
-fn flag(table: &mut toml::Table, key: &str, flag: bool) {
+fn flag(table: &mut bmux_toml::Table, key: &str, flag: bool) {
     if flag {
         table.insert(key.to_string(), true.into());
     }
 }
 
-fn cli_argument(argument: &CliArgument) -> toml::Value {
-    let mut entry = toml::Table::new();
+fn cli_argument(argument: &CliArgument) -> bmux_toml::Value {
+    let mut entry = bmux_toml::Table::new();
     entry.insert("name".into(), argument.name.clone().into());
     entry.insert("kind".into(), argument.kind.as_str().into());
     if !argument.values.is_empty() {
@@ -429,7 +435,7 @@ fn cli_argument(argument: &CliArgument) -> toml::Value {
     if !argument.choice_aliases.is_empty() {
         entry.insert(
             "choice_aliases".into(),
-            toml::Value::Table(
+            bmux_toml::Value::Table(
                 argument
                     .choice_aliases
                     .iter()
@@ -462,17 +468,17 @@ fn cli_argument(argument: &CliArgument) -> toml::Value {
     );
     put(&mut entry, "summary", argument.summary.clone());
     put(&mut entry, "value_name", argument.value_name.clone());
-    toml::Value::Table(entry)
+    bmux_toml::Value::Table(entry)
 }
 
-fn cli_command(command: &CliCommand) -> toml::Value {
-    let mut entry = toml::Table::new();
+fn cli_command(command: &CliCommand) -> bmux_toml::Value {
+    let mut entry = bmux_toml::Table::new();
     entry.insert("name".into(), command.name.clone().into());
     entry.insert("path".into(), string_list(&command.canonical_path()));
     if !command.aliases.is_empty() {
         entry.insert(
             "aliases".into(),
-            toml::Value::Array(command.aliases.iter().map(string_list).collect()),
+            bmux_toml::Value::Array(command.aliases.iter().map(string_list).collect()),
         );
     }
     entry.insert("summary".into(), command.summary.clone().into());
@@ -480,7 +486,7 @@ fn cli_command(command: &CliCommand) -> toml::Value {
     if !command.arguments.is_empty() {
         entry.insert(
             "arguments".into(),
-            toml::Value::Array(command.arguments.iter().map(cli_argument).collect()),
+            bmux_toml::Value::Array(command.arguments.iter().map(cli_argument).collect()),
         );
     }
     put(
@@ -496,14 +502,14 @@ fn cli_command(command: &CliCommand) -> toml::Value {
         "access",
         command.access.map(crate::ast::Access::as_str),
     );
-    toml::Value::Table(entry)
+    bmux_toml::Value::Table(entry)
 }
 
 /// CLI ownership: typed commands own their path; a `cli-command` owns the
 /// first word of each of its paths as a namespace, except under a
 /// `cli-shared-namespace`, where it owns exactly its paths. A hidden command
 /// without an explicit `path` claims nothing.
-fn claim_cli(table: &mut toml::Table, package: &Package) {
+fn claim_cli(table: &mut bmux_toml::Table, package: &Package) {
     let surface = &package.surface;
     let mut namespaces = BTreeSet::new();
     let mut paths = BTreeSet::new();
@@ -531,7 +537,7 @@ fn claim_cli(table: &mut toml::Table, package: &Package) {
     if !paths.is_empty() {
         table.insert(
             "owns_paths".into(),
-            toml::Value::Array(paths.iter().map(string_list).collect()),
+            bmux_toml::Value::Array(paths.iter().map(string_list).collect()),
         );
     }
     if !surface.cli_help.is_empty() {
@@ -539,7 +545,7 @@ fn claim_cli(table: &mut toml::Table, package: &Package) {
             .cli_help
             .iter()
             .map(|help| {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 put(&mut entry, "summary", help.summary.clone());
                 put(
                     &mut entry,
@@ -548,15 +554,15 @@ fn claim_cli(table: &mut toml::Table, package: &Package) {
                         .map(|order| i64::try_from(order).unwrap_or(i64::MAX)),
                 );
                 put(&mut entry, "before", help.before.clone());
-                (help.path.clone(), toml::Value::Table(entry))
+                (help.path.clone(), bmux_toml::Value::Table(entry))
             })
             .collect();
-        table.insert("cli_help".into(), toml::Value::Table(help));
+        table.insert("cli_help".into(), bmux_toml::Value::Table(help));
     }
 }
 
 fn component_settings(
-    table: &mut toml::Table,
+    table: &mut bmux_toml::Table,
     package: &Package,
     release: &Release,
 ) -> Result<(), Error> {
@@ -597,7 +603,7 @@ fn component_settings(
     };
     table.insert(
         "component_roles".into(),
-        toml::Value::Array(roles.iter().map(|role| role.as_str().into()).collect()),
+        bmux_toml::Value::Array(roles.iter().map(|role| role.as_str().into()).collect()),
     );
     put(table, "bundled_only", component.bundled_only.clone());
     for (key, range) in [
@@ -605,10 +611,10 @@ fn component_settings(
         ("plugin_api", &component.plugin_api),
     ] {
         if let Some(range) = range {
-            let mut entry = toml::Table::new();
+            let mut entry = bmux_toml::Table::new();
             entry.insert("minimum".into(), range.minimum.clone().into());
             put(&mut entry, "maximum", range.maximum.clone());
-            table.insert(key.into(), toml::Value::Table(entry));
+            table.insert(key.into(), bmux_toml::Value::Table(entry));
         }
     }
     Ok(())
@@ -616,7 +622,7 @@ fn component_settings(
 
 /// Features, dependencies, publications, subscriptions and ready signals
 /// declared by the world.
-fn world_settings(table: &mut toml::Table, package: &Package) -> Result<(), Error> {
+fn world_settings(table: &mut bmux_toml::Table, package: &Package) -> Result<(), Error> {
     let world = single_world(package)?;
     let mut features = BTreeSet::new();
     let mut dependencies = Vec::new();
@@ -634,13 +640,13 @@ fn world_settings(table: &mut toml::Table, package: &Package) -> Result<(), Erro
                 optional,
                 ..
             } => {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 entry.insert("plugin_id".into(), plugin.clone().into());
                 put(&mut entry, "version_req", version_req.clone());
                 if *optional {
                     entry.insert("required".into(), false.into());
                 }
-                dependencies.push(toml::Value::Table(entry));
+                dependencies.push(bmux_toml::Value::Table(entry));
             }
             WorldItem::Publish {
                 kind,
@@ -648,27 +654,27 @@ fn world_settings(table: &mut toml::Table, package: &Package) -> Result<(), Erro
                 forward,
                 ..
             } => {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 entry.insert("kind".into(), kind.clone().into());
                 entry.insert(
                     "delivery".into(),
                     if *state { "state" } else { "broadcast" }.into(),
                 );
                 entry.insert("forward_to_streaming_clients".into(), (*forward).into());
-                publications.push(toml::Value::Table(entry));
+                publications.push(bmux_toml::Value::Table(entry));
             }
             WorldItem::Subscribe { kinds, .. } => {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 entry.insert("kinds".into(), string_list(kinds));
-                subscriptions.push(toml::Value::Table(entry));
+                subscriptions.push(bmux_toml::Value::Table(entry));
             }
             WorldItem::ProvideSignal {
                 name, description, ..
             } => {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 entry.insert("name".into(), name.clone().into());
                 put(&mut entry, "description", description.clone());
-                signals.push(toml::Value::Table(entry));
+                signals.push(bmux_toml::Value::Table(entry));
             }
             _ => {}
         }
@@ -683,14 +689,14 @@ fn world_settings(table: &mut toml::Table, package: &Package) -> Result<(), Erro
         ("ready_signals", signals),
     ] {
         if !values.is_empty() {
-            table.insert(key.into(), toml::Value::Array(values));
+            table.insert(key.into(), bmux_toml::Value::Array(values));
         }
     }
     Ok(())
 }
 
-fn keybindings(table: &mut toml::Table, package: &Package) {
-    let mut maps: BTreeMap<&str, toml::Table> = BTreeMap::new();
+fn keybindings(table: &mut bmux_toml::Table, package: &Package) {
+    let mut maps: BTreeMap<&str, bmux_toml::Table> = BTreeMap::new();
     for binding in &package.surface.keybindings {
         maps.entry(binding.scope.as_str()).or_default().insert(
             binding.key.clone(),
@@ -700,9 +706,9 @@ fn keybindings(table: &mut toml::Table, package: &Package) {
     if !maps.is_empty() {
         table.insert(
             "keybindings".into(),
-            toml::Value::Table(
+            bmux_toml::Value::Table(
                 maps.into_iter()
-                    .map(|(scope, map)| (scope.to_string(), toml::Value::Table(map)))
+                    .map(|(scope, map)| (scope.to_string(), bmux_toml::Value::Table(map)))
                     .collect(),
             ),
         );
@@ -712,7 +718,7 @@ fn keybindings(table: &mut toml::Table, package: &Package) {
 /// `[[extensions]]` from `contribute` statements: the extension point id
 /// and the contribution data encoded exactly as the runtime encodes the
 /// generated `Data` value (typed-stable `bmux_codec`).
-fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<toml::Value>, Error> {
+fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<bmux_toml::Value>, Error> {
     package
         .contributions
         .iter()
@@ -737,18 +743,18 @@ fn extensions(set: &PackageSet, package: &Package) -> Result<Vec<toml::Value>, E
                     ))
                 })?;
             let payload = contribution_payload(&point.data, &contribution.values)?;
-            let mut entry = toml::Table::new();
+            let mut entry = bmux_toml::Table::new();
             entry.insert("extension_point".into(), point.id(&owner.id).into());
             entry.insert(
                 "payload".into(),
-                toml::Value::Array(
+                bmux_toml::Value::Array(
                     payload
                         .into_iter()
                         .map(|byte| i64::from(byte).into())
                         .collect(),
                 ),
             );
-            Ok(toml::Value::Table(entry))
+            Ok(bmux_toml::Value::Table(entry))
         })
         .collect()
 }
@@ -872,7 +878,7 @@ impl serde::Serialize for LiteralValue<'_> {
 /// `name`, has no world or several, or when a world entry or contribution
 /// cannot be resolved through `set`.
 pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Result<String, Error> {
-    let mut table = toml::Table::new();
+    let mut table = bmux_toml::Table::new();
     component_settings(&mut table, package, release)?;
     world_settings(&mut table, package)?;
     keybindings(&mut table, package);
@@ -888,33 +894,33 @@ pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Resul
     insert("optional_capabilities", &declarations.optional_capabilities);
     if !declarations.services.is_empty() {
         let services = declarations.services.iter().map(service_table).collect();
-        table.insert("services".into(), toml::Value::Array(services));
+        table.insert("services".into(), bmux_toml::Value::Array(services));
     }
     if !declarations.contracts.is_empty() {
         let contracts = declarations
             .contracts
             .iter()
             .map(|contract| {
-                let mut entry = toml::Table::new();
+                let mut entry = bmux_toml::Table::new();
                 entry.insert("interface_id".into(), contract.interface_id.clone().into());
                 entry.insert("major".into(), i64::from(contract.major).into());
                 entry.insert("minor".into(), i64::from(contract.minor).into());
-                toml::Value::Table(entry)
+                bmux_toml::Value::Table(entry)
             })
             .collect();
-        table.insert("contracts".into(), toml::Value::Array(contracts));
+        table.insert("contracts".into(), bmux_toml::Value::Array(contracts));
     }
-    let commands: Vec<toml::Value> = typed_commands(package)
+    let commands: Vec<bmux_toml::Value> = typed_commands(package)
         .chain(package.surface.cli_commands.iter().map(cli_command))
         .collect();
     if !commands.is_empty() {
-        table.insert("commands".into(), toml::Value::Array(commands));
+        table.insert("commands".into(), bmux_toml::Value::Array(commands));
     }
     let extensions = extensions(set, package)?;
     if !extensions.is_empty() {
-        table.insert("extensions".into(), toml::Value::Array(extensions));
+        table.insert("extensions".into(), bmux_toml::Value::Array(extensions));
     }
-    let body = toml::to_string(&table)
+    let body = bmux_toml::to_string(&table)
         .map_err(|error| manifest_error(format!("failed to render manifest TOML: {error}")))?;
     Ok(format!(
         "# Generated from BPDL package `{}`. Do not edit.\n{body}",
@@ -936,9 +942,9 @@ mod tests {
         }
     }
 
-    fn manifest(source: &str) -> toml::Table {
+    fn manifest(source: &str) -> bmux_toml::Table {
         let text = generate(&PackageSet::new(), &package(source), &release()).expect("manifest");
-        toml::from_str(&text).expect("valid TOML")
+        bmux_toml::from_str(&text).expect("valid TOML")
     }
 
     const API: &str = "plugin acme.files version 1;
@@ -1065,7 +1071,7 @@ mod tests {
         // The CLI path of every typed command is owned.
         assert_eq!(
             value["owns_paths"],
-            toml::Value::Array(vec![toml::Value::Array(vec!["hello".into()])])
+            bmux_toml::Value::Array(vec![bmux_toml::Value::Array(vec!["hello".into()])])
         );
         let command = &value["commands"].as_array().unwrap()[0];
         assert_eq!(command["summary"].as_str(), Some("Say hello"));
@@ -1150,7 +1156,7 @@ mod tests {
         );
         assert_eq!(
             value["owns_paths"],
-            toml::Value::Array(vec![strings(&["server".into(), "files".into()])])
+            bmux_toml::Value::Array(vec![strings(&["server".into(), "files".into()])])
         );
         assert_eq!(value["cli_help"]["file"]["order"].as_integer(), Some(2));
         assert_eq!(
@@ -1204,7 +1210,7 @@ mod tests {
              contribute host.panel@1 { id: \"files\", tags: [\"a\", \"b\"], enabled: true }",
         );
         let text = generate(&set, &plugin, &release()).expect("manifest");
-        let value: toml::Table = toml::from_str(&text).unwrap();
+        let value: bmux_toml::Table = bmux_toml::from_str(&text).unwrap();
         let extension = &value["extensions"].as_array().unwrap()[0];
         assert_eq!(
             extension["extension_point"].as_str(),

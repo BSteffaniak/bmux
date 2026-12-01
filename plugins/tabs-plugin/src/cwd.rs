@@ -39,13 +39,13 @@ pub enum DirectoryFallback {
 }
 
 impl CwdSettings {
-    pub fn parse(settings: Option<&toml::Value>) -> Result<Self, String> {
+    pub fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let Some(value) = settings.and_then(|settings| settings.get("cwd")) else {
             return Ok(Self::default());
         };
         for operation in ["new_pane", "new_tab"] {
-            if let Some(policy) = value.get(operation).and_then(toml::Value::as_table) {
-                let source = policy.get("source").and_then(toml::Value::as_str);
+            if let Some(policy) = value.get(operation).and_then(bmux_toml::Value::as_table) {
+                let source = policy.get("source").and_then(bmux_toml::Value::as_str);
                 for key in policy.keys() {
                     let allowed = key == "source"
                         || (key == "path" && source == Some("path"))
@@ -56,9 +56,7 @@ impl CwdSettings {
                 }
             }
         }
-        let settings: Self = value
-            .clone()
-            .try_into()
+        let settings: Self = bmux_toml::from_value(value.clone())
             .map_err(|error| format!("invalid tabs cwd settings: {error}"))?;
         settings.new_pane.validate("new_pane")?;
         settings.new_tab.validate("new_tab")?;
@@ -354,7 +352,9 @@ mod tests {
     }
 
     fn parse(value: &str) -> Result<CwdSettings, String> {
-        CwdSettings::parse(Some(&toml::from_str::<toml::Value>(value).unwrap()))
+        CwdSettings::parse(Some(
+            &bmux_toml::from_str::<bmux_toml::Value>(value).unwrap(),
+        ))
     }
 
     #[test]

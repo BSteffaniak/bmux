@@ -36,7 +36,7 @@ fn environment_documents_are_ordered_captured_and_attributed() {
     let captured = loader.capture(&context).unwrap();
     std::fs::remove_file(root.path().join("overlay")).unwrap();
     let resolved = captured.resolve(&TomlCodec).unwrap();
-    let output: toml::Value = resolved.decode().unwrap();
+    let output: bmux_toml::Value = resolved.decode().unwrap();
     assert_eq!(output["answer"].as_integer(), Some(4));
     assert_eq!(output["keep"].as_bool(), Some(true));
     let origin = resolved.document.provenance[&vec![PathSegment::Key("answer".into())]];
@@ -105,7 +105,7 @@ fn exclusive_file_excludes_ambient_environment_documents() {
         .unwrap()
         .resolve(&TomlCodec)
         .unwrap();
-    let output: toml::Value = resolved.decode().unwrap();
+    let output: bmux_toml::Value = resolved.decode().unwrap();
     assert_eq!(output["answer"].as_integer(), Some(7));
     assert_eq!(resolved.sources.len(), 2);
 }

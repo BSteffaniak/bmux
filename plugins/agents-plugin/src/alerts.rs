@@ -73,7 +73,7 @@ impl NotifySettings {
     ///
     /// # Errors
     /// Returns what is wrong with the table.
-    pub fn parse(value: Option<&toml::Value>) -> Result<Self, String> {
+    pub fn parse(value: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let mut settings = Self::default();
         let Some(value) = value else {
             return Ok(settings);
@@ -302,7 +302,7 @@ impl AgentAlerts {
     /// Returns invalid settings, or when there is no async runtime to run in
     /// or a channel cannot be followed.
     pub fn install(
-        settings: Option<&toml::Value>,
+        settings: Option<&bmux_toml::Value>,
         resources: &AttachPresentationResources,
     ) -> Result<Self, String> {
         let settings = NotifySettings::parse(settings.and_then(|settings| settings.get("notify")))?;
@@ -612,7 +612,9 @@ mod tests {
         assert!(alert_for(&asking, defaults, viewing, &names).is_some());
         assert_eq!(viewed_tab(Some(tab), true), Some(tab));
         let parse = |source: &str| {
-            NotifySettings::parse(Some(&toml::from_str::<toml::Value>(source).unwrap()))
+            NotifySettings::parse(Some(
+                &bmux_toml::from_str::<bmux_toml::Value>(source).unwrap(),
+            ))
         };
         let always = parse("when = \"always\"").unwrap();
         assert!(alert_for(&asking, always, Some(tab), &names).is_some());

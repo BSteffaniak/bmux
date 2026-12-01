@@ -77,11 +77,11 @@ impl RemoteSettings {
     pub(crate) fn startup_enabled(&self, preference: Option<bool>) -> bool {
         self.ingress_enabled(preference) && preference.unwrap_or(self.auto_start)
     }
-    pub(crate) fn load(value: Option<&toml::Value>) -> Result<Self> {
+    pub(crate) fn load(value: Option<&bmux_toml::Value>) -> Result<Self> {
         if let Some(relay) = value
             .and_then(|value| value.get("remote"))
             .and_then(|remote| remote.get("relay"))
-            && relay.get("mode").and_then(toml::Value::as_str) != Some("custom")
+            && relay.get("mode").and_then(bmux_toml::Value::as_str) != Some("custom")
             && relay.get("urls").is_some()
         {
             bail!("relay URLs require custom mode");
@@ -89,8 +89,7 @@ impl RemoteSettings {
         let settings: Settings = value.cloned().map_or_else(
             || Ok(Settings::default()),
             |value| {
-                value
-                    .try_into()
+                bmux_toml::from_value(value)
                     .map_err(|_| bmux_error::err!("invalid connections plugin settings"))
             },
         )?;
@@ -161,7 +160,9 @@ mod tests {
     use super::*;
 
     fn load(text: &str) -> Result<RemoteSettings> {
-        RemoteSettings::load(Some(&toml::from_str::<toml::Value>(text).unwrap()))
+        RemoteSettings::load(Some(
+            &bmux_toml::from_str::<bmux_toml::Value>(text).unwrap(),
+        ))
     }
 
     #[test]

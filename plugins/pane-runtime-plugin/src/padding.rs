@@ -236,7 +236,7 @@ struct PaneRuntimeSettings {
     /// Parsed by `runtime::session_control::ExecutionSettings`; accepted here so
     /// the strict padding parse does not reject the plugin's other table.
     #[serde(rename = "execution")]
-    _execution: Option<toml::Value>,
+    _execution: Option<bmux_toml::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,13 +270,11 @@ pub(crate) struct ResolvedPanePadding {
 }
 
 impl PanePaddingConfig {
-    pub fn parse(settings: Option<&toml::Value>) -> Result<Self, String> {
+    pub fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let Some(settings) = settings else {
             return Ok(Self::default());
         };
-        let parsed = settings
-            .clone()
-            .try_into::<PaneRuntimeSettings>()
+        let parsed = bmux_toml::from_value::<PaneRuntimeSettings>(settings.clone())
             .map_err(|error| format!("failed to parse bmux.pane_runtime settings: {error}"))?;
         parsed.padding.validate()?;
         Ok(Self {
@@ -429,8 +427,8 @@ mod tests {
         }
     }
 
-    fn parse(value: toml::Table) -> Result<PanePaddingConfig, String> {
-        PanePaddingConfig::parse(Some(&toml::Value::Table(value)))
+    fn parse(value: bmux_toml::Table) -> Result<PanePaddingConfig, String> {
+        PanePaddingConfig::parse(Some(&bmux_toml::Value::Table(value)))
     }
 
     #[test]
@@ -445,14 +443,19 @@ mod tests {
 
     #[test]
     fn parses_global_padding_and_centered_maximum() {
-        let config = parse(toml::toml! {
+        let config = parse(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             [padding]
             left = 2
             right = 3
             max_content_width = 40
             horizontal_alignment = "center"
             persist_runtime_overrides = false
-        })
+            "#,
+            )
+            .unwrap(),
+        )
         .unwrap();
         let base = rect(100, 20);
         let resolved = config.resolve(metadata(None, "/bin/sh", None), base, None);
@@ -472,7 +475,9 @@ mod tests {
 
     #[test]
     fn first_matching_rule_uses_and_semantics_and_can_clear_limit() {
-        let config = parse(toml::toml! {
+        let config = parse(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             [padding]
             max_content_width = 100
 
@@ -490,7 +495,10 @@ mod tests {
 
             [[padding.pane_rules]]
             left = 9
-        })
+            "#,
+            )
+            .unwrap(),
+        )
         .unwrap();
         let resolved = config.resolve(
             metadata(Some("logs-main"), "/opt/fish", Some("journalctl -f")),
@@ -504,7 +512,9 @@ mod tests {
 
     #[test]
     fn geometry_rules_use_inclusive_base_dimensions() {
-        let config = parse(toml::toml! {
+        let config = parse(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                "
             [padding]
             [[padding.pane_rules]]
             min_width = 100
@@ -512,7 +522,10 @@ mod tests {
             min_height = 20
             max_height = 30
             left = 7
-        })
+            ",
+            )
+            .unwrap(),
+        )
         .unwrap();
         for base in [rect(100, 20), rect(120, 30)] {
             assert_eq!(
@@ -534,12 +547,17 @@ mod tests {
 
     #[test]
     fn runtime_override_has_highest_precedence() {
-        let config = parse(toml::toml! {
+        let config = parse(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                "
             [padding]
             left = 2
             [[padding.pane_rules]]
             left = 4
-        })
+            ",
+            )
+            .unwrap(),
+        )
         .unwrap();
         let override_spec = PanePaddingSpec {
             right: 11,
@@ -556,15 +574,29 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_zero_limits_and_invalid_bounds() {
-        assert!(parse(toml::toml! { [padding] mystery = 1 }).is_err());
-        assert!(parse(toml::toml! { [padding] max_content_width = 0 }).is_err());
         assert!(
-            parse(toml::toml! {
+            parse(bmux_toml::from_str::<bmux_toml::Table>("[padding]\nmystery = 1").unwrap())
+                .is_err()
+        );
+        assert!(
+            parse(
+                bmux_toml::from_str::<bmux_toml::Table>("[padding]\nmax_content_width = 0")
+                    .unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                bmux_toml::from_str::<bmux_toml::Table>(
+                    "
                 [padding]
                 [[padding.pane_rules]]
                 min_width = 20
                 max_width = 10
-            })
+                ",
+                )
+                .unwrap()
+            )
             .is_err()
         );
     }
@@ -703,14 +735,19 @@ mod tests {
 
     #[test]
     fn metadata_matchers_require_values_and_matcher_free_rule_is_catch_all() {
-        let config = parse(toml::toml! {
+        let config = parse(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
             [padding]
             [[padding.pane_rules]]
             match_name = "logs*"
             left = 3
             [[padding.pane_rules]]
             right = 4
-        })
+            "#,
+            )
+            .unwrap(),
+        )
         .unwrap();
         let resolved = config.resolve(metadata(None, "sh", None), rect(80, 24), None);
         assert_eq!(resolved.matched_rule_index, Some(1));

@@ -121,7 +121,8 @@ pub(crate) struct BenchmarkResolvedOptions {
 pub(crate) fn read_manifest(path: &str) -> Result<BenchmarkManifest, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("failed reading benchmark manifest {path}: {error}"))?;
-    toml::from_str(&text).map_err(|error| format!("failed parsing benchmark manifest: {error}"))
+    bmux_toml::from_str(&text)
+        .map_err(|error| format!("failed parsing benchmark manifest: {error}"))
 }
 
 pub(crate) fn resolve_benchmark_options(
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn diagnostic_profile_enables_timing_and_relaxes_limits() {
-        let manifest: BenchmarkManifest = toml::from_str(
+        let manifest: BenchmarkManifest = bmux_toml::from_str(
             r#"
 [benchmark]
 name = "example"
@@ -266,7 +267,7 @@ loosen_slo = true
 
     #[test]
     fn cli_limit_overrides_manifest_default() {
-        let manifest: BenchmarkManifest = toml::from_str(
+        let manifest: BenchmarkManifest = bmux_toml::from_str(
             r#"
 [benchmark]
 name = "example"
@@ -296,7 +297,7 @@ core_service_limit_ms = 1
 
     #[test]
     fn attach_command_execution_defaults_to_production_and_profile_overrides() {
-        let manifest: BenchmarkManifest = toml::from_str(
+        let manifest: BenchmarkManifest = bmux_toml::from_str(
             r#"
 [benchmark]
 name = "example"

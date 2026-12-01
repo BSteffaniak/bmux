@@ -45,7 +45,7 @@ pub fn resolve(config_toml: Option<&str>, profile: &str) -> BenchResult<RunConfi
         if text.len() > MAX_CONFIG_BYTES {
             return Err("benchmark configuration exceeds 65536 bytes".into());
         }
-        toml::from_str::<Document>(text)
+        bmux_toml::from_str::<Document>(text)
             .map_err(|error| format!("invalid benchmark configuration: {error}"))?
     } else {
         Document::default()

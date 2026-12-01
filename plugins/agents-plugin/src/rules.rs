@@ -363,7 +363,7 @@ impl Agent {
     /// Returns what makes the file unreadable: TOML, an unknown field or
     /// region, a bad regex, a newer format, or a bound exceeded.
     pub fn parse(source: &str) -> Result<Self, String> {
-        let file: RuleFile = toml::from_str(source).map_err(|error| error.to_string())?;
+        let file: RuleFile = bmux_toml::from_str(source).map_err(|error| error.to_string())?;
         let engine_version = file.min_engine_version.unwrap_or(1);
         if engine_version > ENGINE_VERSION {
             return Err(format!(

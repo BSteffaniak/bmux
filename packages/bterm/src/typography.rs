@@ -137,6 +137,6 @@ mod tests {
             .validate()
             .is_err()
         );
-        assert!(toml::from_str::<TypographyConfiguration>("unknown = 1").is_err());
+        assert!(bmux_toml::from_str::<TypographyConfiguration>("unknown = 1").is_err());
     }
 }

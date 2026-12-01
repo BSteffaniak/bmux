@@ -48,7 +48,7 @@ impl FailedClears {
     ///
     /// # Errors
     /// Returns a message for any other value.
-    pub fn parse(settings: Option<&toml::Value>) -> Result<Self, String> {
+    pub fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
         settings
             .and_then(|settings| settings.get("failed_clears"))
             .map_or_else(
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn failed_clears_is_a_setting() {
-        let parse = |text: &str| FailedClears::parse(Some(&toml::from_str(text).unwrap()));
+        let parse = |text: &str| FailedClears::parse(Some(&bmux_toml::from_str(text).unwrap()));
         assert_eq!(FailedClears::parse(None), Ok(FailedClears::WhenSeen));
         assert_eq!(
             parse("failed_clears = 'on_next_command'"),

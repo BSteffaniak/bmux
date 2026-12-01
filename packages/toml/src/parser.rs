@@ -120,7 +120,10 @@ impl Parser<'_> {
             .find(|token| {
                 !matches!(
                     token.kind,
-                    TokenKind::Whitespace | TokenKind::Comment | TokenKind::Newline | TokenKind::Eof
+                    TokenKind::Whitespace
+                        | TokenKind::Comment
+                        | TokenKind::Newline
+                        | TokenKind::Eof
                 )
             })
             .map(|token| token.span)
@@ -460,15 +463,13 @@ impl Parser<'_> {
         if matches!(scalar.kind, TokenKind::Dot | TokenKind::Atom) {
             while let Some(next) = self.peek(0) {
                 match next.kind {
-                    TokenKind::Whitespace => {
-                        match self.peek(1) {
-                            Some(second) if second.kind == TokenKind::Atom => {
-                                span = span.append(second.span);
-                                self.pos += 2;
-                            }
-                            _ => break,
+                    TokenKind::Whitespace => match self.peek(1) {
+                        Some(second) if second.kind == TokenKind::Atom => {
+                            span = span.append(second.span);
+                            self.pos += 2;
                         }
-                    }
+                        _ => break,
+                    },
                     TokenKind::Dot | TokenKind::Atom => {
                         span = span.append(next.span);
                         self.pos += 1;
@@ -633,7 +634,11 @@ impl Parser<'_> {
                     let is_table = token.kind == TokenKind::LeftCurlyBracket;
                     match state {
                         InlineState::Key | InlineState::Comma => {
-                            self.report_inline("missing key for inline table element", state, token);
+                            self.report_inline(
+                                "missing key for inline table element",
+                                state,
+                                token,
+                            );
                             self.event(EventKind::Error, token.span);
                             let closing = if is_table {
                                 TokenKind::RightCurlyBracket

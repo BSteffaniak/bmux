@@ -102,7 +102,7 @@ pub enum SlotError {
         path: PathBuf,
         /// Underlying error.
         #[source]
-        source: toml::de::Error,
+        source: bmux_toml::Error,
     },
 
     /// Slot name is invalid.
@@ -327,10 +327,11 @@ impl SlotManifest {
             path: path.to_path_buf(),
             source: io::Error::new(io::ErrorKind::InvalidData, "manifest is not valid UTF-8"),
         })?;
-        let file: SlotManifestFile = toml::from_str(text).map_err(|source| SlotError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let file: SlotManifestFile =
+            bmux_toml::from_str(text).map_err(|source| SlotError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?;
 
         let mut merged = file;
         // Merge extends recursively, relative to this file's directory.
@@ -373,7 +374,7 @@ impl SlotManifest {
                         ),
                     })?;
                 let extend_file: SlotManifestFile =
-                    toml::from_str(extend_text).map_err(|source| SlotError::Parse {
+                    bmux_toml::from_str(extend_text).map_err(|source| SlotError::Parse {
                         path: resolved.clone(),
                         source,
                     })?;
@@ -414,10 +415,11 @@ impl SlotManifest {
             path: origin.clone().unwrap_or_else(|| PathBuf::from("<stdin>")),
             source: io::Error::new(io::ErrorKind::InvalidData, "manifest is not valid UTF-8"),
         })?;
-        let file: SlotManifestFile = toml::from_str(text).map_err(|source| SlotError::Parse {
-            path: origin.clone().unwrap_or_else(|| PathBuf::from("<stdin>")),
-            source,
-        })?;
+        let file: SlotManifestFile =
+            bmux_toml::from_str(text).map_err(|source| SlotError::Parse {
+                path: origin.clone().unwrap_or_else(|| PathBuf::from("<stdin>")),
+                source,
+            })?;
         Self::from_file(file, origin, None)
     }
 
@@ -1070,7 +1072,7 @@ binary = "/usr/local/bin/bmux-stable"
 binary = "/home/dev/target/release/bmux"
 inherit_base = false
 "#;
-        let file: SlotManifestFile = toml::from_str(toml_text).unwrap();
+        let file: SlotManifestFile = bmux_toml::from_str(toml_text).unwrap();
         assert_eq!(file.default.as_deref(), Some("stable"));
         assert_eq!(file.slots.len(), 2);
         let stable = &file.slots["stable"];

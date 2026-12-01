@@ -6,9 +6,9 @@ use super::{
 };
 
 #[allow(clippy::too_many_lines)] // Parsing mirrors the intentionally rich settings surface.
-pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCommandError> {
+pub fn parse_settings(value: Option<&bmux_toml::Value>) -> Result<Settings, PluginCommandError> {
     let mut settings = Settings::default();
-    let Some(table) = value.and_then(toml::Value::as_table) else {
+    let Some(table) = value.and_then(bmux_toml::Value::as_table) else {
         return Ok(settings);
     };
 
@@ -57,7 +57,7 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
         )?;
 
     settings.height = parse_bounded_u16(table, "height", settings.height, 1, 4)?;
-    let layout = table.get("layout").and_then(toml::Value::as_table);
+    let layout = table.get("layout").and_then(bmux_toml::Value::as_table);
     if table.contains_key("height") {
         if layout.is_some_and(|layout| {
             ["wrap", "min_rows", "max_rows"]
@@ -88,9 +88,13 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
     }
     settings.order = parse_i32(table, "order", settings.order)?;
 
-    if let Some(template) = table.get("tab_template").and_then(toml::Value::as_str) {
+    if let Some(template) = table.get("tab_template").and_then(bmux_toml::Value::as_str) {
         settings.label_template = template.to_string();
-    } else if table.get("show_tab_index").and_then(toml::Value::as_bool) == Some(true) {
+    } else if table
+        .get("show_tab_index")
+        .and_then(bmux_toml::Value::as_bool)
+        == Some(true)
+    {
         settings.label_template = "{index}:{name}".to_string();
     }
     if let Some(value) = table.get("tab_label_max_width") {
@@ -119,7 +123,7 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
         ("hover_highlight", &mut settings.hover_highlight),
         ("show_facts", &mut settings.show_compact_facts),
     ] {
-        if let Some(value) = table.get(key).and_then(toml::Value::as_bool) {
+        if let Some(value) = table.get(key).and_then(bmux_toml::Value::as_bool) {
             *target = value;
         }
     }
@@ -135,7 +139,7 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
         }
     }
 
-    if let Some(layout) = table.get("layout").and_then(toml::Value::as_table) {
+    if let Some(layout) = table.get("layout").and_then(bmux_toml::Value::as_table) {
         settings.density = parse_enum(layout, "density", settings.density, |value| match value {
             "compact" => Some(Density::Compact),
             "cozy" => Some(Density::Cozy),
@@ -167,7 +171,7 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
         )?;
     }
 
-    if let Some(style) = table.get("style").and_then(toml::Value::as_table) {
+    if let Some(style) = table.get("style").and_then(bmux_toml::Value::as_table) {
         settings.separator_set = parse_enum(
             style,
             "separator_set",
@@ -186,13 +190,13 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
             ("bold_active", &mut settings.bold_active),
             ("underline_active", &mut settings.underline_active),
         ] {
-            if let Some(value) = style.get(key).and_then(toml::Value::as_bool) {
+            if let Some(value) = style.get(key).and_then(bmux_toml::Value::as_bool) {
                 *target = value;
             }
         }
     }
 
-    if let Some(colors) = table.get("colors").and_then(toml::Value::as_table) {
+    if let Some(colors) = table.get("colors").and_then(bmux_toml::Value::as_table) {
         parse_colors(colors, &mut settings.colors)?;
     }
 
@@ -248,7 +252,7 @@ pub fn parse_settings(value: Option<&toml::Value>) -> Result<Settings, PluginCom
 }
 
 fn parse_colors(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     colors: &mut ColorSettings,
 ) -> Result<(), PluginCommandError> {
     for (key, target) in [
@@ -282,7 +286,7 @@ fn parse_colors(
 }
 
 fn parse_enum<T: Copy>(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     key: &str,
     default: T,
     parse: impl FnOnce(&str) -> Option<T>,
@@ -297,7 +301,7 @@ fn parse_enum<T: Copy>(
 }
 
 fn parse_bool(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     label: &str,
     key: &str,
     default: bool,
@@ -309,11 +313,7 @@ fn parse_bool(
     })
 }
 
-fn parse_i32(
-    table: &toml::map::Map<String, toml::Value>,
-    key: &str,
-    default: i32,
-) -> Result<i32, PluginCommandError> {
+fn parse_i32(table: &bmux_toml::Table, key: &str, default: i32) -> Result<i32, PluginCommandError> {
     let Some(value) = table.get(key) else {
         return Ok(default);
     };
@@ -326,7 +326,7 @@ fn parse_i32(
 }
 
 fn parse_usize(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     key: &str,
     default: usize,
 ) -> Result<usize, PluginCommandError> {
@@ -342,7 +342,7 @@ fn parse_usize(
 }
 
 fn parse_bounded_u16(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     key: &str,
     default: u16,
     minimum: u16,
@@ -362,7 +362,7 @@ fn parse_bounded_u16(
 }
 
 fn parse_optional_count(
-    table: &toml::map::Map<String, toml::Value>,
+    table: &bmux_toml::Table,
     canonical: &str,
     default: Option<usize>,
 ) -> Result<Option<usize>, PluginCommandError> {

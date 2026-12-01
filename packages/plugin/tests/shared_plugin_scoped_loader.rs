@@ -511,9 +511,10 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
     execution.acknowledge(id).await.unwrap();
 
     let call = begin(&execution, "svc-async");
-    let (reply, polls) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, call))
-        .await
-        .expect("asynchronous host call settles");
+    let (reply, polls) =
+        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, call))
+            .await
+            .expect("asynchronous host call settles");
     assert!(
         matches!(&reply, NativeOutcome::Bytes(bytes) if bytes == b"echo:ping"),
         "{reply:?}"
@@ -540,9 +541,10 @@ async fn host_service_parity(artifact: DefinitionArtifact) {
         bus.emit_json(&fixture::HOST_EVENTS.into(), &serde_json::json!({"n": 7}))
             .unwrap()
     );
-    let (event, _) = switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, receive))
-        .await
-        .expect("host event delivered");
+    let (event, _) =
+        switchy_async::time::timeout(Duration::from_secs(10), observe(&execution, receive))
+            .await
+            .expect("host event delivered");
     assert!(
         matches!(&event, NativeOutcome::Bytes(bytes) if bytes == br#"{"n":7}"#),
         "{event:?}"

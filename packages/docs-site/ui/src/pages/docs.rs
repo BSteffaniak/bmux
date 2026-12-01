@@ -514,10 +514,10 @@ mod tests {
     }
 
     fn validate_config_block(content: &str, key_patterns: &BTreeSet<String>) -> Result<(), String> {
-        let value: toml::Value = toml::from_str(content)
+        let value: bmux_toml::Value = bmux_toml::from_str(content)
             .map_err(|err| format!("failed to parse TOML snippet: {err}"))?;
 
-        let _parsed: BmuxConfig = toml::from_str(content)
+        let _parsed: BmuxConfig = bmux_toml::from_str(content)
             .map_err(|err| format!("failed to deserialize BmuxConfig snippet: {err}"))?;
 
         let mut snippet_keys = Vec::new();
@@ -532,9 +532,9 @@ mod tests {
         Ok(())
     }
 
-    fn collect_toml_leaf_keys(value: &toml::Value, prefix: &str, out: &mut Vec<String>) {
+    fn collect_toml_leaf_keys(value: &bmux_toml::Value, prefix: &str, out: &mut Vec<String>) {
         match value {
-            toml::Value::Table(table) => {
+            bmux_toml::Value::Table(table) => {
                 for (key, child) in table {
                     let next = if prefix.is_empty() {
                         key.to_string()
@@ -544,8 +544,8 @@ mod tests {
                     collect_toml_leaf_keys(child, &next, out);
                 }
             }
-            toml::Value::Array(values) => {
-                if values.iter().all(toml::Value::is_table) {
+            bmux_toml::Value::Array(values) => {
+                if values.iter().all(bmux_toml::Value::is_table) {
                     for (index, child) in values.iter().enumerate() {
                         let next = if prefix.is_empty() {
                             index.to_string()

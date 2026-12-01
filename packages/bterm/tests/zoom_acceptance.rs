@@ -63,7 +63,7 @@ fn resolve(document: &str) -> ResolvedConfiguration {
                 path: root.path().join("selected.toml"),
                 required: true,
             },
-            value: Some(toml::from_str(document).unwrap()),
+            value: Some(bmux_toml::from_str(document).unwrap()),
             local: false,
             inline_origin: None,
         }],
@@ -276,7 +276,7 @@ fn shortcut_owns_repeat_and_release_even_when_modifiers_are_released_first() {
 
 #[test]
 fn configured_keyboard_actions_use_tagged_values_and_exact_modifiers() {
-    let configuration: ZoomConfiguration = toml::from_str(
+    let configuration: ZoomConfiguration = bmux_toml::from_str(
         r#"
 bindings = [
   { key = "s", modifiers = ["primary"], action = { action = "set_size", value = 17.75 } },

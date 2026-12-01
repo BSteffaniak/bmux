@@ -928,7 +928,7 @@ mod tests {
 
     #[test]
     fn access_classes_parse_from_generated_manifests() {
-        let parsed: super::PluginService = toml::from_str(
+        let parsed: super::PluginService = bmux_toml::from_str(
             "capability = 'example.read'\nkind = 'query'\ninterface_id = 'state'\naccess = 'observe'\n[operation_access]\nkeys = 'owner-local'\n",
         )
         .unwrap();
@@ -939,7 +939,7 @@ mod tests {
         );
         let bare = declared(ServiceKind::Query, &[]);
         assert_eq!(bare.access_for("get"), None);
-        assert!(!toml::to_string(&bare).unwrap().contains("access"));
+        assert!(!bmux_toml::to_string(&bare).unwrap().contains("access"));
     }
 
     #[test]
@@ -953,12 +953,12 @@ mod tests {
             Err(crate::PluginError::InvalidReentrantService { .. })
         ));
         // Absent from serialized manifests unless set; old manifests parse.
-        let plain = toml::to_string(&declared(ServiceKind::Query, &[])).unwrap();
+        let plain = bmux_toml::to_string(&declared(ServiceKind::Query, &[])).unwrap();
         assert!(!plain.contains("reentrant_operations"));
-        let parsed: super::PluginService = toml::from_str(&plain).unwrap();
+        let parsed: super::PluginService = bmux_toml::from_str(&plain).unwrap();
         assert!(parsed.reentrant_operations.is_empty());
-        let marked = toml::to_string(&declared(ServiceKind::Query, &["get"])).unwrap();
-        let parsed: super::PluginService = toml::from_str(&marked).unwrap();
+        let marked = bmux_toml::to_string(&declared(ServiceKind::Query, &["get"])).unwrap();
+        let parsed: super::PluginService = bmux_toml::from_str(&marked).unwrap();
         assert!(parsed.is_reentrant_query("get"));
     }
 

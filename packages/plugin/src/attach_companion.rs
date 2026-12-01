@@ -23,7 +23,7 @@ pub struct AttachPresentationResources {
     /// keyed by plugin id. Companions read their settings here at start so
     /// a runtime with its own config (for example a sandbox) is honored
     /// instead of whatever config the process registered companions with.
-    pub plugin_settings: Arc<BTreeMap<String, toml::Value>>,
+    pub plugin_settings: Arc<BTreeMap<String, bmux_toml::Value>>,
     /// Root for state the invoking runtime keeps on its own machine across
     /// attaches and restarts. `None` (an isolated or embedded runtime) means
     /// companions keep nothing between installations.
@@ -62,7 +62,7 @@ impl AttachPresentationResources {
 
     /// Settings the invoking runtime's config supplies for `plugin_id`.
     #[must_use]
-    pub fn settings_for(&self, plugin_id: &str) -> Option<&toml::Value> {
+    pub fn settings_for(&self, plugin_id: &str) -> Option<&bmux_toml::Value> {
         self.plugin_settings.get(plugin_id)
     }
 }

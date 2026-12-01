@@ -74,7 +74,7 @@ struct Settings {
 }
 
 impl Settings {
-    fn parse(value: Option<&toml::Value>) -> Result<Self, String> {
+    fn parse(value: Option<&bmux_toml::Value>) -> Result<Self, String> {
         let mut settings = Self {
             screen_rules: true,
             ..Self::default()
@@ -125,7 +125,7 @@ type Aliases = (
     Vec<(String, String)>,
 );
 
-fn parse_aliases(value: &toml::Value) -> Result<Aliases, String> {
+fn parse_aliases(value: &bmux_toml::Value) -> Result<Aliases, String> {
     const SHAPE: &str =
         "aliases must map agent ids to lists of program names, paths or { regex = \"…\" } patterns";
     let mut names = std::collections::BTreeMap::new();
@@ -141,7 +141,7 @@ fn parse_aliases(value: &toml::Value) -> Result<Aliases, String> {
                 .as_table()
                 .filter(|table| table.len() == 1)
                 .and_then(|table| table.get("regex"))
-                .and_then(toml::Value::as_str)
+                .and_then(bmux_toml::Value::as_str)
                 .ok_or(SHAPE)?;
             regex::Regex::new(pattern)
                 .map_err(|error| format!("aliases.{agent}: invalid regex `{pattern}`: {error}"))?;
@@ -755,7 +755,8 @@ mod tests {
             }
         );
         let value =
-            toml::from_str::<toml::Value>("agents = ['mybot']\nscreen_rules = false").unwrap();
+            bmux_toml::from_str::<bmux_toml::Value>("agents = ['mybot']\nscreen_rules = false")
+                .unwrap();
         assert_eq!(
             Settings::parse(Some(&value)).unwrap(),
             Settings {
@@ -764,13 +765,13 @@ mod tests {
                 ..Settings::default()
             }
         );
-        let value = toml::from_str::<toml::Value>("aliases = { claude = 3 }").unwrap();
+        let value = bmux_toml::from_str::<bmux_toml::Value>("aliases = { claude = 3 }").unwrap();
         assert!(
             Settings::parse(Some(&value))
                 .unwrap_err()
                 .contains("aliases")
         );
-        let value = toml::from_str::<toml::Value>("agent = ['typo']").unwrap();
+        let value = bmux_toml::from_str::<bmux_toml::Value>("agent = ['typo']").unwrap();
         assert!(Settings::parse(Some(&value)).unwrap_err().contains("agent"));
     }
 
@@ -825,7 +826,7 @@ mod tests {
 
     #[test]
     fn configured_aliases_name_agents_with_or_without_rules() {
-        let value = toml::from_str::<toml::Value>(
+        let value = bmux_toml::from_str::<bmux_toml::Value>(
             "[aliases]\nclaude = ['work-claude', '/opt/ai/bin/run-agent']\nmybot = ['mb']",
         )
         .unwrap();
@@ -844,7 +845,7 @@ mod tests {
 
     #[test]
     fn alias_patterns_match_whole_command_lines() {
-        let value = toml::from_str::<toml::Value>(
+        let value = bmux_toml::from_str::<bmux_toml::Value>(
             r"aliases = { claude = [{ regex = '^/nix/store/[^/]+-claude-code[^/]*/bin/' }, 'cc'], helper = [{ regex = '\bagent-runner\b.*--model' }] }",
         )
         .unwrap();
@@ -878,7 +879,7 @@ mod tests {
                 "aliases",
             ),
         ] {
-            let value = toml::from_str::<toml::Value>(source).unwrap();
+            let value = bmux_toml::from_str::<bmux_toml::Value>(source).unwrap();
             let message = Settings::parse(Some(&value)).unwrap_err();
             assert!(message.contains(error), "{source}: {message}");
         }

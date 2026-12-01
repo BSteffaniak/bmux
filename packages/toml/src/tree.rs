@@ -24,7 +24,10 @@ pub(crate) struct Node<'i> {
 pub(crate) enum NodeValue<'i> {
     String(Cow<'i, str>),
     /// Digits without separators or radix prefix.
-    Integer { digits: Cow<'i, str>, radix: u32 },
+    Integer {
+        digits: Cow<'i, str>,
+        radix: u32,
+    },
     /// The float's text without separators.
     Float(Cow<'i, str>),
     Boolean(bool),
@@ -503,7 +506,10 @@ fn descend<'t, 'i>(
                     diagnostics.report(cannot_extend("array", key.span));
                     return None;
                 }
-                let last = array.items.last_mut().expect("arrays of tables are never empty");
+                let last = array
+                    .items
+                    .last_mut()
+                    .expect("arrays of tables are never empty");
                 match &mut last.value {
                     NodeValue::Table(child) => child,
                     existing => {

@@ -1781,7 +1781,7 @@ mod tests {
         interface_id: &str,
         operation: &str,
         payload: Vec<u8>,
-        settings: Option<toml::Value>,
+        settings: Option<bmux_toml::Value>,
     ) -> NativeServiceContext {
         let kind = if interface_id == "cluster-command/v1" {
             ServiceKind::Command
@@ -1849,15 +1849,15 @@ mod tests {
         interface_id: &str,
         operation: &str,
         request: &T,
-        settings: Option<toml::Value>,
+        settings: Option<bmux_toml::Value>,
     ) -> NativeServiceContext {
         let payload = bmux_plugin_sdk::encode_service_message(request)
             .expect("service request should encode");
         service_test_context_from_payload(config_dir, interface_id, operation, payload, settings)
     }
 
-    fn cluster_settings_value() -> toml::Value {
-        toml::from_str("[clusters.prod]\ntargets=['db-a','db-b']\n")
+    fn cluster_settings_value() -> bmux_toml::Value {
+        bmux_toml::from_str("[clusters.prod]\ntargets=['db-a','db-b']\n")
             .expect("cluster settings should parse")
     }
 

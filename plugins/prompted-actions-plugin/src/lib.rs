@@ -150,7 +150,7 @@ fn resolve_prompted_action(
 
 /// Helper to produce a human-readable list of available action names for
 /// error messages.
-fn plugin_config_action_names_display(settings: Option<&toml::Value>) -> String {
+fn plugin_config_action_names_display(settings: Option<&bmux_toml::Value>) -> String {
     let Ok(config) = config::parse_config(settings) else {
         return "(config parse error)".into();
     };
@@ -341,7 +341,7 @@ mod definition_tests {
         drop(second);
     }
 
-    fn command_context(settings: toml::Value) -> bmux_plugin_sdk::NativeCommandContext {
+    fn command_context(settings: bmux_toml::Value) -> bmux_plugin_sdk::NativeCommandContext {
         bmux_plugin_sdk::NativeCommandContext {
             plugin_id: "bmux.prompted_actions".into(),
             command: "run".into(),
@@ -406,7 +406,7 @@ mod definition_tests {
         let lifecycle = super::activation_ports::lifecycle(scope, owner.id());
         plugin.binding.activate(&lifecycle).unwrap();
 
-        let settings: toml::Value = toml::from_str(
+        let settings: bmux_toml::Value = bmux_toml::from_str(
             r#"[[actions]]
 name = "cut"
 command = "plugin:bmux.recording:recording-cut --last-seconds {seconds}"
@@ -442,7 +442,10 @@ title = "Seconds"
         let cx = bmux_plugin_sdk::author::Call::default();
         // Without an activation there are no ports to prompt on.
         let error = plugin
-            .run(&cx, command_context(toml::Value::Table(toml::Table::new())))
+            .run(
+                &cx,
+                command_context(bmux_toml::Value::Table(bmux_toml::Table::new())),
+            )
             .await
             .unwrap_err();
         assert!(error.message.contains("not active"), "{}", error.message);

@@ -364,6 +364,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_sessions_plugin_api",
+ "bmux_toml",
  "iroh",
  "redb",
  "serde",
@@ -373,7 +374,6 @@ dependencies = [
  "switchy_fs",
  "switchy_uuid",
  "tokio",
- "toml",
  "tracing",
 ]
 
@@ -414,11 +414,11 @@ dependencies = [
  "bmux_ipc",
  "bmux_keybind",
  "bmux_slots",
+ "bmux_toml",
  "libc",
  "serde",
  "switchy",
  "thiserror 2.0.21",
- "toml",
  "tracing",
 ]
 
@@ -426,9 +426,9 @@ dependencies = [
 name = "bmux_config_composition"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_toml",
  "libc",
  "serde",
- "toml",
 ]
 
 [[package]]
@@ -549,6 +549,7 @@ dependencies = [
  "bmux_tabs_plugin_api",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
+ "bmux_toml",
  "libc",
  "memchr",
  "serde",
@@ -562,8 +563,6 @@ dependencies = [
  "switchy_thread",
  "switchy_time",
  "switchy_uuid",
- "toml",
- "toml_edit",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -624,6 +623,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
  "bmux_presentation_scene",
+ "bmux_toml",
  "libc",
  "regex",
  "serde",
@@ -633,7 +633,6 @@ dependencies = [
  "switchy_fs",
  "switchy_uuid",
  "thiserror 2.0.21",
- "toml",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -655,10 +654,10 @@ name = "bmux_plugin_schema"
 version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_codec",
+ "bmux_toml",
  "serde",
  "switchy_digest",
  "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -680,13 +679,13 @@ dependencies = [
  "bmux_perf_telemetry",
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
+ "bmux_toml",
  "serde",
  "serde_json",
  "switchy_async",
  "switchy_random",
  "switchy_uuid",
  "thiserror 2.0.21",
- "toml",
  "tracing",
 ]
 
@@ -804,10 +803,10 @@ dependencies = [
 name = "bmux_slots"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "bmux_toml",
  "serde",
  "switchy",
  "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -879,6 +878,13 @@ dependencies = [
  "bmux_unicode_segmentation",
  "bmux_wipe",
  "web-time",
+]
+
+[[package]]
+name = "bmux_toml"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -4902,7 +4908,6 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
- "toml_writer",
  "winnow",
 ]
 

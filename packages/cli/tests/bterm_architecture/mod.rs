@@ -10,23 +10,23 @@ use std::path::{Path, PathBuf};
 
 type Graph = BTreeMap<String, BTreeSet<String>>;
 
-fn manifest(path: &Path) -> toml::Value {
+fn manifest(path: &Path) -> bmux_toml::Value {
     let source = std::fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-    toml::from_str(&source).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+    bmux_toml::from_str(&source).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
 fn collect_dependencies(
-    value: &toml::Value,
-    workspace: &toml::value::Table,
+    value: &bmux_toml::Value,
+    workspace: &bmux_toml::Table,
     dependencies: &mut BTreeSet<String>,
 ) {
     for section in ["dependencies", "build-dependencies"] {
-        if let Some(table) = value.get(section).and_then(toml::Value::as_table) {
+        if let Some(table) = value.get(section).and_then(bmux_toml::Value::as_table) {
             for (alias, specification) in table {
                 let specification = if specification
                     .get("workspace")
-                    .and_then(toml::Value::as_bool)
+                    .and_then(bmux_toml::Value::as_bool)
                     == Some(true)
                 {
                     workspace
@@ -37,13 +37,13 @@ fn collect_dependencies(
                 };
                 let package = specification
                     .get("package")
-                    .and_then(toml::Value::as_str)
+                    .and_then(bmux_toml::Value::as_str)
                     .unwrap_or(alias);
                 dependencies.insert(package.to_owned());
             }
         }
     }
-    if let Some(targets) = value.get("target").and_then(toml::Value::as_table) {
+    if let Some(targets) = value.get("target").and_then(bmux_toml::Value::as_table) {
         for target in targets.values() {
             collect_dependencies(target, workspace, dependencies);
         }
@@ -194,13 +194,13 @@ fn bterm_native_mechanisms_do_not_own_plugin_or_browser_runtime() {
 
 #[test]
 fn graph_guard_resolves_aliases_and_target_optional_build_dependencies() {
-    let workspace: toml::Value = toml::from_str(
+    let workspace: bmux_toml::Value = bmux_toml::from_str(
         r#"[dependencies]
 window_alias = { package = "winit", version = "0.30" }
 "#,
     )
     .unwrap();
-    let source: toml::Value = toml::from_str(
+    let source: bmux_toml::Value = bmux_toml::from_str(
         r#"[dependencies]
 window_alias = { workspace = true, optional = true }
 [target.'cfg(windows)'.build-dependencies]

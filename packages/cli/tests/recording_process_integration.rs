@@ -728,7 +728,8 @@ fn process_manifest_exposes_only_the_cohesive_contract() {
     let plugin_dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/recording-plugin");
     let manifest = generated_manifest::generated_manifest(&plugin_dir);
-    let parsed: toml::Table = toml::from_str(&manifest).expect("generated manifest is TOML");
+    let parsed: bmux_toml::Table =
+        bmux_toml::from_str(&manifest).expect("generated manifest is TOML");
     assert!(
         parsed["services"]
             .as_array()
@@ -1234,11 +1235,7 @@ fn finite_launch_status_before_wait_reports_drain() {
         bmux_raster::gif::Decoder::new(&gif_bytes, bmux_raster::gif::DEFAULT_MEMORY_LIMIT)
             .expect("finite GIF header");
     let mut frames = 0;
-    while decoder
-        .next_frame()
-        .expect("finite GIF frame")
-        .is_some()
-    {
+    while decoder.next_frame().expect("finite GIF frame").is_some() {
         frames += 1;
         assert!(frames <= 1000, "finite GIF frame budget");
     }

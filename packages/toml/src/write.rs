@@ -64,8 +64,16 @@ impl StringTraits {
         let mut single_quotes = 0u8;
         let mut double_quotes = 0u8;
         for b in text.bytes() {
-            single_quotes = if b == b'\'' { single_quotes.saturating_add(1) } else { 0 };
-            double_quotes = if b == b'"' { double_quotes.saturating_add(1) } else { 0 };
+            single_quotes = if b == b'\'' {
+                single_quotes.saturating_add(1)
+            } else {
+                0
+            };
+            double_quotes = if b == b'"' {
+                double_quotes.saturating_add(1)
+            } else {
+                0
+            };
             traits.max_single_quotes = traits.max_single_quotes.max(single_quotes);
             traits.max_double_quotes = traits.max_double_quotes.max(double_quotes);
             match b {
@@ -205,9 +213,17 @@ fn write_escaped(out: &mut String, text: &str, multi_line: bool) {
 /// Appends a float: always with a fraction or exponent, `inf`/`nan` spelled out.
 pub(crate) fn write_float(out: &mut String, value: f64) {
     if value.is_nan() {
-        out.push_str(if value.is_sign_negative() { "-nan" } else { "nan" });
+        out.push_str(if value.is_sign_negative() {
+            "-nan"
+        } else {
+            "nan"
+        });
     } else if value == 0.0 {
-        out.push_str(if value.is_sign_negative() { "-0.0" } else { "0.0" });
+        out.push_str(if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        });
     } else if value % 1.0 == 0.0 {
         let _ = write!(out, "{value}.0");
     } else {
@@ -218,9 +234,17 @@ pub(crate) fn write_float(out: &mut String, value: f64) {
 /// Appends an `f32` the same way, using its own shortest spelling.
 pub(crate) fn write_float32(out: &mut String, value: f32) {
     if value.is_nan() {
-        out.push_str(if value.is_sign_negative() { "-nan" } else { "nan" });
+        out.push_str(if value.is_sign_negative() {
+            "-nan"
+        } else {
+            "nan"
+        });
     } else if value == 0.0 {
-        out.push_str(if value.is_sign_negative() { "-0.0" } else { "0.0" });
+        out.push_str(if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        });
     } else if value % 1.0 == 0.0 {
         let _ = write!(out, "{value}.0");
     } else {

@@ -695,9 +695,12 @@ async fn resolve_scope(
     non_empty_targets(targets)
 }
 
-fn padding_settings_value(existing: Option<&toml::Value>, spec: PanePaddingSpec) -> toml::Value {
+fn padding_settings_value(
+    existing: Option<&bmux_toml::Value>,
+    spec: PanePaddingSpec,
+) -> bmux_toml::Value {
     let mut settings = existing
-        .and_then(toml::Value::as_table)
+        .and_then(bmux_toml::Value::as_table)
         .cloned()
         .unwrap_or_default();
     let mut padding = settings
@@ -706,73 +709,74 @@ fn padding_settings_value(existing: Option<&toml::Value>, spec: PanePaddingSpec)
         .unwrap_or_default();
     padding.insert(
         "left".to_string(),
-        toml::Value::Integer(i64::from(spec.left)),
+        bmux_toml::Value::Integer(i64::from(spec.left)),
     );
     padding.insert(
         "right".to_string(),
-        toml::Value::Integer(i64::from(spec.right)),
+        bmux_toml::Value::Integer(i64::from(spec.right)),
     );
-    padding.insert("top".to_string(), toml::Value::Integer(i64::from(spec.top)));
+    padding.insert(
+        "top".to_string(),
+        bmux_toml::Value::Integer(i64::from(spec.top)),
+    );
     padding.insert(
         "bottom".to_string(),
-        toml::Value::Integer(i64::from(spec.bottom)),
+        bmux_toml::Value::Integer(i64::from(spec.bottom)),
     );
     if let Some(value) = spec.max_content_width {
         padding.insert(
             "max_content_width".to_string(),
-            toml::Value::Integer(i64::from(value)),
+            bmux_toml::Value::Integer(i64::from(value)),
         );
     }
     if let Some(value) = spec.max_content_height {
         padding.insert(
             "max_content_height".to_string(),
-            toml::Value::Integer(i64::from(value)),
+            bmux_toml::Value::Integer(i64::from(value)),
         );
     }
     padding.insert(
         "horizontal_alignment".to_string(),
-        toml::Value::String(spec.horizontal_alignment.as_str().to_string()),
+        bmux_toml::Value::String(spec.horizontal_alignment.as_str().to_string()),
     );
     padding.insert(
         "vertical_alignment".to_string(),
-        toml::Value::String(spec.vertical_alignment.as_str().to_string()),
+        bmux_toml::Value::String(spec.vertical_alignment.as_str().to_string()),
     );
-    settings.insert("padding".to_string(), toml::Value::Table(padding));
-    toml::Value::Table(settings)
+    settings.insert("padding".to_string(), bmux_toml::Value::Table(padding));
+    bmux_toml::Value::Table(settings)
 }
 
 fn set_padding_document(
     source: &str,
     spec: PanePaddingSpec,
-) -> Result<toml_edit::DocumentMut, PluginCommandError> {
+) -> Result<bmux_toml::edit::Document, PluginCommandError> {
     let mut document = if source.trim().is_empty() {
-        toml_edit::DocumentMut::new()
+        bmux_toml::edit::Document::new()
     } else {
-        source.parse::<toml_edit::DocumentMut>().map_err(|error| {
-            PluginCommandError::failed(format!("cannot parse bmux.toml: {error}"))
-        })?
+        source
+            .parse::<bmux_toml::edit::Document>()
+            .map_err(|error| {
+                PluginCommandError::failed(format!("cannot parse bmux.toml: {error}"))
+            })?
     };
     let padding = &mut document["plugins"]["settings"]["bmux.pane_runtime"]["padding"];
-    padding["left"] = toml_edit::value(i64::from(spec.left));
-    padding["right"] = toml_edit::value(i64::from(spec.right));
-    padding["top"] = toml_edit::value(i64::from(spec.top));
-    padding["bottom"] = toml_edit::value(i64::from(spec.bottom));
+    padding["left"] = bmux_toml::edit::value(i64::from(spec.left));
+    padding["right"] = bmux_toml::edit::value(i64::from(spec.right));
+    padding["top"] = bmux_toml::edit::value(i64::from(spec.top));
+    padding["bottom"] = bmux_toml::edit::value(i64::from(spec.bottom));
     if let Some(value) = spec.max_content_width {
-        padding["max_content_width"] = toml_edit::value(i64::from(value));
+        padding["max_content_width"] = bmux_toml::edit::value(i64::from(value));
     } else {
-        padding
-            .as_table_like_mut()
-            .map(|table| table.remove("max_content_width"));
+        padding.remove("max_content_width");
     }
     if let Some(value) = spec.max_content_height {
-        padding["max_content_height"] = toml_edit::value(i64::from(value));
+        padding["max_content_height"] = bmux_toml::edit::value(i64::from(value));
     } else {
-        padding
-            .as_table_like_mut()
-            .map(|table| table.remove("max_content_height"));
+        padding.remove("max_content_height");
     }
-    padding["horizontal_alignment"] = toml_edit::value(spec.horizontal_alignment.as_str());
-    padding["vertical_alignment"] = toml_edit::value(spec.vertical_alignment.as_str());
+    padding["horizontal_alignment"] = bmux_toml::edit::value(spec.horizontal_alignment.as_str());
+    padding["vertical_alignment"] = bmux_toml::edit::value(spec.vertical_alignment.as_str());
     Ok(document)
 }
 
@@ -846,7 +850,7 @@ fn verify_config_unchanged(path: &Path, original: &[u8]) -> Result<(), PluginCom
 
 async fn install_global_padding(
     route: &mut ConfigureRoute,
-    plugin_settings: Option<&toml::Value>,
+    plugin_settings: Option<&bmux_toml::Value>,
     path: &Path,
     spec: PanePaddingSpec,
 ) -> Result<(), PluginCommandError> {
@@ -1060,7 +1064,7 @@ struct ConfigureTransaction {
     targets: Vec<Uuid>,
     scope: ConfigureScope,
     refresh: bool,
-    plugin_settings: Option<toml::Value>,
+    plugin_settings: Option<bmux_toml::Value>,
     config_path: PathBuf,
 }
 

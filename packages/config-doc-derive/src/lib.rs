@@ -640,10 +640,10 @@ pub fn derive_config_doc(input: TokenStream) -> TokenStream {
         default_value_entries.push(quote! {
             m.insert(
                 #field_name.to_string(),
-                toml::Value::try_from(&d.#field_ident)
+                bmux_toml::to_value(&d.#field_ident)
                     .map(|v| {
                         if v.is_table() || v.is_array() {
-                            toml::to_string_pretty(&v)
+                            bmux_toml::to_string_pretty(&v)
                                 .unwrap_or_default()
                                 .trim()
                                 .to_string()

@@ -7,7 +7,7 @@ fn family(input: &str, path: &str) -> ConfigFamily {
                 path: path.into(),
                 required: true,
             },
-            value: Some(toml::from_str(input).unwrap()),
+            value: Some(bmux_toml::from_str(input).unwrap()),
             local: false,
             inline_origin: None,
         }],
@@ -61,8 +61,9 @@ fn sparse_families_apply_defaults_once_and_preserve_explicit_values() {
     );
     assert!(result.bmux_raw.get("bterm").is_none());
     assert!(result.bmux_raw.get("appearance").is_none());
-    let snapshot = toml::to_string(&result.bmux_raw).unwrap();
-    let restored = BmuxConfig::from_resolved_raw_value(toml::from_str(&snapshot).unwrap()).unwrap();
+    let snapshot = bmux_toml::to_string(&result.bmux_raw).unwrap();
+    let restored =
+        BmuxConfig::from_resolved_raw_value(bmux_toml::from_str(&snapshot).unwrap()).unwrap();
     assert_eq!(
         restored.general.default_shell,
         result.bmux.general.default_shell
@@ -280,14 +281,14 @@ fn sparse_resolution_matches_standalone_for_single_family() {
         "[composition]\nactive_profile = 'vim'",
         "[composition]\nactive_profile = 'custom'\nlayer_order = ['config', 'profile:active']\n[composition.profiles.custom.patch.web]\nport = 0",
     ] {
-        let raw = toml::from_str(input).unwrap();
+        let raw = bmux_toml::from_str(input).unwrap();
         let standalone = BmuxConfig::load_from_raw_value_with_resolution(Some(raw), None)
             .unwrap()
             .0;
         let composed = resolve(input, "");
         assert_eq!(
-            toml::Value::try_from(standalone).unwrap(),
-            toml::Value::try_from(composed.bmux).unwrap(),
+            bmux_toml::to_value(&standalone).unwrap(),
+            bmux_toml::to_value(&composed.bmux).unwrap(),
             "{input}"
         );
     }

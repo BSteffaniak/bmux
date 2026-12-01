@@ -1,5 +1,6 @@
 //! The TOML value model.
 
+// simulation-safe: HashMap is only a conversion source; entries land in a sorted table.
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::Hash;
@@ -177,7 +178,14 @@ pub(crate) fn write_inline(out: &mut String, value: &Value) {
         Value::String(text) => write_string(out, text),
         Value::Integer(number) => out.push_str(&number.to_string()),
         // A NaN's sign is rarely intended; `-nan` would surprise readers.
-        Value::Float(number) => write_float(out, if number.is_nan() { number.abs() } else { *number }),
+        Value::Float(number) => write_float(
+            out,
+            if number.is_nan() {
+                number.abs()
+            } else {
+                *number
+            },
+        ),
         Value::Boolean(flag) => out.push_str(if *flag { "true" } else { "false" }),
         Value::Datetime(datetime) => out.push_str(&datetime.to_string()),
         Value::Array(items) => {

@@ -648,7 +648,7 @@ impl ProductionPlugin {
         &self,
         connection: &bmux_plugin_sdk::HostConnectionInfo,
         services: &[bmux_plugin_sdk::RegisteredService],
-        settings: &BTreeMap<String, toml::Value>,
+        settings: &BTreeMap<String, bmux_toml::Value>,
     ) -> bmux_plugin_sdk::Result<()> {
         if self.builtins.get().is_some() {
             return Ok(());

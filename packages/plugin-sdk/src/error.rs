@@ -283,7 +283,7 @@ pub enum PluginError {
     },
 
     #[error("failed to parse plugin manifest: {0}")]
-    ManifestParse(#[source] Box<toml::de::Error>),
+    ManifestParse(#[source] Box<bmux_toml::Error>),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -291,8 +291,8 @@ pub enum PluginError {
 
 // Preserve `?` conversion while keeping the TOML parser's large diagnostic off
 // every successful service Result's stack footprint.
-impl From<toml::de::Error> for PluginError {
-    fn from(error: toml::de::Error) -> Self {
+impl From<bmux_toml::Error> for PluginError {
+    fn from(error: bmux_toml::Error) -> Self {
         Self::ManifestParse(Box::new(error))
     }
 }
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn boxed_manifest_error_preserves_conversion_display_and_source() {
-        let original = toml::from_str::<toml::Value>("broken = [").unwrap_err();
+        let original = bmux_toml::from_str::<bmux_toml::Value>("broken = [").unwrap_err();
         let display = original.to_string();
         let error = PluginError::from(original);
         assert_eq!(

@@ -280,7 +280,9 @@ struct Entries {
 
 impl Entries {
     fn position(&self, key: &str) -> Option<usize> {
-        self.items.iter().position(|(existing, _)| existing.name == key)
+        self.items
+            .iter()
+            .position(|(existing, _)| existing.name == key)
     }
 
     /// The item at `key` unless missing or a placeholder.

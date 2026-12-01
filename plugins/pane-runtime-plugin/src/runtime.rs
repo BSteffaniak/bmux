@@ -26,7 +26,6 @@ use crate::platform::{
     resolve_process_working_directory, send_process_signal,
 };
 
-use bmux_error::{Context, Result};
 use bmux_attach_layout_protocol::{
     AttachFocusTarget, AttachInputModeState, AttachLayer, AttachMouseProtocolEncoding,
     AttachMouseProtocolMode, AttachMouseProtocolState, AttachPaneChunk, AttachPaneInputMode,
@@ -35,6 +34,7 @@ use bmux_attach_layout_protocol::{
     PaneSplitDirection, PaneState, PaneSummary,
 };
 use bmux_context_state::ContextStateHandle;
+use bmux_error::{Context, Result};
 use bmux_ipc::{ErrorCode, Event};
 use bmux_pane_runtime_plugin_api::{
     PaneRuntimePluginConfig,
@@ -63,11 +63,11 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 use switchy_async::sync::watch;
+use switchy_async::sync::{mpsc, oneshot};
 use switchy_async::task::JoinHandle;
 use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_time::Instant;
-use switchy_async::sync::{mpsc, oneshot};
 use switchy_log::{trace, warn};
 
 pub(crate) fn managed_target_identity(host: &PaneRuntimeHost) -> Result<Option<String>, String> {
@@ -1629,7 +1629,9 @@ impl PreparedCleanup {
         enum CleanupSlots {}
         Self::reserve_from(
             host,
-            crate::run_shared::run_shared::<CleanupSlots, _>(|| switchy_async::sync::Semaphore::new(64)),
+            crate::run_shared::run_shared::<CleanupSlots, _>(|| {
+                switchy_async::sync::Semaphore::new(64)
+            }),
         )
     }
 
@@ -9458,10 +9460,9 @@ impl SessionRuntimeManager {
         let host = &host;
         validate_initial_shell_options(initial_shell.as_ref())?;
         let (target_pane_id, next_pane_name, shell, client_ids) = {
-            let session = self
-                .runtimes
-                .get(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             let target_pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                     .ok_or_else(|| bmux_error::err!("target pane not found"))?;
@@ -9593,10 +9594,9 @@ impl SessionRuntimeManager {
             session.zoomed_pane_id = None;
         }
         let (pane_id, remove_runtime) = {
-            let session = self
-                .runtimes
-                .get_mut(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get_mut(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             let pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                     .ok_or_else(|| bmux_error::err!("target pane not found"))?;
@@ -9707,10 +9707,9 @@ impl SessionRuntimeManager {
         let _admission = managed_idle::admit(host)?;
         reservations::check_authority(host)?;
         let (pane_meta, padding_override, padding_override_persistence) = {
-            let session = self
-                .runtimes
-                .get(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             let pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                     .ok_or_else(|| bmux_error::err!("target pane not found"))?;
@@ -9742,10 +9741,9 @@ impl SessionRuntimeManager {
         };
 
         let old_pane = {
-            let session = self
-                .runtimes
-                .get_mut(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get_mut(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             session
                 .panes
                 .remove(&pane_meta.id)
@@ -9761,10 +9759,9 @@ impl SessionRuntimeManager {
         new_pane.padding_override = padding_override;
         new_pane.padding_override_persistence = padding_override_persistence;
         let client_ids = {
-            let session = self
-                .runtimes
-                .get(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             session.attached_clients.iter().copied().collect::<Vec<_>>()
         };
         for client_id in client_ids {
@@ -9860,10 +9857,9 @@ impl SessionRuntimeManager {
         let _admission = managed_idle::admit(&self.host)?;
         reservations::check_authority(&self.host)?;
         let (target_pane_id, next_pane_name, shell, client_ids) = {
-            let session = self
-                .runtimes
-                .get_mut(&session_id)
-                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+            let session = self.runtimes.get_mut(&session_id).ok_or_else(|| {
+                bmux_error::err!("runtime not found for session {}", session_id.0)
+            })?;
             let target_pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                     .unwrap_or(session.focused_pane_id);
@@ -11542,7 +11538,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         match outcome {
             Ok(Some(Ok(()))) => Ok(()),
             Ok(Some(Err(error))) => Err(bmux_error::Error::msg(error)),
-            Ok(None) => bmux_error::bail!("runtime start for session {} ended unfinished", session_id.0),
+            Ok(None) => bmux_error::bail!(
+                "runtime start for session {} ended unfinished",
+                session_id.0
+            ),
             Err(_) => Err(bmux_pane_runtime_state::RuntimeStartPending { session_id }.into()),
         }
     }
@@ -13660,7 +13659,10 @@ impl std::fmt::Display for SpawnFailure {
 
 impl std::error::Error for SpawnFailure {}
 
-fn spawn_error_after_cleanup(error: bmux_error::Error, cleanup_errors: Vec<String>) -> bmux_error::Error {
+fn spawn_error_after_cleanup(
+    error: bmux_error::Error,
+    cleanup_errors: Vec<String>,
+) -> bmux_error::Error {
     if cleanup_errors.is_empty() {
         error
     } else {
@@ -15779,13 +15781,16 @@ exit 7"#
         });
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 min_width = 100
                 max_content_width = 40
                 horizontal_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -15812,12 +15817,15 @@ exit 7"#
         runtime.floating_surfaces = vec![floating_surface(floating, FloatingPaneScope::PerSession)];
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                "
                 [padding]
                 [[padding.pane_rules]]
                 min_width = 18
                 max_content_width = 10
-            }
+                ",
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16252,13 +16260,16 @@ exit 7"#
         runtime.attached_clients.insert(client_id);
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 min_height = 40
                 max_content_height = 20
                 vertical_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16286,13 +16297,16 @@ exit 7"#
         runtime.attached_clients.insert(client_id);
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 min_width = 100
                 max_content_width = 40
                 horizontal_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16375,12 +16389,15 @@ exit 7"#
         runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id: tiled });
         runtime.floating_surfaces = vec![floating_surface(floating, FloatingPaneScope::PerSession)];
         let config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 left = 1
                 max_content_width = 40
                 horizontal_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16490,13 +16507,16 @@ exit 7"#
         let pane_id = crate::ids::new_uuid();
         let runtime = runtime_with_panes(&[pane_id]);
         let config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 min_width = 100
                 max_content_width = 40
                 horizontal_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16594,13 +16614,16 @@ exit 7"#
         let runtime = runtime_with_panes(&[pane_id]);
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 match_command = "journal*"
                 max_content_width = 40
                 horizontal_alignment = "center"
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16650,12 +16673,15 @@ exit 7"#
         let runtime = runtime_with_panes(&[pane_id]);
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                r#"
                 [padding]
                 [[padding.pane_rules]]
                 match_command = "journal*"
                 left = 0
-            }
+                "#,
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -16725,11 +16751,16 @@ exit 7"#
         let first_pane_id = crate::ids::new_uuid();
         let manager = manager_with_runtime(session_id, runtime_with_panes(&[first_pane_id]));
         let handle = PanePaddingRuntimeHandle(Arc::new(Mutex::new(manager)));
-        let settings = toml::Value::Table(toml::toml! {
+        let settings = bmux_toml::Value::Table(
+            bmux_toml::from_str::<bmux_toml::Table>(
+                "
             [padding]
             left = 3
             max_content_width = 72
-        });
+            ",
+            )
+            .unwrap(),
+        );
         let config = PanePaddingConfig::parse(Some(&settings)).unwrap();
         handle.replace_padding_config(config).unwrap();
 
@@ -17487,10 +17518,13 @@ exit 7"#
         let runtime = runtime_with_panes(&[pane_id]);
         let mut manager = manager_with_runtime(session_id, runtime);
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                "
                 [padding]
                 left = 2
-            }
+                ",
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -17599,10 +17633,13 @@ exit 7"#
         assert_eq!(overrides.get(&(session_id, second)), Some(&spec));
 
         manager.padding_config = PanePaddingConfig::parse(Some(
-            &toml::toml! {
+            &bmux_toml::from_str::<bmux_toml::Table>(
+                "
                 [padding]
                 persist_runtime_overrides = false
-            }
+                ",
+            )
+            .unwrap()
             .into(),
         ))
         .unwrap();
@@ -23959,7 +23996,12 @@ exit 7"#
             .unwrap();
         assert!(adapter.session_exists(session));
         assert!(adapter.starts.lock().unwrap().is_empty());
-        let removed = adapter.inner.lock().unwrap().remove_runtime(session).unwrap();
+        let removed = adapter
+            .inner
+            .lock()
+            .unwrap()
+            .remove_runtime(session)
+            .unwrap();
         switchy_async::time::timeout(
             Duration::from_secs(5),
             shutdown_runtime_handle(&host, removed),
@@ -24018,7 +24060,7 @@ exit 7"#
         let session_id = SessionId(crate::ids::new_uuid());
         let pane_id = crate::ids::new_uuid();
         let (pane_exit_tx, _pane_exit_rx) = mpsc::unbounded_channel();
-        let settings: toml::Value = toml::from_str(&format!(
+        let settings: bmux_toml::Value = bmux_toml::from_str(&format!(
             "[padding]\n[[padding.pane_rules]]\nmatch_shell = {configured_shell:?}\nmax_content_width = 40"
         ))
         .expect("padding settings");
@@ -24191,7 +24233,10 @@ exit 7"#
                     .iter()
                     .all(|pane| expected.contains(&pane.id) && pane.shell == configured_shell)
             );
-            assert_eq!(snapshot.nonresumable_pane_ids, BTreeSet::from([expected[1]]));
+            assert_eq!(
+                snapshot.nonresumable_pane_ids,
+                BTreeSet::from([expected[1]])
+            );
         }
 
         let removed = manager.lock().expect("manager lock").remove_all_runtimes();

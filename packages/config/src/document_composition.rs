@@ -15,7 +15,7 @@ pub fn error(error: bmux_config_composition::Error) -> ConfigError {
 }
 
 pub fn profiles(raw: &Document) -> Result<BTreeMap<String, Profile<Document>>> {
-    let value = TomlCodec::to_toml(&raw.value).map_err(error)?;
+    let value: bmux_toml::Value = TomlCodec::to_toml(&raw.value).map_err(error)?;
     let composition =
         parse_composition_config(value.as_table().ok_or_else(|| ConfigError::ParseError {
             error: "config root must be a table".into(),
@@ -23,7 +23,8 @@ pub fn profiles(raw: &Document) -> Result<BTreeMap<String, Profile<Document>>> {
     let mut profiles: BTreeMap<String, Profile<Document>> = built_in_composition_profiles()
         .into_iter()
         .map(|(name, profile)| {
-            let value = TomlCodec::from_toml(toml::Value::Table(profile.patch)).map_err(error)?;
+            let value =
+                TomlCodec::from_toml(bmux_toml::Value::Table(profile.patch)).map_err(error)?;
             Ok((
                 name,
                 Profile {

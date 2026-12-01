@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_toml = { workspace = true }
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 ab_glyph = { workspace = true, optional = true }
 bmux_appearance = { workspace = true, optional = true }
@@ -57,7 +58,6 @@ bmux_error = { workspace = true }
 libc    = { workspace = true }
 serde   = { workspace = true, features = ["derive", "std"] }
 switchy_digest = { workspace = true }
-toml    = { workspace = true, features = ["parse"] }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 

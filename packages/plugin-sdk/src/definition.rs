@@ -1070,7 +1070,7 @@ impl PluginDefinition {
         let declarations: PluginDeclarations = self.metadata.manifest_toml.as_deref().map_or_else(
             || Ok(PluginDeclarations::default()),
             |manifest| {
-                toml::from_str(manifest)
+                bmux_toml::from_str(manifest)
                     .map_err(|error| PluginCommandError::failed(error.to_string()))
             },
         )?;
@@ -1099,13 +1099,11 @@ impl PluginDefinition {
         self.declarations()?;
         validate_contracts(&self.metadata.contracts)?;
         if let Some(manifest) = &self.metadata.manifest_toml {
-            let value: toml::Value = toml::from_str(manifest)
+            let value: bmux_toml::Value = bmux_toml::from_str(manifest)
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
             if let Some(roles) = value.get("component_roles") {
-                let roles: Vec<ComponentRole> =
-                    roles.clone().try_into().map_err(|error: toml::de::Error| {
-                        PluginCommandError::failed(error.to_string())
-                    })?;
+                let roles: Vec<ComponentRole> = bmux_toml::from_value(roles.clone())
+                    .map_err(|error| PluginCommandError::failed(error.to_string()))?;
                 if roles != self.metadata.roles {
                     return Err(PluginCommandError::failed(
                         "embedded component roles conflict with metadata",
@@ -1114,12 +1112,8 @@ impl PluginDefinition {
             }
             if let Some(contracts) = value.get("contracts") {
                 let contracts: Vec<ContractDescriptor> =
-                    contracts
-                        .clone()
-                        .try_into()
-                        .map_err(|error: toml::de::Error| {
-                            PluginCommandError::failed(error.to_string())
-                        })?;
+                    bmux_toml::from_value(contracts.clone())
+                        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
                 validate_contracts(&contracts)?;
                 if contracts != self.metadata.contracts {
                     return Err(PluginCommandError::failed(
@@ -1208,9 +1202,9 @@ mod tests {
         })
     }
     fn embedded_roles(definition: &PluginDefinition) -> Vec<ComponentRole> {
-        let manifest: toml::Table =
-            toml::from_str(definition.metadata.manifest_toml.as_deref().unwrap()).unwrap();
-        manifest["component_roles"].clone().try_into().unwrap()
+        let manifest: bmux_toml::Table =
+            bmux_toml::from_str(definition.metadata.manifest_toml.as_deref().unwrap()).unwrap();
+        bmux_toml::from_value(manifest["component_roles"].clone()).unwrap()
     }
     #[test]
     fn packaging_one_of_two_roles_declares_only_that_role() {

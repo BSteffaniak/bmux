@@ -224,7 +224,10 @@ impl<'de> SeqAccess<'de> for Elements {
         &mut self,
         seed: T,
     ) -> Result<Option<T::Value>, Error> {
-        self.items.next().map(|item| seed.deserialize(item)).transpose()
+        self.items
+            .next()
+            .map(|item| seed.deserialize(item))
+            .transpose()
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -249,7 +252,10 @@ impl Entries {
 impl<'de> MapAccess<'de> for Entries {
     type Error = Error;
 
-    fn next_key_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, Error> {
+    fn next_key_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Error> {
         let Some((key, value)) = self.entries.next() else {
             return Ok(None);
         };
@@ -296,11 +302,17 @@ struct VariantDeserializer {
 }
 
 impl VariantDeserializer {
-    fn tuple<'de, V: Visitor<'de>>(items: Vec<Value>, len: usize, visitor: V) -> Result<V::Value, Error> {
+    fn tuple<'de, V: Visitor<'de>>(
+        items: Vec<Value>,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Error> {
         if items.len() == len {
             de::Deserializer::deserialize_seq(items.into_deserializer(), visitor)
         } else {
-            Err(de::Error::custom(format!("expected tuple with length {len}")))
+            Err(de::Error::custom(format!(
+                "expected tuple with length {len}"
+            )))
         }
     }
 }

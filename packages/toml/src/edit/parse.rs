@@ -4,7 +4,9 @@
 //! header up to the end of its line become its suffix. Line breaks between items are implied
 //! and written back by the encoder.
 
-use super::{Array, ArrayOfTables, Decor, Document, Formatted, InlineTable, Item, Key, Table, Value};
+use super::{
+    Array, ArrayOfTables, Decor, Document, Formatted, InlineTable, Item, Key, Table, Value,
+};
 use crate::decode::{ScalarKind, decode_key, decode_scalar};
 use crate::error::{Diagnostic, Diagnostics, Error};
 use crate::parser::{Event, EventKind, parse_document, path_too_long};
@@ -349,9 +351,8 @@ impl<'i> Reader<'i, '_> {
             }
             ScalarKind::Integer(radix) => {
                 let value = i64::from_str_radix(&decoded, radix.value()).unwrap_or_else(|_| {
-                    self.diagnostics.report(
-                        Diagnostic::new("integer number overflowed").at(event.span),
-                    );
+                    self.diagnostics
+                        .report(Diagnostic::new("integer number overflowed").at(event.span));
                     i64::MAX
                 });
                 Value::Integer(Formatted {
@@ -372,9 +373,8 @@ impl<'i> Reader<'i, '_> {
                     .chars()
                     .all(|c| c.is_ascii_alphabetic());
                 if value.is_infinite() && !symbol {
-                    self.diagnostics.report(
-                        Diagnostic::new("floating-point number overflowed").at(span),
-                    );
+                    self.diagnostics
+                        .report(Diagnostic::new("floating-point number overflowed").at(span));
                 }
                 value
             }

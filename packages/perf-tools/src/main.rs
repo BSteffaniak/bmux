@@ -1312,7 +1312,7 @@ fn run_validate_phase_config(args: Vec<String>) -> Result<(), String> {
     let events = parse_phase_events_input(&input_text);
     let config_text = fs::read_to_string(&config)
         .map_err(|error| format!("failed reading phase config {config}: {error}"))?;
-    let config: PhaseReportConfig = toml::from_str(&config_text)
+    let config: PhaseReportConfig = bmux_toml::from_str(&config_text)
         .map_err(|error| format!("failed parsing phase config: {error}"))?;
 
     let mut limits = config.limit;

@@ -9,11 +9,21 @@ version = "0.0.0"
 publish = false
 edition = "2024"
 
-[dependencies]
+[workspace.dependencies]
 bmux_toml = { path = "../../packages/toml" }
 serde = { version = "=1.0.229", features = ["derive"] }
 toml = { version = "=1.2.2", default-features = false, features = ["parse", "display", "serde"] }
 toml_edit = { version = "=0.25.20", default-features = false, features = ["parse", "display"] }
+
+[dependencies]
+bmux_toml = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+
+[package.metadata.cargo-machete]
+# The shared typed cases (packages/toml/tests/shared/typed.rs, included by path) derive serde.
+ignored = ["serde"]
 
 [profile.release]
 debug = 1

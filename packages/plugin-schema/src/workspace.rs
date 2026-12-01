@@ -130,8 +130,8 @@ pub fn implementation_package(crate_dir: &Path) -> Result<Option<Package>, Works
     )?))
 }
 
-fn cargo_table(path: &Path) -> Result<toml::Table, WorkspaceError> {
-    toml::from_str(&read(path)?).map_err(|error| WorkspaceError::Cargo {
+fn cargo_table(path: &Path) -> Result<bmux_toml::Table, WorkspaceError> {
+    bmux_toml::from_str(&read(path)?).map_err(|error| WorkspaceError::Cargo {
         path: path.to_path_buf(),
         message: error.to_string(),
     })
@@ -154,9 +154,9 @@ pub fn crate_version(crate_dir: &Path) -> Result<String, WorkspaceError> {
         .get("package")
         .and_then(|package| package.get("version"))
     {
-        Some(toml::Value::String(version)) => Ok(version.clone()),
-        Some(toml::Value::Table(inherit))
-            if inherit.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        Some(bmux_toml::Value::String(version)) => Ok(version.clone()),
+        Some(bmux_toml::Value::Table(inherit))
+            if inherit.get("workspace").and_then(bmux_toml::Value::as_bool) == Some(true) =>
         {
             for dir in crate_dir.ancestors().skip(1) {
                 let candidate = dir.join("Cargo.toml");
@@ -168,7 +168,7 @@ pub fn crate_version(crate_dir: &Path) -> Result<String, WorkspaceError> {
                     return workspace
                         .get("package")
                         .and_then(|package| package.get("version"))
-                        .and_then(toml::Value::as_str)
+                        .and_then(bmux_toml::Value::as_str)
                         .map(str::to_string)
                         .ok_or_else(|| missing(&candidate));
                 }

@@ -37,7 +37,7 @@ pub struct InvocationHostBuiltins {
     connection: HostConnectionInfo,
     services: Vec<RegisteredService>,
     granted: Vec<HostScope>,
-    settings: BTreeMap<String, toml::Value>,
+    settings: BTreeMap<String, bmux_toml::Value>,
     cli: Option<PluginHostServices>,
     volatile: Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
     contracts: BTreeMap<String, Vec<u8>>,
@@ -53,7 +53,7 @@ impl InvocationHostBuiltins {
         connection: HostConnectionInfo,
         services: Vec<RegisteredService>,
         granted_capabilities: Vec<HostScope>,
-        settings: BTreeMap<String, toml::Value>,
+        settings: BTreeMap<String, bmux_toml::Value>,
         kernel: Option<PluginHostServices>,
     ) -> Result<Self> {
         if owner.as_str().is_empty()
@@ -198,7 +198,7 @@ pub struct BuiltinCall<'a> {
     pub payload: &'a [u8],
     pub volatile: &'a Mutex<BTreeMap<PluginStateKey, Vec<u8>>>,
     pub cli: &'a BuiltinCli<'a>,
-    pub settings: &'a BTreeMap<String, toml::Value>,
+    pub settings: &'a BTreeMap<String, bmux_toml::Value>,
 }
 
 pub fn handle_core_service_call(call: &BuiltinCall<'_>) -> Result<Vec<u8>> {

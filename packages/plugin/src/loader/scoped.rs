@@ -3952,7 +3952,7 @@ mod tests {
     #[test]
     fn bundled_only_declarations_refuse_dynamic_loading_with_a_typed_error() {
         let declarations: bmux_plugin_sdk::definition::PluginDeclarations =
-            toml::from_str("bundled_only = \"opens host sockets directly\"\n").unwrap();
+            bmux_toml::from_str("bundled_only = \"opens host sockets directly\"\n").unwrap();
         let error =
             refuse_bundled_only("example.net", declarations.bundled_only.as_deref()).unwrap_err();
         assert!(matches!(
