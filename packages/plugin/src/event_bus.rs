@@ -272,7 +272,7 @@ struct ChannelEntry {
 }
 
 /// Error surface for `emit_from_bytes` decoder invocation.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum EventBusBytesError {
     #[error("failed to decode wire payload: {0}")]
     Decode(String),

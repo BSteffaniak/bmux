@@ -140,7 +140,7 @@ pub struct ScriptComponentMessage {
 }
 
 /// Errors produced by script compile / invoke paths.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum ScriptError {
     /// Script source failed to compile.
     #[error("failed to compile decoration script {path:?}: {message}")]

@@ -13,8 +13,8 @@ use bmux_mobile_core::{
 };
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use switchy_error_derive::Error;
 use switchy_uuid::Uuid;
-use thiserror::Error;
 
 uniffi::setup_scaffolding!();
 

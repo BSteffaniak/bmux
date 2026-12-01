@@ -256,7 +256,7 @@ impl Default for SnapshotDirtyFlagHandle {
 // ── Orchestrator trait + handle ─────────────────────────────────────
 
 /// Errors returned by [`SnapshotOrchestrator`] operations.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum SnapshotOrchestratorError {
     /// Snapshot persistence is disabled (no file path configured).
     #[error("snapshot persistence is disabled")]

@@ -89,7 +89,7 @@ impl fmt::Display for Span {
 }
 
 /// Top-level error type returned from [`compile`].
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum Error {
     #[error("lex error at {span}: {message}")]
     Lex { span: Span, message: String },

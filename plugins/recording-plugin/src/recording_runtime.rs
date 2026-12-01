@@ -114,7 +114,7 @@ pub(crate) struct Manifest {
     pub(crate) summary: RecordingSummary,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum RecordingCutError {
     #[error("active rolling recording directory is missing: {path:?}")]
     ActiveRecordingDirectoryMissing { path: PathBuf },

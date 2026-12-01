@@ -100,7 +100,7 @@ struct DiagnosticLogState {
 }
 
 /// Errors from diagnostic log setup.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum DiagnosticLogError {
     #[error("failed creating log directory {path}")]
     CreateDir { path: String, source: io::Error },

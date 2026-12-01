@@ -17,7 +17,7 @@ bmux_attach_layout_protocol = { workspace = true }
 bmux_ipc                    = { workspace = true }
 bmux_session_models         = { workspace = true, features = ["serde"] }
 serde                       = { workspace = true, features = ["derive", "std"] }
-thiserror                   = { workspace = true }
+switchy_error_derive        = { workspace = true }
 switchy_uuid                = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]

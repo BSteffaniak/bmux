@@ -67,7 +67,7 @@ pub enum PlatformEvent {
 }
 
 /// Host/consumer errors stop the loop rather than pretending a frame was displayed.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum PlatformError {
     #[error("native platform is unsupported on this operating system")]
     Unsupported,

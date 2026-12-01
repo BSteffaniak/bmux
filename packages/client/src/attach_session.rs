@@ -226,7 +226,7 @@ pub enum AttachDetachOutcome {
 }
 
 /// Provider-session operation or continuity failure.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum AttachSessionError {
     #[error("invalid attach stream id '{value}'")]
     InvalidStreamId { value: String },

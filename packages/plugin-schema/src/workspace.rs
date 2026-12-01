@@ -18,7 +18,7 @@ use crate::ir::{Package, PackageSet};
 use crate::manifest::Release;
 
 /// Why a source-tree manifest could not be produced.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum WorkspaceError {
     #[error("failed to read {}: {message}", path.display())]
     Read { path: PathBuf, message: String },

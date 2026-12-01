@@ -17,7 +17,7 @@ bmux_terminal_protocol    = { workspace = true }
 bmux_unicode_segmentation = { workspace = true }
 memchr                    = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std", "rc"] }
-thiserror                 = { workspace = true }
+switchy_error_derive      = { workspace = true }
 
 [dev-dependencies]
 bmux_tui                  = { workspace = true }

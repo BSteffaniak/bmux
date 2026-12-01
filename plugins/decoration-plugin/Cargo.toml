@@ -25,7 +25,7 @@ bmux_tabs_plugin_api         = { workspace = true }
 mlua                         = { workspace = true, optional = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
-thiserror                    = { workspace = true }
+switchy_error_derive         = { workspace = true }
 switchy_log                  = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
 

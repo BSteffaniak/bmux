@@ -19,8 +19,8 @@ bmux_perf_telemetry = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 serde               = { workspace = true, features = ["derive", "std"] }
 serde_json          = { workspace = true }
+switchy_error_derive = { workspace = true }
 switchy_random      = { workspace = true }
-thiserror           = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
 switchy_log = { workspace = true }

@@ -137,7 +137,7 @@ impl EffectiveConcurrencyPolicy {
 }
 
 /// Host scheduling errors.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum PluginRuntimeError {
     #[error("plugin scheduler lock poisoned")]
     SchedulerLockPoisoned,

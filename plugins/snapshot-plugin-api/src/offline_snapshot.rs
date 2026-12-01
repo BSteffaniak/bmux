@@ -212,7 +212,7 @@ pub fn offline_kill_sessions(
 
 // ── Errors ──────────────────────────────────────────────────────────
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 enum OfflineSnapshotError {
     #[error("snapshot file not found")]
     NotFound,

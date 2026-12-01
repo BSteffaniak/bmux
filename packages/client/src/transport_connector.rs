@@ -69,7 +69,7 @@ impl TransportOrigin {
 }
 
 /// Failure to resolve a target to one connector.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum TransportConnectorResolutionError {
     /// No registered connector accepted the target.
     #[error("no transport connector accepts target '{target}'")]
@@ -83,7 +83,7 @@ pub enum TransportConnectorResolutionError {
 }
 
 /// Failure to connect through the registry.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum TransportConnectError {
     /// No single connector owns the target.
     #[error(transparent)]

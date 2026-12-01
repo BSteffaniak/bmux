@@ -432,6 +432,7 @@ switchy_async         = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_async_cargo   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_digest        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_env           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_error_derive  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http_wire     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -502,7 +503,6 @@ serde_json = { version = "1.0.154", default-features = false, features = [
 signal-hook = { version = "0.4.6", default-features = false }
 sshenv_vault = { version = "0.0.1-alpha.6", features = ["macos-keychain"] }
 sysinfo = { version = "0.40.4" }
-thiserror = { version = "2.0.21", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
 tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }

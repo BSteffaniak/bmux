@@ -41,7 +41,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 /// Environment variable that points at the primary manifest file.
 ///

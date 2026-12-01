@@ -14,7 +14,7 @@ pub const APPROVAL_FILE: &str = "trusted-plugin-artifacts.toml";
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_APPROVALS: usize = 128;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum ArtifactApprovalError {
     #[error("artifact approval I/O: {0}")]
     Io(#[from] std::io::Error),

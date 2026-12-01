@@ -67,7 +67,7 @@ impl TransportFailure {
 /// error taxonomy into this narrow enum so typed-client helpers can
 /// surface a single stable error type to callers. The structured `failure`
 /// and `code` fields keep the failure's kind; `details` is for humans.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum TypedDispatchClientError {
     /// The transport failed (connection reset, timeout, serialization).
     #[error("transport failure invoking {interface}/{operation}: {details}")]
@@ -206,7 +206,7 @@ impl TypedServiceClientError {
 pub type TypedDispatchClientResult<T> = std::result::Result<T, TypedDispatchClientError>;
 
 /// Errors returned by generated typed service clients.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum TypedServiceClientError {
     /// The underlying dispatch transport failed.
     #[error(transparent)]

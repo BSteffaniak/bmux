@@ -85,7 +85,7 @@ pub struct FrameApplied {
 }
 
 /// Why a frame could not be applied: the replica must be sent a reset frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum FrameApplyError {
     #[error("frame base does not match the replica")]
     BaseMismatch,

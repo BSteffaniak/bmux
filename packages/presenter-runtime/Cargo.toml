@@ -25,8 +25,8 @@ rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+switchy_error_derive = { workspace = true }
 switchy_rustls = { workspace = true, features = ["tokio"] }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = [
     "net",
     "io-util",

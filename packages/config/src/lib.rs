@@ -12,7 +12,7 @@ use bmux_event_models::Mode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 pub mod application;
 mod document_composition;

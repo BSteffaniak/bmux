@@ -328,7 +328,7 @@ fn dispatch_failure(details: &str) -> PluginError {
 /// Errors returned by typed-dispatch operations that are distinct from
 /// the plugin error domain (which is focused on capability gating and
 /// registry lookup).
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum TypedDispatchError {
     /// Serialization of typed parameters failed.
     #[error("failed to serialize typed parameters: {0}")]

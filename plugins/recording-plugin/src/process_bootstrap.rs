@@ -143,7 +143,7 @@ struct RuntimeIdentity {
 fn executable_hash(path: &Path) -> Result<String> {
     let started = Instant::now();
     let digest = bmux_plugin::executable_sha256(path).map_err(|error| bmux_error::err!("{error}"))?;
-    tracing::info!(
+    switchy_log::info!(
         elapsed_ms = started.elapsed().as_millis(),
         "recording.identity.executable_hash_complete"
     );

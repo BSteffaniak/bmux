@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 bmux_mobile_core = { workspace = true }
-thiserror        = { workspace = true }
+switchy_error_derive = { workspace = true }
 uniffi           = { workspace = true, features = ["cli"] }
 switchy_uuid     = { workspace = true, features = ["native"] }
 

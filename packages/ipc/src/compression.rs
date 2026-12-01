@@ -62,7 +62,7 @@ pub trait CompressionCodec: Send + Sync {
 // ---------------------------------------------------------------------------
 
 /// Errors that can occur during compression or decompression.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum CompressionError {
     #[error("decompression failed: {0}")]
     DecompressFailed(String),

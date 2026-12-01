@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::ident::PluginEventKind;
 
 /// Errors returned by [`StatefulPlugin`] snapshot/restore hooks.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum StatefulPluginError {
     /// The plugin failed to serialize its state for snapshotting.
     #[error("stateful plugin '{plugin}' failed to snapshot: {details}")]

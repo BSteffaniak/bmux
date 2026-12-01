@@ -54,7 +54,7 @@ impl fmt::Display for RouteAccess {
 }
 
 /// Error parsing a [`RouteAccess`] spelling.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 #[error("unknown route access class `{0}` (expected observe, input, manage or owner-local)")]
 pub struct ParseRouteAccessError(pub String);
 
@@ -124,7 +124,7 @@ pub fn authorize_remote_access(
 }
 
 /// Why a request on an admitted stream was denied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum RemoteAccessDenied {
     /// The route declares no access class.
     #[error("route declares no access class and is not reachable remotely")]

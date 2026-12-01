@@ -51,7 +51,7 @@ pub enum LifecycleInvocationKind {
     Cleanup,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum ScopeError {
     #[error("scope is closed or no longer retained")]
     Closed,

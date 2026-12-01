@@ -24,7 +24,7 @@ bmux_session_state        = { workspace = true }
 bmux_snapshot_runtime     = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
-thiserror                 = { workspace = true }
+switchy_error_derive      = { workspace = true }
 switchy_uuid              = { workspace = true, features = ["serde"] }
 
 [package.metadata.cargo-machete]

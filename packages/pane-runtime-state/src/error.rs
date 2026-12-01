@@ -1,6 +1,6 @@
 //! `SessionRuntimeError` — shared by session-runtime call-sites.
 
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 /// Shared error type for session-runtime operations (lookup, write,
 /// attach lifecycle). Carried by the plugin's typed service surface

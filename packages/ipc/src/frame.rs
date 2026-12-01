@@ -1,7 +1,7 @@
 use crate::compression::{self, CompressionCodec, CompressionHint};
 use crate::{Envelope, ProtocolVersion, decode, encode};
 use bmux_attach_image_protocol::CompressionId;
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 const FRAME_LEN_BYTES: usize = 4;
 

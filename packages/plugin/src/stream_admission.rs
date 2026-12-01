@@ -107,7 +107,7 @@ impl StreamRevocation {
 }
 
 /// Why the server refused an admitted stream. The stream is dropped (closed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum StreamIngressError {
     /// The server is at its connection limit; it fails closed.
     #[error("server is at its connection limit")]
@@ -181,7 +181,7 @@ impl StreamIngressHandle {
 }
 
 /// Provenance bookkeeping failures; they expose no details.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 #[error("stream provenance rejected")]
 pub struct StreamAdmissionError;
 

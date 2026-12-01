@@ -61,8 +61,8 @@ use bmux_plugin_sdk::{
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
+use switchy_error_derive::Error;
 use switchy_uuid::Uuid;
-use thiserror::Error;
 use switchy_log::{debug, trace, warn};
 
 /// Result type for client operations.

@@ -134,7 +134,7 @@ pub enum Response {
     Error(HostError),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, switchy_error_derive::Error)]
 pub enum HostError {
     #[error("authentication required or invalid")]
     Authentication,

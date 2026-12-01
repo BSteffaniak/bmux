@@ -1,6 +1,6 @@
 use crate::{ApiVersion, ServiceKind};
 use std::path::PathBuf;
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 pub type Result<T> = std::result::Result<T, PluginError>;
 

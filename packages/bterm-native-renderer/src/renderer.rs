@@ -48,7 +48,7 @@ pub struct PresentReport {
     pub telemetry: Option<FrameTelemetry>,
 }
 /// Explicit failures never produce a successful output report.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum RenderError {
     #[error("native device: {0}")]
     Device(String),

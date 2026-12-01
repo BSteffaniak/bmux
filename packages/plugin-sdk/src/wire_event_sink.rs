@@ -117,7 +117,7 @@ pub trait WireEventSink: Send + Sync {
 pub type WirePullSource = Arc<dyn Fn(switchy_uuid::Uuid) -> Option<Vec<u8>> + Send + Sync>;
 
 /// Errors returned by [`WireEventSink::publish`].
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, switchy_error_derive::Error)]
 pub enum WireEventSinkError {
     /// The sink encountered an internal failure (lock poison, queue
     /// saturation, transport error). The event was not delivered to

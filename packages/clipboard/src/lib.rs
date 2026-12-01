@@ -31,7 +31,7 @@ struct ClipboardCommand {
     args: &'static [&'static str],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum ClipboardError {
     #[error("clipboard backend not available on {os}")]
     BackendUnavailable { os: String },

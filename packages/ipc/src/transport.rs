@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use thiserror::Error;
+use switchy_error_derive::Error;
 
 #[cfg(windows)]
 use switchy_async::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};

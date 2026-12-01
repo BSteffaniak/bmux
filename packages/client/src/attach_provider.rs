@@ -138,7 +138,7 @@ pub struct AttachProviderSession {
 }
 
 /// Provider resolution/open failure.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum AttachProviderError {
     /// Provider rejected a target it previously claimed.
     #[error("attach provider '{provider_id}' rejected target '{target}': {reason}")]
@@ -218,7 +218,7 @@ pub trait AttachProvider: fmt::Debug + Send + Sync + 'static {
 }
 
 /// Failure to register a provider.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum AttachProviderRegistrationError {
     /// IDs are required for deterministic diagnostics and deregistration.
     #[error("attach provider id cannot be empty")]
@@ -232,7 +232,7 @@ pub enum AttachProviderRegistrationError {
 }
 
 /// Failure to resolve an attach target.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum AttachProviderResolutionError {
     /// No registered provider accepted the target.
     #[error("no attach provider accepts target '{target}'")]

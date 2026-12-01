@@ -31,7 +31,7 @@ impl Default for ConnectionPoolLimits {
 }
 
 /// Invalid pool configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, switchy_error_derive::Error)]
 pub enum ConnectionPoolConfigError {
     /// Global connection capacity must be non-zero.
     #[error("global connection capacity must be greater than zero")]
