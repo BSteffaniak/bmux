@@ -8,8 +8,20 @@ use std::process::Command;
 /// using the profile of the `bmux` binary under test. No wrapper crate is
 /// generated: the packager runs `cargo rustc --crate-type cdylib` on the
 /// crate itself in a target directory reserved for dylib builds.
+#[allow(dead_code)] // Compiled into integration targets that package only other components.
 #[must_use]
 pub fn package_plugin_dylib(implementation_manifest: &Path, artifact_id: &str) -> PathBuf {
+    package_plugin_component(implementation_manifest, artifact_id, "backend")
+}
+
+/// Package one component (`backend` or `frontend`) of a plugin crate as a
+/// dylib, as [`package_plugin_dylib`] does for a backend.
+#[must_use]
+pub fn package_plugin_component(
+    implementation_manifest: &Path,
+    artifact_id: &str,
+    component: &str,
+) -> PathBuf {
     let profile_dir = super::support::bmux_binary()
         .parent()
         .expect("bmux binary directory")
@@ -28,7 +40,7 @@ pub fn package_plugin_dylib(implementation_manifest: &Path, artifact_id: &str) -
         .arg(implementation_manifest)
         .args([
             "--component",
-            "backend",
+            component,
             "--build",
             "--artifact-id",
             artifact_id,
@@ -53,4 +65,32 @@ pub fn package_plugin_dylib(implementation_manifest: &Path, artifact_id: &str) -
         .expect("packager prints the built library");
     assert!(library.is_file(), "missing {}", library.display());
     library
+}
+
+/// The sidecar packaging publishes for `library`: the artifact's embedded
+/// manifest, with `entry` pointing at the library.
+#[allow(dead_code)] // Compiled into integration targets that do not all publish sidecars.
+#[must_use]
+pub fn sidecar(library: &Path) -> String {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root");
+    let declaration = Command::new("python3")
+        .current_dir(workspace)
+        .arg("-B")
+        .arg("scripts/package-plugin.py")
+        .arg("--declaration-of")
+        .arg(library)
+        .output()
+        .expect("read the artifact's embedded declaration");
+    super::support::assert_success(&declaration, "read embedded declaration");
+    let manifest = String::from_utf8(declaration.stdout).expect("declaration is UTF-8");
+    let mut lines = manifest
+        .lines()
+        .filter(|line| !line.starts_with("entry "))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines.insert(0, format!("entry = {:?}", library.display().to_string()));
+    lines.join("\n")
 }

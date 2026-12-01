@@ -124,7 +124,9 @@ async fn send_json_line(
     writer.flush().await.expect("failed to flush");
 }
 
-async fn read_json_line(reader: &mut (impl switchy_async::io::AsyncBufRead + Unpin)) -> serde_json::Value {
+async fn read_json_line(
+    reader: &mut (impl switchy_async::io::AsyncBufRead + Unpin),
+) -> serde_json::Value {
     use switchy_async::io::AsyncBufReadExt;
 
     let mut line = String::new();
@@ -169,10 +171,25 @@ async fn read_response_for_request_id(
 
 /// Run a playbook fixture via the bmux binary and return parsed JSON output.
 fn run_playbook_fixture(name: &str) -> (serde_json::Value, bool) {
+    run_playbook_fixture_in(name, BmuxCommandSandbox::new("run-playbook-fixture"))
+}
+
+/// Run `name` with `config` (a fixture) also as the playbook process's own
+/// config, which caller-process plugin commands read their settings from.
+fn run_playbook_fixture_with_client_config(name: &str, config: &str) -> (serde_json::Value, bool) {
+    let sandbox = BmuxCommandSandbox::new("run-playbook-fixture");
+    std::fs::copy(
+        fixtures_dir().join(config),
+        sandbox.root.path().join("config/bmux.toml"),
+    )
+    .expect("copy client config");
+    run_playbook_fixture_in(name, sandbox)
+}
+
+fn run_playbook_fixture_in(name: &str, sandbox: BmuxCommandSandbox) -> (serde_json::Value, bool) {
     let fixture = fixtures_dir().join(name);
     assert!(fixture.exists(), "fixture not found: {}", fixture.display());
 
-    let sandbox = BmuxCommandSandbox::new("run-playbook-fixture");
     let output = sandbox
         .command()
         .args(["playbook", "run", "--json", fixture.to_str().unwrap()])
@@ -320,6 +337,28 @@ fn playbook_real_attach_theme_picker_previews_restores_and_commits() {
 fn playbook_real_attach_prompted_tab_rename_applies() {
     let (json, pass) = run_playbook_fixture("tab_rename_prompt_real_attach.dsl");
     assert!(pass, "prompted tab rename should apply: {json:#}");
+}
+
+#[test]
+#[serial]
+fn playbook_real_attach_prompted_action_dispatches_its_form() {
+    // The action runs in the playbook's own process, which reads its own
+    // config for the plugin's settings.
+    let (json, pass) = run_playbook_fixture_with_client_config(
+        "prompted_action_real_attach.dsl",
+        "frontend_ports_real_attach.toml",
+    );
+    assert!(
+        pass,
+        "a submitted prompted action should dispatch: {json:#}"
+    );
+}
+
+#[test]
+#[serial]
+fn playbook_real_attach_command_palette_dispatches_its_selection() {
+    let (json, pass) = run_playbook_fixture("command_palette_real_attach.dsl");
+    assert!(pass, "a palette selection should dispatch: {json:#}");
 }
 
 #[test]

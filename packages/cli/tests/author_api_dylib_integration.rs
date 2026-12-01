@@ -40,28 +40,6 @@ fn build_cdylib(example: &str) -> PathBuf {
     )
 }
 
-/// The sidecar packaging publishes: the artifact's embedded manifest, with
-/// `entry` pointing at the library.
-fn sidecar(library: &Path) -> String {
-    let declaration = Command::new("python3")
-        .current_dir(workspace_root())
-        .arg("-B")
-        .arg("scripts/package-plugin.py")
-        .arg("--declaration-of")
-        .arg(library)
-        .output()
-        .expect("read the artifact's embedded declaration");
-    support::assert_success(&declaration, "read embedded declaration");
-    let manifest = String::from_utf8(declaration.stdout).expect("declaration is UTF-8");
-    let mut lines = manifest
-        .lines()
-        .filter(|line| !line.starts_with("entry "))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    lines.insert(0, format!("entry = {:?}", library.display().to_string()));
-    lines.join("\n")
-}
-
 struct Sandbox {
     env: support::ServerEnv,
     server: Option<Child>,
@@ -78,7 +56,8 @@ impl Sandbox {
         for (id, library) in plugins {
             let dir = env.root().join("plugins").join(id);
             std::fs::create_dir_all(&dir).expect("create plugin dir");
-            std::fs::write(dir.join("plugin.toml"), sidecar(library)).expect("write sidecar");
+            std::fs::write(dir.join("plugin.toml"), packaging::sidecar(library))
+                .expect("write sidecar");
         }
         let enabled = plugins
             .iter()
@@ -148,11 +127,13 @@ impl Sandbox {
                 bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
             client.enable_event_push().await.expect("enable event push");
             loop {
-                let event =
-                    switchy_async::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
-                        .await
-                        .expect("the retained presentation is replayed")
-                        .expect("event stream open");
+                let event = switchy_async::time::timeout(
+                    Duration::from_secs(10),
+                    client.event_receiver().recv(),
+                )
+                .await
+                .expect("the retained presentation is replayed")
+                .expect("event stream open");
                 if let bmux_client::ServerEvent::PluginBusEvent {
                     kind: event_kind,
                     payload,
@@ -381,11 +362,13 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
         client.enable_event_push().await.expect("enable event push");
         let kind = bmux_plugin::surface::presentation_event_kind("example.presentation");
         loop {
-            let event =
-                switchy_async::time::timeout(Duration::from_secs(10), client.event_receiver().recv())
-                    .await
-                    .expect("the retained presentation is replayed")
-                    .expect("event stream open");
+            let event = switchy_async::time::timeout(
+                Duration::from_secs(10),
+                client.event_receiver().recv(),
+            )
+            .await
+            .expect("the retained presentation is replayed")
+            .expect("event stream open");
             if let bmux_client::ServerEvent::PluginBusEvent {
                 kind: event_kind,
                 payload,
