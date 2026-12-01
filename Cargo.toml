@@ -539,12 +539,6 @@ mlua = { version = "0.12", default-features = false }
 # Dev/test dependencies
 serial_test = { version = "4.0.1" }
 
-# The command-line pins record what release builds print. Clap's debug-build
-# assertions reject plugin trees that give one flag to two arguments (release
-# builds pick the first declared), so they are off while clap parses.
-[profile.dev.package.clap_builder]
-debug-assertions = false
-
 # Keep identity checks bounded in debug native acceptance runs with large binaries.
 [profile.dev.package.switchy_digest]
 opt-level = 3
