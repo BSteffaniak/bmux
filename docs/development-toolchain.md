@@ -29,6 +29,14 @@ and ordinary non-Nix builds do not share that directory. Scripts must honor
 `CARGO_TARGET_DIR`; use `$CARGO_TARGET_DIR/debug/bmux` inside the shell rather
 than the legacy `target/debug/bmux` path. Old artifacts need not be deleted.
 
+Debug builds keep their debug information beside the build rather than inside
+each executable: the shell sets `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked`, so
+on Linux the DWARF lives in `.dwo` files in the target directory, which
+debuggers and backtraces read in place. A debug `bmux` with its debug
+information inside weighs gigabytes, and every link, Cargo uplift copy and
+executable identity check paid for it. It is set in the shell, not in
+`Cargo.toml`, because Windows accepts only packed debug information.
+
 The shell does not intercept arbitrary commands launched outside it. Such builds
 are not the supported development entry point. A conflicting compiler wrapper
 must be explicitly unset before entering the shell.
@@ -45,6 +53,13 @@ deliberately reject, `/private/tmp` where they built `/tmp`, and Unix socket
 paths past the platform limit. Tests still create unique directories inside it,
 so concurrent runs are safe. Tests that need a path independent of nextest (for
 example under plain `cargo test`) should canonicalize their temporary root.
+
+The same script points `BMUX_EXECUTABLE_DIGEST_CACHE` at a directory inside it.
+BMUX remembers each executable's SHA-256 by its file identity (and where verified
+retained images of it were published), so a build is hashed once per run, and
+later servers hard-link its retained image instead of copying it. Outside tests
+the cache lives in the user's cache directory, found from the account database,
+so processes with an isolated `HOME` share it too.
 
 ## CI and native platforms
 

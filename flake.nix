@@ -190,6 +190,14 @@
             export BMUX_NIX_TOOLCHAIN="${rustToolchain}"
             checkout="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
             export CARGO_TARGET_DIR="$checkout/target/nix/${builtins.baseNameOf rustToolchain}"
+            # Debug builds keep their debug info beside the build (split DWARF `.dwo` files
+            # in the target directory) instead of inside each executable: a debug bmux
+            # shrinks from gigabytes to a fraction of that, so linking, Cargo's uplift copy
+            # and every read of the executable (identity digests, retained images) shrink
+            # with it. Debuggers and backtraces read the `.dwo` files in place. Set here
+            # rather than in Cargo.toml because Windows accepts only packed debug info, and
+            # target rustflags would replace the simulation workspace's build rustflags.
+            export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="''${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-unpacked}"
             for tool in cargo rustc cargo-clippy clippy-driver; do
               if [ "$(command -v "$tool")" != "${rustToolchain}/bin/$tool" ]; then
                 echo "BMUX: $tool does not resolve to the locked Nix toolchain" >&2
