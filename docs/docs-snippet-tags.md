@@ -5,7 +5,7 @@ you want CI to validate examples against current APIs.
 
 ## Supported Tags
 
-- `bmux-cli` - validates each `bmux ...` command using clap parsing.
+- `bmux-cli` - validates each `bmux ...` command by parsing it with the bundled CLI tree.
 - `bmux-playbook` - validates DSL or TOML playbook snippets.
 - `bmux-config` - validates TOML snippets against config schema keys and types.
 
