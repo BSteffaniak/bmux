@@ -1,0 +1,6 @@
+# [serde (rename_all = "camelCase")] enum Request {
+    ListAll , # [serde (rename = "custom")] Renamed , # [serde (skip)] Skipped (u8) , Struct {
+        # [serde (default)] a : u8 , # [doc = "x"] b : String
+    }
+}
+

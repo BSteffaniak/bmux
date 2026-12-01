@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "ConfigDoc requires named fields"
+}
+

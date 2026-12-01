@@ -1,0 +1,2 @@
+compile_error ! ("validation error: unknown type `missing-type` referenced in interface `i`") ;
+

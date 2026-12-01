@@ -1,0 +1,10 @@
+// macro: schema
+// crate: bmux/packages/attach-layout-protocol
+// version: 0.0.1-alpha.4
+source : "bpdl/attach-layout-protocol.bpdl" , export : export_schema , imports : {
+    scene : {
+        schema : :: bmux_scene_protocol :: export_schema , crate_path : :: bmux_scene_protocol ,
+    }
+    ,
+}
+,

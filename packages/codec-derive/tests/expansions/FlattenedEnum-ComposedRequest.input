@@ -1,0 +1,5 @@
+// bmux/packages/codec-derive/tests/flatten_equivalence.rs
+# [doc = " The composed shape: domains hoisted into one flat variant space."] enum ComposedRequest {
+    # [flattened] Daemon (DaemonRequest) , # [flattened] Permission (PermissionRequest) , # [flattened] Session (SessionRequest) , # [flattened] Worktree (WorktreeRequest) ,
+}
+

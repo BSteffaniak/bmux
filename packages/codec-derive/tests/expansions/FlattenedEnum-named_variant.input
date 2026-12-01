@@ -1,0 +1,6 @@
+enum E {
+    # [flattened] A {
+        x : AReq
+    }
+}
+

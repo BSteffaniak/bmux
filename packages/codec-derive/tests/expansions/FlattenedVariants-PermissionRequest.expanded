@@ -1,0 +1,70 @@
+impl :: bmux_codec :: FlattenedVariants for PermissionRequest {
+    const OWNED_VARIANTS : & 'static [& 'static str] = & ["list_permissions" , "resolve_permission" ,] ;
+    fn deserialize_variant < 'de , A : :: serde :: de :: VariantAccess < 'de >> (variant : & str , access : A ,) -> :: core :: result :: Result < Self , A :: Error > {
+        match variant {
+            "list_permissions" => {
+                :: serde :: de :: VariantAccess :: unit_variant (access) ? ;
+                :: core :: result :: Result :: Ok (Self :: ListPermissions)
+            }
+            , "resolve_permission" => {
+                # [derive (:: serde :: Deserialize)] struct Fields {
+                    permission_id : String , approved : bool , remember : bool ,
+                }
+                struct Bridge ;
+                impl < 'de > :: serde :: de :: Visitor < 'de > for Bridge {
+                    type Value = Fields ;
+                    fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                        formatter . write_str (concat ! ("resolve_permission" , " fields"))
+                    }
+                    fn visit_map < A : :: serde :: de :: MapAccess < 'de >> (self , map : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: MapAccessDeserializer :: new (map) ,)
+                    }
+                    fn visit_seq < A : :: serde :: de :: SeqAccess < 'de >> (self , seq : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: SeqAccessDeserializer :: new (seq) ,)
+                    }
+                }
+                let fields = :: serde :: de :: VariantAccess :: struct_variant (access , & ["permission_id" , "approved" , "remember" ,] , Bridge ,) ? ;
+                :: core :: result :: Result :: Ok (Self :: ResolvePermission {
+                    permission_id : fields . permission_id , approved : fields . approved , remember : fields . remember ,
+                }
+                )
+            }
+            , other => :: core :: result :: Result :: Err (:: serde :: de :: Error :: unknown_variant (other , < Self as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,)) ,
+        }
+    }
+}
+impl :: serde :: Serialize for PermissionRequest {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: ListPermissions => serializer . serialize_unit_variant ("PermissionRequest" , 0u32 , "list_permissions" ,) , Self :: ResolvePermission {
+                permission_id , approved , remember ,
+            }
+            => {
+                use :: serde :: ser :: SerializeStructVariant as _ ;
+                let mut variant = serializer . serialize_struct_variant ("PermissionRequest" , 1u32 , "resolve_permission" , 3usize ,) ? ;
+                variant . serialize_field ("permission_id" , permission_id) ? ;
+                variant . serialize_field ("approved" , approved) ? ;
+                variant . serialize_field ("remember" , remember) ? ;
+                variant . end ()
+            }
+            ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for PermissionRequest {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct DomainVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for DomainVisitor {
+            type Value = PermissionRequest ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "PermissionRequest" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                < PermissionRequest as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,)
+            }
+        }
+        deserializer . deserialize_enum ("PermissionRequest" , < PermissionRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS , DomainVisitor ,)
+    }
+}
+

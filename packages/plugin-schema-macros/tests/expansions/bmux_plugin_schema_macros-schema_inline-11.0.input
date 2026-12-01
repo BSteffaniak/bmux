@@ -1,0 +1,13 @@
+// macro: schema_inline
+// crate: bmux/packages/plugin-schema-macros
+// version: 0.0.1-alpha.4
+r#"
+plugin example version 1;
+capability WRITE = example.write;
+@capability(WRITE)
+@interface-version(2)
+interface stream {
+    command run(value: u32) -> u32 emits u32;
+    command empty() -> unit emits u32;
+}
+"#

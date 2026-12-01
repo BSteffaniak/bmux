@@ -1,0 +1,5 @@
+// bmux/packages/codec-derive/tests/serde_attribute_preservation.rs
+enum AttributedComposed {
+    # [flattened] Attributed (AttributedRequest) ,
+}
+

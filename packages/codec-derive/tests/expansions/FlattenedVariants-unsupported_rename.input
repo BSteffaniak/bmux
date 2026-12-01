@@ -1,0 +1,4 @@
+# [serde (rename_all = "UPPERCASE")] enum E {
+    A
+}
+

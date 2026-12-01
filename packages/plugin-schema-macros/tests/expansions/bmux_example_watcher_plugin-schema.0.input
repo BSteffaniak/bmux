@@ -1,0 +1,10 @@
+// macro: schema
+// crate: bmux/examples/watcher-plugin
+// version: 0.0.1-alpha.4
+source : "bpdl/watcher.bpdl" , manifest : true , imports : {
+    counter : {
+        schema : :: bmux_example_counter_plugin_api :: export_schema , crate_path : :: bmux_example_counter_plugin_api ,
+    }
+    ,
+}
+,

@@ -1,0 +1,4 @@
+# [serde (rename_all = "SCREAMING-KEBAB-CASE")] enum E {
+    FirstOne , SecondTwo
+}
+

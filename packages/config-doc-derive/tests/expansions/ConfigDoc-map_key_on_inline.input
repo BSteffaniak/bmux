@@ -1,0 +1,4 @@
+pub struct S {
+    # [doc = " Doc."] # [config_doc (nested , map_key = "<k>")] pub i : Option < Inner >
+}
+

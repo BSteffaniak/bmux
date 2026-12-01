@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "invalid schema import continuation index"
+}
+

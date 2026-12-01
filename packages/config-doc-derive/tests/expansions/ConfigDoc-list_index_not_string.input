@@ -1,0 +1,4 @@
+pub struct S {
+    # [doc = " Doc."] # [config_doc (nested , list_index = name)] pub m : Vec < Inner >
+}
+

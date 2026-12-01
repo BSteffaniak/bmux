@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "`manifest:` takes `true`: the whole manifest is generated from BPDL (`component`, `cli-command`, world entries), not from a settings file"
+}
+

@@ -1,0 +1,16 @@
+const _ : & [u8] = include_bytes ! ("@BMUX@/packages/plugin-schema-macros/tests/ui/pass/simple.rs") ;
+:: b :: export_schema ! {
+    :: bmux_plugin_schema_macros :: __schema_import , {
+        source : "bmux_plugin_schema_macros::schema_inline!(\n    r#\"\nplugin p version 1;\n\ncapability I_READ = p.i.read;\ncapability I_WRITE = p.i.write;\n\n@capability(I_READ)\ninterface i {\n    record r {\n        id: uuid,\n        name: string?,\n    }\n\n    query get(id: uuid) -> r?;\n    query mirror(value: r) -> r;\n}\n\n@capability(I_WRITE)\ninterface i-commands {\n    command rename(id: uuid, name: string) -> result<unit, string>;\n    command mirror(value: i.r) -> i.r;\n}\n\"#\n);\n\nfn main() {\n    use bmux_plugin_sdk::{PluginContract, TypedServiceEndpoint};\n    let local = i::R {\n        id: switchy_uuid::Uuid::nil(),\n        name: None,\n    };\n    let _: <i::client::MirrorEndpoint as TypedServiceEndpoint>::Request =\n        i::client::MirrorRequest {\n            value: local.clone(),\n        };\n    let _: <i_commands::client::MirrorEndpoint as TypedServiceEndpoint>::Request =\n        i_commands::client::MirrorRequest { value: local };\n    assert_eq!(i::SERVICE_CONTRACT.len(), 32);\n    assert_eq!(i_commands::SERVICE_CONTRACT.len(), 32);\n    assert_ne!(i::SERVICE_CONTRACT, i_commands::SERVICE_CONTRACT);\n    assert_eq!(\n        Contract::service_contract_for(\"i\"),\n        Some(i::SERVICE_CONTRACT)\n    );\n    assert_eq!(\n        Contract::service_contract_for(\"i-commands\"),\n        Some(i_commands::SERVICE_CONTRACT)\n    );\n    assert_eq!(Contract::service_contract_for(\"unknown\"), None);\n    assert_eq!(i::SERVICE_DESCRIPTOR.contract, i::SERVICE_CONTRACT);\n}\n" , export : export_schema , manifest : true , imports : {
+            a : {
+                inline : "plugin a version 1;" , crate_path : :: a
+            }
+            , b : {
+                schema : :: b :: export_schema , crate_path : :: b
+            }
+            ,
+        }
+    }
+    , 1usize
+}
+

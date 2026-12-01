@@ -1,0 +1,64 @@
+impl :: bmux_codec :: FlattenedVariants for SessionRequest {
+    const OWNED_VARIANTS : & 'static [& 'static str] = & ["session_history" ,] ;
+    fn deserialize_variant < 'de , A : :: serde :: de :: VariantAccess < 'de >> (variant : & str , access : A ,) -> :: core :: result :: Result < Self , A :: Error > {
+        match variant {
+            "session_history" => {
+                # [derive (:: serde :: Deserialize)] struct Fields {
+                    session_id : String ,
+                }
+                struct Bridge ;
+                impl < 'de > :: serde :: de :: Visitor < 'de > for Bridge {
+                    type Value = Fields ;
+                    fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                        formatter . write_str (concat ! ("session_history" , " fields"))
+                    }
+                    fn visit_map < A : :: serde :: de :: MapAccess < 'de >> (self , map : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: MapAccessDeserializer :: new (map) ,)
+                    }
+                    fn visit_seq < A : :: serde :: de :: SeqAccess < 'de >> (self , seq : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: SeqAccessDeserializer :: new (seq) ,)
+                    }
+                }
+                let fields = :: serde :: de :: VariantAccess :: struct_variant (access , & ["session_id" ,] , Bridge ,) ? ;
+                :: core :: result :: Result :: Ok (Self :: SessionHistory {
+                    session_id : fields . session_id ,
+                }
+                )
+            }
+            , other => :: core :: result :: Result :: Err (:: serde :: de :: Error :: unknown_variant (other , < Self as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,)) ,
+        }
+    }
+}
+impl :: serde :: Serialize for SessionRequest {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: SessionHistory {
+                session_id ,
+            }
+            => {
+                use :: serde :: ser :: SerializeStructVariant as _ ;
+                let mut variant = serializer . serialize_struct_variant ("SessionRequest" , 0u32 , "session_history" , 1usize ,) ? ;
+                variant . serialize_field ("session_id" , session_id) ? ;
+                variant . end ()
+            }
+            ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for SessionRequest {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct DomainVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for DomainVisitor {
+            type Value = SessionRequest ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "SessionRequest" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                < SessionRequest as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,)
+            }
+        }
+        deserializer . deserialize_enum ("SessionRequest" , < SessionRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS , DomainVisitor ,)
+    }
+}
+

@@ -1,0 +1,31 @@
+// macro: schema_inline
+// crate: bmux/packages/plugin-schema-macros
+// version: 0.0.1-alpha.4
+r#"
+/// Documented package.
+plugin p version 2;
+
+capability I_READ = p.i.read;
+
+/// Documented interface.
+@capability(I_READ)
+@since(1)
+interface i {
+    /// Permission bits.
+    flags mode {
+        read,
+        write,
+    }
+
+    record entry {
+        /// Pair of a count and a marker.
+        pair: tuple<u32, char>,
+        single: tuple<string>,
+        mode: mode,
+    }
+
+    @deprecated(2)
+    @since(1)
+    query get() -> entry;
+}
+"#

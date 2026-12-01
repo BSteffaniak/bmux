@@ -1,0 +1,22 @@
+// macro: schema
+// crate: bmux/plugins/feedback-plugin
+// version: 0.0.1-alpha.4
+source : "bpdl/feedback-plugin.bpdl" , manifest : true , imports : {
+    clients : {
+        schema : :: bmux_clients_plugin_api :: export_schema , crate_path : :: bmux_clients_plugin_api ,
+    }
+    , contexts : {
+        schema : :: bmux_contexts_plugin_api :: export_schema , crate_path : :: bmux_contexts_plugin_api ,
+    }
+    , pane : {
+        schema : :: bmux_pane_runtime_plugin_api :: export_schema , crate_path : :: bmux_pane_runtime_plugin_api ,
+    }
+    , recording : {
+        schema : :: bmux_recording_plugin_api :: export_schema , crate_path : :: bmux_recording_plugin_api ,
+    }
+    , tabbar : {
+        schema : :: bmux_tab_bar_plugin_api :: export_schema , crate_path : :: bmux_tab_bar_plugin_api ,
+    }
+    ,
+}
+,

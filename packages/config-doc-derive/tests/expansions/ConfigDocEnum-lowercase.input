@@ -1,0 +1,4 @@
+# [serde (rename_all = "lowercase")] enum E {
+    FirstOne , # [default] SecondTwo
+}
+

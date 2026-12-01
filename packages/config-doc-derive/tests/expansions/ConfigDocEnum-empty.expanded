@@ -1,0 +1,11 @@
+impl E {
+    # [doc = r" Returns TOML-facing names for all variants."] pub fn config_doc_values () -> & 'static [& 'static str] {
+        static VALUES : [& str ;
+        0usize] = [] ;
+        & VALUES
+    }
+    # [doc = r" Returns the TOML-facing name of the default variant."] pub fn config_doc_default_value () -> & 'static str {
+        ""
+    }
+}
+

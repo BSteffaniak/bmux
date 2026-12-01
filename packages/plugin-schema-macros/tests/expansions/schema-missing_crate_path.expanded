@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "import missing `crate_path` field"
+}
+

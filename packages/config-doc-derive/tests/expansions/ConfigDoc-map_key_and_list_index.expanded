@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "config_doc map_key and list_index cannot be combined on the same field"
+}
+

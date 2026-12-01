@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "ConfigDocEnum can only be derived for enums"
+}
+

@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Bell action behavior"] # [serde (rename_all = "SCREAMING_SNAKE_CASE")] pub enum BellAction {
+    None , # [default] Any , Current , Other ,
+}
+

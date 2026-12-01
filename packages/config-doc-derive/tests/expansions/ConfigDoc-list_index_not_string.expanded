@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "config_doc list_index must be a string literal"
+}
+

@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "tuple variants with more than one field are not supported yet"
+}
+

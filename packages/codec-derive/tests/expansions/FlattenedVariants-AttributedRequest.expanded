@@ -1,0 +1,64 @@
+impl :: bmux_codec :: FlattenedVariants for AttributedRequest {
+    const OWNED_VARIANTS : & 'static [& 'static str] = & ["marked" ,] ;
+    fn deserialize_variant < 'de , A : :: serde :: de :: VariantAccess < 'de >> (variant : & str , access : A ,) -> :: core :: result :: Result < Self , A :: Error > {
+        match variant {
+            "marked" => {
+                # [derive (:: serde :: Deserialize)] struct Fields {
+                    # [serde (default = "default_marker")] marker : RequiredMarker ,
+                }
+                struct Bridge ;
+                impl < 'de > :: serde :: de :: Visitor < 'de > for Bridge {
+                    type Value = Fields ;
+                    fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                        formatter . write_str (concat ! ("marked" , " fields"))
+                    }
+                    fn visit_map < A : :: serde :: de :: MapAccess < 'de >> (self , map : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: MapAccessDeserializer :: new (map) ,)
+                    }
+                    fn visit_seq < A : :: serde :: de :: SeqAccess < 'de >> (self , seq : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                        :: serde :: Deserialize :: deserialize (:: serde :: de :: value :: SeqAccessDeserializer :: new (seq) ,)
+                    }
+                }
+                let fields = :: serde :: de :: VariantAccess :: struct_variant (access , & ["marker" ,] , Bridge ,) ? ;
+                :: core :: result :: Result :: Ok (Self :: Marked {
+                    marker : fields . marker ,
+                }
+                )
+            }
+            , other => :: core :: result :: Result :: Err (:: serde :: de :: Error :: unknown_variant (other , < Self as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,)) ,
+        }
+    }
+}
+impl :: serde :: Serialize for AttributedRequest {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: Marked {
+                marker ,
+            }
+            => {
+                use :: serde :: ser :: SerializeStructVariant as _ ;
+                let mut variant = serializer . serialize_struct_variant ("AttributedRequest" , 0u32 , "marked" , 1usize ,) ? ;
+                variant . serialize_field ("marker" , marker) ? ;
+                variant . end ()
+            }
+            ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for AttributedRequest {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct DomainVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for DomainVisitor {
+            type Value = AttributedRequest ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "AttributedRequest" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                < AttributedRequest as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,)
+            }
+        }
+        deserializer . deserialize_enum ("AttributedRequest" , < AttributedRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS , DomainVisitor ,)
+    }
+}
+

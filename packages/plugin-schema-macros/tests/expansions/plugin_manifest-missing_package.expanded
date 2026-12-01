@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "plugin_manifest! requires `package:`"
+}
+

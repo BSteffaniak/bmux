@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "ConfigDoc: field `b` in `ThingConfig` is missing a doc comment. All config fields must be documented."
+}
+

@@ -1,0 +1,4 @@
+# [serde (rename_all = "camelCase")] enum E {
+    First_One , SecondTwo
+}
+

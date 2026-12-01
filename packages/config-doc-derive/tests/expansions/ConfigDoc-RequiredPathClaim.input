@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [serde (default)] pub struct RequiredPathClaim {
+    # [doc = " Command path that must be owned by a plugin."] pub path : Vec < String > , # [doc = " Optional owner plugin ID; when omitted, any plugin may own the path."] pub owner : Option < String > ,
+}
+

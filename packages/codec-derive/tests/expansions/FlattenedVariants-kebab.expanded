@@ -1,0 +1,40 @@
+impl :: bmux_codec :: FlattenedVariants for Request {
+    const OWNED_VARIANTS : & 'static [& 'static str] = & ["list-all" , "one-more" ,] ;
+    fn deserialize_variant < 'de , A : :: serde :: de :: VariantAccess < 'de >> (variant : & str , access : A ,) -> :: core :: result :: Result < Self , A :: Error > {
+        match variant {
+            "list-all" => {
+                :: serde :: de :: VariantAccess :: unit_variant (access) ? ;
+                :: core :: result :: Result :: Ok (Self :: ListAll)
+            }
+            , "one-more" => {
+                :: serde :: de :: VariantAccess :: unit_variant (access) ? ;
+                :: core :: result :: Result :: Ok (Self :: OneMore)
+            }
+            , other => :: core :: result :: Result :: Err (:: serde :: de :: Error :: unknown_variant (other , < Self as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,)) ,
+        }
+    }
+}
+impl :: serde :: Serialize for Request {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: ListAll => serializer . serialize_unit_variant ("Request" , 0u32 , "list-all" ,) , Self :: OneMore => serializer . serialize_unit_variant ("Request" , 1u32 , "one-more" ,) ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for Request {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct DomainVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for DomainVisitor {
+            type Value = Request ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "Request" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                < Request as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,)
+            }
+        }
+        deserializer . deserialize_enum ("Request" , < Request as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS , DomainVisitor ,)
+    }
+}
+

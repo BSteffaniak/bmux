@@ -1,0 +1,2 @@
+compile_error ! ("validation error: service interface `i` must declare `@capability(NAME)`") ;
+

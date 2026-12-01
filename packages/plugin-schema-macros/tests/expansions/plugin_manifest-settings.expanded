@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "`settings:` is gone: declare the manifest in BPDL (`component`, `cli-command`, `keybinding` and world entries)"
+}
+

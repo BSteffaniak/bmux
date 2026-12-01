@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "FlattenedEnum can only be derived for enums"
+}
+

@@ -1,0 +1,4 @@
+pub struct S {
+    # [doc = " Doc."] # [config_doc (nested , list_index = "<i>")] pub m : HashMap < String , Inner >
+}
+

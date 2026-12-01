@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "every variant must be #[flattened]; a plain variant's own name would also occupy the flat namespace, which cannot be disambiguated"
+}
+

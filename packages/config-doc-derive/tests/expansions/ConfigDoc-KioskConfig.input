@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Kiosk profile configuration for SSH-first locked sessions."] # [config_doc (section = "kiosk")] # [serde (default)] pub struct KioskConfig {
+    # [doc = " Shared defaults inherited by all kiosk profiles."] # [config_doc (nested)] pub defaults : KioskDefaultsConfig , # [doc = " Named kiosk profile overrides."] # [config_doc (nested , map_key = "<name>")] pub profiles : BTreeMap < String , KioskProfileConfig > , # [doc = " Optional file output locations used by `bmux kiosk init`."] # [config_doc (nested)] pub files : KioskFilesConfig ,
+}
+

@@ -1,0 +1,34 @@
+impl AttributedComposed {
+    # [doc = r" Every variant name in this enum's flattened space."] # [must_use] pub fn flattened_variants () -> :: std :: vec :: Vec < & 'static str > {
+        let mut names = :: std :: vec :: Vec :: new () ;
+        names . extend_from_slice (< AttributedRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,) ;
+        names
+    }
+}
+impl :: serde :: Serialize for AttributedComposed {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: Attributed (inner) => :: serde :: Serialize :: serialize (inner , serializer) ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for AttributedComposed {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct FlattenedVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for FlattenedVisitor {
+            type Value = AttributedComposed ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "AttributedComposed" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                if < AttributedRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS . contains (& variant . as_str ()) {
+                    return :: core :: result :: Result :: Ok (AttributedComposed :: Attributed (< AttributedRequest as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,) ? ,)) ;
+                }
+                :: core :: result :: Result :: Err (:: serde :: de :: Error :: custom (:: std :: format ! ("unknown variant `{}`" , variant . as_str ()) ,))
+            }
+        }
+        deserializer . deserialize_enum ("AttributedComposed" , & [] , FlattenedVisitor)
+    }
+}
+

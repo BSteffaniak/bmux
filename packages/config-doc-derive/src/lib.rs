@@ -11,9 +11,13 @@
 //! - `ConfigDocEnum` — for config enums. Generates `config_doc_values()` and
 //!   `config_doc_default_value()` methods using serde rename rules.
 
-use proc_macro::TokenStream;
-use quote::quote;
-use syn::{Attribute, Data, DeriveInput, Fields, Lit, Meta, parse_macro_input};
+extern crate proc_macro;
+
+use switchy_macro_toolkit::item::{
+    Attribute, Data, DeriveInput, Fields, Meta, NestedMeta, Visibility, type_ident,
+    type_path_last_segment,
+};
+use switchy_macro_toolkit::{Error, Result, Span, TokenStream, TokenTree, separated, tokens};
 
 #[derive(Default)]
 struct NestedDocConfig {
@@ -44,7 +48,7 @@ fn to_snake_case(s: &str) -> String {
         if ch.is_uppercase() && i > 0 {
             result.push('_');
         }
-        result.push(ch.to_lowercase().next().unwrap());
+        result.extend(ch.to_lowercase().next());
     }
     result
 }
@@ -56,7 +60,7 @@ fn to_camel_case(s: &str, upper_first: bool) -> String {
         if ch == '_' {
             capitalize_next = true;
         } else if capitalize_next {
-            result.push(ch.to_uppercase().next().unwrap());
+            result.extend(ch.to_uppercase().next());
             capitalize_next = false;
         } else {
             result.push(ch);
@@ -68,102 +72,71 @@ fn to_camel_case(s: &str, upper_first: bool) -> String {
 // ── Attribute parsing helpers ───────────────────────────────────────────────
 
 /// Extract `#[doc = "..."]` attributes and join them into a single string.
-fn extract_doc_comment(attrs: &[Attribute]) -> String {
-    let mut lines = Vec::new();
-    for attr in attrs {
-        if attr.path().is_ident("doc")
-            && let Meta::NameValue(nv) = &attr.meta
-            && let syn::Expr::Lit(expr_lit) = &nv.value
-            && let Lit::Str(lit) = &expr_lit.lit
-        {
-            lines.push(lit.value().trim().to_string());
-        }
-    }
-    lines.join(" ")
+fn extract_doc_comment(attrs: &[Attribute<'_>]) -> String {
+    attrs
+        .iter()
+        .filter(|attr| attr.path_is("doc"))
+        .filter_map(Attribute::str_value)
+        .map(|line| line.trim().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The entries of every `#[<name>(...)]` attribute that is a list of entries.
+fn entries<'a>(attrs: &'a [Attribute<'a>], name: &str) -> impl Iterator<Item = NestedMeta<'a>> {
+    attrs
+        .iter()
+        .filter(move |attr| attr.path_is(name))
+        .filter_map(Attribute::nested)
+        .flatten()
+}
+
+/// The string value of the first `#[<attr>(<key> = "...")]` entry.
+fn string_entry(attrs: &[Attribute<'_>], attr: &str, key: &str) -> Option<String> {
+    entries(attrs, attr)
+        .filter(|entry| entry.is(key))
+        .find_map(|entry| entry.str_value())
 }
 
 /// Extract `#[serde(rename_all = "...")]` value from attributes.
-fn extract_serde_rename_all(attrs: &[Attribute]) -> Option<String> {
-    for attr in attrs {
-        if !attr.path().is_ident("serde") {
-            continue;
-        }
-        let Ok(nested) = attr
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            continue;
-        };
-        for meta in &nested {
-            if let Meta::NameValue(nv) = meta
-                && nv.path.is_ident("rename_all")
-                && let syn::Expr::Lit(expr_lit) = &nv.value
-                && let Lit::Str(lit) = &expr_lit.lit
-            {
-                return Some(lit.value());
-            }
-        }
-    }
-    None
+fn extract_serde_rename_all(attrs: &[Attribute<'_>]) -> Option<String> {
+    string_entry(attrs, "serde", "rename_all")
 }
 
 /// Extract `#[config_doc(section = "...")]` value.
-fn extract_section_name(attrs: &[Attribute]) -> Option<String> {
-    for attr in attrs {
-        if !attr.path().is_ident("config_doc") {
-            continue;
-        }
-        let Ok(nested) = attr
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            continue;
-        };
-        for meta in &nested {
-            if let Meta::NameValue(nv) = meta
-                && nv.path.is_ident("section")
-                && let syn::Expr::Lit(expr_lit) = &nv.value
-                && let Lit::Str(lit) = &expr_lit.lit
-            {
-                return Some(lit.value());
-            }
-        }
-    }
-    None
+fn extract_section_name(attrs: &[Attribute<'_>]) -> Option<String> {
+    string_entry(attrs, "config_doc", "section")
 }
 
 /// Extract `#[config_doc(values("a", "b", "c"))]` from field attributes.
 /// Used for foreign enum types where we can't derive `ConfigDocEnum`.
-fn extract_config_doc_values(attrs: &[Attribute]) -> Option<Vec<String>> {
-    for attr in attrs {
-        if !attr.path().is_ident("config_doc") {
-            continue;
-        }
-        let Ok(nested) = attr
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            continue;
+fn extract_config_doc_values(attrs: &[Attribute<'_>]) -> Option<Vec<String>> {
+    entries(attrs, "config_doc").find_map(|entry| {
+        let Meta::List(list) = entry.meta else {
+            return None;
         };
-        for meta in &nested {
-            if let Meta::List(list) = meta
-                && list.path.is_ident("values")
-            {
-                let mut values = Vec::new();
-                let Ok(inner) = list.parse_args_with(
-                    syn::punctuated::Punctuated::<Lit, syn::Token![,]>::parse_terminated,
-                ) else {
-                    continue;
-                };
-                for lit in &inner {
-                    if let Lit::Str(s) = lit {
-                        values.push(s.value());
-                    }
-                }
-                if !values.is_empty() {
-                    return Some(values);
-                }
-            }
+        if !entry.is("values") {
+            return None;
         }
-    }
-    None
+        // Every entry must be a literal; the strings among them are the values.
+        let literals = switchy_macro_toolkit::split_commas(list.stream.trees())
+            .into_iter()
+            .map(|literal| match literal {
+                [TokenTree::Literal(literal)] => Some(literal.str_value()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let values: Vec<String> = literals.into_iter().flatten().collect();
+        (!values.is_empty()).then_some(values)
+    })
+}
+
+/// The string literal of `entry = "..."`, or an error at its value.
+fn string_value(entry: &NestedMeta<'_>, message: &str) -> Result<String> {
+    entry.str_value().ok_or_else(|| match entry.meta {
+        Meta::NameValue(value) => Error::spanned(value, message),
+        _ => Error::spanned(entry.tokens, message),
+    })
 }
 
 /// Extract nested schema options from `#[config_doc(...)]` field attributes.
@@ -172,64 +145,38 @@ fn extract_config_doc_values(attrs: &[Attribute]) -> Option<Vec<String>> {
 /// - `#[config_doc(nested)]`
 /// - `#[config_doc(nested, map_key = "<name>")]`
 /// - `#[config_doc(nested, list_index = "<index>")]`
-fn extract_nested_doc_config(attrs: &[Attribute]) -> syn::Result<NestedDocConfig> {
+fn extract_nested_doc_config(attrs: &[Attribute<'_>]) -> Result<NestedDocConfig> {
     let mut result = NestedDocConfig::default();
 
-    for attr in attrs {
-        if !attr.path().is_ident("config_doc") {
-            continue;
-        }
-
-        let Ok(nested) = attr
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            continue;
-        };
-
-        for meta in &nested {
-            match meta {
-                Meta::Path(path) if path.is_ident("nested") => {
-                    result.enabled = true;
-                }
-                Meta::NameValue(nv) if nv.path.is_ident("map_key") => {
-                    if let syn::Expr::Lit(expr_lit) = &nv.value
-                        && let Lit::Str(lit) = &expr_lit.lit
-                    {
-                        result.map_key = Some(lit.value());
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "config_doc map_key must be a string literal",
-                        ));
-                    }
-                }
-                Meta::NameValue(nv) if nv.path.is_ident("list_index") => {
-                    if let syn::Expr::Lit(expr_lit) = &nv.value
-                        && let Lit::Str(lit) = &expr_lit.lit
-                    {
-                        result.list_index = Some(lit.value());
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            &nv.value,
-                            "config_doc list_index must be a string literal",
-                        ));
-                    }
-                }
-                _ => {}
+    for entry in entries(attrs, "config_doc") {
+        match entry.meta {
+            Meta::Path if entry.is("nested") => result.enabled = true,
+            Meta::NameValue(_) if entry.is("map_key") => {
+                result.map_key = Some(string_value(
+                    &entry,
+                    "config_doc map_key must be a string literal",
+                )?);
             }
+            Meta::NameValue(_) if entry.is("list_index") => {
+                result.list_index = Some(string_value(
+                    &entry,
+                    "config_doc list_index must be a string literal",
+                )?);
+            }
+            _ => {}
         }
     }
 
     if (result.map_key.is_some() || result.list_index.is_some()) && !result.enabled {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+        return Err(Error::new(
+            Span::call_site(),
             "config_doc map_key/list_index requires config_doc(nested)",
         ));
     }
 
     if result.map_key.is_some() && result.list_index.is_some() {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
+        return Err(Error::new(
+            Span::call_site(),
             "config_doc map_key and list_index cannot be combined on the same field",
         ));
     }
@@ -237,76 +184,25 @@ fn extract_nested_doc_config(attrs: &[Attribute]) -> syn::Result<NestedDocConfig
     Ok(result)
 }
 
-fn option_inner_type(ty: &syn::Type) -> Option<&syn::Type> {
-    let syn::Type::Path(type_path) = ty else {
-        return None;
-    };
-
-    let segment = type_path.path.segments.last()?;
-    if segment.ident != "Option" {
+/// The `index`-th type argument of a path type whose last segment is one of `names`.
+fn type_argument<'a>(ty: &'a [TokenTree], names: &[&str], index: usize) -> Option<&'a [TokenTree]> {
+    let segment = type_path_last_segment(ty)?;
+    if !names.iter().any(|name| segment.ident.name == *name) {
         return None;
     }
-
-    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return None;
-    };
-
-    for arg in &args.args {
-        if let syn::GenericArgument::Type(inner) = arg {
-            return Some(inner);
-        }
-    }
-
-    None
+    segment.type_args().nth(index)
 }
 
-fn map_value_type(ty: &syn::Type) -> Option<&syn::Type> {
-    let syn::Type::Path(type_path) = ty else {
-        return None;
-    };
-
-    let segment = type_path.path.segments.last()?;
-    if segment.ident != "BTreeMap" && segment.ident != "HashMap" {
-        return None;
-    }
-
-    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return None;
-    };
-
-    let mut type_args = args.args.iter().filter_map(|arg| {
-        if let syn::GenericArgument::Type(ty) = arg {
-            Some(ty)
-        } else {
-            None
-        }
-    });
-
-    let _key_ty = type_args.next()?;
-    type_args.next()
+fn option_inner_type(ty: &[TokenTree]) -> Option<&[TokenTree]> {
+    type_argument(ty, &["Option"], 0)
 }
 
-fn vec_item_type(ty: &syn::Type) -> Option<&syn::Type> {
-    let syn::Type::Path(type_path) = ty else {
-        return None;
-    };
+fn map_value_type(ty: &[TokenTree]) -> Option<&[TokenTree]> {
+    type_argument(ty, &["BTreeMap", "HashMap"], 1)
+}
 
-    let segment = type_path.path.segments.last()?;
-    if segment.ident != "Vec" {
-        return None;
-    }
-
-    let syn::PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return None;
-    };
-
-    for arg in &args.args {
-        if let syn::GenericArgument::Type(inner) = arg {
-            return Some(inner);
-        }
-    }
-
-    None
+fn vec_item_type(ty: &[TokenTree]) -> Option<&[TokenTree]> {
+    type_argument(ty, &["Vec"], 0)
 }
 
 // ── Type display mapping ────────────────────────────────────────────────────
@@ -322,9 +218,14 @@ fn scalar_type_display(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The type's text without whitespace (`Option<String>`).
+fn type_text(ty: &[TokenTree]) -> String {
+    TokenStream::from(ty).compact_string()
+}
+
 /// Map a Rust type to a human-readable display name for docs.
-fn type_to_display(ty: &syn::Type) -> String {
-    let s = quote!(#ty).to_string().replace(' ', "");
+fn type_to_display(ty: &[TokenTree]) -> String {
+    let s = type_text(ty);
 
     match s.as_str() {
         "bool" => "bool".to_string(),
@@ -351,8 +252,8 @@ fn type_to_display(ty: &syn::Type) -> String {
 }
 
 /// Check if a type is likely a custom enum (not a primitive/std type).
-fn is_enum_type(ty: &syn::Type) -> bool {
-    let s = quote!(#ty).to_string().replace(' ', "");
+fn is_enum_type(ty: &[TokenTree]) -> bool {
+    let s = type_text(ty);
     !matches!(
         s.as_str(),
         "bool"
@@ -373,13 +274,25 @@ fn is_enum_type(ty: &syn::Type) -> bool {
         && !s.starts_with("HashMap<")
 }
 
-/// Extract the type identifier for an enum type (to call `::config_doc_values()`).
-fn enum_type_ident(ty: &syn::Type) -> Option<proc_macro2::Ident> {
-    if let syn::Type::Path(tp) = ty {
-        tp.path.get_ident().cloned()
-    } else {
-        None
-    }
+/// `Some(Type::config_doc_values())` for a local enum type named by one identifier.
+fn enum_values(ty: &[TokenTree]) -> Option<TokenStream> {
+    let enum_ident = type_ident(ty)?;
+    Some(tokens!(
+        "Some(#enum_ident::config_doc_values())",
+        enum_ident
+    ))
+}
+
+/// Run a derive's expansion, reporting its error as `compile_error!`.
+fn derive(
+    input: proc_macro::TokenStream,
+    expand: impl FnOnce(&DeriveInput<'_>) -> Result<TokenStream>,
+) -> proc_macro::TokenStream {
+    let input = TokenStream::from(input);
+    DeriveInput::parse(input.trees())
+        .and_then(|input| expand(&input))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
 }
 
 // ── ConfigDocEnum derive ────────────────────────────────────────────────────
@@ -392,14 +305,18 @@ fn enum_type_ident(ty: &syn::Type) -> Option<proc_macro2::Ident> {
 ///
 /// Respects `#[serde(rename_all = "...")]` and `#[default]` attributes.
 #[proc_macro_derive(ConfigDocEnum)]
-pub fn derive_config_doc_enum(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    let name = &input.ident;
+pub fn derive_config_doc_enum(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    derive(input, expand_config_doc_enum)
+}
 
-    let Data::Enum(data_enum) = &input.data else {
-        return syn::Error::new_spanned(&input, "ConfigDocEnum can only be derived for enums")
-            .to_compile_error()
-            .into();
+fn expand_config_doc_enum(input: &DeriveInput<'_>) -> Result<TokenStream> {
+    let name = input.ident;
+
+    let Data::Enum(variants) = &input.data else {
+        return Err(Error::spanned(
+            input.tokens,
+            "ConfigDocEnum can only be derived for enums",
+        ));
     };
 
     let rename_rule = extract_serde_rename_all(&input.attrs).unwrap_or_default();
@@ -407,17 +324,15 @@ pub fn derive_config_doc_enum(input: TokenStream) -> TokenStream {
     let mut variant_names = Vec::new();
     let mut default_variant: Option<String> = None;
 
-    for variant in &data_enum.variants {
-        let raw_name = variant.ident.to_string();
+    for variant in variants {
+        let raw_name = variant.ident.name.clone();
         let toml_name = if rename_rule.is_empty() {
-            raw_name.clone()
+            raw_name
         } else {
             apply_rename_rule(&raw_name, &rename_rule)
         };
 
-        let is_default = variant.attrs.iter().any(|a| a.path().is_ident("default"));
-
-        if is_default {
+        if variant.attrs.iter().any(|attr| attr.path_is("default")) {
             default_variant = Some(toml_name.clone());
         }
 
@@ -427,14 +342,14 @@ pub fn derive_config_doc_enum(input: TokenStream) -> TokenStream {
     let default_val =
         default_variant.unwrap_or_else(|| variant_names.first().cloned().unwrap_or_default());
 
-    let variant_name_literals: Vec<_> = variant_names.iter().map(|n| quote!(#n)).collect();
     let num_variants = variant_names.len();
+    let variant_name_literals = separated(&variant_names, ',');
 
-    let expanded = quote! {
-        impl #name {
+    Ok(tokens!(
+        "impl #name {
             /// Returns TOML-facing names for all variants.
             pub fn config_doc_values() -> &'static [&'static str] {
-                static VALUES: [&str; #num_variants] = [#(#variant_name_literals),*];
+                static VALUES: [&str; #num_variants] = [#variant_name_literals];
                 &VALUES
             }
 
@@ -442,10 +357,12 @@ pub fn derive_config_doc_enum(input: TokenStream) -> TokenStream {
             pub fn config_doc_default_value() -> &'static str {
                 #default_val
             }
-        }
-    };
-
-    expanded.into()
+        }",
+        name,
+        num_variants,
+        variant_name_literals,
+        default_val,
+    ))
 }
 
 // ── ConfigDoc derive ────────────────────────────────────────────────────────
@@ -466,199 +383,209 @@ pub fn derive_config_doc_enum(input: TokenStream) -> TokenStream {
 ///
 /// **All public fields must have doc comments.** A compile error is emitted
 /// for any undocumented field.
-#[allow(clippy::too_many_lines)]
 #[proc_macro_derive(ConfigDoc, attributes(config_doc))]
-pub fn derive_config_doc(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    let name = &input.ident;
+pub fn derive_config_doc(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    derive(input, expand_config_doc)
+}
 
-    let Data::Struct(data_struct) = &input.data else {
-        return syn::Error::new_spanned(&input, "ConfigDoc can only be derived for structs")
-            .to_compile_error()
-            .into();
+/// The `enum_values` expression of a field's `FieldDoc`.
+fn field_enum_values(attrs: &[Attribute<'_>], ty: &[TokenTree]) -> TokenStream {
+    // Explicit #[config_doc(values("a", "b"))] on the field first, then
+    // TypeName::config_doc_values() for local enums.
+    let none = || tokens!("None");
+    extract_config_doc_values(attrs).map_or_else(
+        || {
+            if is_enum_type(ty) {
+                enum_values(ty).unwrap_or_else(none)
+            } else if let Some(item_ty) = vec_item_type(ty)
+                && is_enum_type(item_ty)
+            {
+                enum_values(item_ty).unwrap_or_else(none)
+            } else {
+                none()
+            }
+        },
+        |explicit_values| {
+            let num = explicit_values.len();
+            let lits = separated(&explicit_values, ',');
+            tokens!(
+                "{
+                    static VALS: [&str; #num] = [#lits];
+                    Some(&VALS[..])
+                }",
+                num,
+                lits
+            )
+        },
+    )
+}
+
+/// The `nested` expression of a field's `FieldDoc`.
+fn field_nested(nested: NestedDocConfig, ty: &[TokenTree]) -> Result<TokenStream> {
+    if !nested.enabled {
+        return Ok(tokens!("None"));
+    }
+    if let Some(value_ty) = map_value_type(ty) {
+        if nested.list_index.is_some() {
+            return Err(Error::spanned(
+                ty,
+                "config_doc list_index is only valid for list fields",
+            ));
+        }
+        let key_placeholder = nested.map_key.unwrap_or_else(|| "<key>".to_string());
+        return Ok(tokens!(
+            "Some(bmux_config_doc::NestedFieldDoc::Map {
+                key_placeholder: #key_placeholder,
+                value_fields: <#value_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
+                value_defaults: <#value_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
+            })",
+            key_placeholder,
+            value_ty,
+        ));
+    }
+    if let Some(item_ty) = vec_item_type(ty) {
+        if nested.map_key.is_some() {
+            return Err(Error::spanned(
+                ty,
+                "config_doc map_key is only valid for map fields",
+            ));
+        }
+        let index_placeholder = nested.list_index.unwrap_or_else(|| "<index>".to_string());
+        return Ok(tokens!(
+            "Some(bmux_config_doc::NestedFieldDoc::List {
+                index_placeholder: #index_placeholder,
+                item_fields: <#item_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
+                item_defaults: <#item_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
+            })",
+            index_placeholder,
+            item_ty,
+        ));
+    }
+    if nested.map_key.is_some() || nested.list_index.is_some() {
+        return Err(Error::spanned(
+            ty,
+            "config_doc map_key/list_index is only valid for map/list fields",
+        ));
+    }
+    let nested_ty = option_inner_type(ty).unwrap_or(ty);
+    Ok(tokens!(
+        "Some(bmux_config_doc::NestedFieldDoc::Inline {
+            fields: <#nested_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
+            defaults: <#nested_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
+        })",
+        nested_ty,
+    ))
+}
+
+/// The `default_values()` statement serializing one field's default.
+fn default_value_entry(
+    field_name: &str,
+    field_ident: &switchy_macro_toolkit::Ident,
+) -> TokenStream {
+    tokens!(
+        r#"m.insert(
+            #field_name.to_string(),
+            bmux_toml::to_value(&d.#field_ident)
+                .map(|v| {
+                    if v.is_table() || v.is_array() {
+                        bmux_toml::to_string_pretty(&v)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string()
+                    } else {
+                        let s = v.to_string();
+                        s.trim_matches('"').to_string()
+                    }
+                })
+                .unwrap_or_else(|_| "—".to_string()),
+        );"#,
+        field_name,
+        field_ident,
+    )
+}
+
+fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
+    let name = input.ident;
+
+    let Data::Struct(fields) = &input.data else {
+        return Err(Error::spanned(
+            input.tokens,
+            "ConfigDoc can only be derived for structs",
+        ));
     };
 
     let section = extract_section_name(&input.attrs).unwrap_or_else(|| {
         // Fall back to snake_case of struct name without "Config" suffix
-        let s = name.to_string();
-        let s = s.strip_suffix("Config").unwrap_or(&s);
-        to_snake_case(s)
+        let s = name.name.as_str();
+        to_snake_case(s.strip_suffix("Config").unwrap_or(s))
     });
 
     let struct_doc = extract_doc_comment(&input.attrs);
 
-    let Fields::Named(fields) = &data_struct.fields else {
-        return syn::Error::new_spanned(&input, "ConfigDoc requires named fields")
-            .to_compile_error()
-            .into();
+    let Fields::Named(fields) = fields else {
+        return Err(Error::spanned(
+            input.tokens,
+            "ConfigDoc requires named fields",
+        ));
     };
 
     let mut field_doc_entries = Vec::new();
-    let mut default_value_entries = Vec::new();
+    let mut default_value_entries = TokenStream::new();
 
-    for field in &fields.named {
-        let Some(field_ident) = &field.ident else {
+    for field in fields {
+        let Some(field_ident) = field.ident else {
             continue;
         };
 
         // Only process pub fields
-        if !matches!(field.vis, syn::Visibility::Public(_)) {
+        if !matches!(field.vis, Visibility::Public(_)) {
             continue;
         }
 
-        let field_name = field_ident.to_string();
+        let field_name = field_ident.name.clone();
         let doc_comment = extract_doc_comment(&field.attrs);
 
         // Compile error for missing doc comments
         if doc_comment.is_empty() {
-            return syn::Error::new_spanned(
-                field_ident,
+            return Err(Error::new(
+                field_ident.span,
                 format!(
                     "ConfigDoc: field `{field_name}` in `{name}` is missing a doc comment. \
                      All config fields must be documented."
                 ),
-            )
-            .to_compile_error()
-            .into();
+            ));
         }
 
-        let type_display = type_to_display(&field.ty);
-
-        let nested_doc_config = match extract_nested_doc_config(&field.attrs) {
-            Ok(cfg) => cfg,
-            Err(err) => return err.to_compile_error().into(),
-        };
-
-        // Check for explicit #[config_doc(values("a", "b"))] on the field first,
-        // then fall back to TypeName::config_doc_values() for local enums.
-        let enum_values_expr = if nested_doc_config.enabled {
-            quote! { None }
+        let type_display = type_to_display(field.ty);
+        let nested = extract_nested_doc_config(&field.attrs)?;
+        let enum_values_expr = if nested.enabled {
+            tokens!("None")
         } else {
-            extract_config_doc_values(&field.attrs).map_or_else(
-                || {
-                    if is_enum_type(&field.ty) {
-                        enum_type_ident(&field.ty).map_or_else(
-                            || quote! { None },
-                            |enum_ident| quote! { Some(#enum_ident::config_doc_values()) },
-                        )
-                    } else if let Some(item_ty) = vec_item_type(&field.ty) {
-                        if is_enum_type(item_ty) {
-                            enum_type_ident(item_ty).map_or_else(
-                                || quote! { None },
-                                |enum_ident| quote! { Some(#enum_ident::config_doc_values()) },
-                            )
-                        } else {
-                            quote! { None }
-                        }
-                    } else {
-                        quote! { None }
-                    }
-                },
-                |explicit_values| {
-                    let num = explicit_values.len();
-                    let lits: Vec<_> = explicit_values.iter().map(|v| quote!(#v)).collect();
-                    quote! {{
-                        static VALS: [&str; #num] = [#(#lits),*];
-                        Some(&VALS[..])
-                    }}
-                },
-            )
+            field_enum_values(&field.attrs, field.ty)
         };
+        let nested_expr = field_nested(nested, field.ty)?;
 
-        let nested_expr = if nested_doc_config.enabled {
-            if let Some(value_ty) = map_value_type(&field.ty) {
-                if nested_doc_config.list_index.is_some() {
-                    return syn::Error::new_spanned(
-                        &field.ty,
-                        "config_doc list_index is only valid for list fields",
-                    )
-                    .to_compile_error()
-                    .into();
-                }
-                let key_placeholder = nested_doc_config
-                    .map_key
-                    .unwrap_or_else(|| "<key>".to_string());
-                quote! {
-                    Some(bmux_config_doc::NestedFieldDoc::Map {
-                        key_placeholder: #key_placeholder,
-                        value_fields: <#value_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
-                        value_defaults: <#value_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
-                    })
-                }
-            } else if let Some(item_ty) = vec_item_type(&field.ty) {
-                if nested_doc_config.map_key.is_some() {
-                    return syn::Error::new_spanned(
-                        &field.ty,
-                        "config_doc map_key is only valid for map fields",
-                    )
-                    .to_compile_error()
-                    .into();
-                }
-                let index_placeholder = nested_doc_config
-                    .list_index
-                    .unwrap_or_else(|| "<index>".to_string());
-                quote! {
-                    Some(bmux_config_doc::NestedFieldDoc::List {
-                        index_placeholder: #index_placeholder,
-                        item_fields: <#item_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
-                        item_defaults: <#item_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
-                    })
-                }
-            } else {
-                if nested_doc_config.map_key.is_some() || nested_doc_config.list_index.is_some() {
-                    return syn::Error::new_spanned(
-                        &field.ty,
-                        "config_doc map_key/list_index is only valid for map/list fields",
-                    )
-                    .to_compile_error()
-                    .into();
-                }
-
-                let nested_ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
-                quote! {
-                    Some(bmux_config_doc::NestedFieldDoc::Inline {
-                        fields: <#nested_ty as bmux_config_doc::ConfigDocSchema>::field_docs(),
-                        defaults: <#nested_ty as bmux_config_doc::ConfigDocSchema>::default_values(),
-                    })
-                }
-            }
-        } else {
-            quote! { None }
-        };
-
-        field_doc_entries.push(quote! {
-            bmux_config_doc::FieldDoc {
+        field_doc_entries.push(tokens!(
+            "bmux_config_doc::FieldDoc {
                 toml_key: #field_name,
                 type_display: #type_display,
                 description: #doc_comment,
                 enum_values: #enum_values_expr,
                 nested: #nested_expr,
-            }
-        });
+            }",
+            field_name,
+            type_display,
+            doc_comment,
+            enum_values_expr,
+            nested_expr,
+        ));
 
-        // Generate default value serialization
-        default_value_entries.push(quote! {
-            m.insert(
-                #field_name.to_string(),
-                bmux_toml::to_value(&d.#field_ident)
-                    .map(|v| {
-                        if v.is_table() || v.is_array() {
-                            bmux_toml::to_string_pretty(&v)
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string()
-                        } else {
-                            let s = v.to_string();
-                            s.trim_matches('"').to_string()
-                        }
-                    })
-                    .unwrap_or_else(|_| "—".to_string()),
-            );
-        });
+        default_value_entries.extend(default_value_entry(&field_name, field_ident));
     }
 
-    let expanded = quote! {
-        impl bmux_config_doc::ConfigDocSchema for #name {
+    let field_doc_entries = separated(&field_doc_entries, ',');
+    Ok(tokens!(
+        "impl bmux_config_doc::ConfigDocSchema for #name {
             fn section_name() -> &'static str {
                 #section
             }
@@ -668,17 +595,51 @@ pub fn derive_config_doc(input: TokenStream) -> TokenStream {
             }
 
             fn field_docs() -> ::std::vec::Vec<bmux_config_doc::FieldDoc> {
-                ::std::vec![#(#field_doc_entries),*]
+                ::std::vec![#field_doc_entries]
             }
 
             fn default_values() -> ::std::collections::BTreeMap<String, String> {
                 let d = <Self as ::std::default::Default>::default();
                 let mut m = ::std::collections::BTreeMap::new();
-                #(#default_value_entries)*
+                #default_value_entries
                 m
             }
-        }
-    };
+        }",
+        name,
+        section,
+        struct_doc,
+        field_doc_entries,
+        default_value_entries,
+    ))
+}
 
-    expanded.into()
+/// Every `ConfigDoc`/`ConfigDocEnum` form must expand to the tokens recorded in
+/// `tests/expansions` (from the `syn`-based implementation this crate had before, over bmux's
+/// config types and hand-written error cases).
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use switchy_macro_toolkit::item::DeriveInput;
+    use switchy_macro_toolkit::testing::check_cases;
+
+    #[test]
+    fn expansions_match_the_recorded_ones() {
+        check_cases(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/expansions"),
+            str::to_owned,
+            str::to_owned,
+            |case| {
+                let input = case.input_tokens();
+                let expand = match case.name.split('-').next() {
+                    Some("ConfigDoc") => super::expand_config_doc,
+                    Some("ConfigDocEnum") => super::expand_config_doc_enum,
+                    other => panic!("{}: unknown derive {other:?}", case.name),
+                };
+                DeriveInput::parse(input.trees())
+                    .and_then(|input| expand(&input))
+                    .unwrap_or_else(|error| error.to_compile_error())
+            },
+        );
+    }
 }

@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "config_doc list_index is only valid for list fields"
+}
+

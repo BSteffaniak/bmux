@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "`package` requires `schema: <dependency export macro>`"
+}
+

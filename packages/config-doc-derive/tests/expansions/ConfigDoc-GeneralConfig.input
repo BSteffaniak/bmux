@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Core session defaults: shell, scrollback depth, and server connection settings"] # [config_doc (section = "general")] # [serde (default)] pub struct GeneralConfig {
+    # [doc = " Default interaction mode when starting bmux"] # [config_doc (values ("normal" , "insert" , "visual" , "command"))] pub default_mode : Mode , # [doc = " Enable mouse support for clicking to focus panes, scrolling through"] # [doc = " output, and dragging to resize pane borders"] pub mouse_support : bool , # [doc = " Default shell to launch in new panes. When unset, uses the SHELL"] # [doc = " environment variable or falls back to /bin/sh."] pub default_shell : Option < String > , # [doc = " Maximum number of scrollback lines retained per pane. Must be at least 1."] pub scrollback_limit : usize , # [doc = " Server socket timeout in milliseconds. Must be at least 1."] pub server_timeout : u64 ,
+}
+

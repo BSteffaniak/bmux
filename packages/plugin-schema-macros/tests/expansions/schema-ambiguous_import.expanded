@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "specify exactly one of `source`, `schema`, or `inline`"
+}
+

@@ -1,0 +1,62 @@
+impl bmux_config_doc :: ConfigDocSchema for PluginRoutingPolicyConfig {
+    fn section_name () -> & 'static str {
+        "plugin_routing_policy"
+    }
+    fn section_description () -> & 'static str {
+        "Command routing policy for plugin CLI ownership."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "conflict_mode" , type_display : "string" , description : "Conflict behavior when multiple plugins claim overlapping command ownership." , enum_values : Some (PluginRoutingConflictMode :: config_doc_values ()) , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "required_namespaces" , type_display : "list of strings" , description : "Required namespace claims that must be satisfied at startup." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: List {
+                index_placeholder : "<index>" , item_fields : < RequiredNamespaceClaim as bmux_config_doc :: ConfigDocSchema > :: field_docs () , item_defaults : < RequiredNamespaceClaim as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "required_paths" , type_display : "list of strings" , description : "Required path claims that must be satisfied at startup." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: List {
+                index_placeholder : "<index>" , item_fields : < RequiredPathClaim as bmux_config_doc :: ConfigDocSchema > :: field_docs () , item_defaults : < RequiredPathClaim as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("conflict_mode" . to_string () , bmux_toml :: to_value (& d . conflict_mode) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("required_namespaces" . to_string () , bmux_toml :: to_value (& d . required_namespaces) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("required_paths" . to_string () , bmux_toml :: to_value (& d . required_paths) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

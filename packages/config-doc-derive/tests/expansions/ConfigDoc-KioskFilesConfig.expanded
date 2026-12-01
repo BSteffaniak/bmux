@@ -1,0 +1,43 @@
+impl bmux_config_doc :: ConfigDocSchema for KioskFilesConfig {
+    fn section_name () -> & 'static str {
+        "kiosk_files"
+    }
+    fn section_description () -> & 'static str {
+        "File output locations for generated kiosk assets."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "sshd_include_path" , type_display : "path (optional)" , description : "Destination path for generated sshd include content." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "wrapper_dir" , type_display : "path (optional)" , description : "Destination directory for generated wrapper scripts." , enum_values : None , nested : None ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("sshd_include_path" . to_string () , bmux_toml :: to_value (& d . sshd_include_path) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("wrapper_dir" . to_string () , bmux_toml :: to_value (& d . wrapper_dir) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

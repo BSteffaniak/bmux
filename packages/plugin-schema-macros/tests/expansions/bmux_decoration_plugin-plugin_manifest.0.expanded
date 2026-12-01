@@ -1,0 +1,15 @@
+:: bmux_decoration_plugin_api :: export_schema ! {
+    :: bmux_plugin_schema_macros :: __schema_package , {
+        source : "" , manifest : true , package : {
+            schema : :: bmux_decoration_plugin_api :: export_schema , crate_path : :: bmux_decoration_plugin_api
+        }
+        , imports : {
+            scene : {
+                schema : :: bmux_scene_protocol :: export_schema , crate_path : :: bmux_scene_protocol
+            }
+            ,
+        }
+    }
+    , 0
+}
+

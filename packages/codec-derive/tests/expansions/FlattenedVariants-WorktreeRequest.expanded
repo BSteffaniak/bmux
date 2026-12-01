@@ -1,0 +1,32 @@
+impl :: bmux_codec :: FlattenedVariants for WorktreeRequest {
+    const OWNED_VARIANTS : & 'static [& 'static str] = & ["list_worktrees" ,] ;
+    fn deserialize_variant < 'de , A : :: serde :: de :: VariantAccess < 'de >> (variant : & str , access : A ,) -> :: core :: result :: Result < Self , A :: Error > {
+        match variant {
+            "list_worktrees" => :: core :: result :: Result :: Ok (Self :: ListWorktrees (:: serde :: de :: VariantAccess :: newtype_variant (access) ? ,)) , other => :: core :: result :: Result :: Err (:: serde :: de :: Error :: unknown_variant (other , < Self as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS ,)) ,
+        }
+    }
+}
+impl :: serde :: Serialize for WorktreeRequest {
+    fn serialize < S : :: serde :: Serializer > (& self , serializer : S ,) -> :: core :: result :: Result < S :: Ok , S :: Error > {
+        match self {
+            Self :: ListWorktrees (value) => serializer . serialize_newtype_variant ("WorktreeRequest" , 0u32 , "list_worktrees" , value ,) ,
+        }
+    }
+}
+impl < 'de > :: serde :: Deserialize < 'de > for WorktreeRequest {
+    fn deserialize < D : :: serde :: Deserializer < 'de >> (deserializer : D ,) -> :: core :: result :: Result < Self , D :: Error > {
+        struct DomainVisitor ;
+        impl < 'de > :: serde :: de :: Visitor < 'de > for DomainVisitor {
+            type Value = WorktreeRequest ;
+            fn expecting (& self , formatter : & mut :: core :: fmt :: Formatter < '_ > ,) -> :: core :: fmt :: Result {
+                formatter . write_str (concat ! ("a " , "WorktreeRequest" , " variant"))
+            }
+            fn visit_enum < A : :: serde :: de :: EnumAccess < 'de >> (self , data : A ,) -> :: core :: result :: Result < Self :: Value , A :: Error > {
+                let (variant , access) = :: bmux_codec :: split_variant (data) ? ;
+                < WorktreeRequest as :: bmux_codec :: FlattenedVariants > :: deserialize_variant (variant . as_str () , access ,)
+            }
+        }
+        deserializer . deserialize_enum ("WorktreeRequest" , < WorktreeRequest as :: bmux_codec :: FlattenedVariants > :: OWNED_VARIANTS , DomainVisitor ,)
+    }
+}
+

@@ -1,0 +1,17 @@
+impl bmux_config_doc :: ConfigDocSchema for KeybindingsConfig {
+    fn section_name () -> & 'static str {
+        "keybindings"
+    }
+    fn section_description () -> & 'static str {
+        ""
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! []
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m
+    }
+}
+

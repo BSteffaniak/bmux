@@ -1,0 +1,357 @@
+impl bmux_config_doc :: ConfigDocSchema for FormsConfig {
+    fn section_name () -> & 'static str {
+        "custom"
+    }
+    fn section_description () -> & 'static str {
+        "A section over two lines."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "flag" , type_display : "bool" , description : "Plain." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "count" , type_display : "integer" , description : "Numbers." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "ratio" , type_display : "number" , description : "Ratio." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "path" , type_display : "string" , description : "Path." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "short" , type_display : "path" , description : "Short path." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "maybe" , type_display : "integer (optional)" , description : "Optional." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "maybe_mode" , type_display : "string (optional)" , description : "Optional enum." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "names" , type_display : "list of strings" , description : "List." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "modes" , type_display : "list of strings" , description : "Enum list." , enum_values : Some (Mode :: config_doc_values ()) , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "qualified" , type_display : "string" , description : "Qualified enum." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "mode" , type_display : "string" , description : "Enum." , enum_values : Some (Mode :: config_doc_values ()) , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "foreign" , type_display : "string" , description : "Explicit values." , enum_values : {
+                static VALS : [& str ;
+                2usize] = ["a" , "b"] ;
+                Some (& VALS [..])
+            }
+            , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "mixed" , type_display : "string" , description : "Values with a non-string literal." , enum_values : {
+                static VALS : [& str ;
+                1usize] = ["a"] ;
+                Some (& VALS [..])
+            }
+            , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "table" , type_display : "table" , description : "Map." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "inner" , type_display : "string" , description : "Nested inline." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Inline {
+                fields : < Inner as bmux_config_doc :: ConfigDocSchema > :: field_docs () , defaults : < Inner as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "inner_opt" , type_display : "string (optional)" , description : "Nested optional." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Inline {
+                fields : < Inner as bmux_config_doc :: ConfigDocSchema > :: field_docs () , defaults : < Inner as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "profiles" , type_display : "table" , description : "Nested map." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Map {
+                key_placeholder : "<profile>" , value_fields : < Profile as bmux_config_doc :: ConfigDocSchema > :: field_docs () , value_defaults : < Profile as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "hashed" , type_display : "table" , description : "Nested map default key." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Map {
+                key_placeholder : "<key>" , value_fields : < Profile as bmux_config_doc :: ConfigDocSchema > :: field_docs () , value_defaults : < Profile as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "items" , type_display : "list of strings" , description : "Nested list." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: List {
+                index_placeholder : "<n>" , item_fields : < Item as bmux_config_doc :: ConfigDocSchema > :: field_docs () , item_defaults : < Item as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "rows" , type_display : "list of strings" , description : "Nested list default index." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: List {
+                index_placeholder : "<index>" , item_fields : < Item as bmux_config_doc :: ConfigDocSchema > :: field_docs () , item_defaults : < Item as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "attr_doc" , type_display : "string" , description : "Attribute doc." , enum_values : Some (Mode :: config_doc_values ()) , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "reference" , type_display : "string" , description : "Reference." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "tuple" , type_display : "string" , description : "Tuple." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "ignored" , type_display : "integer" , description : "Ignored attribute shapes." , enum_values : None , nested : None ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("flag" . to_string () , bmux_toml :: to_value (& d . flag) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("count" . to_string () , bmux_toml :: to_value (& d . count) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("ratio" . to_string () , bmux_toml :: to_value (& d . ratio) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("path" . to_string () , bmux_toml :: to_value (& d . path) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("short" . to_string () , bmux_toml :: to_value (& d . short) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("maybe" . to_string () , bmux_toml :: to_value (& d . maybe) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("maybe_mode" . to_string () , bmux_toml :: to_value (& d . maybe_mode) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("names" . to_string () , bmux_toml :: to_value (& d . names) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("modes" . to_string () , bmux_toml :: to_value (& d . modes) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("qualified" . to_string () , bmux_toml :: to_value (& d . qualified) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("mode" . to_string () , bmux_toml :: to_value (& d . mode) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("foreign" . to_string () , bmux_toml :: to_value (& d . foreign) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("mixed" . to_string () , bmux_toml :: to_value (& d . mixed) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("table" . to_string () , bmux_toml :: to_value (& d . table) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("inner" . to_string () , bmux_toml :: to_value (& d . inner) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("inner_opt" . to_string () , bmux_toml :: to_value (& d . inner_opt) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("profiles" . to_string () , bmux_toml :: to_value (& d . profiles) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("hashed" . to_string () , bmux_toml :: to_value (& d . hashed) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("items" . to_string () , bmux_toml :: to_value (& d . items) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("rows" . to_string () , bmux_toml :: to_value (& d . rows) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("attr_doc" . to_string () , bmux_toml :: to_value (& d . attr_doc) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("reference" . to_string () , bmux_toml :: to_value (& d . reference) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("tuple" . to_string () , bmux_toml :: to_value (& d . tuple) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("ignored" . to_string () , bmux_toml :: to_value (& d . ignored) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

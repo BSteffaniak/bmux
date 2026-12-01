@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Cleanup policy defaults for sandbox maintenance commands."] # [config_doc (section = "sandbox.cleanup")] # [serde (default)] pub struct SandboxCleanupConfig {
+    # [doc = " When true, cleanup removes only failed/aborted sandboxes."] pub failed_only : bool , # [doc = " Minimum age in seconds before sandbox is eligible for cleanup."] pub older_than_secs : u64 , # [doc = " Default cleanup source scope."] pub source : SandboxCleanupSource ,
+}
+

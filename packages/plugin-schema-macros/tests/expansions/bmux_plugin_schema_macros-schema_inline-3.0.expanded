@@ -1,0 +1,129 @@
+# [doc = " Capability identifiers declared by this plugin schema."] pub mod capabilities {
+    # [doc = " Capability id `p.i.read`."] pub const I_READ : :: bmux_plugin_sdk :: CapabilityId = :: bmux_plugin_sdk :: CapabilityId :: from_static ("p.i.read") ;
+}
+pub mod i {
+    # [doc = " SHA-256 of canonical interface wire contract v2."] pub const SERVICE_CONTRACT : & [u8] = & [99 , 48 , 171 , 209 , 64 , 64 , 62 , 199 , 234 , 81 , 66 , 84 , 190 , 68 , 20 , 238 , 223 , 149 , 149 , 175 , 150 , 17 , 95 , 195 , 18 , 46 , 4 , 94 , 106 , 137 , 237 , 123] ;
+    # [doc = " Query operations this interface declares `@reentrant` in BPDL."] # [doc = ""] # [doc = " The host may admit these while another callback entry of the same"] # [doc = " provider instance is active on the call chain; every other operation"] # [doc = " keeps the default same-instance re-entry rejection."] pub const REENTRANT_OPERATIONS : & [& str] = & [] ;
+    # [doc = " BPDL `@access` class of this interface; `None` when undeclared, which"] # [doc = " admitted (remote) streams can never reach."] pub const ACCESS : :: core :: option :: Option <:: bmux_plugin_sdk :: RouteAccess > = :: core :: option :: Option :: None ;
+    # [doc = " Per-operation BPDL `@access` overrides of [`ACCESS`]."] pub const OPERATION_ACCESS : & [(& str , :: bmux_plugin_sdk :: RouteAccess)] = & [] ;
+    # [doc = " BPDL-generated service descriptor for this interface."] pub const SERVICE_DESCRIPTOR : :: bmux_plugin_sdk :: ServiceInterfaceDescriptor = :: bmux_plugin_sdk :: ServiceInterfaceDescriptor {
+        capability : super :: capabilities :: I_READ , kind : :: bmux_plugin_sdk :: ServiceKind :: Query , interface_id : INTERFACE_ID , contract : SERVICE_CONTRACT , reentrant_operations : REENTRANT_OPERATIONS , access : ACCESS , operation_access : OPERATION_ACCESS ,
+    }
+    ;
+    # [doc = " Convert this BPDL interface descriptor into a plugin service declaration."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns if the generated capability id cannot be represented as a host scope."] pub fn service_declaration () -> :: bmux_plugin_sdk :: Result <:: bmux_plugin_sdk :: PluginService > {
+        SERVICE_DESCRIPTOR . to_plugin_service ()
+    }
+    # [doc = " Canonical identifier for this interface; used to look up a provider via"] # [doc = " the plugin host registry."] pub const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = :: bmux_plugin_sdk :: InterfaceId :: from_static ("i") ;
+    # [doc = " Canonical operation identifier for `lines`."] pub const OP_LINES : :: bmux_plugin_sdk :: OperationId = :: bmux_plugin_sdk :: OperationId :: from_static ("lines") ;
+    # [doc = " Service trait for this interface."] # [doc = ""] # [doc = " Consumers call through a `&dyn` reference; providers `impl`"] # [doc = " this trait on their plugin type. Returned futures are"] # [doc = " `Pin<Box<dyn Future + Send>>` to keep the trait object-safe."] pub trait IService : Send + Sync {
+        fn lines <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >>;
+    }
+    # [doc = " Typed client for this interface."] # [doc = ""] # [doc = " Holds an `Arc<dyn ...Service + Send + Sync>` and forwards every"] # [doc = " method to the underlying provider. Construct via"] # [doc = " [`Client::from_handle`] against a resolved typed service handle."] # [derive (Clone)] pub struct IClient {
+        inner : :: std :: sync :: Arc < dyn IService + Send + Sync >,
+    }
+    # [doc = " Register a provider for this interface using the BPDL-generated service descriptor."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns if the generated capability id cannot be represented as a host scope."] pub fn register_provider (registry : & mut :: bmux_plugin_sdk :: TypedServiceRegistry , provider : :: std :: sync :: Arc < dyn IService + Send + Sync >) -> :: bmux_plugin_sdk :: Result < () > {
+        registry . insert_typed_provider (SERVICE_DESCRIPTOR , provider . clone () , :: std :: sync :: Arc :: new (IProviderAdapter :: new (provider)))
+    }
+    impl IClient {
+        # [doc = " Construct directly from a concrete `Arc` to a provider."] # [must_use] pub fn new (provider : :: std :: sync :: Arc < dyn IService + Send + Sync >) -> Self {
+            Self {
+                inner : provider
+            }
+        }
+        # [doc = " Borrow the inner provider as a trait reference."] # [must_use] pub fn as_service (& self) -> & (dyn IService + Send + Sync) {
+            &* self . inner
+        }
+        # [doc = " Forward to the provider's trait method."] # [must_use = "futures do nothing unless awaited or polled"] pub fn lines <'a > (&'a self) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > + Send + 'a >> {
+            self . inner . lines ()
+        }
+    }
+    pub struct IProviderAdapter {
+        inner : :: std :: sync :: Arc < dyn IService + Send + Sync >
+    }
+    impl IProviderAdapter {
+        # [must_use] pub fn new (inner : :: std :: sync :: Arc < dyn IService + Send + Sync >) -> Self {
+            Self {
+                inner
+            }
+        }
+    }
+    impl :: bmux_plugin_sdk :: typed_dispatch :: PortableServiceProvider for IProviderAdapter {
+        fn descriptor (& self) -> :: bmux_plugin_sdk :: ServiceInterfaceDescriptor {
+            SERVICE_DESCRIPTOR
+        }
+        fn dispatch_checked <'a > (&'a self , operation : &'a str , payload : &'a [u8] , stream : Option <:: bmux_plugin_sdk :: typed_dispatch :: ServiceStreamContext >) -> :: std :: pin :: Pin < Box < dyn :: std :: future :: Future < Output = :: bmux_plugin_sdk :: Result < Vec < u8 >>> + Send + 'a >> {
+            Box :: pin (async move {
+                let payload = :: bmux_plugin_sdk :: service_contract :: decode_for (INTERFACE_ID . as_str () , SERVICE_CONTRACT , payload) ?;
+                match operation {
+                    "lines" => {
+                        if stream . is_some () {
+                            return Err (:: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
+                                details : "unary operation does not accept streaming" . to_string ()
+                            }
+                            ) ;
+                        }
+                        let _request : () = :: bmux_plugin_sdk :: decode_service_message (payload) ?;
+                        let response = self . inner . lines () . await ;
+                        Ok (:: bmux_plugin_sdk :: service_contract :: encode_response (&:: bmux_plugin_sdk :: encode_service_message (& response) ?))
+                    }
+                    _ => Err (:: bmux_plugin_sdk :: PluginError :: ServiceProtocol {
+                        details : format ! ("unknown service operation: {operation}")
+                    }
+                    ) ,
+                }
+            }
+            )
+        }
+    }
+    # [doc = " Generated transport clients for this interface."] pub mod client {
+        # [doc = " Typed endpoint marker for `lines`."] pub struct LinesEndpoint ;
+        impl :: bmux_plugin_sdk :: TypedServiceEndpoint for LinesEndpoint {
+            type Request = () ;
+            type Response = :: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") ;
+            const CAPABILITY : :: bmux_plugin_sdk :: CapabilityId = super :: super :: capabilities :: I_READ ;
+            const KIND : :: bmux_ipc :: InvokeServiceKind = :: bmux_ipc :: InvokeServiceKind :: Query ;
+            const INTERFACE_ID : :: bmux_plugin_sdk :: InterfaceId = super :: INTERFACE_ID ;
+            const SERVICE_CONTRACT : &'static [u8] = super :: SERVICE_CONTRACT ;
+            const OPERATION : :: bmux_plugin_sdk :: OperationId = super :: OP_LINES ;
+        }
+        # [doc = " Invoke `lines` through a typed dispatch client."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns encoding, transport, compatibility, or response-decoding failures."] pub async fn lines < C : :: bmux_plugin_sdk :: TypedDispatchClient > (client : & mut C) -> :: bmux_plugin_sdk :: TypedServiceClientResult <:: core :: compile_error ! ("BPDL `stream<T>` has no Rust binding yet; it lowers to WIT only") > {
+            let request = () ;
+            :: bmux_plugin_sdk :: invoke_typed_service ::< C , LinesEndpoint > (client , & request) . await
+        }
+        # [doc = " Dispatch an admitted operation through native typed or checked portable transport."] # [doc = ""] # [doc = " The caller must apply the same authorization, provenance and deadlines on either target."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns contract mismatch, unavailable provider, stream negotiation, cancellation, event delivery or codec failures."] pub async fn lines_dispatch (target : :: bmux_plugin_sdk :: typed_dispatch :: ServiceDispatchTarget <'_ >, request : ()) -> :: bmux_plugin_sdk :: Result << LinesEndpoint as :: bmux_plugin_sdk :: TypedServiceEndpoint >:: Response > {
+            :: bmux_plugin_sdk :: typed_dispatch :: dispatch_service ::< LinesEndpoint , dyn super :: IService + Send + Sync , _ , _ > (target , request , None , | provider , request , stream | async move {
+                let _ = request ;
+                let _ = stream ;
+                Ok (provider . lines () . await)
+            }
+            ) . await
+        }
+    }
+}
+# [doc = " Type-level BPDL contract for this plugin API crate."] pub struct Contract ;
+impl Contract {
+    # [doc = " Exact modeled service evidence for static and negotiated native declarations."] # [must_use] pub const fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+        & [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor {
+            capability : "p.i.read" , kind : :: bmux_plugin_sdk :: ServiceKind :: Query , interface_id : "i" , contract : i :: SERVICE_CONTRACT
+        }
+        ,]
+    }
+}
+impl :: bmux_plugin_sdk :: PluginContract for Contract {
+    fn service_contract_descriptors () -> &'static [:: bmux_plugin_sdk :: typed_dispatch :: ModeledServiceContractDescriptor] {
+        Self :: service_contract_descriptors ()
+    }
+    fn service_contract_for (interface_id : & str) -> Option <&'static [u8] > {
+        if interface_id == i :: INTERFACE_ID . as_str () && ! i :: SERVICE_CONTRACT . is_empty () {
+            return Some (i :: SERVICE_CONTRACT) ;
+        }
+        None
+    }
+    fn service_declarations () -> :: bmux_plugin_sdk :: Result < Vec <:: bmux_plugin_sdk :: PluginService >> {
+        service_declarations ()
+    }
+}
+# [doc = " Service declarations generated from this BPDL schema."] # [doc = ""] # [doc = " Every service interface this schema models. Plugin manifests route only"] # [doc = " the subset a package world provides; see `bmux_plugin_schema::manifest`."] # [doc = ""] # [doc = " # Errors"] # [doc = ""] # [doc = " Returns if any generated capability id cannot be represented as a host scope."] pub fn service_declarations () -> :: bmux_plugin_sdk :: Result < Vec <:: bmux_plugin_sdk :: PluginService >> {
+    Ok (vec ! [i :: service_declaration () ?,])
+}
+

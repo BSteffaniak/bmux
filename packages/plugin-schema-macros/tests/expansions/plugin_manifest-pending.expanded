@@ -1,0 +1,15 @@
+:: api :: export_schema ! {
+    :: bmux_plugin_schema_macros :: __schema_package , {
+        source : "" , manifest : true , package : {
+            schema : :: api :: export_schema , crate_path : :: api
+        }
+        , imports : {
+            x : {
+                schema : :: x :: export_schema , crate_path : :: x
+            }
+            ,
+        }
+    }
+    , 0
+}
+

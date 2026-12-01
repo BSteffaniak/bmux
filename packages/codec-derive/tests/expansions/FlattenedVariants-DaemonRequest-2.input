@@ -1,0 +1,8 @@
+// bmux/packages/codec-derive/tests/serde_attribute_preservation.rs
+# [serde (rename_all = "snake_case")] enum DaemonRequest {
+    ServerStatus {
+        # [serde (default)] working_directory : Option < String > ,
+    }
+    ,
+}
+

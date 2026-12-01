@@ -1,0 +1,87 @@
+impl bmux_config_doc :: ConfigDocSchema for GeneralConfig {
+    fn section_name () -> & 'static str {
+        "general"
+    }
+    fn section_description () -> & 'static str {
+        "Core session defaults: shell, scrollback depth, and server connection settings"
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "default_mode" , type_display : "string" , description : "Default interaction mode when starting bmux" , enum_values : {
+                static VALS : [& str ;
+                4usize] = ["normal" , "insert" , "visual" , "command"] ;
+                Some (& VALS [..])
+            }
+            , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "mouse_support" , type_display : "bool" , description : "Enable mouse support for clicking to focus panes, scrolling through output, and dragging to resize pane borders" , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "default_shell" , type_display : "string (optional)" , description : "Default shell to launch in new panes. When unset, uses the SHELL environment variable or falls back to /bin/sh." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "scrollback_limit" , type_display : "integer" , description : "Maximum number of scrollback lines retained per pane. Must be at least 1." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "server_timeout" , type_display : "integer" , description : "Server socket timeout in milliseconds. Must be at least 1." , enum_values : None , nested : None ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("default_mode" . to_string () , bmux_toml :: to_value (& d . default_mode) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("mouse_support" . to_string () , bmux_toml :: to_value (& d . mouse_support) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("default_shell" . to_string () , bmux_toml :: to_value (& d . default_shell) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("scrollback_limit" . to_string () , bmux_toml :: to_value (& d . scrollback_limit) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("server_timeout" . to_string () , bmux_toml :: to_value (& d . server_timeout) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

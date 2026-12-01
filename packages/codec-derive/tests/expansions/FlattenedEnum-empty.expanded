@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "FlattenedEnum requires at least one #[flattened] variant"
+}
+

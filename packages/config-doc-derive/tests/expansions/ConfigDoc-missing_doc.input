@@ -1,0 +1,4 @@
+# [doc = " Section."] pub struct ThingConfig {
+    # [doc = " Documented."] pub a : u8 , pub b : u8
+}
+

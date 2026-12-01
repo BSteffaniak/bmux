@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "#[flattened] requires a newtype variant holding one enum, for example `Session(SessionRequest)`"
+}
+

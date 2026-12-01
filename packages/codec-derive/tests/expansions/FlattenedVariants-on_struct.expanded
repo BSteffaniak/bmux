@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "FlattenedVariants can only be derived for enums"
+}
+

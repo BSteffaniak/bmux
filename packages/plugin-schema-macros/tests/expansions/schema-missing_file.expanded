@@ -1,0 +1,2 @@
+compile_error ! ("failed to read `@BMUX@/packages/plugin-schema-macros/tests/ui/pass/missing.bpdl`: No such file or directory (os error 2)") ;
+

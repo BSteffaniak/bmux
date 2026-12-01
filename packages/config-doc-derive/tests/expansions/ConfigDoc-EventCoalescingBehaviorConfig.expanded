@@ -1,0 +1,30 @@
+impl bmux_config_doc :: ConfigDocSchema for EventCoalescingBehaviorConfig {
+    fn section_name () -> & 'static str {
+        "behavior.event_coalescing"
+    }
+    fn section_description () -> & 'static str {
+        "Attach event burst coalescing behavior."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "max_events_per_frame" , type_display : "integer" , description : "Maximum ready server events to drain before rendering one attach frame." , enum_values : None , nested : None ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("max_events_per_frame" . to_string () , bmux_toml :: to_value (& d . max_events_per_frame) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

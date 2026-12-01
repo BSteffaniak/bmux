@@ -1,0 +1,14 @@
+// macro: schema_inline
+// crate: bmux/packages/plugin-schema-macros
+// version: 0.0.1-alpha.4
+r#"
+plugin acme.counter version 1;
+capability WRITE = acme.counter.write;
+@capability(WRITE)
+@interface-version(1)
+interface counter {
+    command incr(by: u64) -> u64;
+    command count_to(limit: u32) -> u32 emits u32;
+}
+command bump(by: u64?) title "Bump";
+"#

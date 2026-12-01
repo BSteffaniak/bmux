@@ -1,0 +1,2 @@
+compile_error ! ("validation error: map key type `bool` is not allowed in interface `i`; map keys must be one of: string, uuid, integer primitives") ;
+

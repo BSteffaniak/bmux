@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "unsupported rename_all style 'UPPERCASE'"
+}
+

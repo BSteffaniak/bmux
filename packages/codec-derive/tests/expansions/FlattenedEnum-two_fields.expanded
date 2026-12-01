@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "#[flattened] requires exactly one field"
+}
+

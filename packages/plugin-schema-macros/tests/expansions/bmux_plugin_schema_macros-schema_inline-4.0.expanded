@@ -1,0 +1,2 @@
+compile_error ! ("validation error: type cycle in interface `i`: a -> b -> a (break the cycle with `?`, `list<T>`, or `map<_, T>` value)") ;
+

@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "config_doc map_key must be a string literal"
+}
+

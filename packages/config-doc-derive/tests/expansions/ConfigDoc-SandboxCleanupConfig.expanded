@@ -1,0 +1,56 @@
+impl bmux_config_doc :: ConfigDocSchema for SandboxCleanupConfig {
+    fn section_name () -> & 'static str {
+        "sandbox.cleanup"
+    }
+    fn section_description () -> & 'static str {
+        "Cleanup policy defaults for sandbox maintenance commands."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "failed_only" , type_display : "bool" , description : "When true, cleanup removes only failed/aborted sandboxes." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "older_than_secs" , type_display : "integer" , description : "Minimum age in seconds before sandbox is eligible for cleanup." , enum_values : None , nested : None ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "source" , type_display : "string" , description : "Default cleanup source scope." , enum_values : Some (SandboxCleanupSource :: config_doc_values ()) , nested : None ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("failed_only" . to_string () , bmux_toml :: to_value (& d . failed_only) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("older_than_secs" . to_string () , bmux_toml :: to_value (& d . older_than_secs) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("source" . to_string () , bmux_toml :: to_value (& d . source) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

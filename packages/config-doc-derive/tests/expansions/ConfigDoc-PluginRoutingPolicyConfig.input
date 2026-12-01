@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Command routing policy for plugin CLI ownership."] # [serde (default)] pub struct PluginRoutingPolicyConfig {
+    # [doc = " Conflict behavior when multiple plugins claim overlapping command ownership."] pub conflict_mode : PluginRoutingConflictMode , # [doc = " Required namespace claims that must be satisfied at startup."] # [config_doc (nested , list_index = "<index>")] pub required_namespaces : Vec < RequiredNamespaceClaim > , # [doc = " Required path claims that must be satisfied at startup."] # [config_doc (nested , list_index = "<index>")] pub required_paths : Vec < RequiredPathClaim > ,
+}
+

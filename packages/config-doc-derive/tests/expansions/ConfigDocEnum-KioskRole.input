@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [serde (rename_all = "snake_case")] pub enum KioskRole {
+    # [default] Observer , Writer ,
+}
+

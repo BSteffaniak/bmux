@@ -1,0 +1,13 @@
+const _ : & [u8] = include_bytes ! ("@BMUX@/packages/attach-layout-protocol/bpdl/attach-layout-protocol.bpdl") ;
+:: bmux_scene_protocol :: export_schema ! {
+    :: bmux_plugin_schema_macros :: __schema_import , {
+        source : "// Attach-layout state-channel protocol.\n//\n// The attach runtime publishes an `attach-layout-snapshot` whenever\n// its surface layout changes. Any plugin that wants to observe pane\n// geometry (decoration, overlays, future live-rendering plugins)\n// subscribes to this state channel instead of relying on per-plugin\n// push helpers in core.\n//\n// Payload semantics:\n// - `surfaces` carries one entry per live attach surface. Order is\n//   deterministic so subscribers can zip against it for diffing.\n// - `revision` is a monotonic counter advancing on each publish.\n//\n// Subscribers use `EventBus::subscribe_state::<AttachLayoutSnapshot>`\n// to obtain the current value synchronously plus a live-update\n// receiver.\n\nplugin bmux.attach_layout version 1;\n\nimport scene = bmux.scene;\n\ninterface attach-layout-protocol {\n    // Minimal per-surface geometry needed by plugins reacting to\n    // layout changes. Mirrors the fields of `AttachSurface` the\n    // attach runtime already owns, trimmed to what a decoration-style\n    // plugin actually uses.\n    record attach-surface-summary {\n        // Surface identifier from the attach scene. For pane-owning\n        // surfaces this is typically the pane's own id.\n        surface_id: uuid,\n        // Pane id when the surface is backed by a pane; absent for\n        // non-pane surfaces (overlays, status bars, future kinds).\n        pane_id: uuid?,\n        // Outer bounds of the surface in terminal cells.\n        rect: scene.rect,\n        // Interior bounds the PTY (or other producer) is allowed to\n        // write into. For simple decorated panes this equals `rect`\n        // with a 1-cell inset; overlays may use the full `rect`.\n        content_rect: scene.rect,\n        // False when the surface exists logically but isn't on-screen\n        // (e.g. hidden tabs). Consumers usually skip invisible ones.\n        visible: bool,\n    }\n\n    record attach-layout-snapshot {\n        surfaces: list<attach-surface-summary>,\n        revision: u64,\n    }\n\n    @state events attach-layout-snapshot;\n}\n" , export : export_schema , imports : {
+            scene : {
+                schema : :: bmux_scene_protocol :: export_schema , crate_path : :: bmux_scene_protocol
+            }
+            ,
+        }
+    }
+    , 0usize
+}
+

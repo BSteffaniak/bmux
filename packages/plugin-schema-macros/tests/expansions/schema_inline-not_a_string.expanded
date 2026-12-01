@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "expected string literal"
+}
+

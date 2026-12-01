@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " File output locations for generated kiosk assets."] # [serde (default)] pub struct KioskFilesConfig {
+    # [doc = " Destination path for generated sshd include content."] pub sshd_include_path : Option < PathBuf > , # [doc = " Destination directory for generated wrapper scripts."] pub wrapper_dir : Option < PathBuf > ,
+}
+

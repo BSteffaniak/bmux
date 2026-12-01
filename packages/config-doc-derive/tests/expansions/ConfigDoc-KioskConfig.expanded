@@ -1,0 +1,65 @@
+impl bmux_config_doc :: ConfigDocSchema for KioskConfig {
+    fn section_name () -> & 'static str {
+        "kiosk"
+    }
+    fn section_description () -> & 'static str {
+        "Kiosk profile configuration for SSH-first locked sessions."
+    }
+    fn field_docs () -> :: std :: vec :: Vec < bmux_config_doc :: FieldDoc > {
+        :: std :: vec ! [bmux_config_doc :: FieldDoc {
+            toml_key : "defaults" , type_display : "string" , description : "Shared defaults inherited by all kiosk profiles." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Inline {
+                fields : < KioskDefaultsConfig as bmux_config_doc :: ConfigDocSchema > :: field_docs () , defaults : < KioskDefaultsConfig as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "profiles" , type_display : "table" , description : "Named kiosk profile overrides." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Map {
+                key_placeholder : "<name>" , value_fields : < KioskProfileConfig as bmux_config_doc :: ConfigDocSchema > :: field_docs () , value_defaults : < KioskProfileConfig as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        , bmux_config_doc :: FieldDoc {
+            toml_key : "files" , type_display : "string" , description : "Optional file output locations used by `bmux kiosk init`." , enum_values : None , nested : Some (bmux_config_doc :: NestedFieldDoc :: Inline {
+                fields : < KioskFilesConfig as bmux_config_doc :: ConfigDocSchema > :: field_docs () , defaults : < KioskFilesConfig as bmux_config_doc :: ConfigDocSchema > :: default_values () ,
+            }
+            ) ,
+        }
+        ]
+    }
+    fn default_values () -> :: std :: collections :: BTreeMap < String , String > {
+        let d = < Self as :: std :: default :: Default > :: default () ;
+        let mut m = :: std :: collections :: BTreeMap :: new () ;
+        m . insert ("defaults" . to_string () , bmux_toml :: to_value (& d . defaults) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("profiles" . to_string () , bmux_toml :: to_value (& d . profiles) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m . insert ("files" . to_string () , bmux_toml :: to_value (& d . files) . map (| v | {
+            if v . is_table () || v . is_array () {
+                bmux_toml :: to_string_pretty (& v) . unwrap_or_default () . trim () . to_string ()
+            }
+            else {
+                let s = v . to_string () ;
+                s . trim_matches ('"') . to_string ()
+            }
+        }
+        ) . unwrap_or_else (| _ | "—" . to_string ()) ,) ;
+        m
+    }
+}
+

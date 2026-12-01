@@ -1,0 +1,5 @@
+// bmux/packages/codec-derive/tests/flatten_equivalence.rs
+# [doc = " Domain enum: worktree requests."] # [serde (rename_all = "snake_case")] enum WorktreeRequest {
+    ListWorktrees (WorktreeList) ,
+}
+

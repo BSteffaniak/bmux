@@ -1,0 +1,4 @@
+# [serde (rename_all = "kebab-case")] enum Request {
+    ListAll , OneMore
+}
+

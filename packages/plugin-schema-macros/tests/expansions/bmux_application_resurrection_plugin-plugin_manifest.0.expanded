@@ -1,0 +1,10 @@
+:: bmux_application_resurrection_plugin_api :: export_schema ! {
+    :: bmux_plugin_schema_macros :: __schema_package , {
+        source : "" , manifest : true , package : {
+            schema : :: bmux_application_resurrection_plugin_api :: export_schema , crate_path : :: bmux_application_resurrection_plugin_api
+        }
+        , imports : {}
+    }
+    , 0
+}
+

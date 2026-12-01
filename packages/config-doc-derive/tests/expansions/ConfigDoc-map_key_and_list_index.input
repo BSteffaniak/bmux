@@ -1,0 +1,4 @@
+pub struct S {
+    # [doc = " Doc."] # [config_doc (nested , map_key = "<name>" , list_index = "<i>")] pub m : BTreeMap < String , Inner >
+}
+

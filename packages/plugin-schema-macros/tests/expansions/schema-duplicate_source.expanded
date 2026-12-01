@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "unknown or duplicate schema argument; expected `source`, `export`, `manifest`, or `imports`"
+}
+

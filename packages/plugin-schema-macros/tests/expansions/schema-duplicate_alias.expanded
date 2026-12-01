@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "duplicate import alias"
+}
+

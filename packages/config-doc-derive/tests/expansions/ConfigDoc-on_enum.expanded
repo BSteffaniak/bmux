@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "ConfigDoc can only be derived for structs"
+}
+

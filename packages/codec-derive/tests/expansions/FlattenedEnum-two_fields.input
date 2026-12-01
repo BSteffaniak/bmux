@@ -1,0 +1,4 @@
+enum E {
+    # [flattened] A (AReq , BReq)
+}
+

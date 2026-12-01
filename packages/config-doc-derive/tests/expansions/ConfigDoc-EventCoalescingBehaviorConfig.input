@@ -1,0 +1,5 @@
+// bmux/packages/config/src/lib.rs
+# [doc = " Attach event burst coalescing behavior."] # [config_doc (section = "behavior.event_coalescing")] # [serde (default)] pub struct EventCoalescingBehaviorConfig {
+    # [doc = " Maximum ready server events to drain before rendering one attach frame."] pub max_events_per_frame : usize ,
+}
+

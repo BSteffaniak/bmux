@@ -1,0 +1,9 @@
+// macro: schema
+// crate: bmux/packages/plugin-schema-macros
+// version: 0.0.1-alpha.4
+source : "s.bpdl" , imports : {
+    a : {
+        source : "a.bpdl" , schema : :: a :: export_schema , crate_path : :: a
+    }
+}
+

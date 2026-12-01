@@ -1,0 +1,8 @@
+// bmux/packages/codec-derive/tests/flatten_equivalence.rs
+# [doc = " Domain enum: permission requests."] # [serde (rename_all = "snake_case")] enum PermissionRequest {
+    ListPermissions , ResolvePermission {
+        permission_id : String , approved : bool , remember : bool ,
+    }
+    ,
+}
+

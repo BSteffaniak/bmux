@@ -1,0 +1,4 @@
+:: core :: compile_error ! {
+    "schema! requires a `source:` field"
+}
+

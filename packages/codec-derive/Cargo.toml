@@ -18,17 +18,7 @@ default          = []
 fail-on-warnings = []
 
 [dependencies]
-proc-macro2 = { workspace = true, features = ["proc-macro"] }
-quote = { workspace = true, features = ["proc-macro"] }
-syn = { workspace = true, features = [
-    "clone-impls",
-    "derive",
-    "extra-traits",
-    "full",
-    "parsing",
-    "printing",
-    "proc-macro",
-] }
+switchy_macro_toolkit = { workspace = true }
 
 [dev-dependencies]
 bmux_codec = { workspace = true }
