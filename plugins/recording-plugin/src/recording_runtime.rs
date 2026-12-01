@@ -1,6 +1,6 @@
 pub(crate) mod writer_ack;
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_recording_protocol::{
     DisplayTrackEnvelope, DisplayTrackEvent, RECORDING_FORMAT_VERSION,
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
@@ -121,7 +121,7 @@ pub enum RecordingCutError {
 }
 
 #[must_use]
-pub fn cut_missing_active_recording_dir(error: &anyhow::Error) -> Option<PathBuf> {
+pub fn cut_missing_active_recording_dir(error: &bmux_error::Error) -> Option<PathBuf> {
     error
         .downcast_ref::<RecordingCutError>()
         .map(|error| match error {
@@ -187,7 +187,7 @@ impl RecordingRuntime {
         event_kinds: Vec<RecordingEventKind>,
     ) -> Result<RecordingSummary> {
         if self.active.is_some() {
-            anyhow::bail!("recording already active")
+            bmux_error::bail!("recording already active")
         }
 
         crate::durable::private_directory(&self.root_dir).with_context(|| {
@@ -299,23 +299,23 @@ impl RecordingRuntime {
     /// Returns an error if no recording is active or the writer thread panicked.
     pub fn stop(&mut self, recording_id: Option<Uuid>) -> Result<RecordingSummary> {
         let Some(mut active) = self.active.take() else {
-            anyhow::bail!("no active recording")
+            bmux_error::bail!("no active recording")
         };
 
         if let Some(id) = recording_id
             && id != active.id
         {
             self.active = Some(active);
-            anyhow::bail!("active recording id does not match requested id")
+            bmux_error::bail!("active recording id does not match requested id")
         }
 
         drop(active.sender);
         let Some(writer) = active.writer.take() else {
-            anyhow::bail!("recording writer missing")
+            bmux_error::bail!("recording writer missing")
         };
         writer
             .join()
-            .map_err(|_| anyhow::anyhow!("recording writer thread panicked"))?
+            .map_err(|_| bmux_error::err!("recording writer thread panicked"))?
     }
 
     pub fn status(&self) -> RecordingStatus {
@@ -389,7 +389,7 @@ impl RecordingRuntime {
         let recording_dir = self.root_dir.join(recording_id.to_string());
         let manifest_path = recording_dir.join(MANIFEST_FILE_NAME);
         if !manifest_path.exists() {
-            anyhow::bail!("recording not found: {recording_id}")
+            bmux_error::bail!("recording not found: {recording_id}")
         }
         let summary = read_manifest(&manifest_path)?;
 
@@ -496,7 +496,7 @@ impl RecordingRuntime {
             payload,
         };
         if active.capture_failed.load(Ordering::SeqCst) {
-            anyhow::bail!("recording capture previously failed; output is incomplete");
+            bmux_error::bail!("recording capture previously failed; output is incomplete");
         }
         let encoded_size = bmux_codec::to_vec(&envelope)
             .context("failed encoding bounded recording event")?
@@ -507,14 +507,14 @@ impl RecordingRuntime {
                 &active.progress,
                 "recording event exceeds bounded capture payload limit",
             );
-            anyhow::bail!("recording event exceeds bounded capture payload limit");
+            bmux_error::bail!("recording event exceeds bounded capture payload limit");
         }
         // The independent writer never takes the runtime lock. Blocking here
         // applies bounded backpressure rather than silently dropping output.
         if let Err(error) = active.sender.send(envelope) {
             active.capture_failed.store(true, Ordering::SeqCst);
             writer_ack::fail(&active.progress, "recording capture queue unavailable");
-            anyhow::bail!("recording capture queue unavailable: {error}; output is incomplete");
+            bmux_error::bail!("recording capture queue unavailable: {error}; output is incomplete");
         }
         Ok(true)
     }
@@ -568,7 +568,7 @@ impl RecordingRuntime {
         let active = self
             .active
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no active recording available for cut"))?;
+            .ok_or_else(|| bmux_error::err!("no active recording available for cut"))?;
         if !active.path.is_dir() {
             let stale_path = active.path.clone();
             let stale_id = active.id;
@@ -636,7 +636,7 @@ pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary>
             && !(plan.without_input && event.kind == RecordingEventKind::PaneInputRaw)
     });
     if events.is_empty() {
-        anyhow::bail!("rolling recording has no events in the requested window")
+        bmux_error::bail!("rolling recording has no events in the requested window")
     }
 
     let first_mono_ns = events.first().map_or(0, |event| event.mono_ns);
@@ -713,10 +713,10 @@ fn resolve_cut_window(
     let (start_epoch_ms, end_epoch_ms) = match window {
         CutWindow::LastSeconds(seconds) => {
             let seconds = seconds.or(rolling_window_secs).ok_or_else(|| {
-                anyhow::anyhow!("recording cut requires rolling recording mode to be enabled")
+                bmux_error::err!("recording cut requires rolling recording mode to be enabled")
             })?;
             if seconds == 0 {
-                anyhow::bail!("recording cut window must be greater than zero seconds")
+                bmux_error::bail!("recording cut window must be greater than zero seconds")
             }
             (now_ms.saturating_sub(seconds.saturating_mul(1000)), now_ms)
         }
@@ -726,12 +726,12 @@ fn resolve_cut_window(
         } => {
             let end_epoch_ms = end_epoch_ms.unwrap_or(now_ms);
             if end_epoch_ms > now_ms {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "recording cut end {end_epoch_ms} is in the future (now {now_ms}); cut after it has passed"
                 )
             }
             if start_epoch_ms >= end_epoch_ms {
-                anyhow::bail!("recording cut start must be before its end")
+                bmux_error::bail!("recording cut start must be before its end")
             }
             (start_epoch_ms, end_epoch_ms)
         }
@@ -749,7 +749,7 @@ fn normalize_recording_name(name: Option<String>) -> Result<Option<String>> {
     };
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("recording name cannot be empty")
+        bmux_error::bail!("recording name cannot be empty")
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -926,7 +926,7 @@ fn persist_event_and_acknowledge_output(
     progress: &writer_ack::WriterPublisher,
 ) -> Result<()> {
     write_frame(writer, event)
-        .map_err(|error| anyhow::anyhow!("recording write_frame failed: {error}"))?;
+        .map_err(|error| bmux_error::err!("recording write_frame failed: {error}"))?;
     let has_raw_sink = raw.is_some();
     append_live_output(raw, event)?;
     flush_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
@@ -1004,7 +1004,7 @@ fn finalize_writer(
     writer.flush()?;
     writer.get_ref().sync_all()?;
     if capture_failed.load(Ordering::SeqCst) {
-        anyhow::bail!("recording capture failed; refusing successful finalization");
+        bmux_error::bail!("recording capture failed; refusing successful finalization");
     }
     summary.event_count = counters.0.load(Ordering::SeqCst);
     summary.payload_bytes = counters.1.load(Ordering::SeqCst);
@@ -1044,8 +1044,8 @@ fn prepare_writer_files(
         }
         Err(error) => {
             let message = format!("failed opening segment {}: {error}", segment_path.display());
-            let _ = ready.send(Err(anyhow::anyhow!(message.clone())));
-            anyhow::bail!(message);
+            let _ = ready.send(Err(bmux_error::Error::msg(message.clone())));
+            return Err(bmux_error::Error::msg(message));
         }
     };
     Ok((file, raw))
@@ -1129,7 +1129,7 @@ fn read_recording_events(path: &Path) -> Result<Vec<RecordingEventEnvelope>> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("failed reading recording segment {}", path.display()))?;
     let result = read_frames::<RecordingEventEnvelope>(&bytes).map_err(|error| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "failed parsing recording segment {}: {error}",
             path.display()
         )
@@ -1160,7 +1160,7 @@ fn write_recording_events_with_rotation(
 
     for event in events {
         write_frame(&mut writer, event)
-            .map_err(|error| anyhow::anyhow!("recording cut write_frame failed: {error}"))?;
+            .map_err(|error| bmux_error::err!("recording cut write_frame failed: {error}"))?;
         segment_bytes = segment_bytes.saturating_add(payload_size(&event.payload));
         if segment_limit_bytes > 0 && segment_bytes >= segment_limit_bytes {
             writer.flush()?;
@@ -1439,7 +1439,7 @@ fn copy_display_tracks_for_cut(
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("failed reading display track {}", path.display()))?;
             let result = read_frames::<DisplayTrackEnvelope>(&bytes).map_err(|error| {
-                anyhow::anyhow!("failed parsing display track {}: {error}", path.display())
+                bmux_error::err!("failed parsing display track {}: {error}", path.display())
             })?;
             frames.extend(result.frames);
         }
@@ -1463,7 +1463,7 @@ fn copy_display_tracks_for_cut(
         );
         for frame in &output {
             write_frame(&mut writer, frame).map_err(|error| {
-                anyhow::anyhow!("failed writing cut display track frame: {error}")
+                bmux_error::err!("failed writing cut display track frame: {error}")
             })?;
         }
         writer.flush()?;

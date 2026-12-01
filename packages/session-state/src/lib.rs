@@ -7,7 +7,7 @@
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_session_models::{ClientId, Session, SessionId, SessionInfo};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -118,16 +118,16 @@ impl SessionManagerReader for NoopSessionManager {
 
 impl SessionManagerWriter for NoopSessionManager {
     fn create_session(&self, _name: Option<String>) -> Result<SessionId> {
-        Err(anyhow::anyhow!("sessions plugin not active"))
+        Err(bmux_error::err!("sessions plugin not active"))
     }
     fn insert_session(&self, _session: Session) -> Result<()> {
-        Err(anyhow::anyhow!("sessions plugin not active"))
+        Err(bmux_error::err!("sessions plugin not active"))
     }
     fn rename_session(&self, _session_id: SessionId, _name: String) -> Result<()> {
-        Err(anyhow::anyhow!("sessions plugin not active"))
+        Err(bmux_error::err!("sessions plugin not active"))
     }
     fn remove_session(&self, _session_id: SessionId) -> Result<()> {
-        Err(anyhow::anyhow!("sessions plugin not active"))
+        Err(bmux_error::err!("sessions plugin not active"))
     }
     fn add_client(&self, _session_id: SessionId, _client_id: ClientId) {}
     fn remove_client(&self, _session_id: SessionId, _client_id: &ClientId) {}

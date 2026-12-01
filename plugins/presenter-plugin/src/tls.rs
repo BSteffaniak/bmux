@@ -1,5 +1,5 @@
 //! Plugin-local file policy; runtime owns TLS configuration construction.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use std::{io::Read, path::Path, sync::Arc};
 
 pub(crate) fn server(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>> {

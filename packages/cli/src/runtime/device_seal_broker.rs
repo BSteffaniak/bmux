@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{ConnectionContext, ConnectionPolicyScope, connect_with_context};

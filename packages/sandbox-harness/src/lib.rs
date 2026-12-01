@@ -2,9 +2,9 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-use anyhow::{Context, Result};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use bmux_server::BmuxServer;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,7 +98,7 @@ impl SandboxHarness {
     pub async fn connect(&self, label: &str) -> Result<BmuxClient> {
         BmuxClient::connect_with_paths(&self.paths, label)
             .await
-            .map_err(|error| anyhow::anyhow!("failed connecting to sandbox server: {error}"))
+            .map_err(|error| bmux_error::err!("failed connecting to sandbox server: {error}"))
     }
 
     /// Return the sandbox configuration paths.
@@ -179,7 +179,7 @@ impl SandboxHarness {
         if let Ok(join_result) = switchy_async::time::timeout(SHUTDOWN_TIMEOUT, &mut task).await {
             match join_result {
                 Ok(run_result) => run_result.context("sandbox server exited with error"),
-                Err(error) => Err(anyhow::anyhow!("sandbox server task join failed: {error}")),
+                Err(error) => Err(bmux_error::err!("sandbox server task join failed: {error}")),
             }
         } else {
             task.abort();
@@ -323,7 +323,7 @@ async fn wait_for_server_ready(paths: &ConfigPaths, timeout: Duration) -> Result
                 poll_delay = poll_delay.saturating_mul(2).min(Duration::from_millis(250));
             }
             Err(error) => {
-                return Err(anyhow::anyhow!(
+                return Err(bmux_error::err!(
                     "sandbox server not ready within {}s: {error}",
                     timeout.as_secs()
                 ));

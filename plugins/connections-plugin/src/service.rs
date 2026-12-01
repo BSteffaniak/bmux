@@ -13,7 +13,7 @@ use std::time::Duration;
 
 const MAX_EVENT_WAIT: Duration = Duration::from_secs(30);
 
-fn failed(code: &str) -> impl Fn(anyhow::Error) -> ServiceResponse + '_ {
+fn failed(code: &str) -> impl Fn(bmux_error::Error) -> ServiceResponse + '_ {
     move |error| ServiceResponse::error(code, format!("{error:#}"))
 }
 

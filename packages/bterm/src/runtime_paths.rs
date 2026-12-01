@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context as _, Result, ensure};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context as _, Result, ensure};
 
 /// Bterm's own locations, independent of host BMUX selectors and runtime roots.
 /// Capturing these paths never creates directories or opens a companion.
@@ -377,7 +377,7 @@ fn boot_identity() -> Result<String> {
             .to_owned()
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    anyhow::bail!("boot-scoped managed runtimes require Linux or macOS");
+    bmux_error::bail!("boot-scoped managed runtimes require Linux or macOS");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let value = value.trim();

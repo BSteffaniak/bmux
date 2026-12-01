@@ -3,8 +3,8 @@ use super::{
     RunSandboxOptions, SandboxPaths, exit_code_to_u8, read_manifest, resolve_bmux_binary,
     resolve_sandbox_target, sandbox_socket_alive,
 };
-use anyhow::{Context, Result, bail};
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;

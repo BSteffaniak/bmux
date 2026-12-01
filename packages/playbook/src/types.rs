@@ -86,20 +86,20 @@ impl PlaybookConfig {
     /// Validate explicit application inputs without reading or exposing values.
     /// # Errors
     /// Rejects runtime selectors, excessive declarations, and ambiguous bindings.
-    pub fn validate_application_inputs(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
+    pub fn validate_application_inputs(&self) -> bmux_error::Result<()> {
+        bmux_error::ensure!(
             self.env_from.len() + self.resources.len() <= 32,
             "too many application inputs"
         );
         for name in self.env_from.iter().chain(self.resources.keys()) {
             validate_application_env_name(name)?;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !self.env.contains_key(name),
                 "application input conflicts with literal environment"
             );
         }
         for name in self.resources.keys() {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !self.env_from.contains(name),
                 "resource conflicts with imported environment"
             );
@@ -113,18 +113,18 @@ impl PlaybookConfig {
     pub fn application_environment(
         &self,
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
-    ) -> anyhow::Result<BTreeMap<String, String>> {
+    ) -> bmux_error::Result<BTreeMap<String, String>> {
         self.validate_application_inputs()?;
         let mut environment = self.env.clone();
         let mut bytes = 0;
         for name in &self.env_from {
             if let Some(value) = lookup(name) {
                 bytes += value.len();
-                anyhow::ensure!(bytes <= 64 * 1024, "application environment exceeds limit");
+                bmux_error::ensure!(bytes <= 64 * 1024, "application environment exceeds limit");
                 let value = value
                     .into_string()
-                    .map_err(|_| anyhow::anyhow!("application environment must be UTF-8"))?;
-                anyhow::ensure!(
+                    .map_err(|_| bmux_error::err!("application environment must be UTF-8"))?;
+                bmux_error::ensure!(
                     !value.contains('\0'),
                     "invalid application environment value"
                 );
@@ -132,14 +132,14 @@ impl PlaybookConfig {
             }
         }
         for (name, path) in &self.resources {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 path.is_absolute(),
                 "resource requires file-based resolution"
             );
             environment.insert(
                 name.clone(),
                 path.to_str()
-                    .ok_or_else(|| anyhow::anyhow!("resource path must be UTF-8"))?
+                    .ok_or_else(|| bmux_error::err!("resource path must be UTF-8"))?
                     .to_owned(),
             );
         }
@@ -162,8 +162,8 @@ impl PlaybookConfig {
 /// Validate a name usable for an explicit application input, not host configuration.
 /// # Errors
 /// Rejects runtime/configuration and interpreter injection names.
-pub fn validate_application_env_name(name: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
+pub fn validate_application_env_name(name: &str) -> bmux_error::Result<()> {
+    bmux_error::ensure!(
         !name.is_empty()
             && name.len() <= 128
             && name.as_bytes()[0].is_ascii_uppercase()

@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
 use bmux_cli_schema::SandboxEnvModeArg;
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -1084,7 +1084,7 @@ pub(super) fn run_sandbox_open(
 }
 
 pub(super) async fn run_sandbox_triage(options: TriageSandboxOptions<'_>) -> Result<u8> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !(options.json && options.rerun),
         "sandbox triage --json cannot be combined with --rerun"
     );
@@ -1326,12 +1326,12 @@ pub(super) async fn run_sandbox_rerun(options: RerunSandboxOptions<'_>) -> Resul
         options.inspect.source_filter,
         &collection.candidates,
     )?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !root.join("development.json").exists(),
         "use `sandbox attach` to reconnect, or `sandbox dev --inherit-config` for a fresh development sandbox"
     );
     let manifest = read_manifest(&root)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !manifest.command.is_empty(),
         "sandbox manifest '{}' has no command to rerun",
         manifest.id
@@ -1383,7 +1383,7 @@ fn resolve_inspect_target(
         return resolve_latest_sandbox(latest_failed, source_filter, candidates);
     }
 
-    anyhow::bail!("{command} target required (provide <id|path>, --latest, or --latest-failed)")
+    bmux_error::bail!("{command} target required (provide <id|path>, --latest, or --latest-failed)")
 }
 
 fn resolve_latest_sandbox(
@@ -1413,25 +1413,25 @@ fn resolve_latest_sandbox(
         let known_sources = format_known_sources(candidates);
         if source_total == 0 {
             if known_sources.is_empty() {
-                anyhow::bail!("no sandboxes found for source {source}");
+                bmux_error::bail!("no sandboxes found for source {source}");
             }
-            anyhow::bail!(
+            bmux_error::bail!(
                 "no sandboxes found for source {source}; available sources: {known_sources}"
             );
         }
         if failed_only {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "no failed sandboxes found for source {source}; try --latest --source {source}"
             );
         }
-        anyhow::bail!("no sandboxes found for source {source}");
+        bmux_error::bail!("no sandboxes found for source {source}");
     }
 
     if failed_only {
-        anyhow::bail!("no failed sandboxes found");
+        bmux_error::bail!("no failed sandboxes found");
     }
 
-    anyhow::bail!("no sandboxes found")
+    bmux_error::bail!("no sandboxes found")
 }
 
 pub(super) fn run_sandbox_doctor(
@@ -1725,7 +1725,7 @@ pub(super) fn run_sandbox_verify_bundle(bundle_dir: &str, strict: bool, json: bo
 }
 
 fn load_bundle_verify_report(bundle_root: &Path, strict: bool) -> Result<BundleVerifyReport> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         bundle_root.is_dir(),
         "sandbox bundle directory not found: {}",
         bundle_root.display()
@@ -2209,7 +2209,7 @@ fn collect_directory_hash_entries(
         }
 
         let digest = file_sha256_hex(&entry_path)
-            .ok_or_else(|| anyhow::anyhow!("failed hashing {}", entry_path.display()))?;
+            .ok_or_else(|| bmux_error::err!("failed hashing {}", entry_path.display()))?;
         let relative = entry_path
             .strip_prefix(root)
             .map_or_else(|_| entry_path.clone(), PathBuf::from)
@@ -3028,7 +3028,7 @@ fn resolve_sandbox_target(target: &str) -> Result<PathBuf> {
             .take(5)
             .collect::<Vec<_>>()
             .join(", ");
-        anyhow::bail!(
+        bmux_error::bail!(
             "sandbox target '{target}' is ambiguous; matches: {suggestions}; use a full id or absolute path"
         );
     }
@@ -3041,9 +3041,9 @@ fn resolve_sandbox_target(target: &str) -> Result<PathBuf> {
         .collect::<Vec<_>>();
 
     if suggestions.is_empty() {
-        anyhow::bail!("sandbox target not found: {target}");
+        bmux_error::bail!("sandbox target not found: {target}");
     }
-    anyhow::bail!(
+    bmux_error::bail!(
         "sandbox target not found: {target}; did you mean: {}",
         suggestions.join(", ")
     )
@@ -3330,7 +3330,7 @@ fn resolve_bmux_binary(bmux_bin: Option<&str>) -> Result<PathBuf> {
 fn resolve_explicit_binary(path: &str) -> Result<PathBuf> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("--bmux-bin requires a non-empty path");
+        bmux_error::bail!("--bmux-bin requires a non-empty path");
     }
     let candidate = PathBuf::from(trimmed);
     let resolved = if candidate.is_absolute() {
@@ -3341,7 +3341,7 @@ fn resolve_explicit_binary(path: &str) -> Result<PathBuf> {
             .join(candidate)
     };
     if !resolved.exists() {
-        anyhow::bail!("--bmux-bin path does not exist: {}", resolved.display());
+        bmux_error::bail!("--bmux-bin path does not exist: {}", resolved.display());
     }
     Ok(resolved)
 }

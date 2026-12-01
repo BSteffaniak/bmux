@@ -1,4 +1,4 @@
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_cli_schema::{
     Command, ConfigCommand, ConfigProfilesCommand, ConfigScopeCommand, KeymapCommand, LogsCommand,
     RecordingEventKindArg, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg, SandboxStatusArg,
@@ -161,7 +161,7 @@ async fn dispatch_server_start(
             )
             .await
         }
-        _ => anyhow::bail!("server-start dispatcher received another command"),
+        _ => bmux_error::bail!("server-start dispatcher received another command"),
     }
 }
 
@@ -304,7 +304,7 @@ pub(super) async fn dispatch_built_in_command(
 ) -> Result<u8> {
     startup_future_marker("dispatch.first_poll", 0);
     if !cfg!(feature = "device-seal") && matches!(command, Command::DeviceSealBroker) {
-        anyhow::bail!("device-seal broker is disabled");
+        bmux_error::bail!("device-seal broker is disabled");
     }
     let handler = built_in_handler_for_command(command);
     let _descriptor = built_in_command_by_handler(handler);
@@ -331,7 +331,7 @@ pub(super) async fn dispatch_built_in_command(
             if let Some(socket) = observer_socket {
                 let session_id = target
                     .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("observer requires a session UUID"))?
+                    .ok_or_else(|| bmux_error::err!("observer requires a session UUID"))?
                     .parse::<switchy_uuid::Uuid>()?;
                 let client = super::connect_with_context(
                     super::ConnectionPolicyScope::Normal,
@@ -351,7 +351,7 @@ pub(super) async fn dispatch_built_in_command(
             #[cfg(not(feature = "web"))]
             {
                 let _ = (web_port, web_auth, web_host, web_public_host, web_allowed_hosts);
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     !(*web || *web_only || web_assets.is_some()),
                     "browser presentation (--web, --web-only, --web-assets) is not available: \
                      this bmux was built without the `web` feature"

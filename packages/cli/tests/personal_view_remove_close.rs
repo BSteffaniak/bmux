@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -200,7 +200,7 @@ fn host(paths: &ConfigPaths) -> Result<(NativeAttachHandle, NativeAttachHost, Fr
             .collect();
         *sink
             .lock()
-            .map_err(|_| anyhow::anyhow!("frame capture poisoned"))? = rows;
+            .map_err(|_| bmux_error::err!("frame capture poisoned"))? = rows;
         Ok(())
     })?;
     host.set_config_paths(paths.clone());
@@ -245,7 +245,7 @@ async fn raw_attach(paths: &ConfigPaths, session: Uuid) -> Result<(BmuxClient, U
     let mut raw = connect_as(paths, Uuid::new_v4()).await?;
     let client_id = bmux_clients_plugin_api::clients_state::client::current_client(&mut raw)
         .await?
-        .map_err(|error| anyhow::anyhow!("current client: {error:?}"))?
+        .map_err(|error| bmux_error::err!("current client: {error:?}"))?
         .id;
     let grant = attach::attach_session(
         &mut raw,
@@ -256,16 +256,16 @@ async fn raw_attach(paths: &ConfigPaths, session: Uuid) -> Result<(BmuxClient, U
         true,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("raw attach grant: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("raw attach grant: {error:?}"))?;
     attach::attach_open(&mut raw, session, grant.token)
         .await?
-        .map_err(|error| anyhow::anyhow!("raw attach open: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("raw attach open: {error:?}"))?;
     let pane = bmux_pane_runtime_plugin_api::pane_runtime_state::client::list_panes(
         &mut raw,
         Some(session),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("list panes: {error:?}"))?
+    .map_err(|error| bmux_error::err!("list panes: {error:?}"))?
     .panes
     .first()
     .context("attached session has no pane")?
@@ -302,7 +302,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<(Uuid, Uuid)
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     let session = ack.session_id.context("created tab has no session")?;
     Ok((ack.id, session))
 }
@@ -469,7 +469,7 @@ async fn exercise() -> Result<()> {
                 false,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("kill beta: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("kill beta: {error:?}"))?;
             wait_bar(&frame_b, "b", &["alpha", "gamma"], &["beta"]).await?;
             wait_bar(&frame_a, "a", &["alpha", "gamma"], &["beta"]).await?;
             wait_attached(&c, gamma_session, "c").await?;
@@ -515,21 +515,21 @@ async fn exercise() -> Result<()> {
             let (mut raw, raw_client, raw_pane) = raw_attach(&paths, gamma_session).await?;
             raw_input(&mut raw, gamma_session, raw_pane, "raw-before")
                 .await?
-                .map_err(|error| anyhow::anyhow!("raw input before clear: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("raw input before clear: {error:?}"))?;
             wait_text(&frame_b, "b", "got:raw-before").await?;
             bmux_contexts_plugin_api::contexts_client_selection_v1::client::clear_for_client(
                 &mut control,
                 raw_client,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("clear raw selection: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("clear raw selection: {error:?}"))?;
             match raw_input(&mut raw, gamma_session, raw_pane, "raw-cleared").await? {
                 Err(
                     bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneCommandError::Denied {
                         reason,
                     },
                 ) if reason.contains("no input target") => {}
-                other => anyhow::bail!("cleared client's pane input was not refused: {other:?}"),
+                other => bmux_error::bail!("cleared client's pane input was not refused: {other:?}"),
             }
             bmux_contexts_plugin_api::contexts_client_selection_v1::client::select_for_client(
                 &mut control,
@@ -537,10 +537,10 @@ async fn exercise() -> Result<()> {
                 gamma,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("reselect raw client: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("reselect raw client: {error:?}"))?;
             raw_input(&mut raw, gamma_session, raw_pane, "raw-resumed")
                 .await?
-                .map_err(|error| anyhow::anyhow!("raw input after reselect: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("raw input after reselect: {error:?}"))?;
             wait_text(&frame_b, "b", "got:raw-resumed").await?;
             ensure!(
                 !frame_contains(&frame_b, "raw-cleared"),
@@ -572,7 +572,7 @@ async fn exercise() -> Result<()> {
         for close in closes {
             close?;
         }
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let target = alpha_session.to_string();
     let (outcome_a, outcome_c, outcome_b, checks) =

@@ -1,6 +1,6 @@
 use std::{os::windows::io::AsRawHandle, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use switchy_async::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use windows_sys::Win32::{
     Storage::FileSystem::SECURITY_IDENTIFICATION, System::Pipes::GetNamedPipeServerProcessId,

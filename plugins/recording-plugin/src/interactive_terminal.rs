@@ -2,7 +2,7 @@
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_attach_pipeline::scene_pipeline::UndecoratedGridPresenter;
 use bmux_attach_pipeline::terminal::{TerminalIo, TerminalOptions};
 use bmux_client::BmuxClient;
@@ -55,7 +55,7 @@ impl std::fmt::Display for RestorationObserved {
     }
 }
 
-pub(crate) fn failure_kind(error: &anyhow::Error) -> InteractiveFailureKind {
+pub(crate) fn failure_kind(error: &bmux_error::Error) -> InteractiveFailureKind {
     error
         .downcast_ref::<InteractiveFailureKind>()
         .copied()
@@ -63,7 +63,7 @@ pub(crate) fn failure_kind(error: &anyhow::Error) -> InteractiveFailureKind {
 }
 
 /// None means restoration was not observed; never turn it into success.
-pub(crate) fn terminal_restored(error: &anyhow::Error) -> Option<bool> {
+pub(crate) fn terminal_restored(error: &bmux_error::Error) -> Option<bool> {
     error
         .downcast_ref::<RestorationObserved>()
         .map(|observed| observed.0)
@@ -104,7 +104,7 @@ fn encode_input(event: Event, modes: InputModes) -> Result<Option<Vec<u8>>> {
                 && matches!(key.code, KeyCode::Char('z' | 'Z'))
             {
                 return Err(
-                    anyhow::anyhow!(InteractiveFailureKind::Unsupported).context(
+                    bmux_error::Error::msg(InteractiveFailureKind::Unsupported).context(
                         "outer terminal suspension is unsupported; execution retained for recovery",
                     ),
                 );
@@ -291,17 +291,17 @@ async fn wait_for_post_exit_cleanup(
 ) -> Result<process::RunStatus> {
     let current = process::client::status(client, run_id)
         .await?
-        .map_err(|error| anyhow::anyhow!("recording status: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("recording status: {error:?}"))?;
     if !post_exit_cleanup_complete(&current) {
         process::client::wait(client, run_id, timeout_ms)
             .await?
-            .map_err(|error| anyhow::anyhow!("recording cleanup wait: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("recording cleanup wait: {error:?}"))?;
     }
     // Reconciliation and execution status can straddle EOF. Do not finish from
     // the pre-wait snapshot (or infer EOF from an exit/retirement receipt).
     let current = process::client::status(client, run_id)
         .await?
-        .map_err(|error| anyhow::anyhow!("recording status: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("recording status: {error:?}"))?;
     ensure!(
         post_exit_cleanup_complete(&current),
         "terminal restored; capture/cleanup pending after bounded owner wait; run {} retained at {}; real EOF, drain and cleanup are required before finish",
@@ -325,7 +325,7 @@ async fn recorded_resize(
         dimensions.0, dimensions.1)
         .await.context("recorded resize outcome uncertain; no automatic retry; execution retained")
         .context(InteractiveFailureKind::Transport)?
-        .map_err(|error| anyhow::anyhow!("recorded resize rejected; input suspended: {error:?}"))
+        .map_err(|error| bmux_error::err!("recorded resize rejected; input suspended: {error:?}"))
 }
 
 #[cfg(test)]
@@ -429,7 +429,7 @@ fn queue_control(
 ) -> Result<()> {
     queue
         .lock()
-        .map_err(|_| anyhow::anyhow!("control queue poisoned"))?
+        .map_err(|_| bmux_error::err!("control queue poisoned"))?
         .push(command)?;
     wake.notify_one();
     Ok(())
@@ -453,7 +453,7 @@ async fn drive_controls(
         .await
         .context("human stream open timed out; outcome unknown; no automatic reopen")?
         .context("human stream open outcome unknown; no automatic reopen")?
-        .map_err(|error| anyhow::anyhow!("human stream open: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("human stream open: {error:?}"))?;
     // All paths after open attempt close, including identity/ack failures. The
     // owner retains an idle expiry for a lost open response or broken transport.
     let result: Result<()> = async {
@@ -466,7 +466,7 @@ async fn drive_controls(
             let command = {
                 let mut queue = queue
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("control queue poisoned"))?;
+                    .map_err(|_| bmux_error::err!("control queue poisoned"))?;
                 if queue.closed {
                     break;
                 }
@@ -488,7 +488,7 @@ async fn drive_controls(
                     .await
                     .context("human input timeout; outcome unknown; no retry")?
                     .context("human input transport outcome unknown; no retry")?
-                    .map_err(|error| anyhow::anyhow!("human input: {error:?}; no retry"))?;
+                    .map_err(|error| bmux_error::err!("human input: {error:?}; no retry"))?;
                     validate_human_ack(&ack, &stream, sequence, expected_bytes)?;
                     sequence = sequence
                         .checked_add(1)
@@ -521,8 +521,8 @@ async fn drive_controls(
     let close = switchy_async::time::timeout(Duration::from_secs(2), human::close(client, run_id, stream))
         .await
         .context("human stream close timed out; epoch may remain until idle expiry")
-        .and_then(|value| value.map_err(anyhow::Error::from))
-        .and_then(|value| value.map_err(|error| anyhow::anyhow!("human stream close: {error:?}")));
+        .and_then(|value| value.map_err(bmux_error::Error::from))
+        .and_then(|value| value.map_err(|error| bmux_error::err!("human stream close: {error:?}")));
     match (result, close) {
         (Ok(()), result) => result,
         (Err(error), Ok(())) => Err(error),
@@ -646,7 +646,7 @@ fn spawn_receiving(
             .await
             .context("presentation receiving transport failed")
             .and_then(|value| {
-                value.map_err(|error| anyhow::anyhow!("presentation wait rejected: {error:?}"))
+                value.map_err(|error| bmux_error::err!("presentation wait rejected: {error:?}"))
             });
             match result {
                 Ok(Some(frame)) => {
@@ -670,7 +670,7 @@ fn spawn_receiving(
                 .context("independent status transport failed")
                 .and_then(|value| {
                     value.map_err(|error| {
-                        anyhow::anyhow!("interactive authority unavailable: {error:?}")
+                        bmux_error::err!("interactive authority unavailable: {error:?}")
                     })
                 });
             let failed = result.is_err();
@@ -832,7 +832,7 @@ async fn interact_loop(
     terminal: &mut TerminalIo<std::io::Stdout>,
     run_id: Uuid,
     execution: process::ExecutionRef,
-    stop: impl std::future::Future<Output = anyhow::Error>,
+    stop: impl std::future::Future<Output = bmux_error::Error>,
 ) -> Result<process::RunStatus> {
     switchy_async::pin!(stop);
     let reference = pane::TerminalExecutionRef {
@@ -891,7 +891,7 @@ async fn interact_loop(
             error = &mut stop => return Err(error),
             result = &mut controls => {
                 controls_finished = true;
-                return Err(result.err().unwrap_or_else(|| anyhow::anyhow!("control worker stopped"))
+                return Err(result.err().unwrap_or_else(|| bmux_error::err!("control worker stopped"))
                     .context(format!("{pending} queued/in-flight input effects unresolved; execution retained; no retry")));
             }
             outcome = completed.recv() => {
@@ -1797,7 +1797,7 @@ mod tests {
     #[test]
     fn failure_classification_preserves_chain_and_restoration_evidence() {
         let error = combine_restore::<()>(
-            Err(anyhow::anyhow!("socket gone").context(InteractiveFailureKind::Transport)),
+            Err(bmux_error::err!("socket gone").context(InteractiveFailureKind::Transport)),
             Ok(()),
         )
         .unwrap_err();
@@ -1805,13 +1805,13 @@ mod tests {
         assert_eq!(terminal_restored(&error), Some(true));
         assert!(format!("{error:#}").contains("socket gone"));
         let error = combine_restore::<()>(
-            Err(anyhow::anyhow!("hangup").context(InteractiveFailureKind::Disconnect)),
-            Err(anyhow::anyhow!("restore rejected")),
+            Err(bmux_error::err!("hangup").context(InteractiveFailureKind::Disconnect)),
+            Err(bmux_error::err!("restore rejected")),
         )
         .unwrap_err();
         assert_eq!(failure_kind(&error), InteractiveFailureKind::Restoration);
         assert_eq!(terminal_restored(&error), Some(false));
-        let unknown = anyhow::anyhow!("pre-entry failure");
+        let unknown = bmux_error::err!("pre-entry failure");
         assert_eq!(terminal_restored(&unknown), None);
         assert_eq!(failure_kind(&unknown), InteractiveFailureKind::Operation);
     }
@@ -1834,12 +1834,12 @@ mod tests {
                 .is_err()
         );
         let error = combine_restore::<()>(
-            Err(anyhow::anyhow!("provider lost")),
-            Err(anyhow::anyhow!("restore lost")),
+            Err(bmux_error::err!("provider lost")),
+            Err(bmux_error::err!("restore lost")),
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("provider lost"));
         assert!(format!("{error:#}").contains("restore lost"));
-        assert!(combine_restore(Ok(()), Err(anyhow::anyhow!("restore lost"))).is_err());
+        assert!(combine_restore(Ok(()), Err(bmux_error::err!("restore lost"))).is_err());
     }
 }

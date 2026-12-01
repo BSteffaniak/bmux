@@ -1,5 +1,5 @@
 //! Bounded preparation, performed before presentation or on a preparation worker.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_presenter::custom::RichContent;
 use bmux_presenter::{Block, BlockKind};
 use bmux_presenter_runtime::Asset;
@@ -91,19 +91,19 @@ impl RichAssets {
                 let limit = 64 * 1024 * 1024;
                 let (bytes, width, height) = if asset.bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     let (width, height) = bmux_raster::png_dimensions(&asset.bytes, limit)
-                        .map_err(anyhow::Error::msg)?;
+                        .map_err(bmux_error::Error::msg)?;
                     ensure!(
                         width <= 4096 && height <= 4096,
                         "asset exceeds dimension limits"
                     );
                     bmux_raster::validate_png(&asset.bytes, width, height, limit)
-                        .map_err(anyhow::Error::msg)?;
+                        .map_err(bmux_error::Error::msg)?;
                     (asset.bytes.clone(), width, height)
                 } else {
                     let bytes = bmux_raster::transcode_png(&asset.bytes, 4096, 4096, limit)
-                        .map_err(anyhow::Error::msg)?;
-                    let (width, height) =
-                        bmux_raster::png_dimensions(&bytes, limit).map_err(anyhow::Error::msg)?;
+                        .map_err(bmux_error::Error::msg)?;
+                    let (width, height) = bmux_raster::png_dimensions(&bytes, limit)
+                        .map_err(bmux_error::Error::msg)?;
                     (bytes, width, height)
                 };
                 ImagePayload::Png {

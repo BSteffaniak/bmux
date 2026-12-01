@@ -8,7 +8,7 @@
 //! saved-host connector, runs there.
 use super::{SESSION_ALPN, close, endpoint_addr, erased, path_of};
 use crate::config::RelayPolicy;
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -91,7 +91,7 @@ impl ConnectionManager {
                         super::builder(&secret, &relay, addr, &[])?
                             .bind()
                             .await
-                            .map_err(anyhow::Error::new)
+                            .map_err(bmux_error::Error::new)
                     }
                 };
                 match transport.bind_addr {
@@ -131,12 +131,12 @@ impl ConnectionManager {
             let connecting = endpoint
                 .connect_with_opts(addr, alpn, options)
                 .await
-                .map_err(anyhow::Error::new)?;
-            connecting.await.map_err(anyhow::Error::new)
+                .map_err(bmux_error::Error::new)?;
+            connecting.await.map_err(bmux_error::Error::new)
         };
         tokio::time::timeout(timeout, connect)
             .await
-            .map_err(|_| anyhow::anyhow!("the host did not answer within {}s", timeout.as_secs()))?
+            .map_err(|_| bmux_error::err!("the host did not answer within {}s", timeout.as_secs()))?
             .map_err(|error| error.context("could not reach the host"))
     }
 
@@ -188,7 +188,9 @@ impl ConnectionManager {
                     self.forget(route, &connection).await;
                     // A stale cached connection: dial again once.
                     if attempt == 1 {
-                        return Err(anyhow::Error::new(error).context("open a stream to the host"));
+                        return Err(
+                            bmux_error::Error::new(error).context("open a stream to the host")
+                        );
                     }
                 }
             }

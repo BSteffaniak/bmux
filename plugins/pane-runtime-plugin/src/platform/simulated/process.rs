@@ -51,10 +51,10 @@ pub(crate) fn stop_foreground_group(
 pub(crate) fn send_process_signal(
     process: &bmux_pane_runtime_state::PaneProcessIdentity,
     signal: bmux_pane_runtime_state::PaneProcessSignal,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     use bmux_pane_runtime_state::PaneProcessSignal;
     if super::windows() {
-        anyhow::bail!("pane process signaling is unsupported on this platform");
+        bmux_error::bail!("pane process signaling is unsupported on this platform");
     }
     let signal = match signal {
         PaneProcessSignal::Interrupt => Signal::Interrupt,
@@ -70,7 +70,7 @@ pub(crate) fn send_process_signal(
     } else {
         let pid = process
             .pid
-            .ok_or_else(|| anyhow::anyhow!("pane process identity is not available"))?;
+            .ok_or_else(|| bmux_error::err!("pane process identity is not available"))?;
         simulator::signal_process(pid, signal)?;
     }
     Ok(())

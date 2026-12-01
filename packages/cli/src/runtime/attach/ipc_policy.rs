@@ -106,7 +106,7 @@ pub enum AttachFailureDisposition {
     /// Stop the attachment cleanly for this reason.
     Exit(AttachExitReason),
     /// Stop with this error.
-    Fatal(anyhow::Error),
+    Fatal(bmux_error::Error),
 }
 
 /// Classify a failed client request.
@@ -130,7 +130,7 @@ pub fn classify_attach_ipc_error(error: &ClientError) -> AttachIpcFailure {
 /// step reported it (also behind `context` layers or as another error's
 /// source).
 fn with_client_error<R>(
-    error: &anyhow::Error,
+    error: &bmux_error::Error,
     inspect: impl FnOnce(&ClientError) -> R,
 ) -> Option<R> {
     for cause in error.chain() {
@@ -157,7 +157,7 @@ fn with_client_error<R>(
 /// talks to the server without a typed error (an invalid action, an
 /// unexpected reply): reported, never fatal.
 #[must_use]
-pub fn classify_attach_error(error: &anyhow::Error) -> AttachIpcFailure {
+pub fn classify_attach_error(error: &bmux_error::Error) -> AttachIpcFailure {
     if let Some(failure) = with_client_error(error, classify_attach_ipc_error) {
         return failure;
     }
@@ -171,7 +171,7 @@ pub fn classify_attach_error(error: &anyhow::Error) -> AttachIpcFailure {
 }
 
 /// The text that says what went wrong, without the step labels added around it.
-fn failure_text(error: &anyhow::Error) -> String {
+fn failure_text(error: &bmux_error::Error) -> String {
     with_client_error(error, |client_error| match client_error {
         ClientError::ServerError { message, .. } => message.clone(),
         other => other.to_string(),
@@ -183,7 +183,7 @@ fn failure_text(error: &anyhow::Error) -> String {
 pub fn absorb_attach_failure(
     view_state: &mut AttachViewState,
     op: AttachOp,
-    error: anyhow::Error,
+    error: bmux_error::Error,
 ) -> AttachFailureDisposition {
     // A step may name a more specific one it failed in.
     let op = error.downcast_ref::<AttachOp>().copied().unwrap_or(op);
@@ -266,7 +266,7 @@ macro_rules! attach_try {
             Err(error) => match $crate::runtime::attach::ipc_policy::absorb_attach_failure(
                 &mut $view_state,
                 $op,
-                ::anyhow::Error::from(error),
+                ::bmux_error::Error::from(error),
             ) {
                 $crate::runtime::attach::ipc_policy::AttachFailureDisposition::Continue => None,
                 $crate::runtime::attach::ipc_policy::AttachFailureDisposition::Exit(reason) => {

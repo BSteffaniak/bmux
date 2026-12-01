@@ -15,7 +15,7 @@ use switchy_async::sync::Semaphore;
 
 use crate::platform::{self, StopAction};
 
-type SpawnAuthorization = Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>;
+type SpawnAuthorization = Arc<dyn Fn() -> bmux_error::Result<()> + Send + Sync>;
 
 pub(super) struct ExecutionCapture {
     /// The pane's terminal session, once its leader has been spawned. Its lock is
@@ -195,11 +195,11 @@ impl ExecutionCapture {
     pub(super) fn notify(&self) {
         self.changes.send_replace(());
     }
-    pub(super) fn authorize_spawn(&self) -> anyhow::Result<()> {
+    pub(super) fn authorize_spawn(&self) -> bmux_error::Result<()> {
         let authorization = self
             .spawn_authorization
             .lock()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?
+            .map_err(|error| bmux_error::Error::msg(error.to_string()))?
             .clone();
         if let Some(authorize) = authorization {
             authorize()?;
@@ -219,9 +219,9 @@ impl ExecutionCapture {
     /// Output capture remains pending until the reader observes EOF.
     pub(super) fn finish_owner_retirement(
         &self,
-        end_lifetime: impl FnOnce() -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(
+        end_lifetime: impl FnOnce() -> bmux_error::Result<()>,
+    ) -> bmux_error::Result<()> {
+        bmux_error::ensure!(
             self.terminal_session_ended.load(Ordering::SeqCst),
             "cannot retire an active terminal scope"
         );
@@ -314,11 +314,11 @@ impl ExecutionCapture {
 
     /// End the pane's lifetime: kill whatever still runs in its session unless
     /// the session already ended or was already swept, then release it.
-    pub(super) fn release_session(&self) -> anyhow::Result<()> {
+    pub(super) fn release_session(&self) -> bmux_error::Result<()> {
         let session = self
             .session
             .lock()
-            .map_err(|_| anyhow::anyhow!("terminal session lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("terminal session lock poisoned"))?;
         let Some(control) = session.as_ref() else {
             return Ok(());
         };
@@ -343,13 +343,13 @@ impl ExecutionCapture {
         &self,
         host: &crate::runtime::PaneRuntimeHost,
         action: StopAction,
-    ) -> anyhow::Result<bool> {
+    ) -> bmux_error::Result<bool> {
         // The session lock is the control fence shared with leader exit and
         // retirement: a retired session is never signalled again.
         let session = self
             .session
             .lock()
-            .map_err(|_| anyhow::anyhow!("terminal session lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("terminal session lock poisoned"))?;
         if self.terminal_session_ended.load(Ordering::SeqCst)
             || self.terminal_owner_retired.load(Ordering::SeqCst)
         {
@@ -399,10 +399,10 @@ impl ExecutionCapture {
         let master = self
             .master
             .lock()
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
         let Some(master) = master.as_ref() else {
             if self.managed_program.load(Ordering::SeqCst) {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "managed execution PTY authority released; descendant cleanup requires recovery"
                 );
             }
@@ -416,7 +416,7 @@ impl ExecutionCapture {
             {
                 return Ok(false);
             }
-            anyhow::bail!(
+            bmux_error::bail!(
                 "PTY foreground process-group authority unavailable; descendant cleanup requires recovery"
             );
         };
@@ -750,7 +750,7 @@ pub(crate) fn create(
     host: &crate::runtime::PaneRuntimeHost,
     name: Option<String>,
     options: ProgramOptions,
-    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     // Authorization precedes observing the durable store/runtime installation.
@@ -787,7 +787,7 @@ pub(super) fn create_reserved(
     name: Option<String>,
     options: ProgramOptions,
     reserved: Option<&ExecutionRef>,
-    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     create_reserved_environment(host, name, options, reserved, None, authorize)
 }
@@ -820,7 +820,7 @@ pub(super) fn create_reserved_environment(
     environment: Option<
         Vec<bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry>,
     >,
-    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<ExecutionRef, ExecutionError> {
     let authorize = Arc::new(authorize);
     let id = reserved.map_or_else(
@@ -1831,7 +1831,7 @@ mod tests {
             .store(true, super::Ordering::SeqCst);
         assert!(
             capture
-                .finish_owner_retirement(|| anyhow::bail!("lease failure"))
+                .finish_owner_retirement(|| bmux_error::bail!("lease failure"))
                 .is_err()
         );
         assert!(!capture.terminal_owner_retired.load(super::Ordering::SeqCst));
@@ -2120,7 +2120,7 @@ mod tests {
             rows: 0,
         };
         assert!(matches!(
-            create(host, None, options, |_| Err(anyhow::anyhow!("denied"))),
+            create(host, None, options, |_| Err(bmux_error::err!("denied"))),
             Err(ExecutionError::Denied { .. })
         ));
     }
@@ -2131,7 +2131,7 @@ mod tests {
         let allowed = Arc::new(AtomicBool::new(true));
         let current = Arc::clone(&allowed);
         *capture.spawn_authorization.lock().unwrap() = Some(Arc::new(move || {
-            anyhow::ensure!(current.load(Ordering::SeqCst), "creation revoked");
+            bmux_error::ensure!(current.load(Ordering::SeqCst), "creation revoked");
             Ok(())
         }));
         capture.authorize_spawn().unwrap();

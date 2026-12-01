@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_pty::{PtyCommand, PtyEvent, PtyProcess, PtySize};
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -73,7 +73,7 @@ pub async fn serve_attachment<S: AsyncRead + AsyncWrite + Unpin>(
     let input = async {
         loop {
             match read.read_u8().await? {
-                0 => return Ok::<(), anyhow::Error>(()),
+                0 => return Ok::<(), bmux_error::Error>(()),
                 1 => {
                     let len = usize::from(read.read_u16().await?);
                     let mut buf = vec![0; len];
@@ -85,7 +85,7 @@ pub async fn serve_attachment<S: AsyncRead + AsyncWrite + Unpin>(
                     read.read_exact(&mut buf).await?;
                     control.resize(size_from_bytes(buf))?;
                 }
-                _ => anyhow::bail!("invalid terminal control"),
+                _ => bmux_error::bail!("invalid terminal control"),
             }
         }
     };
@@ -111,7 +111,7 @@ pub async fn serve_attachment<S: AsyncRead + AsyncWrite + Unpin>(
                                     .unwrap_or(1),
                             )
                             .await?;
-                        return Ok::<(), anyhow::Error>(());
+                        return Ok::<(), bmux_error::Error>(());
                     }
                 }
             }

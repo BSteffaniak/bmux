@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -196,7 +196,7 @@ fn host(paths: &ConfigPaths) -> Result<(NativeAttachHandle, NativeAttachHost, Fr
             .collect();
         *sink
             .lock()
-            .map_err(|_| anyhow::anyhow!("frame capture poisoned"))? = rows;
+            .map_err(|_| bmux_error::err!("frame capture poisoned"))? = rows;
         Ok(())
     })?;
     host.set_config_paths(paths.clone());
@@ -241,7 +241,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<(Uuid, Uuid)
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     let session = ack.session_id.context("created tab has no session")?;
     Ok((ack.id, session))
 }
@@ -326,7 +326,7 @@ async fn exercise() -> Result<()> {
             // beta; principal two keeps alpha, beta, gamma.
             let view = views::client::default_view(&mut editor)
                 .await?
-                .map_err(|error| anyhow::anyhow!("default view: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("default view: {error:?}"))?;
             let id_of = |context: Uuid| {
                 view.workspaces
                     .iter()
@@ -344,7 +344,7 @@ async fn exercise() -> Result<()> {
                 Some(id_of(alpha)?),
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("move tab: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("move tab: {error:?}"))?;
             wait_bar(&frame_a, "a", &["gamma", "alpha", "beta"], &[]).await?;
             wait_bar(&frame_b, "b", &["alpha", "beta", "gamma"], &[]).await?;
 
@@ -390,7 +390,7 @@ async fn exercise() -> Result<()> {
         result?;
         close_a?;
         close_b?;
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let target = alpha_session.to_string();
     let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(400), async {

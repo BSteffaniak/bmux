@@ -4,7 +4,7 @@
 //! no locks beyond a short `RwLock`). Every change is written through to redb
 //! before it becomes visible, and published to subscribers (the listener's
 //! live-connection registry).
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -101,7 +101,7 @@ impl TrustStore {
             for entry in table.iter()? {
                 let (key, value) = entry?;
                 let device: Device = serde_json::from_slice(value.value())
-                    .map_err(|_| anyhow::anyhow!("invalid trust store record"))?;
+                    .map_err(|_| bmux_error::err!("invalid trust store record"))?;
                 if device.key != key.value() {
                     bail!("trust store record key mismatch");
                 }

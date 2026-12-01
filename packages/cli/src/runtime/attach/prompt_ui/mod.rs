@@ -11,7 +11,7 @@ use crate::runtime::prompt::{
     PromptField, PromptFormField, PromptFormLayout, PromptFormValue, PromptHostRequest,
     PromptPolicy, PromptRequest, PromptResponse, PromptValue,
 };
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{
     AttachLayer as SurfaceLayer, AttachRect, AttachSurface, AttachSurfaceKind,

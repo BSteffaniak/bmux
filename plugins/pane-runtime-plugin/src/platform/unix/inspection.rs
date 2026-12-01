@@ -8,7 +8,7 @@ pub(crate) fn send_process_signal_command(
     program: &str,
     process: &bmux_pane_runtime_state::PaneProcessIdentity,
     signal: bmux_pane_runtime_state::PaneProcessSignal,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let number = match signal {
         bmux_pane_runtime_state::PaneProcessSignal::Interrupt => "INT",
         bmux_pane_runtime_state::PaneProcessSignal::Terminate => "TERM",
@@ -19,26 +19,26 @@ pub(crate) fn send_process_signal_command(
         .process_group_id
         .map(|group| format!("-{group}"))
         .or_else(|| process.pid.map(|pid| pid.to_string()))
-        .ok_or_else(|| anyhow::anyhow!("pane process identity is not available"))?;
+        .ok_or_else(|| bmux_error::err!("pane process identity is not available"))?;
     let status = std::process::Command::new(program)
         .arg(format!("-{number}"))
         .arg("--")
         .arg(target)
         .status()
-        .map_err(|error| anyhow::anyhow!("failed invoking kill: {error}"))?;
+        .map_err(|error| bmux_error::err!("failed invoking kill: {error}"))?;
     if status.success() {
         Ok(())
     } else if let Some(code) = status.code() {
-        anyhow::bail!("kill -{number} failed with exit code {code}")
+        bmux_error::bail!("kill -{number} failed with exit code {code}")
     } else {
-        anyhow::bail!("kill -{number} was terminated before completion")
+        bmux_error::bail!("kill -{number} was terminated before completion")
     }
 }
 
 pub(crate) fn send_process_signal(
     process: &bmux_pane_runtime_state::PaneProcessIdentity,
     signal: bmux_pane_runtime_state::PaneProcessSignal,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     send_process_signal_command("kill", process, signal)
 }
 

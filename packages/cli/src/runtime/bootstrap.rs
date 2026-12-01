@@ -1,5 +1,5 @@
 use crate::connection::CliAttachEndpointConnector;
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_cli_schema::LogLevel;
 use bmux_client::{BmuxClient, ClientError};
 use bmux_clients_plugin_api::clients_state;
@@ -65,7 +65,7 @@ pub(super) async fn run_default_server_attach(
                 .any(|c| c == bmux_ipc::CAPABILITY_LOCAL_TERMINAL_V1)
         }) {
             let identity = identity.context("local terminal server identity unavailable")?;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 crate::connection::read_server_runtime_metadata()?.as_ref() == Some(&identity),
                 "local terminal server changed during handshake"
             );
@@ -143,7 +143,7 @@ pub(super) async fn ensure_server_running_for_default_attach(
     )
     .await?;
     if !server_is_running(connection_context).await? {
-        anyhow::bail!("bmux server failed to start for default attach")
+        bmux_error::bail!("bmux server failed to start for default attach")
     }
     tracing::info!("attach.bootstrap.server_started");
     Ok(())
@@ -166,7 +166,7 @@ pub(super) async fn resolve_default_attach_target(client: &mut BmuxClient) -> Re
         let name = next_default_tab_name(&sessions);
         let ack = typed_create_context_for_bootstrap(client, Some(name)).await?;
         let session_id = ack.session_id.ok_or_else(|| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "contexts-plugin create-context returned no session_id; contexts-plugin \
                  is required to allocate a session atomically"
             )
@@ -176,14 +176,14 @@ pub(super) async fn resolve_default_attach_target(client: &mut BmuxClient) -> Re
 
     let _client_id = clients_state::client::current_client(client)
         .await?
-        .map_err(|err| anyhow::anyhow!("clients-state current-client failed: {err:?}"))?;
+        .map_err(|err| bmux_error::err!("clients-state current-client failed: {err:?}"))?;
     let writable_sessions = sessions.clone();
 
     if writable_sessions.is_empty() {
         let name = next_default_tab_name(&sessions);
         let ack = typed_create_context_for_bootstrap(client, Some(name)).await?;
         let session_id = ack.session_id.ok_or_else(|| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "contexts-plugin create-context returned no session_id; contexts-plugin \
                  is required to allocate a session atomically"
             )
@@ -229,7 +229,7 @@ async fn typed_create_context_for_bootstrap(
     contexts_commands::client::create_context(client, name, BTreeMap::new())
         .await
         .context("contexts-commands create-context dispatch failed")?
-        .map_err(|err| anyhow::anyhow!("failed to create context: {err:?}"))
+        .map_err(|err| bmux_error::err!("failed to create context: {err:?}"))
 }
 
 pub(super) fn next_default_tab_name(sessions: &[SessionSummary]) -> String {
@@ -266,7 +266,7 @@ fn open_server_startup_log(runtime_dir: &std::path::Path) -> Result<std::fs::Fil
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
     if let Ok(metadata) = std::fs::symlink_metadata(&startup_log) {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             metadata.is_file() && !metadata.file_type().is_symlink(),
             "startup log is not a regular file"
         );
@@ -358,7 +358,7 @@ where
                 .try_wait()
                 .context("failed checking background server")?
             {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "background server exited with {status}; startup diagnostics: {}\n{}",
                     startup_log.display(),
                     startup_diagnostics_tail(startup_log)
@@ -655,7 +655,7 @@ async fn run_server_start_inner(
         ) {
             (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
             (Ok(target), Ok(identity)) => Some((target, identity)),
-            _ => anyhow::bail!(
+            _ => bmux_error::bail!(
                 "snapshot managed target and public identity must both be present and UTF-8"
             ),
         };
@@ -663,11 +663,11 @@ async fn run_server_start_inner(
             server.plugin_state_registry(),
             managed,
         )
-        .map_err(|error| anyhow::anyhow!(error.message))?;
+        .map_err(|error| bmux_error::Error::msg(error.message))?;
         *runtime
             .participant_restore_admitted
             .write()
-            .map_err(|_| anyhow::anyhow!("snapshot startup admission poisoned"))? = true;
+            .map_err(|_| bmux_error::err!("snapshot startup admission poisoned"))? = true;
         provider_definitions.insert(
             "bmux.snapshot".to_string(),
             bmux_snapshot_plugin::plugin_definition_with_runtime(runtime.clone()),
@@ -884,7 +884,7 @@ async fn run_server_start_inner(
             server_identity.pid,
             server_identity.started_at_epoch_ms,
         )
-        .map_err(anyhow::Error::msg)?;
+        .map_err(bmux_error::Error::msg)?;
     dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_started"))?;
     let ownership = startup_ownership
         .as_ref()
@@ -1004,11 +1004,11 @@ async fn run_server_start_inner(
         *snapshot_runtime
             .participant_restore_admitted
             .write()
-            .map_err(|_| anyhow::anyhow!("snapshot startup admission poisoned"))? = false;
+            .map_err(|_| bmux_error::err!("snapshot startup admission poisoned"))? = false;
         *snapshot_runtime
             .participant_quiesce_admitted
             .write()
-            .map_err(|_| anyhow::anyhow!("snapshot shutdown admission poisoned"))? = true;
+            .map_err(|_| bmux_error::err!("snapshot shutdown admission poisoned"))? = true;
     }
     if let Err(error) =
         dispatch_loaded_plugin_event(&loaded_plugins, &plugin_system_event("server_stopping"))
@@ -1028,12 +1028,12 @@ async fn run_server_start_inner(
         *snapshot_runtime
             .participant_quiesce_admitted
             .write()
-            .map_err(|_| anyhow::anyhow!("snapshot shutdown admission poisoned"))? = false;
+            .map_err(|_| bmux_error::err!("snapshot shutdown admission poisoned"))? = false;
     }
     let result = match (run_result, shutdown_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(run), Err(teardown)) => Err(anyhow::anyhow!(
+        (Err(run), Err(teardown)) => Err(bmux_error::err!(
             "shutdown failed: {run:#}; plugin teardown failed: {teardown:#}"
         )),
     };
@@ -1385,7 +1385,7 @@ pub(super) async fn run_session_attach(
 /// A readable attach failure that keeps the client error, so the attach loop
 /// can still tell a slow server from a lost connection (see
 /// [`crate::connection::ReadableClientError`]).
-pub(super) fn map_attach_client_error(error: ClientError) -> anyhow::Error {
+pub(super) fn map_attach_client_error(error: ClientError) -> bmux_error::Error {
     let message = match &error {
         ClientError::ServerError {
             code: bmux_ipc::ErrorCode::AlreadyExists,
@@ -1397,7 +1397,7 @@ pub(super) fn map_attach_client_error(error: ClientError) -> anyhow::Error {
     crate::connection::readable_client_error(message, error)
 }
 
-pub(super) fn map_cli_client_error(error: ClientError) -> anyhow::Error {
+pub(super) fn map_cli_client_error(error: ClientError) -> bmux_error::Error {
     map_client_connect_error(error)
 }
 
@@ -1570,7 +1570,7 @@ fn init_segmented_logging(
     scope: LogProcessScope,
     runtime_level: &str,
     stderr_level: Option<Level>,
-) -> anyhow::Result<RuntimeLoggingHandle> {
+) -> bmux_error::Result<RuntimeLoggingHandle> {
     use tracing_subscriber::layer::SubscriberExt as _;
 
     let (root_dir, file_prefix, segment_mb, retention_days, max_total_mb) = match scope {

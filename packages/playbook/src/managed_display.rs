@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use switchy_uuid::Uuid;
 
 pub const FILE_NAME: &str = "managed-display-v1";

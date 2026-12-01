@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::{Context, Result};
 use bmux_plugin_sdk::{
     NativeCommandContext, PluginCliCommandRequest, PluginCliCommandResponse, TypedDispatchClient,
 };
@@ -954,7 +954,7 @@ async fn maybe_run_cluster_gateway_special_command(
     let base_definition = settings
         .clusters
         .get(cluster_name.as_str())
-        .ok_or_else(|| anyhow::anyhow!("unknown cluster '{cluster_name}'"))?;
+        .ok_or_else(|| bmux_error::err!("unknown cluster '{cluster_name}'"))?;
     let definition = apply_gateway_overrides(base_definition.clone(), overrides)?;
     if command_name == "cluster-gateway-status" {
         let output_format = parse_gateway_output_format(&overrides.passthrough_arguments)?;
@@ -1043,7 +1043,7 @@ async fn run_cluster_gateway_routed_command(
     let base_definition = settings
         .clusters
         .get(cluster_name.as_str())
-        .ok_or_else(|| anyhow::anyhow!("unknown cluster '{cluster_name}'"))?;
+        .ok_or_else(|| bmux_error::err!("unknown cluster '{cluster_name}'"))?;
     let definition = apply_gateway_overrides(base_definition.clone(), overrides)?;
 
     if let Some(code) = maybe_run_gateway_routed_dry_run(
@@ -1128,7 +1128,7 @@ async fn run_cluster_gateway_routed_command(
 
     emit_gateway_batch_failure_summary(&cluster_name, command_name, &failures);
 
-    anyhow::bail!(
+    bmux_error::bail!(
         "all gateway candidates failed for cluster '{cluster_name}': {}",
         format_gateway_failures(&failures)
     )
@@ -1553,7 +1553,7 @@ fn cluster_gateway_settings_from_context(
         .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
     settings
         .try_into()
-        .map_err(|error| anyhow::anyhow!("invalid bmux.cluster settings: {error}"))
+        .map_err(|error| bmux_error::err!("invalid bmux.cluster settings: {error}"))
 }
 
 fn resolve_cluster_name_for_gateway(
@@ -1574,13 +1574,13 @@ fn resolve_cluster_name_for_gateway(
         | "cluster-gateway-why" => {
             let cluster = cluster_flag.or_else(|| first_positional_argument(arguments));
             if cluster.is_none() && settings.clusters.len() > 1 {
-                anyhow::bail!("{command_name} requires --cluster in multi-cluster setups");
+                bmux_error::bail!("{command_name} requires --cluster in multi-cluster setups");
             }
             cluster
         }
         "cluster-pane-retry" => {
             if cluster_flag.is_none() && settings.clusters.len() > 1 {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "cluster-pane-retry requires --cluster when multiple clusters are configured"
                 );
             }
@@ -1595,14 +1595,14 @@ fn resolve_cluster_name_for_gateway(
                     [single] => Some(single.clone()),
                     [] => {
                         if settings.clusters.len() > 1 {
-                            anyhow::bail!(
+                            bmux_error::bail!(
                                 "{command_name} cannot infer cluster for host '{host}'; pass --cluster"
                             );
                         }
                         None
                     }
                     _ => {
-                        anyhow::bail!(
+                        bmux_error::bail!(
                             "{command_name} host '{host}' matches multiple clusters ({}) - pass --cluster",
                             matches.join(",")
                         );
@@ -1610,7 +1610,7 @@ fn resolve_cluster_name_for_gateway(
                 }
             } else {
                 if settings.clusters.len() > 1 {
-                    anyhow::bail!(
+                    bmux_error::bail!(
                         "{command_name} requires --cluster in multi-cluster setups when host inference is unavailable"
                     );
                 }
@@ -2207,7 +2207,7 @@ fn parse_gateway_history_limit(arguments: &[String]) -> Result<Option<usize>> {
         .parse::<usize>()
         .with_context(|| format!("invalid --limit value '{raw}'"))?;
     if parsed == 0 {
-        anyhow::bail!("--limit must be greater than zero");
+        bmux_error::bail!("--limit must be greater than zero");
     }
     Ok(Some(parsed))
 }
@@ -2231,7 +2231,7 @@ fn parse_gateway_history_query(arguments: &[String]) -> Result<GatewayHistoryQue
             "success" | "failure" | "observed_success" | "observed_failure"
         )
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "unsupported --result '{value}' (expected success|failure|observed_success|observed_failure)"
         );
     }
@@ -2260,21 +2260,21 @@ fn parse_gateway_export_format(arguments: &[String]) -> Result<GatewayExportForm
     match value.trim().to_ascii_lowercase().as_str() {
         "json" => Ok(GatewayExportFormat::Json),
         "ndjson" => Ok(GatewayExportFormat::Ndjson),
-        other => anyhow::bail!("unsupported --format '{other}' (expected json|ndjson)"),
+        other => bmux_error::bail!("unsupported --format '{other}' (expected json|ndjson)"),
     }
 }
 
 fn parse_duration_literal(value: &str) -> Result<Duration> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("duration value cannot be empty");
+        bmux_error::bail!("duration value cannot be empty");
     }
     let split_at = trimmed
         .find(|ch: char| !ch.is_ascii_digit())
         .unwrap_or(trimmed.len());
     let (digits, unit) = trimmed.split_at(split_at);
     if digits.is_empty() {
-        anyhow::bail!("invalid duration '{value}'");
+        bmux_error::bail!("invalid duration '{value}'");
     }
     let amount = digits
         .parse::<u64>()
@@ -2286,15 +2286,15 @@ fn parse_duration_literal(value: &str) -> Result<Duration> {
         "m" => amount.saturating_mul(60_000),
         "h" => amount.saturating_mul(3_600_000),
         "d" => amount.saturating_mul(86_400_000),
-        _ => anyhow::bail!("unsupported duration unit in '{value}' (use ms|s|m|h|d)"),
+        _ => bmux_error::bail!("unsupported duration unit in '{value}' (use ms|s|m|h|d)"),
     };
     if millis == 0 {
-        anyhow::bail!("duration must be greater than zero");
+        bmux_error::bail!("duration must be greater than zero");
     }
     Ok(Duration::from_millis(millis))
 }
 
-fn classify_gateway_error(error: &anyhow::Error) -> (&'static str, String) {
+fn classify_gateway_error(error: &bmux_error::Error) -> (&'static str, String) {
     let message = error.to_string();
     let lowered = message.to_ascii_lowercase();
     let code = if lowered.contains("denied") || lowered.contains("forbidden") {
@@ -2350,7 +2350,7 @@ fn parse_gateway_output_format(arguments: &[String]) -> Result<GatewayOutputForm
     match value.trim().to_ascii_lowercase().as_str() {
         "text" => Ok(GatewayOutputFormat::Text),
         "json" => Ok(GatewayOutputFormat::Json),
-        other => anyhow::bail!("unsupported --format '{other}' (expected text|json)"),
+        other => bmux_error::bail!("unsupported --format '{other}' (expected text|json)"),
     }
 }
 
@@ -2362,7 +2362,7 @@ fn parse_gateway_reset_scope(arguments: &[String]) -> Result<GatewayResetScope> 
 
     if all {
         if cluster_flag.is_some() || cluster_positional.is_some() {
-            anyhow::bail!("cluster gateway reset accepts either --all or --cluster, not both");
+            bmux_error::bail!("cluster gateway reset accepts either --all or --cluster, not both");
         }
         return Ok(GatewayResetScope::All);
     }
@@ -2371,13 +2371,13 @@ fn parse_gateway_reset_scope(arguments: &[String]) -> Result<GatewayResetScope> 
         (cluster_flag.as_ref(), cluster_positional.as_ref())
         && flag_cluster != positional_cluster
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "cluster gateway reset cluster mismatch between --cluster='{flag_cluster}' and positional '{positional_cluster}'"
         );
     }
 
     let cluster = cluster_flag.or(cluster_positional).ok_or_else(|| {
-        anyhow::anyhow!("cluster gateway reset requires --cluster unless --all is passed")
+        bmux_error::err!("cluster gateway reset requires --cluster unless --all is passed")
     })?;
     Ok(GatewayResetScope::Cluster(cluster))
 }
@@ -2395,7 +2395,7 @@ fn run_cluster_gateway_reset_command(
         }
         GatewayResetScope::Cluster(cluster_name) => {
             if !settings.clusters.contains_key(cluster_name.as_str()) {
-                anyhow::bail!("unknown cluster '{cluster_name}'");
+                bmux_error::bail!("unknown cluster '{cluster_name}'");
             }
             let removed = clear_gateway_runtime_state_cluster(runtime, cluster_name.as_str())?;
             println!(
@@ -2541,7 +2541,9 @@ fn run_cluster_gateway_history_clear_command(
             || value_after_flag(arguments, "-c").is_some()
             || first_positional_argument(arguments).is_some())
     {
-        anyhow::bail!("cluster gateway history clear accepts either --all or --cluster, not both");
+        bmux_error::bail!(
+            "cluster gateway history clear accepts either --all or --cluster, not both"
+        );
     }
     let scope = if all {
         GatewayHistoryClearScope::All
@@ -2555,7 +2557,7 @@ fn run_cluster_gateway_history_clear_command(
         && query.candidate.is_none()
         && query.command.is_none();
     if broad_clear && !confirm && !io::stdin().is_terminal() {
-        anyhow::bail!(
+        bmux_error::bail!(
             "cluster gateway history clear requires --confirm for non-interactive broad clear"
         );
     }
@@ -2585,7 +2587,7 @@ fn run_cluster_gateway_history_clear_command(
             GatewayHistoryClearScope::Cluster => {
                 let Some(cluster_name) = resolve_cluster_name_for_history(arguments, settings)?
                 else {
-                    anyhow::bail!(
+                    bmux_error::bail!(
                         "cluster gateway history clear requires --cluster unless --all is passed"
                     );
                 };
@@ -2640,7 +2642,9 @@ fn resolve_cluster_name_for_history(
         value_after_flag(arguments, "--cluster").or_else(|| value_after_flag(arguments, "-c"));
     let explicit = cluster_flag.or_else(|| first_positional_argument(arguments));
     if explicit.is_none() && settings.clusters.len() > 1 {
-        anyhow::bail!("cluster gateway history clear requires --cluster in multi-cluster setups");
+        bmux_error::bail!(
+            "cluster gateway history clear requires --cluster in multi-cluster setups"
+        );
     }
     Ok(explicit.or_else(|| settings.clusters.keys().next().cloned()))
 }
@@ -2669,7 +2673,7 @@ fn clear_gateway_runtime_state_cluster(
         let mut state_map = runtime
             .state_map()
             .lock()
-            .map_err(|_| anyhow::anyhow!("failed locking gateway runtime state"))?;
+            .map_err(|_| bmux_error::err!("failed locking gateway runtime state"))?;
         let removed = state_map.remove(cluster_name).is_some();
         (removed, state_map.clone())
     };
@@ -2797,7 +2801,7 @@ fn parse_gateway_overrides(arguments: &[String]) -> Result<GatewayCommandOverrid
         if let Some(value) = argument.strip_prefix("--gateway=") {
             let trimmed = value.trim();
             if trimmed.is_empty() {
-                anyhow::bail!("--gateway requires a non-empty target value");
+                bmux_error::bail!("--gateway requires a non-empty target value");
             }
             overrides.gateway_target = Some(trimmed.to_string());
             index += 1;
@@ -2806,11 +2810,11 @@ fn parse_gateway_overrides(arguments: &[String]) -> Result<GatewayCommandOverrid
         if argument == "--gateway" {
             let value = arguments
                 .get(index + 1)
-                .ok_or_else(|| anyhow::anyhow!("--gateway requires a target value"))?
+                .ok_or_else(|| bmux_error::err!("--gateway requires a target value"))?
                 .trim()
                 .to_string();
             if value.is_empty() || value.starts_with('-') {
-                anyhow::bail!("--gateway requires a non-empty target value");
+                bmux_error::bail!("--gateway requires a non-empty target value");
             }
             overrides.gateway_target = Some(value);
             index += 2;
@@ -2829,7 +2833,7 @@ fn parse_gateway_overrides(arguments: &[String]) -> Result<GatewayCommandOverrid
         if argument == "--gateway-mode" {
             let value = arguments
                 .get(index + 1)
-                .ok_or_else(|| anyhow::anyhow!("--gateway-mode requires a value"))?;
+                .ok_or_else(|| bmux_error::err!("--gateway-mode requires a value"))?;
             overrides.gateway_mode = Some(parse_gateway_mode_value(value)?);
             index += 2;
             continue;
@@ -2837,7 +2841,7 @@ fn parse_gateway_overrides(arguments: &[String]) -> Result<GatewayCommandOverrid
         if argument == "--gateway-policy" {
             let value = arguments
                 .get(index + 1)
-                .ok_or_else(|| anyhow::anyhow!("--gateway-policy requires a value"))?;
+                .ok_or_else(|| bmux_error::err!("--gateway-policy requires a value"))?;
             overrides.gateway_policy = Some(parse_gateway_policy_value(value)?);
             index += 2;
             continue;
@@ -2854,7 +2858,7 @@ fn parse_gateway_policy_value(value: &str) -> Result<GatewayPolicyPreset> {
         "balanced" => Ok(GatewayPolicyPreset::Balanced),
         "aggressive" => Ok(GatewayPolicyPreset::Aggressive),
         "conservative" => Ok(GatewayPolicyPreset::Conservative),
-        _ => anyhow::bail!(
+        _ => bmux_error::bail!(
             "unsupported gateway policy '{value}' (expected balanced|aggressive|conservative)"
         ),
     }
@@ -2866,7 +2870,7 @@ fn parse_gateway_mode_value(value: &str) -> Result<ClusterGatewayMode> {
         "auto" => Ok(ClusterGatewayMode::Auto),
         "direct" => Ok(ClusterGatewayMode::Direct),
         "pinned" => Ok(ClusterGatewayMode::Pinned),
-        _ => anyhow::bail!("unsupported gateway mode '{value}' (expected auto|direct|pinned)"),
+        _ => bmux_error::bail!("unsupported gateway mode '{value}' (expected auto|direct|pinned)"),
     }
 }
 
@@ -2892,7 +2896,7 @@ fn apply_gateway_overrides(
             .map(str::trim)
             .is_none_or(str::is_empty)
     {
-        anyhow::bail!("gateway_mode='pinned' requires gateway_target or --gateway");
+        bmux_error::bail!("gateway_mode='pinned' requires gateway_target or --gateway");
     }
     Ok(definition)
 }
@@ -4167,7 +4171,7 @@ fn gateway_candidates_for_cluster(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    bmux_error::err!(
                         "cluster '{cluster_name}' uses gateway_mode='pinned' but gateway_target is missing"
                     )
                 })?;
@@ -4188,7 +4192,7 @@ fn gateway_candidates_for_cluster(
         !trimmed.is_empty() && seen.insert(trimmed.to_string())
     });
     if ordered.is_empty() {
-        anyhow::bail!(
+        bmux_error::bail!(
             "cluster '{cluster_name}' has no gateway candidates; configure targets or gateway_candidates"
         );
     }
@@ -4256,7 +4260,7 @@ async fn run_plugin_command_on_target(
     let response: PluginCliCommandResponse = bmux_plugin_sdk::decode_service_message(&response)
         .context("failed decoding remote plugin command response")?;
     if let Some(error) = response.error {
-        anyhow::bail!(
+        bmux_error::bail!(
             "gateway plugin command failed on target '{target}': {error} (exit_code={})",
             response.exit_code
         );
@@ -4565,16 +4569,16 @@ mod tests {
 
     #[test]
     fn classify_gateway_error_detects_enriched_reasons() {
-        let dns = anyhow::anyhow!("failed to lookup address: no such host");
+        let dns = bmux_error::err!("failed to lookup address: no such host");
         assert_eq!(classify_gateway_error(&dns).0, "dns_failed");
 
-        let auth = anyhow::anyhow!("permission denied (publickey)");
+        let auth = bmux_error::err!("permission denied (publickey)");
         assert_eq!(classify_gateway_error(&auth).0, "service_denied");
 
-        let protocol = anyhow::anyhow!("protocol version mismatch");
+        let protocol = bmux_error::err!("protocol version mismatch");
         assert_eq!(classify_gateway_error(&protocol).0, "protocol_mismatch");
 
-        let refused = anyhow::anyhow!("connection refused");
+        let refused = bmux_error::err!("connection refused");
         assert_eq!(classify_gateway_error(&refused).0, "connection_refused");
     }
 

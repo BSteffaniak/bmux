@@ -1,6 +1,6 @@
 //! Retained, bounded acknowledgments from the original recording writer.
 //! These are live synchronization only; recovery validates canonical disk evidence.
-use anyhow::{Result, bail, ensure};
+use bmux_error::{Result, bail, ensure};
 use switchy_async::sync::watch;
 use switchy_async::time::Instant;
 
@@ -56,10 +56,10 @@ pub(crate) async fn wait_for_watermark(
         switchy_async::time::timeout_at(deadline, acknowledgment.changed())
             .await
             .map_err(|_| {
-                anyhow::anyhow!("capture writer has not reached drained output watermark")
+                bmux_error::err!("capture writer has not reached drained output watermark")
             })?
             .map_err(|_| {
-                anyhow::anyhow!("recording writer acknowledgment closed without completion")
+                bmux_error::err!("recording writer acknowledgment closed without completion")
             })?;
     }
 }

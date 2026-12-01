@@ -30,7 +30,7 @@ pub(crate) struct Preparation {
     job: OwnedHandle,
 }
 
-pub(crate) fn prepare() -> anyhow::Result<Preparation> {
+pub(crate) fn prepare() -> bmux_error::Result<Preparation> {
     Ok(Preparation { job: job()? })
 }
 
@@ -134,10 +134,10 @@ impl Session {
         preparation: Preparation,
         leader: u32,
         _master: &bmux_pty::PtyMaster,
-    ) -> anyhow::Result<Self> {
+    ) -> bmux_error::Result<Self> {
         // The caller still holds the leader's process handle, so its pid
         // cannot have been reused, even if it already exited.
-        anyhow::ensure!(
+        bmux_error::ensure!(
             contains(&preparation.job, leader)?,
             "pane process {leader} is not inside its job"
         );
@@ -153,7 +153,7 @@ impl Session {
         _root: &Path,
         _token: switchy_uuid::Uuid,
         _owner: &Owner,
-    ) -> anyhow::Result<Option<PathBuf>> {
+    ) -> bmux_error::Result<Option<PathBuf>> {
         Ok(None)
     }
 
@@ -241,7 +241,7 @@ pub(crate) const fn sweep_unadopted(_leader: u32) -> std::io::Result<()> {
 #[allow(clippy::unnecessary_wraps)] // Unix reads and sweeps the record, which can fail.
 pub(crate) const fn recover_record(
     _path: &Path,
-) -> anyhow::Result<crate::platform::RecordRecovery> {
+) -> bmux_error::Result<crate::platform::RecordRecovery> {
     Ok(crate::platform::RecordRecovery::Swept)
 }
 

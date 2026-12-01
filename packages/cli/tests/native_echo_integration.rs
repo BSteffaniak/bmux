@@ -3,7 +3,7 @@
 #[allow(dead_code)] // Reuse paths/binary selection, not the ambient-environment startup helpers.
 mod support;
 
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_cli::attach::{
     AttachExitReason, NativeAttachEvent, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -281,7 +281,7 @@ impl RetainedSink {
             let mut evidence = self
                 .evidence
                 .lock()
-                .map_err(|_| anyhow::anyhow!("sink evidence poisoned"))?;
+                .map_err(|_| bmux_error::err!("sink evidence poisoned"))?;
             evidence.attempts = evidence.attempts.saturating_add(1);
             evidence.last_identity = Some(delivery.identity);
             let buffer = delivery.prepared.buffer();
@@ -317,7 +317,7 @@ impl RetainedSink {
         let mut pending = self
             .expected
             .lock()
-            .map_err(|_| anyhow::anyhow!("expectation poisoned"))?;
+            .map_err(|_| bmux_error::err!("expectation poisoned"))?;
         let matched = pending.as_ref().is_some_and(|wanted| {
             (buffer.area().y..buffer.area().bottom()).any(|y| {
                 buffer
@@ -372,7 +372,7 @@ async fn echo_controller(
         let token = char::from(b'a' + u8::try_from(index % 26)?).to_string();
         *expected
             .lock()
-            .map_err(|_| anyhow::anyhow!("expectation poisoned"))? = Some(Expected {
+            .map_err(|_| bmux_error::err!("expectation poisoned"))? = Some(Expected {
             text: format!("ACK:{:06}:{token}", index + 1),
             admitted: Instant::now(),
         });
@@ -525,7 +525,7 @@ async fn exercise_attached(
     let session = panes::new_session_with_runtime(&mut client, Some("native-echo".into()))
         .await
         .context("stage=session-create transport")?
-        .map_err(|error| anyhow::anyhow!("stage=session-create: {error:?}"))?
+        .map_err(|error| bmux_error::err!("stage=session-create: {error:?}"))?
         .session_id;
     let expected = Arc::new(Mutex::new(Some(Expected {
         text: "ECHO_READY".into(),

@@ -12,8 +12,8 @@ use crate::link::PairingLink;
 use crate::pairing::client::pair;
 use crate::pairing::protocol::sanitize_name;
 use crate::transport::manager::ConnectionManager;
-use anyhow::Result;
 use bmux_client::BmuxClient;
+use bmux_error::Result;
 
 pub use crate::trust::Role;
 

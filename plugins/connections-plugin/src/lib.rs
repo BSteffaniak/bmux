@@ -40,7 +40,7 @@ use bmux_plugin_sdk::prelude::*;
 use std::sync::{Arc, RwLock};
 
 /// Write text to the selected client clipboard.
-pub type ClipboardPort = Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>;
+pub type ClipboardPort = Arc<dyn Fn(&str) -> bmux_error::Result<()> + Send + Sync>;
 
 /// Resources of one standalone CLI invocation; never installed in a server.
 #[derive(Clone)]
@@ -118,7 +118,7 @@ impl ConnectionsInstance {
     /// prompts and host calls that block go to the blocking pool.
     async fn command(&self, context: NativeCommandContext) -> Result<i32, PluginCommandError> {
         let failed =
-            |error: anyhow::Error| PluginCommandError::failed(format!("bmux error: {error:#}"));
+            |error: bmux_error::Error| PluginCommandError::failed(format!("bmux error: {error:#}"));
         cli::require_local_process(&context).map_err(failed)?;
         let name = context.command.as_str();
         if let Some(leaf) = name.strip_prefix("kiosk-") {

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 
 const MANAGED_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const MANAGED_RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,8 +44,8 @@ pub async fn prepare_native_configured(
     )
     .await
     .context("native preparation admission timed out")??
-    .map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(
+    .map_err(bmux_error::Error::msg)?;
+    bmux_error::ensure!(
         lease.instance == readiness.instance && lease.ttl_seconds >= 3,
         "native preparation returned an invalid instance or lease TTL"
     );
@@ -55,7 +55,7 @@ pub async fn prepare_native_configured(
         .await
         .context("native attachment identity timed out")??;
     authenticate_managed_readiness(selection, &current)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         current.instance == readiness.instance && current.execution_ready && !current.fenced,
         "native attachment target changed after preparation; no attachment attempted"
     );
@@ -162,7 +162,7 @@ async fn connect_selection_inner(
             )
             .await
             .context("external runtime readiness timed out")??;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 readiness.execution_ready && !readiness.fenced,
                 "external runtime is not ready: {}; attach-only selection never repairs a runtime",
                 readiness
@@ -217,7 +217,7 @@ async fn connect_selection_inner(
         .managed_identity()
         .context("managed target identity is missing")?;
     if let Some(configuration) = configuration {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             expected_identity.configuration_id == configuration.runtime_configuration_id,
             "configuration differs from the generation selected for this companion"
         );
@@ -302,7 +302,7 @@ async fn connect_selection_inner(
     let mut drain_retries = 0;
     let mut reconnect_retries = 0;
     loop {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             Instant::now() < reconciliation_deadline,
             "selected target reconciliation timed out"
         );
@@ -404,7 +404,7 @@ async fn connect_selection_inner(
         match crate::reconciliation::plan(observation, repaired) {
             crate::reconciliation::Action::Attach => return Ok(client),
             crate::reconciliation::Action::Wait => {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     drain_retries < 2,
                     "selected target repeatedly drained during connection admission"
                 );
@@ -426,8 +426,8 @@ async fn connect_selection_inner(
             crate::reconciliation::Action::FenceAndRestart => {
                 let fence = switchy_async::time::timeout(timeout,
                     bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::fence_unhealthy(&mut client, readiness.instance)
-                ).await.context("runtime fencing timed out")??.map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(
+                ).await.context("runtime fencing timed out")??.map_err(bmux_error::Error::msg)?;
+                bmux_error::ensure!(
                     fence.instance == readiness.instance && fence.fenced && !fence.execution_ready,
                     "runtime did not acknowledge exact-instance recovery fence"
                 );
@@ -436,7 +436,7 @@ async fn connect_selection_inner(
                     bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(&mut client)
                 ).await.context("fenced runtime readiness timed out")??;
                 authenticate_managed_readiness(selection, &current)?;
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     current.instance == fence.instance && current.fenced,
                     "runtime incarnation changed after fencing"
                 );
@@ -446,7 +446,7 @@ async fn connect_selection_inner(
                 )
                 .await
                 .context("graceful recovery stop request timed out")??;
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     matches!(
                         stopped,
                         bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServerStopping)
@@ -463,7 +463,7 @@ async fn connect_selection_inner(
                     ) {
                         break;
                     }
-                    anyhow::ensure!(
+                    bmux_error::ensure!(
                         Instant::now() < stop_deadline,
                         "graceful recovery shutdown timed out; no replacement launched"
                     );
@@ -496,12 +496,12 @@ fn authenticate_managed_readiness(
     )
     .context("live runtime reported malformed managed target identity")?;
     expected.verify_identity(&observed)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         readiness.executable_sha256.as_deref() == Some(expected.companion_sha256.as_str()),
         "live runtime executable differs from selected companion"
     );
     let roots = selection.roots();
-    anyhow::ensure!(
+    bmux_error::ensure!(
         readiness.runtime_dir == roots.runtime_dir.to_string_lossy()
             && readiness.config_dir == roots.config_dir.to_string_lossy()
             && readiness.data_dir == roots.data_dir.to_string_lossy()
@@ -546,7 +546,7 @@ async fn connect_at_paths(
     )
     .await
     .context("selected runtime handshake timed out")??;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         client.negotiated_protocol().is_some(),
         "selected runtime did not negotiate IPC compatibility"
     );
@@ -586,7 +586,7 @@ fn configuration_digest(bytes: &[u8]) -> String {
 fn write_configuration_snapshot(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write as _;
     if path.symlink_metadata().is_ok() {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             std::fs::symlink_metadata(path)?.file_type().is_file() && std::fs::read(path)? == bytes,
             "managed configuration snapshot changed or is not a regular file"
         );
@@ -597,7 +597,7 @@ fn write_configuration_snapshot(path: &std::path::Path, bytes: &[u8]) -> Result<
     // after all contents are durable. Never truncate a pre-existing staging file.
     let temporary = path.with_extension("next");
     if let Ok(metadata) = std::fs::symlink_metadata(&temporary) {
-        anyhow::ensure!(metadata.is_file(), "invalid configuration staging file");
+        bmux_error::ensure!(metadata.is_file(), "invalid configuration staging file");
         std::fs::remove_file(&temporary)?;
     }
     let mut options = OpenOptions::new();
@@ -624,7 +624,7 @@ fn write_configuration_snapshot(path: &std::path::Path, bytes: &[u8]) -> Result<
 }
 
 /// Protocol incompatibility is terminal, never interpreted as endpoint absence.
-fn runtime_incompatibility(error: &anyhow::Error) -> Option<String> {
+fn runtime_incompatibility(error: &bmux_error::Error) -> Option<String> {
     match error.downcast_ref::<bmux_client::ClientError>()? {
         bmux_client::ClientError::ProtocolIncompatible { reason } => Some(format!("{reason:?}")),
         bmux_client::ClientError::ServerError {
@@ -649,7 +649,7 @@ fn retryable_readiness_dispatch(error: &bmux_plugin_sdk::TypedServiceClientError
     )
 }
 
-fn retryable_disconnect(error: &anyhow::Error) -> bool {
+fn retryable_disconnect(error: &bmux_error::Error) -> bool {
     if let Some(typed) = error.downcast_ref::<bmux_plugin_sdk::TypedServiceClientError>() {
         return retryable_readiness_dispatch(typed);
     }
@@ -659,7 +659,7 @@ fn retryable_disconnect(error: &anyhow::Error) -> bool {
         if matches!(io.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof))
 }
 
-fn transport_unavailable(error: &anyhow::Error) -> bool {
+fn transport_unavailable(error: &bmux_error::Error) -> bool {
     matches!(error.downcast_ref::<bmux_client::ClientError>(),
         Some(bmux_client::ClientError::Transport(bmux_ipc::transport::IpcTransportError::Io(io)))
         if matches!(io.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::WouldBlock)
@@ -704,7 +704,7 @@ async fn probe_paths(paths: &bmux_config::ConfigPaths, timeout: Duration) -> Res
             }
             let claim_path = paths.runtime_dir.join("server-lifetime.lock");
             if let Ok(metadata) = std::fs::symlink_metadata(&claim_path) {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     metadata.file_type().is_file(),
                     "runtime lifetime claim is not a regular file"
                 );
@@ -728,7 +728,7 @@ async fn probe_paths(paths: &bmux_config::ConfigPaths, timeout: Duration) -> Res
                 return Ok(state);
             }
             #[cfg(windows)]
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 claim.metadata()?.len() == 0,
                 "unsupported Windows lifetime claim contents"
             );
@@ -750,18 +750,18 @@ fn classify_stopped_unix(
     paths: &bmux_config::ConfigPaths,
     claim_path: &std::path::Path,
     claim: std::fs::File,
-    error: &anyhow::Error,
+    error: &bmux_error::Error,
 ) -> Result<Option<RuntimeProbe>> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     let mut claim = claim;
     let named = std::fs::symlink_metadata(claim_path)?;
     let opened = claim.metadata()?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         named.file_type().is_file() && named.dev() == opened.dev() && named.ino() == opened.ino(),
         "runtime lifetime claim was replaced"
     );
-    anyhow::ensure!(
+    bmux_error::ensure!(
         claim.metadata()?.len() <= 128,
         "oversized endpoint ownership receipt"
     );
@@ -770,7 +770,7 @@ fn classify_stopped_unix(
     claim.read_to_string(&mut receipt)?;
     if !receipt.is_empty() {
         let mut parts = receipt.split_whitespace();
-        anyhow::ensure!(
+        bmux_error::ensure!(
             parts.next() == Some("bmux-endpoint-v1"),
             "unsupported endpoint ownership receipt"
         );
@@ -782,7 +782,7 @@ fn classify_stopped_unix(
             .next()
             .context("corrupt endpoint ownership receipt")?
             .parse::<u64>()?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             parts.next().is_none() && receipt == format!("bmux-endpoint-v1 {device} {inode}\n"),
             "corrupt endpoint ownership receipt"
         );
@@ -806,7 +806,7 @@ fn classify_stopped_unix(
                 && kind == Some(std::io::ErrorKind::ConnectionRefused) =>
         {
             let expected = format!("bmux-endpoint-v1 {} {}\n", metadata.dev(), metadata.ino());
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 receipt == expected,
                 "stopped endpoint has no matching ownership receipt; refusing replacement"
             );
@@ -923,14 +923,14 @@ where
                         continue;
                     }
                     Ok(RuntimeProbe::Incompatible(reason)) => {
-                        break Err(anyhow::anyhow!(
+                        break Err(bmux_error::err!(
                             "selected runtime is incompatible: {reason}"
                         ));
                     }
                     Ok(RuntimeProbe::Absent) => {}
                     Err(error) => break Err(error),
                 }
-                break Err(anyhow::anyhow!(
+                break Err(bmux_error::err!(
                     "companion exited before readiness: {status}; diagnostics: {}",
                     spec.diagnostic_file.display()
                 ));
@@ -938,7 +938,7 @@ where
             None => match probe_until(deadline, probe()).await {
                 Ok(RuntimeProbe::Compatible) => break Ok(RuntimeLaunchOutcome::Started { pid }),
                 Ok(RuntimeProbe::Incompatible(reason)) => {
-                    break Err(anyhow::anyhow!(
+                    break Err(bmux_error::err!(
                         "selected runtime is incompatible: {reason}"
                     ));
                 }
@@ -1014,7 +1014,7 @@ async fn wait_for_reconciliation_claim(
     poll_interval: Duration,
 ) -> Result<()> {
     loop {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             Instant::now() < deadline,
             "selected target startup timed out waiting for reconciliation ownership; runtime preserved"
         );
@@ -1034,14 +1034,14 @@ async fn wait_for_reconciliation_claim(
 fn validate_claim(path: &std::path::Path, file: &std::fs::File) -> Result<()> {
     let named = std::fs::symlink_metadata(path).context("inspect named startup claim")?;
     let opened = file.metadata().context("inspect opened startup claim")?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         named.is_file() && opened.is_file(),
         "startup claim is not a regular file"
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             named.dev() == opened.dev() && named.ino() == opened.ino(),
             "startup claim was replaced while waiting"
         );

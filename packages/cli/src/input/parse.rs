@@ -1,6 +1,6 @@
 //! Compatibility wrappers for key chord parsing.
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_keyboard::{KeyStroke, parse_key_chord, parse_key_stroke};
 
 /// Parse a space-separated key chord string into a sequence of [`KeyStroke`]s.

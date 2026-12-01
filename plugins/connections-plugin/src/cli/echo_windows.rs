@@ -1,5 +1,5 @@
 //! Console echo is restored on every prompt exit, including parse/read errors.
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
     ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,

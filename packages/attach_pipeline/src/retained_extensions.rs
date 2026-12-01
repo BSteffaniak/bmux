@@ -184,9 +184,9 @@ impl RetainedExtensions {
         &mut self,
         sources: &[Arc<dyn AttachRenderExtension>],
         surfaces: &[(Uuid, ExtensionRect, RenderExtensionContext)],
-    ) -> anyhow::Result<Arc<[Arc<dyn AttachRenderExtension>]>> {
+    ) -> bmux_error::Result<Arc<[Arc<dyn AttachRenderExtension>]>> {
         if sources.len() > MAX_SOURCES || surfaces.len() > MAX_SURFACES {
-            anyhow::bail!("extension producer budget exceeded");
+            bmux_error::bail!("extension producer budget exceeded");
         }
         let mut entries = 0_usize;
         self.next.clear();
@@ -234,7 +234,7 @@ fn sample_source(
     previous: Option<&Arc<RetainedExtension>>,
     surfaces: &[(Uuid, ExtensionRect, RenderExtensionContext)],
     entries: &mut usize,
-) -> anyhow::Result<Arc<RetainedExtension>> {
+) -> bmux_error::Result<Arc<RetainedExtension>> {
     scratch.clear();
     let text_rules = source.pane_text_rules();
     let mut unchanged = previous.is_some_and(|previous| {
@@ -276,7 +276,7 @@ fn sample_surface(
     rect: ExtensionRect,
     context: &RenderExtensionContext,
     entries: &mut usize,
-) -> anyhow::Result<Arc<Surface>> {
+) -> bmux_error::Result<Arc<Surface>> {
     let layers = [
         sample_layer(source, last, id, rect, LAYERS[0], context, entries)?,
         sample_layer(source, last, id, rect, LAYERS[1], context, entries)?,
@@ -307,7 +307,7 @@ fn sample_layer(
     layer: RenderExtensionLayer,
     context: &RenderExtensionContext,
     entries: &mut usize,
-) -> anyhow::Result<Arc<Layer>> {
+) -> bmux_error::Result<Arc<Layer>> {
     let revision = source.render_layer_revision(id, layer);
     let last = last.map(|surface| &surface.layers[layer_index(layer)]);
     let sampled = match last {
@@ -328,7 +328,7 @@ fn sample_layer(
     };
     *entries = entries.saturating_add(sampled.entries());
     if *entries > MAX_ENTRIES {
-        anyhow::bail!("extension intent budget exceeded");
+        bmux_error::bail!("extension intent budget exceeded");
     }
     Ok(sampled)
 }

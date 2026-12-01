@@ -92,14 +92,14 @@ impl CommittedSource {
     }
 }
 
-fn encode_snapshot(snapshot: &AttachSnapshot) -> anyhow::Result<Vec<u8>> {
+fn encode_snapshot(snapshot: &AttachSnapshot) -> bmux_error::Result<Vec<u8>> {
     let frame = bmux_web_renderer::BrowserFrame::from_prepared_in_generation(
         &snapshot.epoch.to_string(),
         snapshot.revision,
         &snapshot.prepared,
     )?;
     let bytes = bmux_web_renderer::encode_binary(&frame)?;
-    anyhow::ensure!(bytes.len() <= 8 * 1024 * 1024, "publication exceeds 8 MiB");
+    bmux_error::ensure!(bytes.len() <= 8 * 1024 * 1024, "publication exceeds 8 MiB");
     Ok(bytes)
 }
 

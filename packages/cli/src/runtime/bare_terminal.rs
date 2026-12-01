@@ -4,7 +4,7 @@
 //! The attachment passes bytes through: it does not track the modes the shell's programs
 //! set, so a mode one leaves on (mouse reporting, the alternate screen) stays on in the
 //! outer terminal after a detach, and is not set again by the next attachment.
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_config::ConfigPaths;
 use bmux_ipc::{
     IpcEndpoint,
@@ -145,7 +145,7 @@ pub(super) async fn attach(paths: &ConfigPaths) -> Result<u8> {
             let len = usize::try_from(read.read_u32().await?)?;
             ensure!(len <= LIMIT, "invalid local terminal frame");
             if len == 0 {
-                return Ok::<u8, anyhow::Error>(read.read_u8().await?);
+                return Ok::<u8, bmux_error::Error>(read.read_u8().await?);
             }
             let mut bytes = vec![0; len];
             read.read_exact(&mut bytes).await?;
@@ -175,7 +175,7 @@ pub(super) async fn attach(paths: &ConfigPaths) -> Result<u8> {
                     }
                     if keep < n || n == 0 {
                         write.write_u8(0).await?;
-                        return Ok::<u8, anyhow::Error>(0);
+                        return Ok::<u8, bmux_error::Error>(0);
                     }
                 }
             }

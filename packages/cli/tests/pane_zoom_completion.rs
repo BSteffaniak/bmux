@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, bail, ensure};
+use bmux_error::{Context as _, Result, bail, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePaneZoomRequestStatus,
     NativePaneZoomTarget, initialize_native_runtime_state, run_native_with_client,
@@ -241,13 +241,13 @@ async fn canonical(
         true,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("snapshot attach: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("snapshot attach: {error:?}"))?;
     attach::attach_open(client, session, grant.token)
         .await?
-        .map_err(|error| anyhow::anyhow!("snapshot attach open: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("snapshot attach open: {error:?}"))?;
     let state = grids::snapshots(client, 1, session, vec![pane], 128)
         .await?
-        .map_err(|error| anyhow::anyhow!("grid snapshot: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("grid snapshot: {error:?}"))?;
     let snapshot = state
         .snapshots
         .into_iter()
@@ -543,7 +543,7 @@ async fn positioned_transition_sizing(
                 |point| handle.pane_zoom_target(Some(point)),
                 |_| {
                     repeated = true;
-                    anyhow::bail!("settled sizing repeated")
+                    bmux_error::bail!("settled sizing repeated")
                 },
             );
             ensure!(!repeated, "settled sizing repeated");
@@ -623,16 +623,16 @@ async fn exercise() -> Result<()> {
     );
     let session = commands::new_session_with_runtime(&mut control, Some("zoom-acceptance".into()))
         .await?
-        .map_err(|error| anyhow::anyhow!("create: {error:?}"))?
+        .map_err(|error| bmux_error::err!("create: {error:?}"))?
         .session_id;
     let first = state::list_panes(&mut control, Some(session))
         .await?
-        .map_err(|error| anyhow::anyhow!("list: {error:?}"))?
+        .map_err(|error| bmux_error::err!("list: {error:?}"))?
         .panes[0]
         .id;
     let second = commands::split_pane(&mut control, session, Some(first), "horizontal".into(), 50)
         .await?
-        .map_err(|error| anyhow::anyhow!("split: {error:?}"))?
+        .map_err(|error| bmux_error::err!("split: {error:?}"))?
         .pane_id;
     for pane in [first, second] {
         let source = bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::client::capture_source(
@@ -641,7 +641,7 @@ async fn exercise() -> Result<()> {
             pane,
         )
         .await?
-        .map_err(|error| anyhow::anyhow!("fixture source capture: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("fixture source capture: {error:?}"))?;
         eprintln!(
             "verified fixture source pane={pane} execution={}",
             source.execution_token
@@ -805,7 +805,7 @@ async fn exercise() -> Result<()> {
         result?;
         close_a?;
         close_b?;
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let session_target = session.to_string();
     let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(90), async {

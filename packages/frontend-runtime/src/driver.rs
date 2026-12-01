@@ -5,12 +5,12 @@
 //! their executor and project through the retained compositor; no window or
 //! terminal lifecycle, serialization, ANSI output, or runtime bootstrap lives here.
 
-use anyhow::{Context, Result};
 use bmux_client::{
     AttachControlValidator, AttachDetachOutcome, AttachProviderAck, AttachProviderAction,
     AttachProviderDisconnect, AttachProviderEvent, AttachProviderInput, AttachProviderViewport,
     AttachResumeState, AttachSession,
 };
+use bmux_error::{Context, Result};
 
 use crate::state::AttachState;
 
@@ -63,7 +63,7 @@ impl NativeAttachDriver {
 
     /// Wait for one cancellation-safe provider event and validate its continuity.
     pub async fn next_event(&mut self) -> Result<DriverEvent> {
-        anyhow::ensure!(self.connected, "attach is disconnected");
+        bmux_error::ensure!(self.connected, "attach is disconnected");
         let event = match self.session.next_event().await {
             Ok(event) => event,
             Err(error) => {
@@ -83,7 +83,7 @@ impl NativeAttachDriver {
                 self.connected = false;
                 let validated = self.state.resume_state();
                 if let Some(resume) = &disconnect.resume {
-                    anyhow::ensure!(
+                    bmux_error::ensure!(
                         *resume == validated,
                         "provider disconnect resume differs from validated state"
                     );
@@ -106,12 +106,12 @@ impl NativeAttachDriver {
     /// validated before installation; a failed repair leaves controls fenced.
     /// This does not restore old presentation authority (hosts must rebind it).
     pub async fn reconnect(&mut self, mut replacement: Box<dyn AttachSession>) -> Result<()> {
-        anyhow::ensure!(!self.connected, "cannot replace a connected attach session");
+        bmux_error::ensure!(!self.connected, "cannot replace a connected attach session");
         let snapshot = replacement.initial_snapshot().await?;
         let repaired = AttachState::from_snapshot(&snapshot)?;
         let old_resume = self.state.resume_state();
         let new_resume = repaired.resume_state();
-        anyhow::ensure!(
+        bmux_error::ensure!(
             new_resume.view_revision >= old_resume.view_revision,
             "replacement attach view revision regressed"
         );
@@ -161,7 +161,7 @@ impl NativeAttachDriver {
     }
 
     fn require_connected(&self) -> Result<()> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             self.connected,
             "attach controls are fenced until authenticated reconnect"
         );
@@ -170,7 +170,7 @@ impl NativeAttachDriver {
 }
 
 fn accepted(ack: AttachProviderAck) -> Result<AttachProviderAck> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         ack.accepted,
         "attach control rejected: {}",
         ack.message.as_deref().unwrap_or("no reason supplied")

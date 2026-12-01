@@ -50,7 +50,7 @@ impl FrontendBindings {
             },
         )
     }
-    pub(super) async fn next(&mut self) -> anyhow::Result<FrontendEvent> {
+    pub(super) async fn next(&mut self) -> bmux_error::Result<FrontendEvent> {
         loop {
             let event = {
                 let mut pending = FuturesUnordered::new();
@@ -72,7 +72,7 @@ impl FrontendBindings {
             match event {
                 InboxWake::Installed(Some(installed)) => {
                     let id = installed.scope.instance_id();
-                    anyhow::ensure!(
+                    bmux_error::ensure!(
                         self.owners.len() < 32 && !self.owners.contains_key(&id),
                         "frontend inbox owner duplicate or capacity exhausted"
                     );
@@ -122,8 +122,8 @@ impl FrontendBindingRegistrar {
         &self,
         scope: ActivationScope,
         instance: PluginInstanceId,
-    ) -> anyhow::Result<(PromptPort, ActionDispatchPort)> {
-        anyhow::ensure!(
+    ) -> bmux_error::Result<(PromptPort, ActionDispatchPort)> {
+        bmux_error::ensure!(
             scope.instance_id() == instance,
             "frontend activation instance mismatch"
         );
@@ -135,7 +135,7 @@ impl FrontendBindingRegistrar {
                 prompts,
                 actions,
             })
-            .map_err(|_| anyhow::anyhow!("frontend inbox registration full or disconnected"))?;
+            .map_err(|_| bmux_error::err!("frontend inbox registration full or disconnected"))?;
         Ok((prompt, action))
     }
 }

@@ -1,5 +1,5 @@
 //! Private connections-plugin settings; never rewrites host configuration.
-use anyhow::{Result, bail};
+use bmux_error::{Result, bail};
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -91,7 +91,7 @@ impl RemoteSettings {
             |value| {
                 value
                     .try_into()
-                    .map_err(|_| anyhow::anyhow!("invalid connections plugin settings"))
+                    .map_err(|_| bmux_error::err!("invalid connections plugin settings"))
             },
         )?;
         let remote = settings.remote;
@@ -120,7 +120,7 @@ impl RemoteSettings {
             for text in urls {
                 let url: url::Url = text
                     .parse()
-                    .map_err(|_| anyhow::anyhow!("invalid custom relay URL"))?;
+                    .map_err(|_| bmux_error::err!("invalid custom relay URL"))?;
                 if text.len() > 2048
                     || !relay_scheme_allowed(&url)
                     || url.host_str().is_none()
@@ -136,7 +136,7 @@ impl RemoteSettings {
                     );
                 }
                 text.parse::<iroh::RelayUrl>()
-                    .map_err(|_| anyhow::anyhow!("invalid Iroh relay URL"))?;
+                    .map_err(|_| bmux_error::err!("invalid Iroh relay URL"))?;
             }
         }
         Ok(remote)

@@ -4569,7 +4569,6 @@ dependencies = [
 name = "bmux_attach_pipeline"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_appearance",
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
@@ -4578,6 +4577,7 @@ dependencies = [
  "bmux_bench",
  "bmux_client",
  "bmux_decoration_plugin_renderer",
+ "bmux_error",
  "bmux_image",
  "bmux_plugin",
  "bmux_presentation_scene",
@@ -4688,7 +4688,6 @@ dependencies = [
 name = "bmux_broadcast_plugin_api"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -4708,7 +4707,6 @@ dependencies = [
 name = "bmux_cli"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_agents_plugin",
  "bmux_appearance",
  "bmux_application_resurrection_plugin",
@@ -4745,6 +4743,7 @@ dependencies = [
  "bmux_decoration_plugin_renderer",
  "bmux_diagnostic_log",
  "bmux_env",
+ "bmux_error",
  "bmux_feedback_plugin",
  "bmux_finder_plugin",
  "bmux_frontend_runtime",
@@ -4938,13 +4937,13 @@ dependencies = [
 name = "bmux_cluster_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_layout_protocol",
  "bmux_clients_plugin_api",
  "bmux_cluster_plugin_api",
  "bmux_codec",
  "bmux_config",
  "bmux_connections_plugin_api",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
@@ -5091,8 +5090,8 @@ dependencies = [
 name = "bmux_connections_admin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_config",
+ "bmux_error",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5103,11 +5102,11 @@ dependencies = [
 name = "bmux_connections_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_client",
  "bmux_config",
  "bmux_connections_admin",
  "bmux_connections_plugin_api",
+ "bmux_error",
  "bmux_ipc",
  "bmux_permissions_plugin_api",
  "bmux_plugin",
@@ -5322,7 +5321,7 @@ dependencies = [
 name = "bmux_env"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_slots",
  "clap",
  "serde_json",
@@ -5465,10 +5464,10 @@ dependencies = [
 name = "bmux_frontend_runtime"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
  "bmux_client",
+ "bmux_error",
  "bmux_terminal_grid",
  "bmux_tui",
  "switchy_uuid 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
@@ -5535,7 +5534,7 @@ dependencies = [
 name = "bmux_local_terminal"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_pty",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
 ]
@@ -5577,7 +5576,6 @@ dependencies = [
 name = "bmux_mobile_core"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
  "bmux_attach_token_state",
@@ -5586,6 +5584,7 @@ dependencies = [
  "bmux_codec",
  "bmux_config",
  "bmux_connections_plugin",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin_sdk",
@@ -5617,7 +5616,6 @@ dependencies = [
 name = "bmux_pane_runtime_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_application_resurrection_plugin_api",
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
@@ -5628,6 +5626,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_config",
  "bmux_context_state",
+ "bmux_error",
  "bmux_image",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
@@ -5686,9 +5685,9 @@ dependencies = [
 name = "bmux_pane_runtime_state"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
+ "bmux_error",
  "bmux_ipc",
  "bmux_session_models",
  "serde",
@@ -5804,7 +5803,6 @@ name = "bmux_playbook"
 version = "0.0.1-alpha.4"
 dependencies = [
  "ab_glyph",
- "anyhow",
  "bmux_appearance",
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
@@ -5815,6 +5813,7 @@ dependencies = [
  "bmux_config",
  "bmux_context_state",
  "bmux_contexts_plugin_api",
+ "bmux_error",
  "bmux_fonts",
  "bmux_ipc",
  "bmux_keybind",
@@ -5850,7 +5849,7 @@ dependencies = [
 name = "bmux_playbook_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_playbook",
  "bmux_playbook_plugin_api",
  "bmux_plugin",
@@ -5906,8 +5905,8 @@ dependencies = [
 name = "bmux_plugin_cli_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_config",
+ "bmux_error",
  "bmux_plugin",
  "bmux_plugin_schema",
  "bmux_plugin_schema_macros",
@@ -6027,11 +6026,11 @@ dependencies = [
 name = "bmux_presenter_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_broadcast_plugin_api",
  "bmux_cli_schema",
  "bmux_client",
  "bmux_config",
+ "bmux_error",
  "bmux_fonts",
  "bmux_image",
  "bmux_ipc",
@@ -6072,7 +6071,6 @@ dependencies = [
 name = "bmux_presenter_plugin_api"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_codec",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
@@ -6108,10 +6106,10 @@ dependencies = [
 name = "bmux_prompt_plugin_showcase"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_cli",
  "bmux_client",
  "bmux_codec",
+ "bmux_error",
  "bmux_example_native_plugin",
  "bmux_ipc",
  "bmux_sandbox_harness",
@@ -6125,10 +6123,10 @@ dependencies = [
 name = "bmux_prompt_showcase"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_cli",
  "bmux_client",
  "bmux_codec",
+ "bmux_error",
  "bmux_ipc",
  "bmux_sandbox_harness",
  "bmux_sessions_plugin_api",
@@ -6186,11 +6184,11 @@ name = "bmux_recording_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
  "ab_glyph",
- "anyhow",
  "bmux_attach_pipeline",
  "bmux_client",
  "bmux_codec",
  "bmux_config",
+ "bmux_error",
  "bmux_fonts",
  "bmux_ipc",
  "bmux_keyboard",
@@ -6265,9 +6263,9 @@ version = "0.0.1-alpha.4"
 name = "bmux_sandbox_harness"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_client",
  "bmux_config",
+ "bmux_error",
  "bmux_server",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "tracing",
@@ -6295,13 +6293,13 @@ dependencies = [
 name = "bmux_server"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_image_protocol",
  "bmux_attach_token_state",
  "bmux_client_state",
  "bmux_codec",
  "bmux_config",
  "bmux_context_state",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_state",
  "bmux_perf_telemetry",
@@ -6334,7 +6332,7 @@ dependencies = [
 name = "bmux_session_state"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_session_models",
  "serde",
 ]
@@ -6343,9 +6341,9 @@ dependencies = [
 name = "bmux_sessions_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_client",
  "bmux_contexts_plugin_api",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
@@ -6444,11 +6442,11 @@ dependencies = [
 name = "bmux_snapshot_plugin_api"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_client_state",
  "bmux_codec",
  "bmux_config",
  "bmux_context_state",
+ "bmux_error",
  "bmux_ipc",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -6691,7 +6689,7 @@ dependencies = [
 name = "bmux_tui_components_gallery"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_keyboard",
  "bmux_text_edit",
  "bmux_tui",
@@ -6704,7 +6702,7 @@ dependencies = [
 name = "bmux_tui_components_inputs"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_keyboard",
  "bmux_text_edit",
  "bmux_tui",
@@ -6716,7 +6714,7 @@ dependencies = [
 name = "bmux_tui_components_layout_playground"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_keyboard",
  "bmux_tui",
  "bmux_tui_components",
@@ -6726,7 +6724,7 @@ dependencies = [
 name = "bmux_tui_components_navigation"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_keyboard",
  "bmux_tui",
  "bmux_tui_components",
@@ -6763,7 +6761,7 @@ dependencies = [
 name = "bmux_web_host"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_tui",
  "bmux_web_renderer",
  "flate2",
@@ -6931,11 +6929,11 @@ dependencies = [
 name = "bterm"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_pipeline",
  "bmux_cli",
  "bmux_client",
  "bmux_config",
+ "bmux_error",
  "bmux_frontend_runtime",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",

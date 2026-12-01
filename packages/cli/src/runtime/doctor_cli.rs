@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::{Context, Result};
 use bmux_plugin::PluginRegistry;
 use std::path::PathBuf;
 

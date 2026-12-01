@@ -1,5 +1,5 @@
 //! CLI syntax and policy. No terminal or host side effects during parsing.
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_presenter_runtime::protocol::InteractionMode;
 use std::{net::IpAddr, path::PathBuf};
 

@@ -53,8 +53,8 @@ pub struct AttachSnapshot {
 
 type RejectionHandler = dyn FnMut(Option<&str>) + Send + Sync;
 
-type SnapshotDelivery = dyn FnMut(&AttachSnapshot) -> anyhow::Result<()> + Send + Sync;
-type PreparedOutput = dyn FnMut(bmux_frontend_runtime::presentation::PreparedDelivery) -> anyhow::Result<()>
+type SnapshotDelivery = dyn FnMut(&AttachSnapshot) -> bmux_error::Result<()> + Send + Sync;
+type PreparedOutput = dyn FnMut(bmux_frontend_runtime::presentation::PreparedDelivery) -> bmux_error::Result<()>
     + Send
     + Sync;
 
@@ -176,7 +176,7 @@ impl AttachObserverPublisher {
         viewport_generation: u64,
         delivery: impl FnMut(
             bmux_frontend_runtime::presentation::PreparedDelivery,
-        ) -> anyhow::Result<()>
+        ) -> bmux_error::Result<()>
         + Send
         + Sync
         + 'static,
@@ -196,7 +196,7 @@ impl AttachObserverPublisher {
         viewport_generation: u64,
         delivery: impl FnMut(
             bmux_frontend_runtime::presentation::PreparedDelivery,
-        ) -> anyhow::Result<()>
+        ) -> bmux_error::Result<()>
         + Send
         + Sync
         + 'static,
@@ -244,12 +244,12 @@ impl AttachObserverPublisher {
     ///
     /// # Errors
     /// Returns an error if no direct sink exists or the generation would regress.
-    pub fn set_prepared_viewport_generation(&mut self, generation: u64) -> anyhow::Result<()> {
+    pub fn set_prepared_viewport_generation(&mut self, generation: u64) -> bmux_error::Result<()> {
         let Some((current, _)) = &mut self.prepared_delivery else {
-            anyhow::bail!("no direct prepared output installed");
+            bmux_error::bail!("no direct prepared output installed");
         };
         if generation < *current {
-            anyhow::bail!("prepared viewport generation regressed");
+            bmux_error::bail!("prepared viewport generation regressed");
         }
         *current = generation;
         Ok(())
@@ -271,7 +271,7 @@ impl AttachObserverPublisher {
     /// Install synchronous bounded host admission/delivery before frame commit.
     pub fn set_delivery(
         &mut self,
-        delivery: impl FnMut(&AttachSnapshot) -> anyhow::Result<()> + Send + Sync + 'static,
+        delivery: impl FnMut(&AttachSnapshot) -> bmux_error::Result<()> + Send + Sync + 'static,
     ) {
         self.prepared_delivery = None;
         self.delivery = Some(Box::new(delivery));
@@ -283,9 +283,9 @@ impl AttachObserverPublisher {
         graph: &RetainedCompositor,
         stream_ends: &std::collections::BTreeMap<Uuid, Option<u64>>,
         pointer_shape: Option<bmux_attach_pipeline::pointer_shape::ResolvedPointerShape>,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         let Some(revision) = self.revision.checked_add(1) else {
-            anyhow::bail!("attach presentation revision exhausted");
+            bmux_error::bail!("attach presentation revision exhausted");
         };
         let prepared = prepared.into();
         let surfaces = surface_provenance(graph, stream_ends);
@@ -296,7 +296,7 @@ impl AttachObserverPublisher {
             self.prepared_revision = self
                 .prepared_revision
                 .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("prepared delivery revision exhausted"))?;
+                .ok_or_else(|| bmux_error::err!("prepared delivery revision exhausted"))?;
             let candidate = PreparedDelivery {
                 identity: PresentationIdentity {
                     epoch: self.epoch,
@@ -329,7 +329,7 @@ impl AttachObserverPublisher {
                 .present_with_grid_fragments(candidate, |accepted| delivery(accepted.clone()))
                 .map_err(|error| match error {
                     bmux_frontend_runtime::presentation::DeliveryError::Rejected(reason) => {
-                        anyhow::Error::new(reason)
+                        bmux_error::Error::new(reason)
                     }
                     bmux_frontend_runtime::presentation::DeliveryError::Output(error) => error,
                 })?;
@@ -443,12 +443,12 @@ fn unsupported_metadata(graph: &RetainedCompositor) -> &'static [&'static str] {
 /// second composition authority and no terminal byte output on this path.
 pub(super) fn deliver_pointer_shape(
     view: &mut super::state::AttachViewState,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let Some(publisher) = view.observer.as_mut() else {
-        anyhow::bail!("pointer delivery requires a committed presentation publisher");
+        bmux_error::bail!("pointer delivery requires a committed presentation publisher");
     };
     let Some(snapshot) = publisher.latest_committed() else {
-        anyhow::bail!("pointer delivery requires a successfully presented scene");
+        bmux_error::bail!("pointer delivery requires a successfully presented scene");
     };
     let stream_ends = view
         .pane_buffers
@@ -471,8 +471,8 @@ pub(super) fn deliver_pointer_shape(
 pub(super) fn deliver_prepared(
     view: &mut super::state::AttachViewState,
     geometry: super::input::TerminalGeometry,
-    output: impl FnOnce() -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    output: impl FnOnce() -> bmux_error::Result<()>,
+) -> bmux_error::Result<()> {
     let area = Rect::new(0, 0, geometry.cols, geometry.rows);
     let previous = (view.presentation.area() != area).then(|| {
         std::mem::replace(
@@ -508,13 +508,13 @@ pub(super) fn deliver_prepared(
 fn deliver_prepared_inner(
     view: &mut super::state::AttachViewState,
     geometry: super::input::TerminalGeometry,
-    output: impl FnOnce() -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    output: impl FnOnce() -> bmux_error::Result<()>,
+) -> bmux_error::Result<()> {
     use bmux_tui::{image::ImageContribution, presentation::PresentationLimits};
     let area = Rect::new(0, 0, geometry.cols, geometry.rows);
     let images = mirrored_images(view);
     let interactions =
-        projected_interactions(&view.retained_compositor, area).map_err(anyhow::Error::msg)?;
+        projected_interactions(&view.retained_compositor, area).map_err(bmux_error::Error::msg)?;
     view.presentation.resize(area);
     let limits = PresentationLimits {
         max_cells: 262_144,
@@ -527,13 +527,13 @@ fn deliver_prepared_inner(
         .iter()
         .map(|(id, projection)| projection.source_metadata().map(|metadata| (*id, metadata)))
         .collect::<Result<std::collections::BTreeMap<_, _>, _>>()
-        .map_err(|error| anyhow::anyhow!("zoom metadata source rejected: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("zoom metadata source rejected: {error:?}"))?;
     for (id, projection) in &view.pane_zoom.prepared_history {
         source_metadata.insert(
             *id,
             projection
                 .source_metadata()
-                .map_err(|error| anyhow::anyhow!("history metadata source rejected: {error:?}"))?,
+                .map_err(|error| bmux_error::err!("history metadata source rejected: {error:?}"))?,
         );
     }
     let metadata =
@@ -542,7 +542,7 @@ fn deliver_prepared_inner(
     // The frame the client's terminal presenter shows is kept here by applying the change the
     // terminal made (its moves and changed cells): both hold one frame.
     let shown = view.terminal_presenter.shown_changes();
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !matches!(
             shown,
             bmux_attach_pipeline::frame_presenter::ShownChanges::Unknown
@@ -584,13 +584,13 @@ fn deliver_prepared_inner(
                 cx.set_cursor_local(cursor.x, cursor.y, cursor.visible);
             }
         })
-        .map_err(|error| anyhow::anyhow!("presentation admission failed: resource={error:?}, cells={}, cell_limit={}, entry_limit={}, byte_limit={}", usize::from(area.width) * usize::from(area.height), limits.max_cells, limits.max_entries, limits.max_bytes))?;
+        .map_err(|error| bmux_error::err!("presentation admission failed: resource={error:?}, cells={}, cell_limit={}, entry_limit={}, byte_limit={}", usize::from(area.width) * usize::from(area.height), limits.max_cells, limits.max_entries, limits.max_bytes))?;
     prepared
         .set_grid_fragments(zoom_grids, limits)
-        .map_err(|error| anyhow::anyhow!("zoom fragment admission failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("zoom fragment admission failed: {error:?}"))?;
     prepared
         .set_selection_text(metadata.text)
-        .map_err(|error| anyhow::anyhow!("logical source admission failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("logical source admission failed: {error:?}"))?;
     prepared
         .set_projected_metadata(
             bmux_tui::presentation::ProjectedMetadata {
@@ -599,9 +599,9 @@ fn deliver_prepared_inner(
             },
             limits,
         )
-        .map_err(|error| anyhow::anyhow!("projected metadata admission failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("projected metadata admission failed: {error:?}"))?;
     if view.retained_compositor.surfaces().len() > 4096 {
-        anyhow::bail!(
+        bmux_error::bail!(
             "surface budget exceeded: used={}, limit=4096",
             view.retained_compositor.surfaces().len()
         );
@@ -620,12 +620,12 @@ fn deliver_prepared_inner(
 fn commit_observed_presentation(
     view: &mut super::state::AttachViewState,
     prepared: bmux_tui::presentation::PreparedPresentation,
-    output: impl FnOnce() -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    output: impl FnOnce() -> bmux_error::Result<()>,
+) -> bmux_error::Result<()> {
     let publisher = view
         .observer
         .as_mut()
-        .ok_or_else(|| anyhow::anyhow!("presentation output closed"))?;
+        .ok_or_else(|| bmux_error::err!("presentation output closed"))?;
     let stream_ends = view
         .pane_buffers
         .iter()
@@ -755,7 +755,7 @@ mod tests {
             let rejected = seen.len() == 3;
             drop(seen);
             if rejected {
-                anyhow::bail!("output rejected");
+                bmux_error::bail!("output rejected");
             }
             Ok(())
         });
@@ -923,7 +923,7 @@ mod tests {
             let reject = seen.len() == 2;
             drop(seen);
             if reject {
-                anyhow::bail!("surface lost");
+                bmux_error::bail!("surface lost");
             }
             Ok(())
         });
@@ -970,7 +970,7 @@ mod tests {
         let recorded = Arc::clone(&seen);
         let mut publisher = AttachObserverPublisher::for_prepared_delivery(1, move |delivery| {
             recorded.lock().unwrap().push(delivery.pointer_shape);
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 delivery.pointer_shape != Some(ResolvedPointerShape::Hidden),
                 "rejected pointer"
             );

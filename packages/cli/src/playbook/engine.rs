@@ -4,7 +4,7 @@ use crate::pane_runtime_client::BmuxPaneRuntimeClientExt;
 use crate::runtime::attach::runtime::{
     AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal, HeadlessAttachTerminalHandle,
 };
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_attach_token_state::AttachGrant;
 use bmux_client::{
     AttachLayoutState, AttachOpenInfo, AttachSnapshotState, BmuxClient, PaneOutputBatchResult,
@@ -91,7 +91,7 @@ pub(crate) async fn run_playbook_with_host(
     }
     switchy_async::select! {
         result = run => result,
-        _ = switchy_async::signal::ctrl_c() => anyhow::bail!("playbook interrupted by signal"),
+        _ = switchy_async::signal::ctrl_c() => bmux_error::bail!("playbook interrupted by signal"),
     }
 }
 
@@ -248,7 +248,7 @@ impl CliHost {
                 switchy_async::task::block_in_place(|| handle.block_on(work))
             }
             Ok(_) => {
-                anyhow::bail!("selected playbook executor requires a blocking execution context")
+                bmux_error::bail!("selected playbook executor requires a blocking execution context")
             }
             Err(_) => switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -431,7 +431,7 @@ impl VisualTerminalGuard {
         enable_raw_mode().context("failed enabling raw mode for visual playbook mode")?;
         if let Err(error) = execute!(std::io::stdout(), EnterAlternateScreen, Hide) {
             let _ = disable_raw_mode();
-            return Err(anyhow::anyhow!(
+            return Err(bmux_error::err!(
                 "failed entering alternate screen for visual playbook mode: {error}"
             ));
         }
@@ -551,7 +551,7 @@ impl AttachTerminal for PlaybookAttachTerminal {
                 event = self.events.recv() => {
                     let Some(event) = event else { return Ok(None); };
                     self.action = event.action;
-                    *self.pending.lock().map_err(|_| anyhow::anyhow!("attach acknowledgment lock poisoned"))? = Some(event.completed);
+                    *self.pending.lock().map_err(|_| bmux_error::err!("attach acknowledgment lock poisoned"))? = Some(event.completed);
                     Ok(Some(event.event))
                 }
                 event = self.inner.next_event() => event,
@@ -605,12 +605,12 @@ impl RealAttachPlaybookRuntime {
             let diagnostic = self
                 .task_exit
                 .lock()
-                .map_err(|_| anyhow::anyhow!("attachment exit diagnostics unavailable"))?
+                .map_err(|_| bmux_error::err!("attachment exit diagnostics unavailable"))?
                 .clone()
                 .unwrap_or_else(|| {
                     "attachment task ended before publishing its exit result".into()
                 });
-            anyhow::bail!("real attachment is no longer running: {diagnostic}");
+            bmux_error::bail!("real attachment is no longer running: {diagnostic}");
         }
         ensure!(
             self.input_resolved
@@ -648,7 +648,7 @@ impl RealAttachPlaybookRuntime {
                 action,
                 completed,
             })
-            .map_err(|_| anyhow::anyhow!("real attachment exited before accepting input"))?;
+            .map_err(|_| bmux_error::err!("real attachment exited before accepting input"))?;
         let committed = switchy_async::time::timeout_at(
             switchy_async::time::Instant::from_std(deadline),
             completion,
@@ -665,7 +665,7 @@ impl RealAttachPlaybookRuntime {
     async fn send_chord(&self, chord: &str, deadline: Instant) -> Result<Uuid> {
         self.wait_until_ready().await?;
         let strokes = crate::input::parse_key_chord(chord)
-            .map_err(|error| anyhow::anyhow!("invalid attach key chord '{chord}': {error}"))?;
+            .map_err(|error| bmux_error::err!("invalid attach key chord '{chord}': {error}"))?;
         let mut committed_target = self
             .terminal
             .attached_session_id()
@@ -684,7 +684,7 @@ impl RealAttachPlaybookRuntime {
                 self.ensure_input_resolved()?;
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
-            Ok::<(), anyhow::Error>(())
+            Ok::<(), bmux_error::Error>(())
         })
         .await
         .context("real attachment readiness timed out")?
@@ -837,7 +837,7 @@ async fn start_cli_attach_runtime(
                 result = Box::pin(attach) => result,
                 result = output => {
                     result?;
-                    anyhow::bail!("managed attach export ended")
+                    bmux_error::bail!("managed attach export ended")
                 }
             }
         },
@@ -1318,7 +1318,7 @@ mod tests {
             client
                 .attach_input(second, b"printf RETARGET_OK\\r".to_vec())
                 .await?;
-            Ok::<(), anyhow::Error>(())
+            Ok::<(), bmux_error::Error>(())
         }
         .await;
         sandbox.shutdown(false).await.unwrap();
@@ -1385,7 +1385,7 @@ mod tests {
             inspector.refresh(&mut control, session).await?;
             ensure!(inspector.pane_scrollback_text(1).is_some_and(|text| text.contains("MAIN_RETAINED")), "authoritative scrollback lost restored content");
             ensure!(!first.task.is_finished() && !second.task.is_finished(), "attach loop exited");
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, bmux_error::Error>(())
         }.await;
         first.task.abort();
         second.task.abort();
@@ -1434,9 +1434,9 @@ mod tests {
                     let capture =
                         api::client::attach_history_capture_v1(&mut client, session, pane)
                             .await?
-                            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+                            .map_err(|err| bmux_error::err!("{err:?}"))?;
                     if capture.history_line_count > 40 {
-                        break Ok::<_, anyhow::Error>(capture);
+                        break Ok::<_, bmux_error::Error>(capture);
                     }
                     switchy_async::time::sleep(Duration::from_millis(30)).await;
                 }
@@ -1466,7 +1466,7 @@ mod tests {
                 (usize::from(capture.width), None, 0),
             )
             .await?
-            .ok_or_else(|| anyhow::anyhow!("history window fell back"))?;
+            .ok_or_else(|| bmux_error::err!("history window fell back"))?;
             ensure!(
                 window.rows.iter().all(|row| bmux_terminal_grid::row_text(
                     row,
@@ -1477,8 +1477,8 @@ mod tests {
             );
             api::client::attach_pane_scrollback_unpin(&mut client, session, pane, pin.pin_id)
                 .await?
-                .map_err(|err| anyhow::anyhow!("{err:?}"))?;
-            Ok::<_, anyhow::Error>(())
+                .map_err(|err| bmux_error::err!("{err:?}"))?;
+            Ok::<_, bmux_error::Error>(())
         }
         .await;
         sandbox.shutdown(false).await.unwrap();
@@ -1518,8 +1518,8 @@ mod tests {
             let capture = switchy_async::time::timeout(HANG_GUARD, async {
                 loop {
                     let capture = api::client::attach_history_capture_v1(&mut client, session, pane).await?
-                        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-                    if capture.history_line_count > 30 { break Ok::<_, anyhow::Error>(capture); }
+                        .map_err(|error| bmux_error::err!("{error:?}"))?;
+                    if capture.history_line_count > 30 { break Ok::<_, bmux_error::Error>(capture); }
                     switchy_async::time::sleep(std::time::Duration::from_millis(30)).await;
                 }
             }).await??;
@@ -1545,7 +1545,7 @@ mod tests {
                         }), delta: 0,
                     };
                     let window = fetch_with_client(&mut client, request, std::sync::Arc::clone(&cache))
-                        .await.map_err(anyhow::Error::msg)?;
+                        .await.map_err(bmux_error::Error::msg)?;
                     if !window.images.is_empty() {
                         assert_eq!(window.images[0].position_row, 0);
                         let expected_column = 50 % width;
@@ -1560,10 +1560,10 @@ mod tests {
                         break;
                     }
                 }
-                anyhow::ensure!(recovered, "historical image not recovered at width {width}");
+                bmux_error::ensure!(recovered, "historical image not recovered at width {width}");
                 recovered = false;
             }
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, bmux_error::Error>(())
         }.await;
         sandbox.shutdown(false).await.unwrap();
         result.unwrap();

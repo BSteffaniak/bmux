@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -220,7 +220,7 @@ async fn create_tab(
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     let session = ack.session_id.context("created tab has no session")?;
     Ok((ack.id, session))
 }
@@ -285,7 +285,7 @@ async fn exercise() -> Result<()> {
         result?;
         close_a?;
         close_b?;
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let target = first_session.to_string();
     let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(300), async {

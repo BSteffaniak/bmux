@@ -4,7 +4,7 @@
 
 //! Server component for bmux terminal multiplexer.
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_attach_image_protocol::CompressionId;
 use bmux_attach_token_state::AttachGrant;
 use bmux_client_state::FollowStateHandle;
@@ -82,11 +82,11 @@ impl RetainedWireEvents {
             .recipients
             .lock()
             .map_err(|_| retained_error("poisoned retention lock"))?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             recipients.len() < RETAINED_RECIPIENT_LIMIT,
             "retained recipient limit exceeded"
         );
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !recipients.contains_key(&recipient),
             "recipient already registered"
         );
@@ -401,7 +401,7 @@ impl std::fmt::Display for ServiceCompatibilityError {
 
 impl std::error::Error for ServiceCompatibilityError {}
 
-fn service_invocation_error_code(error: &anyhow::Error) -> ErrorCode {
+fn service_invocation_error_code(error: &bmux_error::Error) -> ErrorCode {
     if error.downcast_ref::<ServiceCompatibilityError>().is_some() {
         return ErrorCode::ServiceIncompatible;
     }
@@ -440,7 +440,7 @@ impl ServiceRegistry {
             .or_else(|| self.stream_handlers.get(&wildcard))
             .cloned()
             .ok_or_else(|| {
-                anyhow::anyhow!(
+                bmux_error::err!(
                     "no streaming provider for service capability='{}' interface='{}' operation='{}'",
                     route.capability,
                     route.interface_id,
@@ -552,7 +552,7 @@ impl ServiceInvokeContext {
             .map(|context| {
                 context
                     .downcast::<T>()
-                    .map_err(|_| anyhow::anyhow!("host dispatch context type mismatch"))
+                    .map_err(|_| bmux_error::err!("host dispatch context type mismatch"))
             })
             .transpose()
     }
@@ -618,7 +618,7 @@ impl ServiceInvokeContext {
         let kind = match key.kind {
             bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
             bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
-            bmux_plugin_sdk::ServiceKind::Event => anyhow::bail!("event availability unsupported"),
+            bmux_plugin_sdk::ServiceKind::Event => bmux_error::bail!("event availability unsupported"),
         };
         let matches = |route: &ServiceRoute| {
             route.capability == key.capability
@@ -633,16 +633,16 @@ impl ServiceInvokeContext {
             .state
             .service_registry
             .lock()
-            .map_err(|_| anyhow::anyhow!("service registry unavailable"))?;
+            .map_err(|_| bmux_error::err!("service registry unavailable"))?;
         if registry.handlers.keys().any(matches) {
             return Ok(SelectedServiceAvailability::Present);
         }
         drop(registry);
-        anyhow::ensure!(
+        bmux_error::ensure!(
             self.state
                 .service_resolver
                 .lock()
-                .map_err(|_| anyhow::anyhow!("service resolver unavailable"))?
+                .map_err(|_| bmux_error::err!("service resolver unavailable"))?
                 .is_none(),
             "opaque service resolver cannot establish selected availability"
         );
@@ -704,7 +704,7 @@ impl ServiceInvokeContext {
                 .state
                 .service_registry
                 .lock()
-                .map_err(|_| anyhow::anyhow!("service registry unavailable"))?
+                .map_err(|_| bmux_error::err!("service registry unavailable"))?
                 .dispatch(&route, self.clone(), payload.clone())
                 .context("bound in-process selected service unavailable")?;
             return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
@@ -732,14 +732,14 @@ impl ServiceInvokeContext {
                     .state
                     .service_registry
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("service registry unavailable"))?
+                    .map_err(|_| bmux_error::err!("service registry unavailable"))?
                     .dispatch(&route, self.clone(), payload)
                     .context("host internal service unavailable")?;
                 return Ok(Response::Ok(ResponsePayload::ServiceInvoked {
                     payload: invocation.await?.payload,
                 }));
             }
-            anyhow::bail!("unsupported host internal kernel request");
+            bmux_error::bail!("unsupported host internal kernel request");
         }
         // Every nested kernel dispatch retains and revalidates the host origin.
         if !self.host_internal
@@ -748,7 +748,7 @@ impl ServiceInvokeContext {
                 bmux_plugin::stream_admission::StreamProvenance::Invalid
             )
         {
-            anyhow::bail!("invalid stream provenance");
+            bmux_error::bail!("invalid stream provenance");
         }
         // Selection state is owned by the clients-plugin's FollowState now;
         // plugins that need the caller's selected session should query it
@@ -846,7 +846,7 @@ impl ServiceInvokeContext {
             .state
             .service_registry
             .lock()
-            .map_err(|_| anyhow::anyhow!("service registry unavailable"))?
+            .map_err(|_| bmux_error::err!("service registry unavailable"))?
             .stream_handler(&route, &payload)?;
         let interface_id = route.interface_id.clone();
         let operation = route.operation.clone();
@@ -873,7 +873,7 @@ fn check_stream_origin(state: &ServerState, id: Uuid) -> Result<()> {
     use bmux_plugin::stream_admission::StreamProvenance;
     match state.stream_provenance.lookup(id) {
         StreamProvenance::Local | StreamProvenance::Admitted(_) => Ok(()),
-        StreamProvenance::Invalid => anyhow::bail!("invalid stream origin"),
+        StreamProvenance::Invalid => bmux_error::bail!("invalid stream origin"),
     }
 }
 
@@ -1110,7 +1110,7 @@ async fn invoke_service_output_as(
         let registry = state
             .service_registry
             .lock()
-            .map_err(|_| anyhow::anyhow!("service registry lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
         registry.dispatch(&route, invoke_context, payload.clone())
     };
     let registry_us = registry_timer.elapsed_us();
@@ -1127,14 +1127,14 @@ async fn invoke_service_output_as(
         let resolver = state
             .service_resolver
             .lock()
-            .map_err(|_| anyhow::anyhow!("service resolver lock poisoned"))?
+            .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
             .clone();
         resolver.map(|resolver| resolver(route, payload))
     };
     let resolver_us = resolver_timer.elapsed_us();
 
     let Some(invocation) = invocation else {
-        return Err(anyhow::anyhow!(
+        return Err(bmux_error::err!(
             "no provider for service capability='{capability}' kind='{kind:?}' interface='{interface_id}' operation='{operation}'"
         ));
     };
@@ -1237,7 +1237,7 @@ fn resolve_pipeline_payload(
             let resolved = resolve_pipeline_template_value(value, inputs, metadata_by_step)?;
             if let Some(field_order) = field_order {
                 let serde_json::Value::Object(map) = &resolved else {
-                    return Err(anyhow::anyhow!(
+                    return Err(bmux_error::err!(
                         "pipeline field_order requires a JSON object template"
                     ));
                 };
@@ -1290,17 +1290,17 @@ fn resolve_pipeline_template_value(
                 if let Some(reference) = map.get("$metadata") {
                     let reference = reference
                         .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("$metadata reference must be a string"))?;
+                        .ok_or_else(|| bmux_error::err!("$metadata reference must be a string"))?;
                     return resolve_pipeline_metadata_reference(reference, metadata_by_step);
                 }
                 if let Some(reference) = map.get("$input") {
                     let reference = reference
                         .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("$input reference must be a string"))?;
+                        .ok_or_else(|| bmux_error::err!("$input reference must be a string"))?;
                     return inputs
                         .get(reference)
                         .cloned()
-                        .ok_or_else(|| anyhow::anyhow!("pipeline input '{reference}' is missing"));
+                        .ok_or_else(|| bmux_error::err!("pipeline input '{reference}' is missing"));
                 }
             }
             let resolved = map
@@ -1322,17 +1322,17 @@ fn resolve_pipeline_metadata_reference(
 ) -> Result<serde_json::Value> {
     let (step_index, key) = reference
         .split_once(':')
-        .ok_or_else(|| anyhow::anyhow!("metadata reference '{reference}' must be STEP:KEY"))?;
+        .ok_or_else(|| bmux_error::err!("metadata reference '{reference}' must be STEP:KEY"))?;
     let step_index = step_index
         .parse::<usize>()
         .with_context(|| format!("invalid metadata step index in '{reference}'"))?;
     let metadata = metadata_by_step
         .get(step_index)
-        .ok_or_else(|| anyhow::anyhow!("metadata step {step_index} has not run"))?;
+        .ok_or_else(|| bmux_error::err!("metadata step {step_index} has not run"))?;
     metadata
         .get(key)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("metadata key '{key}' missing from step {step_index}"))
+        .ok_or_else(|| bmux_error::err!("metadata key '{key}' missing from step {step_index}"))
 }
 
 #[derive(Debug)]
@@ -1737,13 +1737,13 @@ impl BmuxServer {
             bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
             bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
             bmux_plugin_sdk::ServiceKind::Event => {
-                anyhow::bail!("event services are not invocable routes")
+                bmux_error::bail!("event services are not invocable routes")
             }
         };
         self.state
             .route_access
             .lock()
-            .map_err(|_| anyhow::anyhow!("route access bookkeeping unavailable"))?
+            .map_err(|_| bmux_error::err!("route access bookkeeping unavailable"))?
             .insert(
                 (
                     service.capability.as_str().to_string(),
@@ -1773,7 +1773,7 @@ impl BmuxServer {
         self.state
             .command_access
             .lock()
-            .map_err(|_| anyhow::anyhow!("command access bookkeeping unavailable"))?
+            .map_err(|_| bmux_error::err!("command access bookkeeping unavailable"))?
             .insert((plugin_id.to_string(), command_name.to_string()), access);
         Ok(())
     }
@@ -2119,7 +2119,7 @@ impl BmuxServer {
             .state
             .service_registry
             .lock()
-            .map_err(|_| anyhow::anyhow!("service registry lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
         if checked {
             registry.checked_handlers.insert(route.clone());
         } else {
@@ -2163,7 +2163,7 @@ impl BmuxServer {
         self.state
             .service_registry
             .lock()
-            .map_err(|_| anyhow::anyhow!("service registry lock poisoned"))?
+            .map_err(|_| bmux_error::err!("service registry lock poisoned"))?
             .stream_handlers
             .insert(
                 ServiceRoute {
@@ -2195,7 +2195,7 @@ impl BmuxServer {
             .state
             .service_resolver
             .lock()
-            .map_err(|_| anyhow::anyhow!("service resolver lock poisoned"))? = Some(wrapped);
+            .map_err(|_| bmux_error::err!("service resolver lock poisoned"))? = Some(wrapped);
         Ok(())
     }
 
@@ -2250,7 +2250,7 @@ impl BmuxServer {
             .plugin_events
             .subscribe::<T>(kind)
             .map_err(|error| {
-                anyhow::anyhow!(
+                bmux_error::err!(
                     "failed subscribing to plugin bus kind {kind:?} for streaming forward: {error}"
                 )
             })?;
@@ -2319,7 +2319,7 @@ impl BmuxServer {
             .plugin_events
             .subscribe_state::<T>(kind)
             .map_err(|error| {
-                anyhow::anyhow!(
+                bmux_error::err!(
                     "failed subscribing to plugin bus state kind {kind:?} for streaming forward: \
                      {error}"
                 )
@@ -2575,7 +2575,7 @@ impl BmuxServer {
             .state
             .admitted_ingress
             .lock()
-            .map_err(|_| anyhow::anyhow!("admitted ingress lock poisoned"))?
+            .map_err(|_| bmux_error::err!("admitted ingress lock poisoned"))?
             .take()
             .context("server accept loop already ran")?;
         let mut shutdown_rx = self.shutdown_tx.subscribe();
@@ -2674,14 +2674,14 @@ impl BmuxServer {
                 entry
                     .read()
                     .map(|registry| registry.clone())
-                    .map_err(|_| anyhow::anyhow!("shutdown registry poisoned"))
+                    .map_err(|_| bmux_error::err!("shutdown registry poisoned"))
             })
             .transpose()?;
         let shutdown_result = if let Some(lifecycle) = lifecycle {
             lifecycle
                 .run_with_progress(progress.clone())
                 .await
-                .map_err(anyhow::Error::msg)
+                .map_err(bmux_error::Error::msg)
         } else {
             Ok(())
         };
@@ -3263,9 +3263,9 @@ fn current_stream_provenance(
 /// local stream; on an admitted stream it must equal the binding's subject.
 fn stream_principal(admitted: Option<&StreamAdmissionBinding>, claimed: Uuid) -> Result<Uuid> {
     if let Some(binding) = admitted {
-        anyhow::ensure!(!binding.is_revoked(), "admitted stream revoked");
+        bmux_error::ensure!(!binding.is_revoked(), "admitted stream revoked");
         let subject = binding.subject_id();
-        anyhow::ensure!(claimed == subject, "admitted stream principal mismatch");
+        bmux_error::ensure!(claimed == subject, "admitted stream principal mismatch");
         Ok(subject)
     } else {
         Ok(claimed)
@@ -3389,7 +3389,7 @@ async fn handle_connection(
         let mut principals = state
             .client_principals
             .lock()
-            .map_err(|_| anyhow::anyhow!("client principal map lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.insert(client_id, client_principal_id);
     }
 
@@ -3834,7 +3834,7 @@ async fn handle_connection(
         let mut principals = state
             .client_principals
             .lock()
-            .map_err(|_| anyhow::anyhow!("client principal map lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("client principal map lock poisoned"))?;
         principals.remove(&client_id);
     }
     mark_snapshot_dirty(&state);
@@ -3917,7 +3917,7 @@ fn finished_request(finished: Result<Result<()>, switchy_async::task::JoinError>
     match finished {
         Ok(result) => result,
         Err(error) if error.is_cancelled() => Ok(()),
-        Err(error) => Err(anyhow::anyhow!("request task failed: {error}")),
+        Err(error) => Err(bmux_error::err!("request task failed: {error}")),
     }
 }
 
@@ -4202,7 +4202,7 @@ fn emit_event(state: &Arc<ServerState>, event: Event) -> Result<()> {
     state
         .event_hub
         .lock()
-        .map_err(|_| anyhow::anyhow!("event hub lock poisoned"))?
+        .map_err(|_| bmux_error::err!("event hub lock poisoned"))?
         .emit(event);
     Ok(())
 }
@@ -4363,7 +4363,7 @@ fn unsubscribe_events(state: &Arc<ServerState>, client_id: ClientId) -> Result<(
     state
         .event_hub
         .lock()
-        .map_err(|_| anyhow::anyhow!("event hub lock poisoned"))?
+        .map_err(|_| bmux_error::err!("event hub lock poisoned"))?
         .unsubscribe(client_id);
     Ok(())
 }
@@ -4481,7 +4481,7 @@ fn sync_shared_connection_selection(
 ) -> Result<()> {
     let mut selected = selection
         .lock()
-        .map_err(|_| anyhow::anyhow!("connection selection lock poisoned"))?;
+        .map_err(|_| bmux_error::err!("connection selection lock poisoned"))?;
     sync_connection_selection(state, client_id, &mut selected)
 }
 
@@ -4653,7 +4653,7 @@ async fn dispatch_request(
                     let registry = state
                         .service_registry
                         .lock()
-                        .map_err(|_| anyhow::anyhow!("service registry lock poisoned"))?;
+                        .map_err(|_| bmux_error::err!("service registry lock poisoned"))?;
                     registry.dispatch(&route, invoke_context.clone(), payload.clone())
                 };
                 let registry_us = registry_started.elapsed().as_micros();
@@ -4664,7 +4664,7 @@ async fn dispatch_request(
                     let resolver = state
                         .service_resolver
                         .lock()
-                        .map_err(|_| anyhow::anyhow!("service resolver lock poisoned"))?
+                        .map_err(|_| bmux_error::err!("service resolver lock poisoned"))?
                         .clone();
                     if bmux_plugin_sdk::service_contract::is_checked(&payload) {
                         // A provider exists, but this fallback cannot validate checked
@@ -4770,7 +4770,7 @@ async fn dispatch_request(
                         .field("total_us", elapsed.as_micros())
                         .finish(),
                 );
-                Ok::<_, anyhow::Error>(response)
+                Ok::<_, bmux_error::Error>(response)
             }
             .instrument(span)
             .await?
@@ -4812,7 +4812,7 @@ async fn dispatch_request(
             state
                 .event_hub
                 .lock()
-                .map_err(|_| anyhow::anyhow!("event hub lock poisoned"))?
+                .map_err(|_| bmux_error::err!("event hub lock poisoned"))?
                 .subscribe(client_id);
             Response::Ok(ResponsePayload::EventsSubscribed)
         }
@@ -4820,7 +4820,7 @@ async fn dispatch_request(
             let mut hub = state
                 .event_hub
                 .lock()
-                .map_err(|_| anyhow::anyhow!("event hub lock poisoned"))?;
+                .map_err(|_| bmux_error::err!("event hub lock poisoned"))?;
             hub.poll(client_id, max_events).map_or_else(
                 || {
                     Response::Err(ErrorResponse {
@@ -5284,7 +5284,7 @@ fn detach_client_state_on_disconnect(
 
 fn parse_request(envelope: &Envelope) -> Result<Request> {
     if envelope.kind != EnvelopeKind::Request {
-        anyhow::bail!("expected request envelope kind")
+        bmux_error::bail!("expected request envelope kind")
     }
     decode(&envelope.payload).context("failed to decode request payload")
 }
@@ -5409,11 +5409,11 @@ async fn send_response_via_channel(
                     break;
                 }
             }
-        } => anyhow::bail!("response delivery cancelled by server shutdown"),
+        } => bmux_error::bail!("response delivery cancelled by server shutdown"),
         result = switchy_async::time::timeout(deadline, frame_tx.reserve()) => {
             result
                 .context("response writer queue capacity deadline exceeded")?
-                .map_err(|_| anyhow::anyhow!("response writer queue closed"))?
+                .map_err(|_| bmux_error::err!("response writer queue closed"))?
         }
     };
     permit.send(frame);
@@ -5449,7 +5449,7 @@ fn resolve_frame_codec_from_capabilities(
 /// Returns `true` when `err` was caused by the IPC frame payload exceeding the
 /// maximum size.  Used to degrade gracefully instead of tearing down the entire
 /// client connection.
-fn is_frame_too_large_error(err: &anyhow::Error) -> bool {
+fn is_frame_too_large_error(err: &bmux_error::Error) -> bool {
     for cause in err.chain() {
         if let Some(IpcTransportError::FrameEncode(
             bmux_ipc::frame::FrameEncodeError::PayloadTooLarge { .. },
@@ -6159,7 +6159,7 @@ mod tests {
                 bmux_ipc::InvokeServiceKind::Query,
                 "example/v1",
                 "*",
-                |_, _, _| async { anyhow::bail!("availability must not execute provider") },
+                |_, _, _| async { bmux_error::bail!("availability must not execute provider") },
             )
             .unwrap();
         assert_eq!(
@@ -6192,12 +6192,12 @@ mod tests {
 
     #[test]
     fn service_compatibility_errors_are_structured_not_message_matched() {
-        let incompatible = anyhow::Error::new(ServiceCompatibilityError("provider mismatch"));
+        let incompatible = bmux_error::Error::new(ServiceCompatibilityError("provider mismatch"));
         assert_eq!(
             service_invocation_error_code(&incompatible),
             ErrorCode::ServiceIncompatible
         );
-        let protocol = anyhow::Error::new(bmux_plugin_sdk::PluginError::ServiceProtocol {
+        let protocol = bmux_error::Error::new(bmux_plugin_sdk::PluginError::ServiceProtocol {
             details: "mismatch".into(),
         });
         assert_eq!(
@@ -6210,7 +6210,7 @@ mod tests {
             ErrorCode::ServiceIncompatible
         );
         let ordinary_native_failure =
-            anyhow::Error::new(bmux_plugin_sdk::PluginError::NativeServiceInvocation {
+            bmux_error::Error::new(bmux_plugin_sdk::PluginError::NativeServiceInvocation {
                 plugin_id: "example.provider".into(),
                 status: 3,
             })
@@ -6219,7 +6219,7 @@ mod tests {
             service_invocation_error_code(&ordinary_native_failure),
             ErrorCode::Internal
         );
-        let unrelated = anyhow::anyhow!("service compatibility mismatch NotFound");
+        let unrelated = bmux_error::err!("service compatibility mismatch NotFound");
         assert_eq!(
             service_invocation_error_code(&unrelated),
             ErrorCode::Internal
@@ -6228,7 +6228,7 @@ mod tests {
 
     #[test]
     fn host_waits_that_give_up_are_transient_not_internal() {
-        let timed_out = anyhow::Error::new(bmux_plugin_sdk::PluginError::HostTimeout {
+        let timed_out = bmux_error::Error::new(bmux_plugin_sdk::PluginError::HostTimeout {
             details: "slot wait".into(),
         })
         .context("native provider invocation");
@@ -6236,7 +6236,7 @@ mod tests {
             service_invocation_error_code(&timed_out),
             ErrorCode::Timeout
         );
-        let unavailable = anyhow::Error::new(bmux_plugin_sdk::PluginError::HostUnavailable {
+        let unavailable = bmux_error::Error::new(bmux_plugin_sdk::PluginError::HostUnavailable {
             details: "executor gone".into(),
         });
         assert_eq!(
@@ -6244,7 +6244,7 @@ mod tests {
             ErrorCode::Unavailable
         );
         // A timeout message alone is not a classification.
-        let text = anyhow::anyhow!("timed out waiting");
+        let text = bmux_error::err!("timed out waiting");
         assert_eq!(service_invocation_error_code(&text), ErrorCode::Internal);
     }
 
@@ -6779,32 +6779,32 @@ mod tests {
     #[test]
     fn service_invocation_error_code_finds_typed_failures_behind_context() {
         use bmux_plugin_sdk::PluginError;
-        let code = |error: anyhow::Error| service_invocation_error_code(&error.context("invoking"));
+        let code = |error: bmux_error::Error| service_invocation_error_code(&error.context("invoking"));
         assert_eq!(
-            code(anyhow::Error::new(ServiceCompatibilityError(
+            code(bmux_error::Error::new(ServiceCompatibilityError(
                 "old provider"
             ))),
             ErrorCode::ServiceIncompatible
         );
         assert_eq!(
-            code(anyhow::Error::new(PluginError::ServiceProtocol {
+            code(bmux_error::Error::new(PluginError::ServiceProtocol {
                 details: String::new(),
             })),
             ErrorCode::ServiceIncompatible
         );
         assert_eq!(
-            code(anyhow::Error::new(PluginError::HostTimeout {
+            code(bmux_error::Error::new(PluginError::HostTimeout {
                 details: String::new(),
             })),
             ErrorCode::Timeout
         );
         assert_eq!(
-            code(anyhow::Error::new(PluginError::HostUnavailable {
+            code(bmux_error::Error::new(PluginError::HostUnavailable {
                 details: String::new(),
             })),
             ErrorCode::Unavailable
         );
-        assert_eq!(code(anyhow::anyhow!("plain")), ErrorCode::Internal);
+        assert_eq!(code(bmux_error::err!("plain")), ErrorCode::Internal);
     }
 
     #[test]
@@ -6815,10 +6815,10 @@ mod tests {
                 max: 1,
             })
         };
-        assert!(is_frame_too_large_error(&anyhow::Error::new(too_large())));
+        assert!(is_frame_too_large_error(&bmux_error::Error::new(too_large())));
         assert!(is_frame_too_large_error(
-            &anyhow::Error::new(too_large()).context("sending reply")
+            &bmux_error::Error::new(too_large()).context("sending reply")
         ));
-        assert!(!is_frame_too_large_error(&anyhow::anyhow!("other")));
+        assert!(!is_frame_too_large_error(&bmux_error::err!("other")));
     }
 }

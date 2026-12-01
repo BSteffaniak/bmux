@@ -6,9 +6,9 @@ use crate::config::RemoteSettings;
 use crate::identity::DeviceKey;
 use crate::known_hosts::{KnownHost, KnownHosts, host_key_changed};
 use crate::transport::manager::{ClientTransport, ConnectionManager, HostRoute, Refused, refused};
-use anyhow::{Context, Result};
 use bmux_client::{BmuxClient, ClientError, TransportConnectFuture, TransportConnector};
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
+use bmux_error::{Context, Result};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -70,7 +70,7 @@ impl SavedHostConnector {
         let host_key: iroh::PublicKey = known
             .host_key
             .parse()
-            .map_err(|_| anyhow::anyhow!("saved host '{alias}' has an invalid host key"))?;
+            .map_err(|_| bmux_error::err!("saved host '{alias}' has an invalid host key"))?;
         let device = DeviceKey::load_or_create(&self.paths.state_dir, CLIENT_PROFILE)?;
         let manager = ConnectionManager::shared(device.secret(), &client_transport(&self.paths)?);
         let route = HostRoute {
@@ -96,10 +96,12 @@ impl SavedHostConnector {
                 if let Ok(connection) = manager.connection(&route, CONNECT_TIMEOUT).await {
                     let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
                     if let Some(refused) = refused(&connection) {
-                        return Err(anyhow::Error::new(refused).context(alias.to_owned()));
+                        return Err(bmux_error::Error::new(refused).context(alias.to_owned()));
                     }
                 }
-                return Err(anyhow::Error::new(error).context(format!("{alias}: handshake failed")));
+                return Err(
+                    bmux_error::Error::new(error).context(format!("{alias}: handshake failed"))
+                );
             }
         };
         if let Ok(hosts) = KnownHosts::open(&self.paths.state_dir, CLIENT_PROFILE) {
@@ -110,13 +112,13 @@ impl SavedHostConnector {
 }
 
 /// Turn a dial failure into a distinct, actionable message.
-pub fn explain(alias: &str, error: anyhow::Error) -> anyhow::Error {
+pub fn explain(alias: &str, error: bmux_error::Error) -> bmux_error::Error {
     let text = format!("{error:#}");
     if text.contains("invalid peer certificate") {
         return host_key_changed(alias);
     }
     if text.contains("did not answer") {
-        return anyhow::anyhow!(
+        return bmux_error::err!(
             "{alias}: the host did not answer. Check that it is online and has remote access enabled (`bmux remote status` on the host)"
         );
     }

@@ -4,7 +4,7 @@
 //! labels, indexes, geometry, connection IDs, or presentation epochs.
 use std::{collections::BTreeMap, time::Instant};
 
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use sha2::{Digest as _, Sha256};
 
 use crate::zoom::{ZoomAction, ZoomConfiguration, ZoomController};
@@ -167,7 +167,7 @@ impl PaneZoomState {
     ) -> Result<bool> {
         self.views
             .get_mut(binding)
-            .ok_or_else(|| anyhow::anyhow!("unbound pane zoom view"))?
+            .ok_or_else(|| bmux_error::err!("unbound pane zoom view"))?
             .apply(action, base_size, now)
     }
 

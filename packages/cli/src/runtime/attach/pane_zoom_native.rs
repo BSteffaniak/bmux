@@ -521,7 +521,7 @@ pub(super) fn prepare_frame(
 pub(super) fn prepare(
     view: &mut AttachViewState,
     surfaces: &mut [bmux_attach_pipeline::RetainedSurface],
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     view.pane_zoom.prepared.clear();
     view.pane_zoom.prepared_history.clear();
     let active = surfaces
@@ -565,7 +565,7 @@ pub(super) fn prepare(
         // local projection; resetting zoom must not resume replica mutation.
         let rect = surface.content_rect.unwrap_or(surface.rect);
         let transform = GridTransform::new(Point::new(rect.x, rect.y), scale)
-            .ok_or_else(|| anyhow::anyhow!("invalid local zoom transform"))?;
+            .ok_or_else(|| bmux_error::err!("invalid local zoom transform"))?;
         let columns = (usize::from(rect.w) * 1000 / usize::from(scale)).max(1);
         let rows = (usize::from(rect.h) * 1000 / usize::from(scale)).max(1);
         let Some(buffer) = view.pane_buffers.get_mut(&pane) else {
@@ -584,7 +584,7 @@ pub(super) fn prepare(
                 buffer.local_zoom.projected = true;
                 continue;
             }
-            let pin = pin.ok_or_else(|| anyhow::anyhow!("history pin disappeared"))?;
+            let pin = pin.ok_or_else(|| bmux_error::err!("history pin disappeared"))?;
             let projection = prepare_history(
                 source,
                 pin,
@@ -595,7 +595,7 @@ pub(super) fn prepare(
             if view.pane_zoom.prepared.len() + view.pane_zoom.prepared_history.len() >= 32
                 || retained_bytes > 32 * 1024 * 1024
             {
-                anyhow::bail!("local zoom view budget exceeded");
+                bmux_error::bail!("local zoom view budget exceeded");
             }
             *surface = surface.clone().with_content_transform(transform);
             buffer.local_zoom.projected = true;
@@ -618,13 +618,13 @@ pub(super) fn prepare(
             } else {
                 PaneZoomProjection::capture(source, capture, grid, columns, rows)
             })
-            .map_err(|error| anyhow::anyhow!("zoom source projection rejected: {error:?}"))?,
+            .map_err(|error| bmux_error::err!("zoom source projection rejected: {error:?}"))?,
         );
         retained_bytes = retained_bytes.saturating_add(projection.retained_bytes());
         if view.pane_zoom.prepared.len() + view.pane_zoom.prepared_history.len() >= 32
             || retained_bytes > 32 * 1024 * 1024
         {
-            anyhow::bail!("local zoom view budget exceeded");
+            bmux_error::bail!("local zoom view budget exceeded");
         }
         *surface = surface.clone().with_content_transform(transform);
         buffer.local_zoom.projected = true;
@@ -670,18 +670,18 @@ fn prepare_history(
     pin: bmux_attach_pipeline::ScrollbackPin,
     window: Option<&bmux_attach_pipeline::PaneScrollbackWindow>,
     size: (usize, usize),
-) -> anyhow::Result<Arc<PaneZoomHistoryProjection>> {
-    let window = window.ok_or_else(|| anyhow::anyhow!("zoom history window pending"))?;
+) -> bmux_error::Result<Arc<PaneZoomHistoryProjection>> {
+    let window = window.ok_or_else(|| bmux_error::err!("zoom history window pending"))?;
     if window.projection_width != size.0 || window.rows.len() > size.1 || size.1 > 256 {
-        anyhow::bail!("zoom history geometry pending");
+        bmux_error::bail!("zoom history geometry pending");
     }
     Ok(Arc::new(
         PaneZoomHistoryProjection::from_borrowed_window(source, pin, window)
-            .map_err(|error| anyhow::anyhow!("zoom history projection rejected: {error:?}"))?,
+            .map_err(|error| bmux_error::err!("zoom history projection rejected: {error:?}"))?,
     ))
 }
 
-pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGridFragment>> {
+pub(super) fn fragments(view: &AttachViewState) -> bmux_error::Result<Vec<PreparedGridFragment>> {
     view.pane_zoom
         .prepared
         .iter()
@@ -690,16 +690,16 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
                 .retained_compositor
                 .surfaces()
                 .get(id)
-                .ok_or_else(|| anyhow::anyhow!("zoom surface disappeared"))?;
+                .ok_or_else(|| bmux_error::err!("zoom surface disappeared"))?;
             let transform = surface
                 .content_transform
-                .ok_or_else(|| anyhow::anyhow!("zoom transform missing"))?;
+                .ok_or_else(|| bmux_error::err!("zoom transform missing"))?;
             let plan = view
                 .retained_compositor
                 .content_paint_plan(*id, 4096)
-                .ok_or_else(|| anyhow::anyhow!("zoom visibility/provenance budget exceeded"))?;
+                .ok_or_else(|| bmux_error::err!("zoom visibility/provenance budget exceeded"))?;
             let overlays = bmux_attach_pipeline::projection::prepare_content_overlays(&plan)
-                .map_err(|error| anyhow::anyhow!("zoom overlay projection: {error}"))?;
+                .map_err(|error| bmux_error::err!("zoom overlay projection: {error}"))?;
             let clips = plan
                 .clips
                 .into_iter()
@@ -717,14 +717,14 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
                     view.pane_zoom.cursor_owners.contains(id)
                         && !view.retained_compositor.has_modal_scope(),
                 )
-                .ok_or_else(|| anyhow::anyhow!("zoom fragment unsupported"))?
+                .ok_or_else(|| bmux_error::err!("zoom fragment unsupported"))?
                 .with_viewport({
                     let rect = surface.content_rect.unwrap_or(surface.rect);
                     Rect::new(rect.x, rect.y, rect.w, rect.h)
                 })
-                .ok_or_else(|| anyhow::anyhow!("zoom viewport invalid"))?
+                .ok_or_else(|| bmux_error::err!("zoom viewport invalid"))?
                 .with_overlays(overlays)
-                .ok_or_else(|| anyhow::anyhow!("zoom overlay admission failed"))?;
+                .ok_or_else(|| bmux_error::err!("zoom overlay admission failed"))?;
             #[cfg(any(
                 feature = "image-sixel",
                 feature = "image-kitty",
@@ -738,7 +738,7 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
                     cells = cells.saturating_add(
                         usize::from(image.cell_cols) * usize::from(image.cell_rows),
                     );
-                    anyhow::ensure!(cells <= 262_144, "zoom image mapping budget exceeded");
+                    bmux_error::ensure!(cells <= 262_144, "zoom image mapping budget exceeded");
                     let destination = projection
                         .image_rect(Rect::new(
                             image.position_col,
@@ -747,13 +747,13 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
                             image.cell_rows,
                         ))
                         .ok_or_else(|| {
-                            anyhow::anyhow!("zoom image source rectangle unavailable")
+                            bmux_error::err!("zoom image source rectangle unavailable")
                         })?;
                     images.push(Arc::new(ImagePlacement {
                         key: format!("zoom:{id}:{}:{}", projection.source.execution, image.id)
                             .into(),
                         payload: super::pane_images::image_payload(image)
-                            .map_err(anyhow::Error::msg)?,
+                            .map_err(bmux_error::Error::msg)?,
                         destination,
                         fit: ImageFit::Contain,
                         allocation: None,
@@ -764,7 +764,7 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
                 }
                 fragment
                     .with_images(images)
-                    .ok_or_else(|| anyhow::anyhow!("zoom image placement unavailable"))
+                    .ok_or_else(|| bmux_error::err!("zoom image placement unavailable"))
             }
             #[cfg(not(any(
                 feature = "image-sixel",
@@ -773,14 +773,14 @@ pub(super) fn fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGr
             )))]
             Ok(fragment)
         })
-        .collect::<anyhow::Result<Vec<_>>>()
+        .collect::<bmux_error::Result<Vec<_>>>()
         .and_then(|mut fragments| {
             fragments.extend(history_fragments(view)?);
             Ok(fragments)
         })
 }
 
-fn history_fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGridFragment>> {
+fn history_fragments(view: &AttachViewState) -> bmux_error::Result<Vec<PreparedGridFragment>> {
     view.pane_zoom
         .prepared_history
         .iter()
@@ -789,16 +789,16 @@ fn history_fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGridF
                 .retained_compositor
                 .surfaces()
                 .get(id)
-                .ok_or_else(|| anyhow::anyhow!("history surface disappeared"))?;
+                .ok_or_else(|| bmux_error::err!("history surface disappeared"))?;
             let transform = surface
                 .content_transform
-                .ok_or_else(|| anyhow::anyhow!("history transform missing"))?;
+                .ok_or_else(|| bmux_error::err!("history transform missing"))?;
             let plan = view
                 .retained_compositor
                 .content_paint_plan(*id, 4096)
-                .ok_or_else(|| anyhow::anyhow!("history visibility budget exceeded"))?;
+                .ok_or_else(|| bmux_error::err!("history visibility budget exceeded"))?;
             let overlays = bmux_attach_pipeline::projection::prepare_content_overlays(&plan)
-                .map_err(|error| anyhow::anyhow!("history overlay projection: {error}"))?;
+                .map_err(|error| bmux_error::err!("history overlay projection: {error}"))?;
             let clips = plan
                 .clips
                 .into_iter()
@@ -826,9 +826,9 @@ fn history_fragments(view: &AttachViewState) -> anyhow::Result<Vec<PreparedGridF
                         )
                     },
                 )
-                .ok_or_else(|| anyhow::anyhow!("history grid fragment unavailable"))?
+                .ok_or_else(|| bmux_error::err!("history grid fragment unavailable"))?
                 .with_overlays(overlays)
-                .ok_or_else(|| anyhow::anyhow!("history overlays unavailable"))?;
+                .ok_or_else(|| bmux_error::err!("history overlays unavailable"))?;
             history_images(fragment, projection, *id)
         })
         .collect()
@@ -850,7 +850,7 @@ fn history_images(
     fragment: PreparedGridFragment,
     projection: &PaneZoomHistoryProjection,
     id: Uuid,
-) -> anyhow::Result<PreparedGridFragment> {
+) -> bmux_error::Result<PreparedGridFragment> {
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -859,7 +859,7 @@ fn history_images(
     {
         use bmux_tui::image::{ImageFit, ImageLifecycle, ImagePlacement};
         if projection.images.len() > 4096 {
-            anyhow::bail!("history image assignment budget exceeded");
+            bmux_error::bail!("history image assignment budget exceeded");
         }
         let mut images = Vec::new();
         for image in &projection.images {
@@ -875,7 +875,7 @@ fn history_images(
             if usize::from(destination.right()) > projection.content.width()
                 || usize::from(destination.bottom()) > projection.content.rows().len()
             {
-                anyhow::bail!("history image outside capture window");
+                bmux_error::bail!("history image outside capture window");
             }
             images.push(Arc::new(ImagePlacement {
                 key: format!(
@@ -884,7 +884,8 @@ fn history_images(
                     image.id
                 )
                 .into(),
-                payload: super::pane_images::image_payload(image).map_err(anyhow::Error::msg)?,
+                payload: super::pane_images::image_payload(image)
+                    .map_err(bmux_error::Error::msg)?,
                 destination,
                 fit: ImageFit::Contain,
                 allocation: None,
@@ -895,7 +896,7 @@ fn history_images(
         }
         fragment
             .with_images(images)
-            .ok_or_else(|| anyhow::anyhow!("history image placement unavailable"))
+            .ok_or_else(|| bmux_error::err!("history image placement unavailable"))
     }
     #[cfg(not(any(
         feature = "image-sixel",
@@ -1116,7 +1117,7 @@ pub(super) async fn set_target(
     client: &mut bmux_client::StreamingBmuxClient,
     target: NativePaneZoomTarget,
     scale: u16,
-) -> anyhow::Result<bool> {
+) -> bmux_error::Result<bool> {
     if !(125..=8000).contains(&scale) {
         return Ok(false);
     }
@@ -1131,7 +1132,7 @@ pub(super) async fn set_target(
         .as_ref()
         .and_then(|shared| shared.lock().ok()?.targets.get(&target.view_id).copied());
     if scale > current.map_or(8000, |current| current.max_scale_millis) {
-        anyhow::bail!("pane zoom exceeds effective raster cap");
+        bmux_error::bail!("pane zoom exceeds effective raster cap");
     }
     if current != Some(target)
         || view.pane_zoom.execution_tokens.get(&target.pane_id) != Some(&target.execution_id)
@@ -1148,11 +1149,11 @@ pub(super) async fn set_target(
         .retained_compositor
         .surfaces()
         .get(&target.view_id)
-        .ok_or_else(|| anyhow::anyhow!("zoom surface unavailable"))?;
+        .ok_or_else(|| bmux_error::err!("zoom surface unavailable"))?;
     let rect = surface.content_rect.unwrap_or(surface.rect);
     let columns = (usize::from(rect.w) * 1000 / usize::from(scale)).max(1);
     let rows = (usize::from(rect.h) * 1000 / usize::from(scale)).max(1);
-    anyhow::ensure!(
+    bmux_error::ensure!(
         columns <= 1024 && rows <= 512 && columns.saturating_mul(rows) <= 262_144,
         "pane zoom exceeds projection geometry budget"
     );
@@ -1164,12 +1165,12 @@ pub(super) async fn set_target(
             .pane_zoom
             .execution_tokens
             .get(&target.pane_id)
-            .ok_or_else(|| anyhow::anyhow!("alternate zoom execution identity unavailable"))?;
+            .ok_or_else(|| bmux_error::err!("alternate zoom execution identity unavailable"))?;
         let surface = view
             .retained_compositor
             .surfaces()
             .get(&target.view_id)
-            .ok_or_else(|| anyhow::anyhow!("alternate zoom surface unavailable"))?;
+            .ok_or_else(|| bmux_error::err!("alternate zoom surface unavailable"))?;
         let rect = surface.content_rect.unwrap_or(surface.rect);
         let columns = (u32::from(rect.w) * 1000 / u32::from(scale)).clamp(1, 1000);
         let rows = (u32::from(rect.h) * 1000 / u32::from(scale)).clamp(1, 1000);
@@ -1188,7 +1189,7 @@ pub(super) async fn set_target(
             u16::try_from(rows)?,
         )
         .await?
-        .map_err(|_| anyhow::anyhow!("alternate zoom source changed"))?;
+        .map_err(|_| bmux_error::err!("alternate zoom source changed"))?;
         super::runtime::hydrate_attach_structured_grid_snapshots(
             client,
             view,

@@ -1,5 +1,5 @@
 //! Durable replacement shared by recording-owned metadata.
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use std::io::Write;
 use std::path::Path;
 

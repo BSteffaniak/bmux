@@ -1,6 +1,6 @@
 use super::logs_watch::active_log_file_path;
-use anyhow::{Context, Result};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use std::io::{self, Read, Seek, Write};
 use std::time::Duration;
 use time::{Duration as TimeDuration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -77,7 +77,7 @@ fn parse_since_cutoff(raw: &str) -> Result<OffsetDateTime> {
 fn parse_since_duration(raw: &str) -> Result<TimeDuration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("--since must be a non-empty duration like 30s, 10m, 2h, or 1d");
+        bmux_error::bail!("--since must be a non-empty duration like 30s, 10m, 2h, or 1d");
     }
 
     let split_at = trimmed
@@ -85,14 +85,14 @@ fn parse_since_duration(raw: &str) -> Result<TimeDuration> {
         .unwrap_or(trimmed.len());
     let (value_part, unit_part) = trimmed.split_at(split_at);
     if value_part.is_empty() {
-        anyhow::bail!("--since must start with a number");
+        bmux_error::bail!("--since must start with a number");
     }
 
     let amount = value_part
         .parse::<i64>()
         .with_context(|| format!("invalid --since value '{raw}'"))?;
     if amount < 0 {
-        anyhow::bail!("--since must be non-negative");
+        bmux_error::bail!("--since must be non-negative");
     }
 
     let duration = match unit_part {
@@ -101,7 +101,7 @@ fn parse_since_duration(raw: &str) -> Result<TimeDuration> {
         "h" => TimeDuration::hours(amount),
         "d" => TimeDuration::days(amount),
         _ => {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "invalid --since unit '{unit_part}' (use s, m, h, d; example: 30s, 10m, 2h, 1d)"
             )
         }

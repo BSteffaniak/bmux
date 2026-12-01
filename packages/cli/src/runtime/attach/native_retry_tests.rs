@@ -34,7 +34,7 @@ fn stationary_pointer_follows_only_successfully_delivered_native_scene() {
     let publisher = super::super::observer::AttachObserverPublisher::for_prepared_delivery(
         1,
         move |delivery| {
-            anyhow::ensure!(!reject.load(Ordering::SeqCst), "injected failure");
+            bmux_error::ensure!(!reject.load(Ordering::SeqCst), "injected failure");
             recorded.lock().unwrap().push(delivery.pointer_shape);
             Ok(())
         },
@@ -99,7 +99,7 @@ fn failed_pointer_only_delivery_retries_the_committed_scene_without_false_cache_
         super::super::observer::AttachObserverPublisher::for_prepared_delivery(
             1,
             move |delivery| {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     delivery.pointer_shape != pointer || !reject.load(Ordering::SeqCst),
                     "injected pointer-only failure"
                 );
@@ -281,7 +281,7 @@ fn native_rejection_retains_graph_hits_focus_and_metadata_until_fresh_retry() {
     let (_handle, mut host) = NativeAttachHost::channel(80, 24, 7, move |delivery| {
         recorded.lock().unwrap().push(delivery.identity);
         recorded_scenes.lock().unwrap().push(delivery.prepared);
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !reject.load(Ordering::SeqCst),
             "injected native surface loss"
         );

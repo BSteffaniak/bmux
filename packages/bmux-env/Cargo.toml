@@ -19,7 +19,7 @@ name = "bmux-env"
 path = "src/main.rs"
 
 [dependencies]
-anyhow     = { workspace = true }
+bmux_error = { workspace = true }
 bmux_slots = { workspace = true }
 clap       = { workspace = true, features = ["derive", "help", "std", "usage"] }
 serde_json = { workspace = true }

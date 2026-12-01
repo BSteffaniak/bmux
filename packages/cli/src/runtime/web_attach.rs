@@ -4,7 +4,7 @@ use std::path::Path;
 use super::attach::observer::attach_observer_channel;
 use super::attach::observer::transport::{generation, project_frame};
 use super::{ConnectionContext, ConnectionPolicyScope, connect_with_context};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 
 fn start_browser_observer(
     feed_publisher: bmux_web_host::SnapshotPublisher,
@@ -22,7 +22,7 @@ fn start_browser_observer(
         if let Some(message) = message { eprintln!("{message}; retaining the last complete browser frame until the next source or viewport update"); }
     });
     publisher.set_delivery(move |snapshot| {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             snapshot.epoch == epoch,
             "browser observer epoch changed unexpectedly"
         );
@@ -129,7 +129,7 @@ pub(super) async fn run(
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
     let provider = super::attach::provider::resolve(target)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         provider.requires_fallback_client(),
         "browser presentation currently requires a local retained attach"
     );
@@ -194,12 +194,12 @@ pub(super) async fn run(
             changed = observer.changed() => {
                 if changed.is_err() {
                     host.invalidate_view();
-                    break Err(anyhow::anyhow!("browser presentation source closed"));
+                    break Err(bmux_error::err!("browser presentation source closed"));
                 }
             }
             request = requests.recv(), if web_only && !stopping => {
                 let Some(request) = request else {
-                    break Err(anyhow::anyhow!("browser viewport source closed"));
+                    break Err(bmux_error::err!("browser viewport source closed"));
                 };
                 if observer.latest().is_some_and(|snapshot| generation(&snapshot) == request.generation)
                 {

@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::transport::ExecutionClient as BmuxClient;
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_recording_plugin_api::recording_commands;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -772,11 +772,11 @@ async fn run_interactive_session_managed(
         switchy_async::time::timeout(timeout_dur, accept_fut)
             .await
             .context("timed out waiting for agent connection")?
-            .map_err(|e| anyhow::anyhow!("accept failed: {e}"))?
+            .map_err(|e| bmux_error::err!("accept failed: {e}"))?
     } else {
         accept_fut
             .await
-            .map_err(|e| anyhow::anyhow!("accept failed: {e}"))?
+            .map_err(|e| bmux_error::err!("accept failed: {e}"))?
     };
     info!("interactive client connected");
 
@@ -2502,7 +2502,7 @@ fn parse_delta_preference(value: Option<&str>) -> Result<DeltaFormatPreference> 
         None | Some("auto") => Ok(DeltaFormatPreference::Auto),
         Some("line_ops") => Ok(DeltaFormatPreference::LineOps),
         Some("unified_diff") => Ok(DeltaFormatPreference::UnifiedDiff),
-        Some(other) => anyhow::bail!("invalid screen_delta_format '{other}'"),
+        Some(other) => bmux_error::bail!("invalid screen_delta_format '{other}'"),
     }
 }
 

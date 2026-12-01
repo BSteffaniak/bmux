@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use bterm_native_platform::input::{InputEvent, KeyPhase, LogicalKey, Modifiers, PhysicalKey};
 use serde::{Deserialize, Serialize};
 

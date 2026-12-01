@@ -3,7 +3,7 @@
 //! Every directory is opened without following links and must be owned by the
 //! current user with no group/other access. Records are replaced atomically.
 
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 

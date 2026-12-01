@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCliCommandRequest, PluginCommandError};
 use clap::Parser;
@@ -82,7 +82,7 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
     let cli_vars = &vars;
     if let Some(probe) = std::env::var_os("BMUX_PLAYBOOK_PROTOCOL_PROBE") {
         let probe = std::path::PathBuf::from(probe);
-        anyhow::ensure!(probe.is_absolute(), "worker probe path must be absolute");
+        bmux_error::ensure!(probe.is_absolute(), "worker probe path must be absolute");
         std::fs::write(probe, b"bmux-playbook-worker-v1")?;
         return Ok(0);
     }
@@ -125,7 +125,7 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
             let value = var_str[eq_pos + 1..].to_string();
             playbook.config.vars.insert(key, value);
         } else {
-            anyhow::bail!("invalid --var format: expected KEY=VALUE, got '{var_str}'");
+            bmux_error::bail!("invalid --var format: expected KEY=VALUE, got '{var_str}'");
         }
     }
 
@@ -168,9 +168,9 @@ fn execute(ctx: &NativeCommandContext, host: super::ExecutionHost, args: Args) -
                     "recording-export".into(),
                     args,
                 ))
-                .map_err(|e| anyhow::anyhow!("{e}"))
+                .map_err(|e| bmux_error::err!("{e}"))
                 .and_then(|response| match response.error {
-                    Some(error) => Err(anyhow::anyhow!(error)),
+                    Some(error) => Err(bmux_error::Error::msg(error)),
                     None => Ok(response.exit_code),
                 });
             match export {

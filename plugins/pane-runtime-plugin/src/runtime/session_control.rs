@@ -228,7 +228,7 @@ impl SessionControl {
     ///
     /// # Errors
     /// Native resource creation failures.
-    pub(super) fn prepare() -> anyhow::Result<Preparation> {
+    pub(super) fn prepare() -> bmux_error::Result<Preparation> {
         backend::prepare()
     }
 
@@ -243,7 +243,7 @@ impl SessionControl {
         token: switchy_uuid::Uuid,
         leader: u32,
         master: &bmux_pty::PtyMaster,
-    ) -> anyhow::Result<Self> {
+    ) -> bmux_error::Result<Self> {
         let backend = backend::Session::adopt(preparation, leader, master)?;
         let record = match host.sessions().records() {
             Some(root) => backend.commit_record(&root, token, &host.sessions().owner)?,
@@ -329,7 +329,7 @@ impl SessionControl {
     ///
     /// # Errors
     /// A crash record that cannot be deleted.
-    pub(super) fn end_lifetime(&self) -> anyhow::Result<()> {
+    pub(super) fn end_lifetime(&self) -> bmux_error::Result<()> {
         self.released.store(true, Ordering::SeqCst);
         // A dead server's handles still close; its records stay behind.
         self.backend.release();
@@ -339,14 +339,14 @@ impl SessionControl {
         let record = self
             .record
             .lock()
-            .map_err(|_| anyhow::anyhow!("session record lock poisoned"))?
+            .map_err(|_| bmux_error::err!("session record lock poisoned"))?
             .take();
         if let Some(record) = record {
             match switchy_fs::sync::remove_file(&record) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    return Err(anyhow::anyhow!(
+                    return Err(bmux_error::err!(
                         "cannot delete pane session record {}: {error}",
                         record.display()
                     ));

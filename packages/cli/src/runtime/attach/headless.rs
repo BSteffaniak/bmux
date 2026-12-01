@@ -1,5 +1,5 @@
 //! Output-only attach lifecycle and bounded external viewport updates.
-use anyhow::{Result, bail};
+use bmux_error::{Result, bail};
 use bmux_terminal::event::Event;
 use switchy_async::sync::watch;
 
@@ -171,7 +171,7 @@ impl AttachTerminal for HeadlessAttachDriver {
                 *self
                     .guard
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("viewport guard poisoned"))? = update.guard;
+                    .map_err(|_| bmux_error::err!("viewport guard poisoned"))? = update.guard;
                 return Ok(Some(Event::Resize(self.accepted.cols, self.accepted.rows)));
             }
         })

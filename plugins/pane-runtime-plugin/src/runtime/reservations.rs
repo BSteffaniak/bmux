@@ -109,7 +109,7 @@ pub(crate) fn reserve_environment(
 pub(crate) fn launch(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
-    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     launch_named(host, reservation, None, authorize)
 }
@@ -117,7 +117,7 @@ pub(super) fn launch_named(
     host: &crate::runtime::PaneRuntimeHost,
     reservation: &LaunchReservation,
     name: Option<String>,
-    authorize: impl Fn(switchy_uuid::Uuid) -> anyhow::Result<()> + Send + Sync + 'static,
+    authorize: impl Fn(switchy_uuid::Uuid) -> bmux_error::Result<()> + Send + Sync + 'static,
 ) -> Result<LaunchReceipt, RecoveryError> {
     let _admission = super::managed_idle::admit(host).map_err(failed)?;
     // Drop storage mutex before awaiting runtime work: capture callbacks must
@@ -352,18 +352,18 @@ pub(crate) fn activate_at_for_test(host: &crate::runtime::PaneRuntimeHost, domai
     let _ = authority.store.set(Mutex::new(opened));
 }
 
-pub(crate) fn check_authority(host: &crate::runtime::PaneRuntimeHost) -> anyhow::Result<()> {
+pub(crate) fn check_authority(host: &crate::runtime::PaneRuntimeHost) -> bmux_error::Result<()> {
     if super::managed_scope::selected(host)
-        .map_err(anyhow::Error::msg)?
+        .map_err(bmux_error::Error::msg)?
         .is_some()
     {
         host.reservations()
             .health
             .get()
-            .ok_or_else(|| anyhow::anyhow!("managed execution authority not activated"))?
+            .ok_or_else(|| bmux_error::err!("managed execution authority not activated"))?
             .as_ref()
             .map_err(|reason| {
-                anyhow::anyhow!("managed execution authority unavailable: {reason}")
+                bmux_error::err!("managed execution authority unavailable: {reason}")
             })?;
     }
     Ok(())

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use bmux_error::Result;
 
 use super::{PaneViewBinding, PaneViewRestoreToken, PaneZoomState};
 use crate::{
@@ -197,7 +197,7 @@ impl<T: Clone> PaneZoomSession<T> {
                 return Ok(());
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("pane zoom restore worker disconnected"))
+                Err(bmux_error::err!("pane zoom restore worker disconnected"))
             }
         };
         self.loaded.insert(load.binding.clone());

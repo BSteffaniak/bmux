@@ -36,7 +36,7 @@ pub(crate) struct Preparation {
     clippy::unnecessary_wraps,
     reason = "same signature as the Windows backend, which can fail"
 )]
-pub(crate) fn prepare() -> anyhow::Result<Preparation> {
+pub(crate) fn prepare() -> bmux_error::Result<Preparation> {
     Ok(Preparation::default())
 }
 
@@ -229,9 +229,9 @@ impl Session {
         preparation: Preparation,
         leader: u32,
         _master: &bmux_pty::PtyMaster,
-    ) -> anyhow::Result<Self> {
+    ) -> bmux_error::Result<Self> {
         let actual = session_of(leader);
-        anyhow::ensure!(
+        bmux_error::ensure!(
             actual == Some(leader),
             "pane process is not its own session leader (session {actual:?})"
         );
@@ -257,7 +257,7 @@ impl Session {
         root: &Path,
         token: switchy_uuid::Uuid,
         owner: &Owner,
-    ) -> anyhow::Result<Option<PathBuf>> {
+    ) -> bmux_error::Result<Option<PathBuf>> {
         // The job's kill-on-close covers a crashed server on Windows; nothing to record.
         if self.job.is_some() {
             return Ok(None);
@@ -362,14 +362,14 @@ pub(crate) fn sweep_unadopted(leader: u32) -> std::io::Result<()> {
 
 /// Sweep a recorded session whose server crashed; a running server's is left alone (see
 /// [`Owner`]).
-pub(crate) fn recover_record(path: &Path) -> anyhow::Result<crate::platform::RecordRecovery> {
+pub(crate) fn recover_record(path: &Path) -> bmux_error::Result<crate::platform::RecordRecovery> {
     let record: Record = serde_json::from_slice(&switchy_fs::sync::read(path)?)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         record.version == RECORD_VERSION,
         "unsupported pane session record version {}",
         record.version
     );
-    anyhow::ensure!(record.sid > 1, "invalid pane session record");
+    bmux_error::ensure!(record.sid > 1, "invalid pane session record");
     let leader = u32::try_from(record.sid)?;
     let recorded = record
         .leader_start

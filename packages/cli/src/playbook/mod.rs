@@ -13,7 +13,7 @@ pub mod engine;
 pub mod sandbox;
 pub mod screen;
 
-use anyhow::Result;
+use bmux_error::Result;
 
 use self::engine::run_playbook;
 use self::types::{Playbook, PlaybookResult};

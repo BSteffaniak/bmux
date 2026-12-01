@@ -42,13 +42,13 @@ impl ManagedHosts {
 
     /// The host runtime demo work runs on: the one bound at activation, or
     /// the runtime the current call is running on.
-    fn runtime(&self) -> anyhow::Result<switchy_async::runtime::Handle> {
+    fn runtime(&self) -> bmux_error::Result<switchy_async::runtime::Handle> {
         self.runtime
             .lock()
             .ok()
             .and_then(|slot| slot.clone())
             .or_else(|| switchy_async::runtime::Handle::try_current().ok())
-            .ok_or_else(|| anyhow::anyhow!("host runtime unavailable for demo execution"))
+            .ok_or_else(|| bmux_error::err!("host runtime unavailable for demo execution"))
     }
 
     pub(crate) fn admit_retirement(&self) -> Result<(), bmux_plugin_sdk::PluginCommandError> {
@@ -95,7 +95,7 @@ pub(crate) fn build(
     public: bool,
     presenter: String,
     audience: Option<String>,
-) -> anyhow::Result<Host> {
+) -> bmux_error::Result<Host> {
     let loaded = crate::source::loaded(source)?;
     let owner = crate::owner::LinkedOwner::new(
         loaded.deck.clone(),
@@ -111,7 +111,7 @@ fn build_with_owner(
     presenter: String,
     audience: Option<String>,
     owner: crate::owner::LinkedOwner,
-) -> anyhow::Result<Host> {
+) -> bmux_error::Result<Host> {
     let mut host = Host::new(
         loaded.deck,
         loaded.assets,
@@ -153,7 +153,7 @@ pub(crate) fn build_trusted(
     presenter: String,
     audience: Option<String>,
     environment: crate::playbook_live::DemoEnvironment,
-) -> anyhow::Result<Host> {
+) -> bmux_error::Result<Host> {
     let loaded = crate::source::loaded(source)?;
     let mut owner = crate::owner::LinkedOwner::new(
         loaded.deck.clone(),
@@ -166,7 +166,7 @@ pub(crate) fn build_trusted(
 pub(crate) fn reload(
     host: &mut Host,
     loaded: bmux_presenter_runtime::loader::LoadedDeck,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     host.reload(loaded.deck, loaded.assets)?;
     Ok(())
 }
@@ -233,12 +233,12 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
     let watch_source = |id, source| watch_source(Arc::downgrade(&registry.hosts), id, source);
     bmux_plugin_sdk::route_service!(context, {
         "presenter-host-v2", "start" => |r: trusted_manage::client::StartRequest, ctx| {
-            let result = (|| -> anyhow::Result<manage::HostInfo> {
+            let result = (|| -> bmux_error::Result<manage::HostInfo> {
                 if r.allow_playbooks {
-                    anyhow::ensure!(ctx.enabled_plugins.iter().any(|plugin| plugin == "bmux.playbook"),
+                    bmux_error::ensure!(ctx.enabled_plugins.iter().any(|plugin| plugin == "bmux.playbook"),
                         "managed presentation requires unavailable playbook provider; no local fallback");
                     for interface in ["playbook-commands", "playbook-state"] {
-                        anyhow::ensure!(ctx.services.iter().any(|service| service.interface_id == interface),
+                        bmux_error::ensure!(ctx.services.iter().any(|service| service.interface_id == interface),
                             "managed presentation requires unavailable playbook service {interface}; no local fallback");
                     }
                 }
@@ -258,8 +258,8 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
                 host.disconnect(&participant);
                 let id = switchy_uuid::Uuid::new_v4().to_string();
                 let info = manage::HostInfo { id: id.clone(), run_id: run_id.clone(), source: source.to_string_lossy().into_owned() };
-                let mut all = hosts().lock().map_err(|_| anyhow::anyhow!("host registry poisoned"))?;
-                anyhow::ensure!(all.len() < 16, "managed host limit exceeded");
+                let mut all = hosts().lock().map_err(|_| bmux_error::err!("host registry poisoned"))?;
+                bmux_error::ensure!(all.len() < 16, "managed host limit exceeded");
                 all.insert(id.clone(), Managed { host, source: source.clone(), run_id, participants: BTreeMap::new(), _playbook_approval: approval });
                 drop(all);
                 advance_managed(Arc::downgrade(&registry.hosts), id.clone());
@@ -269,7 +269,7 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
             Ok::<_, ServiceResponse>(result)
         },
         "presenter-host-v1", "start" => |r: manage::client::StartRequest, _ctx| {
-            let result = (|| -> anyhow::Result<manage::HostInfo> {
+            let result = (|| -> bmux_error::Result<manage::HostInfo> {
                 let source = std::fs::canonicalize(&r.source)?;
                 let secret = r.presenter_credential;
                 let mut host = build(&source, r.public_read, secret.clone(), r.audience_credential)?;
@@ -277,8 +277,8 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
                 let run_id = host.cursor(&p)?.run_id;
                 host.disconnect(&p);
                 let id = switchy_uuid::Uuid::new_v4().to_string();
-                let mut all = hosts().lock().map_err(|_| anyhow::anyhow!("host registry poisoned"))?;
-                anyhow::ensure!(all.len() < 16, "managed host limit exceeded");
+                let mut all = hosts().lock().map_err(|_| bmux_error::err!("host registry poisoned"))?;
+                bmux_error::ensure!(all.len() < 16, "managed host limit exceeded");
                 let info = manage::HostInfo { id: id.clone(), run_id: run_id.clone(), source: source.to_string_lossy().into_owned() };
                 all.insert(id.clone(), Managed { host, source: source.clone(), run_id, participants: BTreeMap::new(), _playbook_approval: None });
                 if r.live_reload { watch_source(id, source); }
@@ -291,9 +291,9 @@ pub(crate) fn invoke(registry: &ManagedHosts, context: &NativeServiceContext) ->
             Ok::<_, ServiceResponse>(all.iter().map(|(id, h)| manage::HostInfo { id: id.clone(), run_id: h.run_id.clone(), source: h.source.to_string_lossy().into_owned() }).collect::<Vec<_>>())
         },
         "presenter-host-v1", "reload" => |r: manage::client::ReloadRequest, _ctx| {
-            let result = (|| -> anyhow::Result<()> {
-                let mut all = hosts().lock().map_err(|_| anyhow::anyhow!("host registry poisoned"))?;
-                let h = all.get_mut(&r.host_id).ok_or_else(|| anyhow::anyhow!("host not found"))?;
+            let result = (|| -> bmux_error::Result<()> {
+                let mut all = hosts().lock().map_err(|_| bmux_error::err!("host registry poisoned"))?;
+                let h = all.get_mut(&r.host_id).ok_or_else(|| bmux_error::err!("host not found"))?;
                 let loaded = crate::source::loaded(&h.source)?;
                 reload(&mut h.host, loaded)?;
                 Ok(())

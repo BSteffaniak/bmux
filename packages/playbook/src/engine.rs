@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::host::{HostAdapter, KeyProcessor, RealAttachRuntime as RealAttachPlaybookRuntime};
 use crate::transport::ExecutionClient as BmuxClient;
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{PaneSelector, PaneSplitDirection};
 use bmux_attach_pipeline::render::render_attach_scene_with_stats_and_trace;
@@ -670,7 +670,7 @@ impl PlaybookRenderTraceState {
         let layout = client
             .attach_layout(session_id)
             .await
-            .map_err(|error| anyhow::anyhow!("attach layout for render trace failed: {error}"))?;
+            .map_err(|error| bmux_error::err!("attach layout for render trace failed: {error}"))?;
         inspector.sync_attach_render_buffers(&layout, &mut self.attach_render_buffers);
         let damage = frame_damage_from_render_delta(&layout, before, after);
         if damage.is_empty() {
@@ -706,7 +706,7 @@ impl PlaybookRenderTraceState {
                     Some(trace_ref),
                 )?;
                 canvas.set_cursor(rendered.0);
-                Ok::<_, anyhow::Error>(rendered)
+                Ok::<_, bmux_error::Error>(rendered)
             },
         )?;
         let (_, stats) = frame.result;
@@ -714,7 +714,7 @@ impl PlaybookRenderTraceState {
             bmux_attach_pipeline::frame_presenter::Presented::Frame(bytes) => bytes,
             bmux_attach_pipeline::frame_presenter::Presented::Unchanged => Vec::new(),
             bmux_attach_pipeline::frame_presenter::Presented::Unsupported(reason) => {
-                anyhow::bail!("traced attach frame cannot be presented: {reason}")
+                bmux_error::bail!("traced attach frame cannot be presented: {reason}")
             }
         };
         let facts = PlaybookAttachRenderFrameFacts {
@@ -1395,11 +1395,11 @@ impl AttachInputRuntime {
     }
 }
 
-async fn switch_window_by_id_playbook(client: &mut BmuxClient, id: Uuid) -> anyhow::Result<()> {
+async fn switch_window_by_id_playbook(client: &mut BmuxClient, id: Uuid) -> bmux_error::Result<()> {
     tabs_commands::client::switch_tab(client, id.to_string())
         .await
-        .map_err(|error| anyhow::anyhow!("switch-tab transport failed: {error}"))?
-        .map_err(|error| anyhow::anyhow!("switch-tab failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("switch-tab transport failed: {error}"))?
+        .map_err(|error| bmux_error::err!("switch-tab failed: {error:?}"))?;
     Ok(())
 }
 
@@ -1412,10 +1412,10 @@ struct PlaybookWindowCycleTiming {
     total_us: u128,
 }
 
-async fn cycle_window_playbook(client: &mut BmuxClient, reverse: bool) -> anyhow::Result<()> {
+async fn cycle_window_playbook(client: &mut BmuxClient, reverse: bool) -> bmux_error::Result<()> {
     let contexts = list_contexts_playbook(client).await?;
     if contexts.len() < 2 {
-        return Err(anyhow::anyhow!("no alternate window available"));
+        return Err(bmux_error::err!("no alternate window available"));
     }
     let current_context = current_context_playbook(client).await?;
     let current_index = current_context
@@ -1433,7 +1433,7 @@ async fn cycle_known_window_playbook(
     client: &mut BmuxClient,
     runtime: &AttachInputRuntime,
     reverse: bool,
-) -> anyhow::Result<(Uuid, PlaybookWindowCycleTiming)> {
+) -> bmux_error::Result<(Uuid, PlaybookWindowCycleTiming)> {
     let total_started = Instant::now();
     let contexts = &runtime.state.window_context_ids;
     if contexts.len() < 2 {
@@ -1442,7 +1442,7 @@ async fn cycle_known_window_playbook(
         let context_id = current_context_playbook(client)
             .await?
             .map(|context| context.id)
-            .ok_or_else(|| anyhow::anyhow!("current context unavailable after window switch"))?;
+            .ok_or_else(|| bmux_error::err!("current context unavailable after window switch"))?;
         return Ok((
             context_id,
             PlaybookWindowCycleTiming {
@@ -1483,22 +1483,22 @@ async fn goto_known_window_playbook(
     client: &mut BmuxClient,
     runtime: &AttachInputRuntime,
     args: &[String],
-) -> anyhow::Result<(Uuid, PlaybookWindowCycleTiming)> {
+) -> bmux_error::Result<(Uuid, PlaybookWindowCycleTiming)> {
     let total_started = Instant::now();
     let target_index = args
         .first()
-        .ok_or_else(|| anyhow::anyhow!("goto-tab requires an index argument"))?
+        .ok_or_else(|| bmux_error::err!("goto-tab requires an index argument"))?
         .parse::<usize>()
-        .map_err(|error| anyhow::anyhow!("invalid goto-tab index: {error}"))?
+        .map_err(|error| bmux_error::err!("invalid goto-tab index: {error}"))?
         .checked_sub(1)
-        .ok_or_else(|| anyhow::anyhow!("goto-tab index must be at least 1"))?;
+        .ok_or_else(|| bmux_error::err!("goto-tab index must be at least 1"))?;
     let contexts = &runtime.state.window_context_ids;
     if contexts.is_empty() {
-        return Err(anyhow::anyhow!("known window context list is empty"));
+        return Err(bmux_error::err!("known window context list is empty"));
     }
     let resolve_started = Instant::now();
     let Some(target_id) = contexts.get(target_index).copied() else {
-        return Err(anyhow::anyhow!(
+        return Err(bmux_error::err!(
             "goto-tab index {} is out of range for {} known windows",
             target_index + 1,
             contexts.len()
@@ -1524,7 +1524,7 @@ async fn run_known_attach_plugin_command_playbook(
     plugin_id: &str,
     command_name: &str,
     args: &[String],
-) -> anyhow::Result<Option<PluginCliCommandResponse>> {
+) -> bmux_error::Result<Option<PluginCliCommandResponse>> {
     if plugin_id != "bmux.tabs" {
         return Ok(None);
     }
@@ -1533,8 +1533,8 @@ async fn run_known_attach_plugin_command_playbook(
             let name = args.first().cloned();
             tabs_commands::client::new_tab(client, name)
                 .await
-                .map_err(|error| anyhow::anyhow!("new-tab transport failed: {error}"))?
-                .map_err(|error| anyhow::anyhow!("new-tab failed: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("new-tab transport failed: {error}"))?
+                .map_err(|error| bmux_error::err!("new-tab failed: {error:?}"))?;
             Ok(Some(PluginCliCommandResponse::new(0)))
         }
         "next-tab" => {
@@ -1554,13 +1554,13 @@ async fn invoke_sessions_command_bmux<Req, Resp>(
     client: &mut BmuxClient,
     operation: &str,
     args: &Req,
-) -> anyhow::Result<Resp>
+) -> bmux_error::Result<Resp>
 where
     Req: serde::Serialize + Sync,
     Resp: serde::de::DeserializeOwned,
 {
     let payload = bmux_plugin_sdk::encode_service_message(args)
-        .map_err(|error| anyhow::anyhow!("encoding {operation}: {error}"))?;
+        .map_err(|error| bmux_error::err!("encoding {operation}: {error}"))?;
     let response_bytes = client
         .invoke_service_raw(
             sessions_commands::client::KillSessionEndpoint::CAPABILITY.as_str(),
@@ -1570,25 +1570,25 @@ where
             payload,
         )
         .await
-        .map_err(|e| anyhow::anyhow!("client invoke_service_raw failed: {e}"))?;
+        .map_err(|e| bmux_error::err!("client invoke_service_raw failed: {e}"))?;
     bmux_plugin_sdk::decode_service_message::<Resp>(&response_bytes)
-        .map_err(|error| anyhow::anyhow!("decoding {operation} response: {error}"))
+        .map_err(|error| bmux_error::err!("decoding {operation} response: {error}"))
 }
 
 async fn current_context_playbook(
     client: &mut BmuxClient,
-) -> anyhow::Result<Option<bmux_contexts_plugin_api::contexts_state::ContextSummary>> {
+) -> bmux_error::Result<Option<bmux_contexts_plugin_api::contexts_state::ContextSummary>> {
     contexts_state::client::current_context(client)
         .await
-        .map_err(|error| anyhow::anyhow!("current-context failed: {error}"))
+        .map_err(|error| bmux_error::err!("current-context failed: {error}"))
 }
 
 async fn list_contexts_playbook(
     client: &mut BmuxClient,
-) -> anyhow::Result<Vec<bmux_contexts_plugin_api::contexts_state::ContextSummary>> {
+) -> bmux_error::Result<Vec<bmux_contexts_plugin_api::contexts_state::ContextSummary>> {
     contexts_state::client::list_contexts(client)
         .await
-        .map_err(|error| anyhow::anyhow!("list-contexts failed: {error}"))
+        .map_err(|error| bmux_error::err!("list-contexts failed: {error}"))
 }
 
 async fn retarget_attach_to_current_context_playbook(
@@ -1597,7 +1597,7 @@ async fn retarget_attach_to_current_context_playbook(
     runtime: &mut AttachInputRuntime,
     plugin_id: Option<&str>,
     command_name: Option<&str>,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let current_started = Instant::now();
     let Some(context) = current_context_playbook(client).await? else {
         return Ok(());
@@ -1623,14 +1623,14 @@ pub async fn retarget_attach_to_context_playbook(
     current_context_us: u128,
     plugin_id: Option<&str>,
     command_name: Option<&str>,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let total_started = Instant::now();
     let from_session_id = runtime.state.attached_id;
     let (cols, rows) = inspector.viewport_size();
     let attach_info = client
         .retarget_attach_context(context_id, cols, rows)
         .await
-        .map_err(|e| anyhow::anyhow!("attach context retarget failed: {e}"))?;
+        .map_err(|e| bmux_error::err!("attach context retarget failed: {e}"))?;
     let retarget_service_us = total_started.elapsed().as_micros();
     runtime.state.attached_id = attach_info.session_id;
     runtime.state.attached_context_id = attach_info.context_id;
@@ -1662,7 +1662,7 @@ async fn run_plugin_command_pipeline_playbook(
     plugin_id: &str,
     command_name: &str,
     args: Vec<String>,
-) -> anyhow::Result<PlaybookPluginCommandExecution> {
+) -> bmux_error::Result<PlaybookPluginCommandExecution> {
     let started_at = Instant::now();
     let request =
         PluginCliCommandRequest::new(plugin_id.to_string(), command_name.to_string(), args);
@@ -1681,10 +1681,10 @@ async fn run_plugin_command_pipeline_playbook(
     let results = client
         .invoke_service_pipeline_raw(pipeline)
         .await
-        .map_err(|e| anyhow::anyhow!("plugin command pipeline failed: {e}"))?;
+        .map_err(|e| bmux_error::err!("plugin command pipeline failed: {e}"))?;
     let result = results
         .first()
-        .ok_or_else(|| anyhow::anyhow!("plugin command pipeline returned no results"))?;
+        .ok_or_else(|| bmux_error::err!("plugin command pipeline returned no results"))?;
     let response = bmux_plugin_sdk::decode_service_message(&result.payload)
         .context("failed decoding plugin command pipeline response")?;
     let selected_context_id = result
@@ -1710,7 +1710,7 @@ async fn run_plugin_command_playbook(
     plugin_id: &str,
     command_name: &str,
     args: Vec<String>,
-) -> anyhow::Result<PlaybookPluginCommandExecution> {
+) -> bmux_error::Result<PlaybookPluginCommandExecution> {
     if let Some(response) =
         run_known_attach_plugin_command_playbook(client, plugin_id, command_name, &args).await?
     {
@@ -1732,7 +1732,7 @@ async fn run_plugin_command_playbook(
             payload,
         )
         .await
-        .map_err(|e| anyhow::anyhow!("plugin command bridge failed: {e}"))?;
+        .map_err(|e| bmux_error::err!("plugin command bridge failed: {e}"))?;
     let response = bmux_plugin_sdk::decode_service_message(&response_payload)
         .context("failed decoding plugin command response")?;
     Ok(PlaybookPluginCommandExecution {
@@ -1746,7 +1746,7 @@ async fn run_plugin_command_playbook(
 pub async fn typed_new_session_playbook(
     client: &mut BmuxClient,
     name: Option<String>,
-) -> anyhow::Result<Uuid> {
+) -> bmux_error::Result<Uuid> {
     #[derive(serde::Serialize)]
     struct Args {
         name: Option<String>,
@@ -1761,7 +1761,7 @@ pub async fn typed_new_session_playbook(
     .await?;
     outcome
         .map(|ack| ack.id)
-        .map_err(|err| anyhow::anyhow!("new-session failed: {err:?}"))
+        .map_err(|err| bmux_error::err!("new-session failed: {err:?}"))
 }
 
 /// Invoke the typed `sessions-commands:kill-session` operation.
@@ -1769,7 +1769,7 @@ pub async fn typed_new_session_playbook(
 async fn typed_kill_session_playbook(
     client: &mut BmuxClient,
     selector: SessionSelector,
-) -> anyhow::Result<Uuid> {
+) -> bmux_error::Result<Uuid> {
     let args = sessions_commands::client::KillSessionRequest {
         selector: ipc_to_session_selector(selector),
         force_local: false,
@@ -1784,7 +1784,7 @@ async fn typed_kill_session_playbook(
     .await?;
     outcome
         .map(|ack| ack.id)
-        .map_err(|err| anyhow::anyhow!("kill-session failed: {err:?}"))
+        .map_err(|err| bmux_error::err!("kill-session failed: {err:?}"))
 }
 
 /// Run a playbook to completion, returning the result.
@@ -2210,7 +2210,7 @@ async fn run_playbook_inner(
                 }
                 None => RawClient::connect_default("bmux-playbook-runner").await,
             }
-            .map_err(|e| anyhow::anyhow!("failed connecting to live server: {e}"))?,
+            .map_err(|e| bmux_error::err!("failed connecting to live server: {e}"))?,
             host.clone(),
         );
     } else {
@@ -2350,7 +2350,7 @@ async fn run_playbook_inner(
                 control.permission(),
             )
             .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("deadline exceeded while paused")))
+            .unwrap_or_else(|_| Err(bmux_error::err!("deadline exceeded while paused")))
             {
                 error_msg = Some(error.to_string());
                 break;
@@ -2517,9 +2517,9 @@ async fn run_playbook_inner(
         ) => result,
             () = super::pacing::deadline(playbook_start + playbook.config.timeout, &pacing_credit) => {
                 playbook_deadline_expired = true;
-                Err(anyhow::anyhow!("playbook deadline exceeded"))
+                Err(bmux_error::err!("playbook deadline exceeded"))
             },
-            () = super::managed::cancellation(managed.as_ref()) => Err(anyhow::anyhow!("managed playbook stopped")),
+            () = super::managed::cancellation(managed.as_ref()) => Err(bmux_error::err!("managed playbook stopped")),
         };
 
         #[allow(clippy::cast_possible_truncation)]
@@ -3424,11 +3424,11 @@ async fn restore_playbook_perf_recording_level(
     }
 }
 
-pub fn recording_plugin_error(error: RecordingError) -> anyhow::Error {
+pub fn recording_plugin_error(error: RecordingError) -> bmux_error::Error {
     match error {
-        RecordingError::NoActive => anyhow::anyhow!("no active recording"),
-        RecordingError::Unavailable => anyhow::anyhow!("recording runtime unavailable"),
-        RecordingError::Failed { reason } => anyhow::anyhow!(reason),
+        RecordingError::NoActive => bmux_error::err!("no active recording"),
+        RecordingError::Unavailable => bmux_error::err!("recording runtime unavailable"),
+        RecordingError::Failed { reason } => bmux_error::Error::msg(reason),
     }
 }
 
@@ -3445,7 +3445,7 @@ async fn requested_recording_start(
     switchy_async::time::timeout_at(switchy_async::time::Instant::from_std(deadline), start)
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "requested recording could not start: playbook deadline exceeded; recording start outcome is uncertain and was not retried"
             )
         })?
@@ -3483,7 +3483,7 @@ pub async fn start_recording(client: &mut BmuxClient, session_id: Option<Uuid>) 
     .await?
     .map(Into::into)
     .map_err(recording_plugin_error)
-    .map_err(|e| anyhow::anyhow!("recording start failed: {e}"))?;
+    .map_err(|e| bmux_error::err!("recording start failed: {e}"))?;
     Ok(summary.id)
 }
 
@@ -3514,11 +3514,11 @@ async fn start_real_attach_playbook_runtime(
         let grant = execution_client
             .attach_context_grant(bmux_context_state::ContextSelector::ById(context_id))
             .await
-            .map_err(|error| anyhow::anyhow!("failed selecting real-attach context: {error}"))?;
+            .map_err(|error| bmux_error::err!("failed selecting real-attach context: {error}"))?;
         execution_client
             .open_attach_stream_info(&grant)
             .await
-            .map_err(|error| anyhow::anyhow!("failed opening real-attach context: {error}"))?;
+            .map_err(|error| bmux_error::err!("failed opening real-attach context: {error}"))?;
         client = execution_client.into_inner();
     }
     let config = sandbox
@@ -3659,7 +3659,7 @@ async fn execute_step_paced(
                 .await
                 .context("managed initial context creation failed")?
                 .map_err(|error| {
-                    anyhow::anyhow!("managed initial context creation failed: {error:?}")
+                    bmux_error::err!("managed initial context creation failed: {error:?}")
                 })?;
                 (
                     context
@@ -3689,15 +3689,15 @@ async fn execute_step_paced(
             } else {
                 client.attach_grant(SessionSelector::ById(sid)).await
             }
-            .map_err(|e| anyhow::anyhow!("attach grant failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("attach grant failed: {e}"))?;
             let attach_info = client
                 .open_attach_stream_info(&grant)
                 .await
-                .map_err(|e| anyhow::anyhow!("attach open failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("attach open failed: {e}"))?;
             client
                 .attach_set_viewport(sid, *viewport_cols, *viewport_rows)
                 .await
-                .map_err(|e| anyhow::anyhow!("set viewport failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("set viewport failed: {e}"))?;
 
             *session_id = Some(sid);
             *attached = true;
@@ -3773,11 +3773,11 @@ async fn execute_step_paced(
                 None,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("split-pane transport failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("split-pane failed: {e:?}"))?;
+            .map_err(|e| bmux_error::err!("split-pane transport failed: {e}"))?
+            .map_err(|e| bmux_error::err!("split-pane failed: {e:?}"))?;
             let pane_id = ack
                 .pane_id
-                .ok_or_else(|| anyhow::anyhow!("split-pane returned no pane id"))?;
+                .ok_or_else(|| bmux_error::err!("split-pane returned no pane id"))?;
 
             // Let the new pane shell start
             drain_output_until_idle(
@@ -3806,8 +3806,8 @@ async fn execute_step_paced(
                 selector,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("focus-pane transport failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("focus-pane failed: {e:?}"))?;
+            .map_err(|e| bmux_error::err!("focus-pane transport failed: {e}"))?
+            .map_err(|e| bmux_error::err!("focus-pane failed: {e:?}"))?;
             runtime_vars.focused_pane = *target;
             Ok(None)
         }
@@ -3825,8 +3825,8 @@ async fn execute_step_paced(
                 selector,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("close-pane transport failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("close-pane failed: {e:?}"))?;
+            .map_err(|e| bmux_error::err!("close-pane transport failed: {e}"))?
+            .map_err(|e| bmux_error::err!("close-pane failed: {e:?}"))?;
             runtime_vars.pane_count = runtime_vars.pane_count.saturating_sub(1);
             Ok(None)
         }
@@ -3855,13 +3855,13 @@ async fn execute_step_paced(
                 let layout = client
                     .attach_layout(sid)
                     .await
-                    .map_err(|e| anyhow::anyhow!("layout for paced input failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("layout for paced input failed: {e}"))?;
                 let pane_id = layout
                     .panes
                     .iter()
                     .find(|p| pane.map_or(p.focused, |index| p.index == index))
                     .map(|p| p.id)
-                    .ok_or_else(|| anyhow::anyhow!("paced input target unavailable"))?;
+                    .ok_or_else(|| bmux_error::err!("paced input target unavailable"))?;
                 let chunks = super::pacing::chunks(&resolved_keys);
                 if let Some(control) = managed {
                     control.typing_progress(0, chunks.len())?;
@@ -3874,14 +3874,14 @@ async fn execute_step_paced(
                     if let Some(real_attach) = real_attach_runtime {
                         real_attach
                             .ensure_input_resolved()
-                            .map_err(|_| anyhow::Error::new(super::pacing::UnresolvedInput))?;
+                            .map_err(|_| bmux_error::Error::new(super::pacing::UnresolvedInput))?;
                     }
                     let accepted = client
                         .pane_direct_input(sid, pane_id, chunk.to_vec())
                         .await
-                        .map_err(|_| anyhow::Error::new(super::pacing::UnresolvedInput))?;
+                        .map_err(|_| bmux_error::Error::new(super::pacing::UnresolvedInput))?;
                     if accepted != chunk.len() {
-                        return Err(anyhow::Error::new(super::pacing::UnresolvedInput));
+                        return Err(bmux_error::Error::new(super::pacing::UnresolvedInput));
                     }
                     if let Some(control) = managed {
                         control.typing_progress(position + 1, chunks.len())?;
@@ -3893,23 +3893,23 @@ async fn execute_step_paced(
                 let layout = client
                     .attach_layout(sid)
                     .await
-                    .map_err(|e| anyhow::anyhow!("layout for pane lookup failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("layout for pane lookup failed: {e}"))?;
                 let pane_id = layout
                     .panes
                     .iter()
                     .find(|p| p.index == *target_index)
                     .map(|p| p.id)
-                    .ok_or_else(|| anyhow::anyhow!("pane index {target_index} not found"))?;
+                    .ok_or_else(|| bmux_error::err!("pane index {target_index} not found"))?;
 
                 client
                     .pane_direct_input(sid, pane_id, resolved_keys.clone())
                     .await
-                    .map_err(|e| anyhow::anyhow!("send-keys to pane {target_index} failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("send-keys to pane {target_index} failed: {e}"))?;
             } else {
                 client
                     .attach_input(sid, resolved_keys)
                     .await
-                    .map_err(|e| anyhow::anyhow!("send-keys failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("send-keys failed: {e}"))?;
             }
             if let Some(dt) = display_track.as_mut() {
                 let _ = dt.record_activity(DisplayActivityKind::Input);
@@ -3926,7 +3926,7 @@ async fn execute_step_paced(
             client
                 .attach_input(sid, hex.clone())
                 .await
-                .map_err(|e| anyhow::anyhow!("send-bytes failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("send-bytes failed: {e}"))?;
             if let Some(dt) = display_track.as_mut() {
                 let _ = dt.record_activity(DisplayActivityKind::Input);
             }
@@ -4224,13 +4224,13 @@ async fn execute_step_paced(
                 client
                     .attach_set_viewport(sid, *cols, *rows)
                     .await
-                    .map_err(|e| anyhow::anyhow!("resize-viewport failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("resize-viewport failed: {e}"))?;
             }
             inspector.update_viewport(*cols, *rows);
             if let Some(real_attach) = real_attach_runtime {
                 real_attach
                     .resize(*cols, *rows)
-                    .map_err(|e| anyhow::anyhow!("real-attach resize failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("real-attach resize failed: {e}"))?;
             }
             if let Some(ref mut dt) = *display_track {
                 let _ = dt.record_resize(*cols, *rows);
@@ -4279,7 +4279,7 @@ async fn execute_step_paced(
             real_attach
                 .send_paste(text, deadline)
                 .await
-                .map_err(|error| anyhow::anyhow!("paste-attach failed: {error}"))?;
+                .map_err(|error| bmux_error::err!("paste-attach failed: {error}"))?;
             Ok(Some(format!("pasted_bytes={}", text.len())))
         }
 
@@ -4295,7 +4295,7 @@ async fn execute_step_paced(
                     deadline,
                 )
                 .await
-                .map_err(|e| anyhow::anyhow!("send-attach failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("send-attach failed: {e}"))?;
                 return Ok(Some(format!(
                     "real_attach_output_bytes={}",
                     real_attach.0.output_byte_count()
@@ -4312,7 +4312,7 @@ async fn execute_step_paced(
                 runtime_vars,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("send-attach failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("send-attach failed: {e}"))?;
             let detail = attach_runtime.as_ref().map(|runtime| {
                 format!(
                     "scrollback_active={} scrollback_offset={}",
@@ -4336,7 +4336,7 @@ async fn execute_step_paced(
                     deadline,
                 )
                 .await
-                .map_err(|e| anyhow::anyhow!("prefix-key failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("prefix-key failed: {e}"))?;
                 return Ok(Some(format!(
                     "real_attach_output_bytes={}",
                     real_attach.0.output_byte_count()
@@ -4353,7 +4353,7 @@ async fn execute_step_paced(
                 runtime_vars,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("prefix-key failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("prefix-key failed: {e}"))?;
             let detail = attach_runtime.as_ref().map(|runtime| {
                 format!(
                     "scrollback_active={} scrollback_offset={}",
@@ -4371,7 +4371,7 @@ async fn execute_step_paced(
                 client
                     .subscribe_events()
                     .await
-                    .map_err(|e| anyhow::anyhow!("event subscription failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("event subscription failed: {e}"))?;
                 *events_subscribed = true;
             }
 
@@ -4393,7 +4393,7 @@ async fn execute_step_paced(
                 let events = client
                     .poll_events(32)
                     .await
-                    .map_err(|e| anyhow::anyhow!("poll events failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("poll events failed: {e}"))?;
 
                 for evt in &events {
                     if event_matches(evt, &resolved_event) {
@@ -4443,7 +4443,7 @@ async fn execute_step_paced(
                     resolved_payload.into_bytes(),
                 )
                 .await
-                .map_err(|e| anyhow::anyhow!("invoke-service failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("invoke-service failed: {e}"))?;
 
             let detail = if response_bytes.is_empty() {
                 None
@@ -4538,7 +4538,7 @@ async fn execute_step_paced(
             let target = runtime
                 .send_event(event, deadline)
                 .await
-                .map_err(|e| anyhow::anyhow!("terminal-event failed: {e}"))?;
+                .map_err(|e| bmux_error::err!("terminal-event failed: {e}"))?;
             reconcile_real_attach_target(target, client, session_id, runtime_vars).await?;
             Ok(Some(format!(
                 "real_attach_output_bytes={}",
@@ -4652,7 +4652,7 @@ async fn execute_attach_chord(
     let strokes = runtime
         .host
         .parse_key_chord(chord)
-        .map_err(|e| anyhow::anyhow!("invalid attach key chord '{chord}': {e}"))?;
+        .map_err(|e| bmux_error::err!("invalid attach key chord '{chord}': {e}"))?;
     for stroke in &strokes {
         let actions = runtime.processor.process_stroke(*stroke);
         apply_attach_runtime_actions(actions, client, sid, inspector, runtime).await?;
@@ -4687,7 +4687,7 @@ async fn apply_attach_runtime_actions(
                 client
                     .attach_input(sid, bytes)
                     .await
-                    .map_err(|e| anyhow::anyhow!("attach input failed: {e}"))?;
+                    .map_err(|e| bmux_error::err!("attach input failed: {e}"))?;
             }
             bmux_keybind::RuntimeAction::Detach => {
                 bail!("attach input requested detach; unsupported inside playbook step")
@@ -5040,7 +5040,7 @@ pub async fn drain_output_with_threshold(
         let drain = inspector
             .drain_incremental_output(client, session_id, ATTACH_OUTPUT_MAX_BYTES)
             .await
-            .map_err(|e| anyhow::anyhow!("drain output failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("drain output failed: {e}"))?;
 
         if !drain.focused_output.is_empty()
             && let Some(ref mut dt) = *display_track
@@ -5266,7 +5266,7 @@ mod tests {
             let starts = std::sync::atomic::AtomicUsize::new(0);
             let error = requested_recording_start(Instant::now() + Duration::from_secs(1), async {
                 starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(anyhow::anyhow!(reason))
+                Err(bmux_error::Error::msg(reason))
             })
             .await
             .unwrap_err();

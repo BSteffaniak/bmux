@@ -12,7 +12,6 @@ use crate::types::{
     AttachCursorState, PaneRenderBuffer, PaneScrollbackViews, TerminalGraphicsCache,
 };
 use crate::update_protocol_hints_from_state;
-use anyhow::{Context, Result};
 use bmux_attach_layout_protocol::{
     AttachInputModeState, AttachMouseProtocolState, AttachPaneChunk,
 };
@@ -22,6 +21,7 @@ use bmux_attach_pipeline_models::{
 };
 use bmux_attach_view_protocol::AttachViewComponent;
 use bmux_client::{AttachLayoutState, AttachPaneSnapshotState, AttachSnapshotState};
+use bmux_error::{Context, Result};
 use bmux_terminal_grid::{GridLimits, GridMode, GridSnapshot, TerminalGridStream};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -168,7 +168,7 @@ impl UndecoratedGridPresenter {
                     &[],
                 )?;
                 canvas.set_cursor(cursor);
-                Ok::<_, anyhow::Error>(cursor)
+                Ok::<_, bmux_error::Error>(cursor)
             },
         )?;
         let pending_cursor = frame.result;
@@ -176,7 +176,7 @@ impl UndecoratedGridPresenter {
             Presented::Frame(bytes) => bytes,
             Presented::Unchanged => Vec::new(),
             Presented::Unsupported(reason) => {
-                anyhow::bail!("authoritative grid frame cannot be presented: {reason}")
+                bmux_error::bail!("authoritative grid frame cannot be presented: {reason}")
             }
         };
         if let Err(error) = crate::terminal::write_frame(writer, &frame_bytes) {
@@ -632,7 +632,7 @@ impl AttachScenePipeline {
                     &[],
                 )?;
                 canvas.set_cursor(cursor);
-                Ok::<_, anyhow::Error>(cursor)
+                Ok::<_, bmux_error::Error>(cursor)
             },
         )?;
         let cursor_state = frame.result;
@@ -641,7 +641,7 @@ impl AttachScenePipeline {
             Presented::Frame(bytes) => bytes,
             Presented::Unchanged => Vec::new(),
             Presented::Unsupported(reason) => {
-                anyhow::bail!("attach scene frame cannot be presented: {reason}")
+                bmux_error::bail!("attach scene frame cannot be presented: {reason}")
             }
         };
         self.last_cursor_state = cursor_state;

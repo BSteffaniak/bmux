@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use bmux_error::{Context as _, Result, bail, ensure};
 use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
 use bmux_tui::{
     damage::Damage, geometry::Rect, paint::LocalRect, presentation::PresentationState, text::Line,

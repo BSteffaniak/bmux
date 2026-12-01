@@ -778,7 +778,7 @@ fn mutate_floating_target(
         &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
         SessionId,
         Uuid,
-    ) -> anyhow::Result<bmux_pane_runtime_state::FloatingPaneRuntimeSummary>,
+    ) -> bmux_error::Result<bmux_pane_runtime_state::FloatingPaneRuntimeSummary>,
 ) -> Result<FloatingPaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
@@ -1167,7 +1167,7 @@ pub fn new_session_with_runtime(
 
 fn runtime_creation_failure(
     session_id: SessionId,
-    startup_error: &anyhow::Error,
+    startup_error: &bmux_error::Error,
     rollback: Result<(), impl std::fmt::Display>,
 ) -> SessionRuntimeCommandError {
     let reason = match rollback {
@@ -1258,7 +1258,7 @@ mod creation_failure_tests {
         let session_id = SessionId(crate::ids::new_uuid());
         let error = runtime_creation_failure(
             session_id,
-            &anyhow::anyhow!("runtime unavailable"),
+            &bmux_error::err!("runtime unavailable"),
             Err("storage unavailable"),
         );
         let SessionRuntimeCommandError::Failed { reason } = error else {
@@ -1273,7 +1273,7 @@ mod creation_failure_tests {
     fn successful_rollback_does_not_claim_cleanup_failed() {
         let error = runtime_creation_failure(
             SessionId(crate::ids::new_uuid()),
-            &anyhow::anyhow!("runtime unavailable"),
+            &bmux_error::err!("runtime unavailable"),
             Ok::<(), String>(()),
         );
         let SessionRuntimeCommandError::Failed { reason } = error else {

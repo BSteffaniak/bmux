@@ -1,5 +1,5 @@
 //! Native recording-process commands. Programs are always direct argv, never shell text.
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_recording_plugin_api::{
     recording_process_v4 as process, recording_types::RecordingProfile,
@@ -28,7 +28,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
         runtime.block_on(execute(&owned, &operation_owned))
     })
     .join()
-    .map_err(|_| anyhow::anyhow!("recording command worker panicked"))
+    .map_err(|_| bmux_error::err!("recording command worker panicked"))
     .and_then(|result| result);
     match result {
         Ok((value, code)) => {
@@ -43,7 +43,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
     }
 }
 
-fn command_error_report(error: &anyhow::Error) -> serde_json::Value {
+fn command_error_report(error: &bmux_error::Error) -> serde_json::Value {
     serde_json::json!({"schema_version":4,"ok":false,"error":format!("{error:#}")})
 }
 
@@ -68,7 +68,7 @@ pub(crate) async fn execute_interactive_start(
         )
         .await
         .context("interactive presentation capability unavailable; target not launched")?
-        .map_err(|error| anyhow::anyhow!("interactive presentation capability: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("interactive presentation capability: {error:?}"))?;
     validate_interactive_capabilities(&presentation)?;
     let path = crate::process_bootstrap::retain_launch_root(context, mutation, &dedicated.root)?;
     crate::process_bootstrap::remember(context, mutation, &dedicated.root)?;
@@ -78,7 +78,7 @@ pub(crate) async fn execute_interactive_start(
     let status = complete::client::start(&mut dedicated.client, mutation, options, environment)
         .await
         .context("launch outcome unresolved; retained runtime; do not automatically retry")?
-        .map_err(|error| anyhow::anyhow!("complete environment launch: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("complete environment launch: {error:?}"))?;
     crate::process_bootstrap::record_native_launch_identity(
         &path,
         mutation,
@@ -156,7 +156,7 @@ pub(crate) async fn execute(
             let status =
                 process::client::start(&mut existing.client, id, launch_key, options, root)
                     .await?
-                    .map_err(|error| anyhow::anyhow!("launch reconciliation: {error:?}"))?;
+                    .map_err(|error| bmux_error::err!("launch reconciliation: {error:?}"))?;
             if operation == "run" {
                 return complete_native_run(&mut existing.client, status).await;
             }
@@ -226,10 +226,10 @@ async fn command_start(
         let root = runtime_root.clone();
         let status = process::client::start(&mut *client, launch_key, launch_key, options, root)
             .await
-            .map_err(|error| anyhow::anyhow!("{error}"))
-            .and_then(|result| result.map_err(|error| anyhow::anyhow!("start failed: {error:?}")))
+            .map_err(|error| bmux_error::err!("{error}"))
+            .and_then(|result| result.map_err(|error| bmux_error::err!("start failed: {error:?}")))
             .map_err(|error| if let Some(path) = &retained {
-                anyhow::anyhow!("launch outcome unresolved: {error}; recovery_required=true; launch_mutation_id={launch_key}; retained_runtime_root={runtime_root}; recovery_record={}; refusing relaunch or implicit cleanup", path.display())
+                bmux_error::err!("launch outcome unresolved: {error}; recovery_required=true; launch_mutation_id={launch_key}; retained_runtime_root={runtime_root}; recovery_record={}; refusing relaunch or implicit cleanup", path.display())
             } else { error })?;
         let indexed = (|| -> Result<()> {
             if let Some(path) = &retained {
@@ -294,7 +294,7 @@ async fn complete_native_run(
         );
         status = process::client::wait(client, status.run_id, 1000)
             .await?
-            .map_err(|error| anyhow::anyhow!("native wait failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("native wait failed: {error:?}"))?;
     }
     complete_run(client, status).await
 }
@@ -311,12 +311,12 @@ async fn complete_run(
     ) {
         status = process::client::wait(client, status.run_id, 1000)
             .await?
-            .map_err(|error| anyhow::anyhow!("wait failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("wait failed: {error:?}"))?;
     }
     if !status.capture_finalized {
         status = process::client::finish(client, status.run_id, status.revision, false)
             .await?
-            .map_err(|error| anyhow::anyhow!("finish failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("finish failed: {error:?}"))?;
     }
     completed_command("run", status)
 }
@@ -403,7 +403,7 @@ async fn command_status(
         serde_json::to_value(
             process::client::status(&mut *client, args.id()?)
                 .await?
-                .map_err(|error| anyhow::anyhow!("status failed: {error:?}"))?,
+                .map_err(|error| bmux_error::err!("status failed: {error:?}"))?,
         )?
     };
     Ok((value, 0))
@@ -424,7 +424,7 @@ async fn command_read(
                 args.number("max-bytes", 65536)?,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("read failed: {error:?}"))?,
+            .map_err(|error| bmux_error::err!("read failed: {error:?}"))?,
         )?
     };
     Ok((value, 0))
@@ -439,7 +439,7 @@ async fn command_screen(
         args.validate(&["json"], false)?;
         let text = process::client::screen(&mut *client, args.id()?)
             .await?
-            .map_err(|error| anyhow::anyhow!("screen failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("screen failed: {error:?}"))?;
         serde_json::json!({"schema_version":4,"run_id":args.id()?,"text":text})
     };
     Ok((value, 0))
@@ -487,7 +487,7 @@ async fn command_send(
         let bytes = data.len();
         let receipt = process::client::send(&mut *client, args.id()?, data, launch_key)
             .await?
-            .map_err(|error| anyhow::anyhow!("send failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("send failed: {error:?}"))?;
         serde_json::json!({"schema_version":4,"run_id":args.id()?,"mutation_id":launch_key,"accepted_bytes":bytes,"receipt":receipt})
     };
     Ok((value, 0))
@@ -507,7 +507,7 @@ async fn command_wait(
             loop {
                 let screen = process::client::screen(&mut *client, args.id()?)
                     .await?
-                    .map_err(|error| anyhow::anyhow!("screen failed: {error:?}"))?;
+                    .map_err(|error| bmux_error::err!("screen failed: {error:?}"))?;
                 if screen.contains(needle) {
                     return Ok((
                         serde_json::json!({"schema_version":4,"run_id":args.id()?,"matched":true}),
@@ -525,7 +525,7 @@ async fn command_wait(
         }
         let status = process::client::wait(&mut *client, args.id()?, timeout)
             .await?
-            .map_err(|error| anyhow::anyhow!("wait failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("wait failed: {error:?}"))?;
         let code = if status.output_drained { 0 } else { 124 };
         Ok((serde_json::to_value(status)?, code))
     }
@@ -545,7 +545,7 @@ async fn command_terminate(
                 args.duration("grace-period", 1000)?,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("terminate failed: {error:?}"))?,
+            .map_err(|error| bmux_error::err!("terminate failed: {error:?}"))?,
         )?
     };
     Ok((value, 0))
@@ -572,7 +572,7 @@ async fn command_finish(
         )?;
         let status = process::client::status(&mut *client, args.id()?)
             .await?
-            .map_err(|error| anyhow::anyhow!("status failed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("status failed: {error:?}"))?;
         let status = process::client::finish(
             &mut *client,
             args.id()?,
@@ -580,7 +580,7 @@ async fn command_finish(
             args.flag("terminate"),
         )
         .await?
-        .map_err(|error| anyhow::anyhow!("finish failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("finish failed: {error:?}"))?;
         if args.flag("cleanup-server") {
             client.stop_server().await?;
             crate::durable::write_atomic(&dedicated.root.join("server-stopped.json"), b"true")?;
@@ -812,7 +812,7 @@ impl Arguments {
         self.one(name)?.map_or(Ok(default), |value| {
             value
                 .parse()
-                .map_err(|_| anyhow::anyhow!("invalid --{name}"))
+                .map_err(|_| bmux_error::err!("invalid --{name}"))
         })
     }
     fn duration(&self, name: &str, default: u32) -> Result<u32> {
@@ -828,7 +828,7 @@ impl Arguments {
         };
         let number: u32 = number
             .parse()
-            .map_err(|_| anyhow::anyhow!("invalid --{name} duration"))?;
+            .map_err(|_| bmux_error::err!("invalid --{name} duration"))?;
         number.checked_mul(multiplier).context("duration overflow")
     }
     fn id(&self) -> Result<Uuid> {
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn command_error_json_preserves_operation_and_cause() {
-        let error = anyhow::anyhow!("ACL rejected: foreign writer")
+        let error = bmux_error::err!("ACL rejected: foreign writer")
             .context("creating private recording directory C:\\owned\\data\\recording-process-v4");
         let report = command_error_report(&error);
         let message = report["error"].as_str().unwrap();

@@ -393,7 +393,7 @@ fn bound_final_sample_survives_queue_backpressure() {
                     target: 12,
                     scale: 1.0
                 },
-                |_, _| Err(anyhow::anyhow!("full"))
+                |_, _| Err(bmux_error::err!("full"))
             )
             .is_err()
     );
@@ -701,7 +701,7 @@ fn queue_and_dequeue_failures_have_a_finite_retry_budget() {
                 |_, _| {
                     sends += 1;
                     if queue_failure {
-                        Err(anyhow::anyhow!("full"))
+                        Err(bmux_error::err!("full"))
                     } else {
                         Ok(receipt(RequestStatus::Rejected))
                     }
@@ -803,7 +803,7 @@ fn failed_queue_admission_does_not_mark_sample_sent() {
     let sample_time = now + Duration::from_millis(100);
     assert!(
         session
-            .tick(sample_time, |_, _| Err(anyhow::anyhow!("full")))
+            .tick(sample_time, |_, _| Err(bmux_error::err!("full")))
             .is_err()
     );
     assert!(session.needs_tick(sample_time));

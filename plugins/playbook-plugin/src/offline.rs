@@ -1,5 +1,5 @@
 //! Client-local commands: no server, sandbox or managed runner is required.
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use clap::Parser;
 

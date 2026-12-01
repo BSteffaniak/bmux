@@ -243,15 +243,15 @@ fn apply_fence(
     Ok(())
 }
 
-pub(crate) fn check_admission(host: &crate::runtime::PaneRuntimeHost) -> anyhow::Result<()> {
+pub(crate) fn check_admission(host: &crate::runtime::PaneRuntimeHost) -> bmux_error::Result<()> {
     if let Some(readiness) = host.readiness().get() {
         let state = readiness
             .state
             .lock()
-            .map_err(|_| anyhow::anyhow!("readiness lock poisoned"))?;
-        anyhow::ensure!(!state.fenced, "runtime fenced for graceful recovery");
+            .map_err(|_| bmux_error::err!("readiness lock poisoned"))?;
+        bmux_error::ensure!(!state.fenced, "runtime fenced for graceful recovery");
         if let Some(reason) = &state.execution_error {
-            anyhow::bail!("terminal execution unavailable: {reason}");
+            bmux_error::bail!("terminal execution unavailable: {reason}");
         }
     }
     Ok(())

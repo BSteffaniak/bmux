@@ -1,7 +1,7 @@
 //! Shared playbook file parsing and include resolution.
 use super::types::{Playbook, Step};
 use super::{parse_dsl, parse_toml, types};
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -125,12 +125,12 @@ fn resolve_resources(
             .canonicalize()
             .context("application resource not found")?;
         if let Some(allowed) = allowed {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 resolved.starts_with(allowed.canonicalize()?),
                 "resource escapes allowed root"
             );
         }
-        anyhow::ensure!(resolved.is_file(), "resource must be a regular file");
+        bmux_error::ensure!(resolved.is_file(), "resource must be a regular file");
         *path = resolved;
     }
     Ok(())
@@ -390,19 +390,19 @@ fn read_source_one(
                 .join(path),
         )?;
         if closure.files.contains_key(&resource) {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 closure.resources.contains(&resource),
                 "resource cannot also be a playbook script"
             );
         } else {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 closure.files.len() < 128,
                 "managed resource file limit exceeded"
             );
             let file = open_beneath(root, &resource)?;
             let mut data = Vec::new();
             file.take(1024 * 1024 + 1).read_to_end(&mut data)?;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 data.len() <= 1024 * 1024 && data.len() <= *budget,
                 "managed resource byte limit exceeded"
             );

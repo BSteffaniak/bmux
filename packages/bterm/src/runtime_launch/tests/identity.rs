@@ -92,9 +92,9 @@ fn generated_readiness_retries_only_typed_transport_dispatch() {
         "opaque transport diagnostic",
     ));
     assert!(retryable_readiness_dispatch(&transport));
-    // Probe failures are wrapped in anyhow contexts before reconciliation.
+    // Probe failures are wrapped in context layers before reconciliation.
     assert!(retryable_disconnect(
-        &anyhow::Error::new(transport).context("probe")
+        &bmux_error::Error::new(transport).context("probe")
     ));
     for error in [
         TypedServiceClientError::Dispatch(TypedDispatchClientError::server(
@@ -118,7 +118,7 @@ fn generated_readiness_retries_only_typed_transport_dispatch() {
     ] {
         assert!(!retryable_readiness_dispatch(&error));
         assert!(!retryable_disconnect(
-            &anyhow::Error::new(error).context("probe")
+            &bmux_error::Error::new(error).context("probe")
         ));
     }
 }
@@ -131,7 +131,7 @@ fn retries_only_transport_disconnects_never_application_or_authentication_failur
         std::io::ErrorKind::UnexpectedEof,
         std::io::ErrorKind::NotFound,
     ] {
-        let error = anyhow::Error::new(bmux_client::ClientError::Transport(
+        let error = bmux_error::Error::new(bmux_client::ClientError::Transport(
             bmux_ipc::transport::IpcTransportError::Io(std::io::Error::from(kind)),
         ));
         assert!(retryable_disconnect(&error));
@@ -140,12 +140,12 @@ fn retries_only_transport_disconnects_never_application_or_authentication_failur
         std::io::ErrorKind::PermissionDenied,
         std::io::ErrorKind::InvalidData,
     ] {
-        let error = anyhow::Error::new(bmux_client::ClientError::Transport(
+        let error = bmux_error::Error::new(bmux_client::ClientError::Transport(
             bmux_ipc::transport::IpcTransportError::Io(std::io::Error::from(kind)),
         ));
         assert!(!retryable_disconnect(&error));
     }
-    let error = anyhow::Error::new(bmux_client::ClientError::ServerError {
+    let error = bmux_error::Error::new(bmux_client::ClientError::ServerError {
         code: bmux_ipc::ErrorCode::Internal,
         message: "application refusal".into(),
     });

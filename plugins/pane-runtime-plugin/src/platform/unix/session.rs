@@ -13,7 +13,7 @@ pub(crate) struct Preparation;
     clippy::unnecessary_wraps,
     reason = "same signature as the Windows backend, which can fail"
 )]
-pub(crate) fn prepare() -> anyhow::Result<Preparation> {
+pub(crate) fn prepare() -> bmux_error::Result<Preparation> {
     Ok(Preparation)
 }
 
@@ -76,11 +76,11 @@ impl Session {
         _preparation: Preparation,
         leader: u32,
         master: &bmux_pty::PtyMaster,
-    ) -> anyhow::Result<Self> {
+    ) -> bmux_error::Result<Self> {
         let sid = i32::try_from(leader)?;
         // SAFETY: getsid has no memory-safety preconditions.
         let actual = unsafe { libc::getsid(sid) };
-        anyhow::ensure!(
+        bmux_error::ensure!(
             actual == sid,
             "pane process is not its own session leader (session {actual})"
         );
@@ -98,7 +98,7 @@ impl Session {
         root: &Path,
         token: switchy_uuid::Uuid,
         owner: &Owner,
-    ) -> anyhow::Result<Option<PathBuf>> {
+    ) -> bmux_error::Result<Option<PathBuf>> {
         std::fs::create_dir_all(root)?;
         let path = root.join(format!("{token}.json"));
         crate::atomic_state::commit(
@@ -180,15 +180,15 @@ pub(crate) fn sweep_unadopted(leader: u32) -> std::io::Result<()> {
 /// the next server after a crash, but also a command run in a client or the CLI while the
 /// server runs. A record whose server still runs is left alone, and so is a version 1 record
 /// (which names no server) whose session still lives: its server may well be running.
-pub(crate) fn recover_record(path: &Path) -> anyhow::Result<crate::platform::RecordRecovery> {
+pub(crate) fn recover_record(path: &Path) -> bmux_error::Result<crate::platform::RecordRecovery> {
     use crate::platform::RecordRecovery;
     let record: Record = serde_json::from_slice(&std::fs::read(path)?)?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         matches!(record.version, 1 | RECORD_VERSION),
         "unsupported pane session record version {}",
         record.version
     );
-    anyhow::ensure!(record.sid > 1, "invalid pane session record");
+    bmux_error::ensure!(record.sid > 1, "invalid pane session record");
     let owner_running = record.owner.is_none_or(|(pid, (seconds, fraction))| {
         crate::platform::process_start_identity(pid)
             == Some(crate::platform::ProcessStartIdentity(seconds, fraction))

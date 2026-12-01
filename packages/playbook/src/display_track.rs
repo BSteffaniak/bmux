@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent, write_frame,
 };
@@ -149,7 +149,7 @@ impl PlaybookDisplayTrackWriter {
             event,
         };
         write_frame(&mut self.writer, &envelope)
-            .map_err(|e| anyhow::anyhow!("display track write_frame failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("display track write_frame failed: {e}"))?;
         Ok(())
     }
 

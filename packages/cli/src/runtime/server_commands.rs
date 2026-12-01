@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_config::ConfigPaths;
 use bmux_snapshot_plugin_api::{snapshot_state, snapshot_types};
 use switchy_uuid::Uuid;
@@ -425,7 +425,7 @@ fn report_previous_shutdown(receipt: &ShutdownReceipt) -> Result<u8> {
         receipt.pid, receipt.started_at_epoch_ms
     );
     if let Some(error) = &receipt.error {
-        anyhow::bail!("last recorded shutdown cleanup failed: {error}");
+        bmux_error::bail!("last recorded shutdown cleanup failed: {error}");
     }
     println!("Last recorded shutdown cleanup completed; no current server identity is available.");
     Ok(0)
@@ -435,7 +435,7 @@ fn report_local_stop(proof: CleanupProof) -> Result<u8> {
     match proof {
         CleanupProof::Complete => println!("bmux server stopped; cleanup completed"),
         CleanupProof::Failed(error) => {
-            anyhow::bail!("bmux server exited, but cleanup failed: {error}")
+            bmux_error::bail!("bmux server exited, but cleanup failed: {error}")
         }
         CleanupProof::Unavailable => println!(
             "bmux server process stopped; cleanup completion is unverified (no matching completion record)"
@@ -445,7 +445,7 @@ fn report_local_stop(proof: CleanupProof) -> Result<u8> {
 }
 
 fn report_remote_completion() -> Result<u8> {
-    anyhow::bail!(
+    bmux_error::bail!(
         "remote shutdown acknowledged and endpoint unavailable, but process exit and cleanup completion cannot be proved: the remote protocol exposes no shutdown completion record (no local fallback)"
     )
 }
@@ -491,7 +491,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
     };
     let pid = if local { read_server_pid_file()? } else { None };
     if let (Some(metadata), Some(pid)) = (&metadata, pid) {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             metadata.pid == pid,
             "server PID and metadata disagree; refusing shutdown"
         );
@@ -509,7 +509,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
     let acknowledged = match connected {
         Ok(Ok(mut client)) => {
             if local {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     read_server_runtime_metadata()? == metadata && read_server_pid_file()? == pid,
                     "server identity changed while connecting; retry for the selected runtime"
                 );
@@ -532,7 +532,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
                         "Shutdown acknowledgment is delayed; observing the selected server without repeating the request."
                     );
                 }
-                Err(_) => anyhow::bail!(
+                Err(_) => bmux_error::bail!(
                     "shutdown acknowledgment unavailable; remote cleanup is unconfirmed"
                 ),
             }
@@ -542,15 +542,15 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
             tracing::debug!(%error, "stop endpoint unavailable; no signal fallback permitted");
             false
         }
-        Err(_) => anyhow::bail!(STOP_TIMEOUT_MESSAGE),
+        Err(_) => return Err(bmux_error::Error::msg(STOP_TIMEOUT_MESSAGE)),
     };
 
     if !local {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             acknowledged,
             "remote server is unreachable; shutdown and cleanup completion are unconfirmed (no local fallback)"
         );
-        anyhow::ensure!(
+        bmux_error::ensure!(
             wait_until_server_stopped(deadline, &target).await?,
             "{STOP_TIMEOUT_MESSAGE}"
         );
@@ -559,7 +559,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
 
     let Some(process) = process else {
         if acknowledged {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "shutdown acknowledged, but no local process identity is available; cleanup completion is unconfirmed (no signal sent)"
             );
         }
@@ -613,14 +613,14 @@ async fn wait_for_shutdown_progress(
                 .chars()
                 .map(|ch| if ch.is_control() { ' ' } else { ch })
                 .collect();
-            anyhow::bail!(
+            bmux_error::bail!(
                 "server did not exit within {}s of accepting shutdown (last progress: {step}); no termination signal was sent and cleanup is unconfirmed. The server log names any plugin scope holders that blocked teardown; retry `server stop` or raise {OWNED_STOP_EXIT_BOUND_ENV}",
                 bound.as_secs()
             );
         }
         match std::fs::read(path) {
             Ok(bytes) => {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     bytes.len() <= 4096,
                     "oversized shutdown progress observation"
                 );
@@ -636,7 +636,7 @@ async fn wait_for_shutdown_progress(
                             metadata.started_at_epoch_ms,
                             std::time::Instant::now(),
                         )
-                        .map_err(anyhow::Error::msg)?;
+                        .map_err(bmux_error::Error::msg)?;
                     if accepted {
                         let step: String = observations
                             .last_step()

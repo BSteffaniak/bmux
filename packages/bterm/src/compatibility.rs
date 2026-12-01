@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_ipc::{NegotiatedProtocol, ProtocolContract};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

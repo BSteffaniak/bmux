@@ -1,6 +1,6 @@
 //! The compact pairing link: `bmux-pair:` followed by lowercase base32 of
 //! `version | host key | secret | relay hint | direct addresses | checksum`.
-use anyhow::{Result, bail, ensure};
+use bmux_error::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -23,7 +23,7 @@ impl Secret {
     pub fn generate() -> Result<Self> {
         let mut bytes = [0; 32];
         switchy_random::os_fill_bytes(&mut bytes)
-            .map_err(|_| anyhow::anyhow!("no secure randomness"))?;
+            .map_err(|_| bmux_error::err!("no secure randomness"))?;
         Ok(Self(bytes))
     }
 }
@@ -91,7 +91,7 @@ impl PairingLink {
         bytes.extend_from_slice(self.host_key.as_bytes());
         bytes.extend_from_slice(&self.secret.0);
         let relay = self.relay.as_deref().unwrap_or("");
-        bytes.push(u8::try_from(relay.len()).map_err(|_| anyhow::anyhow!("relay URL too long"))?);
+        bytes.push(u8::try_from(relay.len()).map_err(|_| bmux_error::err!("relay URL too long"))?);
         bytes.extend_from_slice(relay.as_bytes());
         let addrs = &self.addrs[..self.addrs.len().min(MAX_ADDRS)];
         bytes.push(u8::try_from(addrs.len())?);
@@ -121,7 +121,7 @@ impl PairingLink {
             bail!("not a bmux pairing link (it should start with {PREFIX})");
         };
         let bytes =
-            base32_decode(body).ok_or_else(|| anyhow::anyhow!("pairing link is damaged"))?;
+            base32_decode(body).ok_or_else(|| bmux_error::err!("pairing link is damaged"))?;
         ensure!(bytes.len() > 4, "pairing link is damaged");
         let (payload, checksum) = bytes.split_at(bytes.len() - 4);
         ensure!(
@@ -134,17 +134,17 @@ impl PairingLink {
             "unsupported pairing link version"
         );
         let host_key = iroh::PublicKey::from_bytes(&reader.array::<32>()?)
-            .map_err(|_| anyhow::anyhow!("pairing link has an invalid host key"))?;
+            .map_err(|_| bmux_error::err!("pairing link has an invalid host key"))?;
         let secret = Secret(reader.array::<32>()?);
         let relay_len = usize::from(reader.byte()?);
         let relay = if relay_len == 0 {
             None
         } else {
             let relay = std::str::from_utf8(reader.take(relay_len)?)
-                .map_err(|_| anyhow::anyhow!("pairing link is damaged"))?;
+                .map_err(|_| bmux_error::err!("pairing link is damaged"))?;
             relay
                 .parse::<iroh::RelayUrl>()
-                .map_err(|_| anyhow::anyhow!("pairing link has an invalid relay"))?;
+                .map_err(|_| bmux_error::err!("pairing link has an invalid relay"))?;
             Some(relay.to_owned())
         };
         let count = usize::from(reader.byte()?);

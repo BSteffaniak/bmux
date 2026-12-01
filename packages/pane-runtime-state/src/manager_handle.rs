@@ -381,7 +381,7 @@ impl std::error::Error for RuntimeStartPending {}
 pub trait SessionRuntimeManagerApi: Send + Sync {
     // ── Session lifecycle ──────────────────────────────────────────
 
-    fn start_runtime(&self, session_id: SessionId) -> anyhow::Result<()>;
+    fn start_runtime(&self, session_id: SessionId) -> bmux_error::Result<()>;
 
     /// [`Self::start_runtime`], waiting at most `budget` (`None`: until it
     /// ends) for the runtime to be ready. A start that outlasts the budget
@@ -391,7 +391,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         &self,
         session_id: SessionId,
         budget: Option<std::time::Duration>,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         let _ = budget;
         self.start_runtime(session_id)
     }
@@ -401,7 +401,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         session_id: SessionId,
         panes: &[PaneRuntimeMeta],
         request: RestoreRuntimeRequest,
-    ) -> anyhow::Result<()>;
+    ) -> bmux_error::Result<()>;
 
     fn remove_runtime(&self, session_id: SessionId) -> Option<RemovedRuntimeInfo>;
     fn remove_all_runtimes(&self) -> Vec<RemovedRuntimeInfo>;
@@ -415,7 +415,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
-    ) -> anyhow::Result<Uuid>;
+    ) -> bmux_error::Result<Uuid>;
 
     fn launch_pane(
         &self,
@@ -424,19 +424,19 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         direction: PaneSplitDirection,
         name: Option<String>,
         command: PaneLaunchCommand,
-    ) -> anyhow::Result<Uuid>;
+    ) -> bmux_error::Result<Uuid>;
 
     fn focus_pane(
         &self,
         session_id: SessionId,
         direction: PaneFocusDirection,
-    ) -> anyhow::Result<Uuid>;
+    ) -> bmux_error::Result<Uuid>;
 
     fn focus_pane_target(
         &self,
         session_id: SessionId,
         target: &PaneSelector,
-    ) -> anyhow::Result<Uuid>;
+    ) -> bmux_error::Result<Uuid>;
 
     fn resize_pane(
         &self,
@@ -444,7 +444,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         target: Option<PaneSelector>,
         direction: PaneResizeDirection,
         cells: u16,
-    ) -> anyhow::Result<()>;
+    ) -> bmux_error::Result<()>;
 
     /// Sets the exact PTY dimensions for one pane without mutating the logical
     /// split layout. Worker runtimes use this for generation-fenced remote
@@ -455,7 +455,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         pane_id: Uuid,
         rows: u16,
         cols: u16,
-    ) -> anyhow::Result<()>;
+    ) -> bmux_error::Result<()>;
 
     /// Sends an operating-system process signal to the exact pane process.
     fn signal_pane_process(
@@ -463,21 +463,21 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         session_id: SessionId,
         pane_id: Uuid,
         signal: PaneProcessSignal,
-    ) -> anyhow::Result<()>;
+    ) -> bmux_error::Result<()>;
 
     fn close_pane(
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
-    ) -> anyhow::Result<(Uuid, Option<RemovedRuntimeInfo>)>;
+    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)>;
 
     fn restart_pane(
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
-    ) -> anyhow::Result<Uuid>;
+    ) -> bmux_error::Result<Uuid>;
 
-    fn toggle_zoom(&self, session_id: SessionId) -> anyhow::Result<(Uuid, bool)>;
+    fn toggle_zoom(&self, session_id: SessionId) -> bmux_error::Result<(Uuid, bool)>;
 
     // ── Floating pane lifecycle ────────────────────────────────────
 
@@ -494,12 +494,12 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         anchor_pane_id: Option<Uuid>,
         context_id: Option<Uuid>,
         client_id: Option<ClientId>,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn list_floating_panes(
         &self,
         session_id: SessionId,
-    ) -> anyhow::Result<Vec<FloatingPaneRuntimeSummary>>;
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>>;
 
     fn move_floating_pane(
         &self,
@@ -507,7 +507,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         pane_id: Uuid,
         x: u16,
         y: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn resize_floating_pane(
         &self,
@@ -515,49 +515,49 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
         pane_id: Uuid,
         w: u16,
         h: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn focus_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn raise_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn lower_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn set_floating_pane_z(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
         z: i32,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn set_floating_pane_layer(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
         layer: FloatingPaneLayer,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
     fn close_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<(Uuid, Option<RemovedRuntimeInfo>)>;
+    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)>;
 
     // ── Pane I/O ───────────────────────────────────────────────────
 
-    fn list_panes(&self, session_id: SessionId) -> anyhow::Result<Vec<PaneSummary>>;
+    fn list_panes(&self, session_id: SessionId) -> bmux_error::Result<Vec<PaneSummary>>;
 
     fn pane_scrollback_metadata(
         &self,
@@ -871,7 +871,7 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     fn snapshot_session_runtime_for_persistence(
         &self,
         session_id: SessionId,
-    ) -> anyhow::Result<Option<SessionRuntimeSnapshot>> {
+    ) -> bmux_error::Result<Option<SessionRuntimeSnapshot>> {
         Ok(self.snapshot_session_runtime(session_id))
     }
 
@@ -953,16 +953,16 @@ pub struct NoopSessionRuntimeManager;
 
 #[allow(unused_variables)]
 impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
-    fn start_runtime(&self, _session_id: SessionId) -> anyhow::Result<()> {
-        anyhow::bail!("pane-runtime plugin not active")
+    fn start_runtime(&self, _session_id: SessionId) -> bmux_error::Result<()> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn restore_runtime(
         &self,
         _session_id: SessionId,
         _panes: &[PaneRuntimeMeta],
         _request: RestoreRuntimeRequest,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<()> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn remove_runtime(&self, _session_id: SessionId) -> Option<RemovedRuntimeInfo> {
         None
@@ -981,8 +981,8 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _session_id: SessionId,
         _target: Option<PaneSelector>,
         _direction: PaneSplitDirection,
-    ) -> anyhow::Result<Uuid> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<Uuid> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn launch_pane(
         &self,
@@ -991,22 +991,22 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _direction: PaneSplitDirection,
         _name: Option<String>,
         _command: PaneLaunchCommand,
-    ) -> anyhow::Result<Uuid> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<Uuid> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn focus_pane(
         &self,
         _session_id: SessionId,
         _direction: PaneFocusDirection,
-    ) -> anyhow::Result<Uuid> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<Uuid> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn focus_pane_target(
         &self,
         _session_id: SessionId,
         _target: &PaneSelector,
-    ) -> anyhow::Result<Uuid> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<Uuid> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn resize_pane(
         &self,
@@ -1014,8 +1014,8 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _target: Option<PaneSelector>,
         _direction: PaneResizeDirection,
         _cells: u16,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<()> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn set_pane_pty_size(
         &self,
@@ -1023,33 +1023,33 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _pane_id: Uuid,
         _rows: u16,
         _cols: u16,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<()> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn signal_pane_process(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
         _signal: PaneProcessSignal,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<()> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn close_pane(
         &self,
         _session_id: SessionId,
         _target: Option<PaneSelector>,
-    ) -> anyhow::Result<(Uuid, Option<RemovedRuntimeInfo>)> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn restart_pane(
         &self,
         _session_id: SessionId,
         _target: Option<PaneSelector>,
-    ) -> anyhow::Result<Uuid> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<Uuid> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
-    fn toggle_zoom(&self, _session_id: SessionId) -> anyhow::Result<(Uuid, bool)> {
-        anyhow::bail!("pane-runtime plugin not active")
+    fn toggle_zoom(&self, _session_id: SessionId) -> bmux_error::Result<(Uuid, bool)> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn create_floating_pane(
         &self,
@@ -1064,13 +1064,13 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _anchor_pane_id: Option<Uuid>,
         _context_id: Option<Uuid>,
         _client_id: Option<ClientId>,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn list_floating_panes(
         &self,
         _session_id: SessionId,
-    ) -> anyhow::Result<Vec<FloatingPaneRuntimeSummary>> {
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>> {
         Ok(Vec::new())
     }
     fn move_floating_pane(
@@ -1079,8 +1079,8 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _pane_id: Uuid,
         _x: u16,
         _y: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn resize_floating_pane(
         &self,
@@ -1088,54 +1088,54 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _pane_id: Uuid,
         _w: u16,
         _h: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn focus_floating_pane(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn raise_floating_pane(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn lower_floating_pane(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn set_floating_pane_z(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
         _z: i32,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn set_floating_pane_layer(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
         _layer: FloatingPaneLayer,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
     fn close_floating_pane(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
-    ) -> anyhow::Result<(Uuid, Option<RemovedRuntimeInfo>)> {
-        anyhow::bail!("pane-runtime plugin not active")
+    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)> {
+        bmux_error::bail!("pane-runtime plugin not active")
     }
-    fn list_panes(&self, _session_id: SessionId) -> anyhow::Result<Vec<PaneSummary>> {
+    fn list_panes(&self, _session_id: SessionId) -> bmux_error::Result<Vec<PaneSummary>> {
         Ok(Vec::new())
     }
     fn pane_scrollback_metadata(

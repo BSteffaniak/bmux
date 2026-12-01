@@ -6,7 +6,7 @@
 //! `C-M-Left`, a single character such as `q`, `Q` or `/`, and a repeat
 //! suffix such as `Down*3`.
 
-use anyhow::{Result, bail};
+use bmux_error::{Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -131,7 +131,7 @@ pub fn parse_key(token: &str) -> Result<KeyPress> {
         rest = "Tab";
     }
     let key = parse_key_name(rest).ok_or_else(|| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "unknown key '{token}'; use names like Enter, Esc, Tab, Backspace, Space, Up, Down, \
              Left, Right, Home, End, PgUp, PgDn, Insert, Delete, F1-F12, single characters, \
              and modifiers C- (ctrl), M- (alt), S- (shift)"

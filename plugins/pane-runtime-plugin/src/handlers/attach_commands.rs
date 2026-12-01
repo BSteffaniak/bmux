@@ -369,7 +369,7 @@ fn start_runtime_by(
     runtime: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
     session_id: SessionId,
     deadline: CallerDeadline,
-) -> Result<anyhow::Result<()>, AttachStop> {
+) -> Result<bmux_error::Result<()>, AttachStop> {
     match runtime.0.start_runtime_within(session_id, deadline.remaining()) {
         Err(error) => match error.downcast::<RuntimeStartPending>() {
             Ok(pending) => Err(AttachStop::StillStarting(pending)),

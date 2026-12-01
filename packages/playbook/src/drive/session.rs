@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
+use bmux_error::{Context as _, Result, bail};
 use bmux_pane_runtime_plugin_api::{
     pane_runtime_environment_v1 as environment, pane_runtime_execution_v4 as execution,
     pane_runtime_presentation_v1 as presentation, pane_runtime_state as pane_state,
@@ -181,7 +181,7 @@ pub fn read_record(dir: &Path) -> Result<SessionRecord> {
         .with_context(|| format!("no drive session at {}", dir.display()))?;
     let record: SessionRecord =
         serde_json::from_slice(&bytes).context("unreadable drive session record")?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         record.version == STATE_VERSION,
         "drive session record version {} is not supported",
         record.version
@@ -241,7 +241,7 @@ pub async fn connect(dir: &Path) -> Result<BmuxClient> {
     BmuxClient::connect_with_paths(&sandbox_paths(dir), "bmux-drive")
         .await
         .map_err(|error| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "the session's bmux server is not reachable ({error}); it may have been stopped. \
                  Remove it with `bmux drive stop` and start again"
             )
@@ -397,12 +397,12 @@ pub async fn launch(
         program_options.env = options.env;
         execution::client::reserve(client, mutation, program_options).await
     }
-    .map_err(|error| anyhow::anyhow!("reserving the program failed: {error}"))?
-    .map_err(|error| anyhow::anyhow!("reserving the program failed: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("reserving the program failed: {error}"))?
+    .map_err(|error| bmux_error::err!("reserving the program failed: {error:?}"))?;
     let receipt = execution::client::launch(client, reservation)
         .await
-        .map_err(|error| anyhow::anyhow!("launching the program failed: {error}"))?
-        .map_err(|error| anyhow::anyhow!("launching the program failed: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("launching the program failed: {error}"))?
+        .map_err(|error| bmux_error::err!("launching the program failed: {error:?}"))?;
     if let Some(error) = receipt.error {
         bail!("launching the program failed: {error}");
     }
@@ -476,8 +476,8 @@ pub async fn status(
 ) -> Result<execution::TerminalExecutionStatus> {
     execution::client::status(client, record.execution())
         .await
-        .map_err(|error| anyhow::anyhow!("program status unavailable: {error}"))?
-        .map_err(|error| anyhow::anyhow!("program status unavailable: {error:?}"))
+        .map_err(|error| bmux_error::err!("program status unavailable: {error}"))?
+        .map_err(|error| bmux_error::err!("program status unavailable: {error:?}"))
 }
 
 pub async fn screen(
@@ -492,20 +492,20 @@ pub async fn screen(
         record.execution(),
     )
     .await
-    .map_err(|error| anyhow::anyhow!("screen unavailable: {error}"))?
-    .map_err(|error| anyhow::anyhow!("screen unavailable: {error:?}"))
+    .map_err(|error| bmux_error::err!("screen unavailable: {error}"))?
+    .map_err(|error| bmux_error::err!("screen unavailable: {error:?}"))
 }
 
 pub async fn send(client: &mut BmuxClient, record: &SessionRecord, data: Vec<u8>) -> Result<()> {
     execution::client::send(client, record.execution(), data)
         .await
-        .map_err(|error| anyhow::anyhow!("sending input failed: {error}"))?
+        .map_err(|error| bmux_error::err!("sending input failed: {error}"))?
         .map_err(|error| match error {
             execution::TerminalExecutionError::StaleExecution
             | execution::TerminalExecutionError::NotFound => {
-                anyhow::anyhow!("the program has exited; input was not delivered")
+                bmux_error::err!("the program has exited; input was not delivered")
             }
-            other => anyhow::anyhow!("sending input failed: {other:?}"),
+            other => bmux_error::err!("sending input failed: {other:?}"),
         })
 }
 
@@ -517,8 +517,8 @@ pub async fn resize(
 ) -> Result<()> {
     execution::client::resize(client, record.execution(), cols, rows)
         .await
-        .map_err(|error| anyhow::anyhow!("resize failed: {error}"))?
-        .map_err(|error| anyhow::anyhow!("resize failed: {error:?}"))
+        .map_err(|error| bmux_error::err!("resize failed: {error}"))?
+        .map_err(|error| bmux_error::err!("resize failed: {error:?}"))
 }
 
 pub async fn terminate(
@@ -532,8 +532,8 @@ pub async fn terminate(
         u32::try_from(grace.as_millis()).unwrap_or(u32::MAX),
     )
     .await
-    .map_err(|error| anyhow::anyhow!("stopping the program failed: {error}"))?
-    .map_err(|error| anyhow::anyhow!("stopping the program failed: {error:?}"))
+    .map_err(|error| bmux_error::err!("stopping the program failed: {error}"))?
+    .map_err(|error| bmux_error::err!("stopping the program failed: {error:?}"))
 }
 
 /// The pane program's process id, when the pane runtime knows it.
@@ -584,8 +584,8 @@ pub async fn capture_from(
             CAPTURE_READ_BYTES,
         )
         .await
-        .map_err(|error| anyhow::anyhow!("output capture unavailable: {error}"))?
-        .map_err(|error| anyhow::anyhow!("output capture unavailable: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("output capture unavailable: {error}"))?
+        .map_err(|error| bmux_error::err!("output capture unavailable: {error:?}"))?;
         let done = batch.data.is_empty() || batch.eof;
         offset = batch.continuation;
         bytes.extend_from_slice(&batch.data);
@@ -633,7 +633,7 @@ pub fn resolve_program(program: &str, cwd: &Path) -> Result<String> {
         } else {
             cwd.join(path)
         };
-        anyhow::ensure!(
+        bmux_error::ensure!(
             resolved.exists(),
             "program not found: {}",
             resolved.display()

@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
 use bmux_cli_schema::{Cli, LogLevel};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context, Result};
 use bmux_plugin::PluginRegistry;
 use bmux_plugin_sdk::perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing};
 use clap::{CommandFactory, FromArgMatches};
@@ -71,7 +71,7 @@ pub(super) fn parse_runtime_cli(
         unsafe { std::env::set_var(bmux_slots::SLOT_NAME_ENV, &slot.name) };
     }
     if let super::slot::ActiveSlotState::Unknown { name, known, .. } = &slot_state {
-        anyhow::bail!(
+        bmux_error::bail!(
             "active slot {name:?} is not declared in the slot manifest (known: {known:?}). \
              Add it to slots.toml or unset BMUX_SLOT_NAME."
         );
@@ -204,7 +204,7 @@ fn apply_runtime_override_from_raw_args(
         }
         if arg == "--runtime" {
             let Some(value) = argv.get(index + 1) else {
-                anyhow::bail!("--runtime requires a value")
+                bmux_error::bail!("--runtime requires a value")
             };
             let runtime = validate_runtime_name(&value.to_string_lossy())?;
             // SAFETY: this runs during CLI bootstrap before background tasks/threads are spawned.
@@ -220,7 +220,7 @@ fn apply_runtime_override_from_raw_args(
         }
         if arg == "--config" {
             let Some(value) = argv.get(index + 1) else {
-                anyhow::bail!("--config requires a value")
+                bmux_error::bail!("--config requires a value")
             };
             let path = resolve_cli_path_override(&value.to_string_lossy(), "--config")?;
             overrides.config_path = Some(std::path::PathBuf::from(path));
@@ -235,7 +235,7 @@ fn apply_runtime_override_from_raw_args(
 fn resolve_cli_path_override(value: &str, flag: &str) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("{flag} requires a non-empty path")
+        bmux_error::bail!("{flag} requires a non-empty path")
     }
     let path = std::path::PathBuf::from(trimmed);
     let resolved = if path.is_absolute() {
@@ -251,7 +251,7 @@ fn resolve_cli_path_override(value: &str, flag: &str) -> Result<String> {
 fn validate_runtime_name(value: &str) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        anyhow::bail!("runtime name cannot be empty")
+        bmux_error::bail!("runtime name cannot be empty")
     }
     if trimmed == "default" {
         return Ok(trimmed.to_string());
@@ -262,7 +262,7 @@ fn validate_runtime_name(value: &str) -> Result<String> {
     {
         return Ok(trimmed.to_string());
     }
-    anyhow::bail!("runtime name can only include letters, numbers, '-', '_' or '.'")
+    bmux_error::bail!("runtime name can only include letters, numbers, '-', '_' or '.'")
 }
 
 #[allow(clippy::too_many_lines)] // Single parse flow keeps fast-path/fallback ownership clear.
@@ -443,8 +443,8 @@ pub(super) fn parse_runtime_cli_with_registry(
         }
     }
 
-    let cli =
-        Cli::from_arg_matches(&matches).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let cli = Cli::from_arg_matches(&matches)
+        .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
     Ok(ParsedRuntimeCli::BuiltIn {
         cli,
         log_level,

@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_config::{BmuxConfig, ConfigPaths, KioskProfileConfig, KioskRole, KioskSandboxMode};
+use bmux_error::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -89,7 +89,7 @@ pub fn run_kiosk_issue_token(
     let config = BmuxConfig::load()?;
     let profiles = resolve_profiles(&config);
     let resolved = profiles.get(profile).ok_or_else(|| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "unknown kiosk profile '{profile}' (known: {})",
             profiles.keys().cloned().collect::<Vec<_>>().join(", ")
         )
@@ -147,7 +147,7 @@ pub fn run_kiosk_issue_token(
 pub fn run_kiosk_revoke_token(token_id: &str) -> Result<u8> {
     let mut store = load_token_store()?;
     let Some(record) = store.tokens.get_mut(token_id) else {
-        anyhow::bail!("kiosk token id not found: {token_id}");
+        bmux_error::bail!("kiosk token id not found: {token_id}");
     };
     record.revoked_at_unix = Some(current_unix_timestamp());
     save_token_store(&store)?;
@@ -169,7 +169,7 @@ pub fn authorize_attach(
     let config = BmuxConfig::load()?;
     let profiles = resolve_profiles(&config);
     let resolved = profiles.get(profile).ok_or_else(|| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "unknown kiosk profile '{profile}' (known: {})",
             profiles.keys().cloned().collect::<Vec<_>>().join(", ")
         )
@@ -196,23 +196,23 @@ fn consume_token(
     let record = store
         .tokens
         .get_mut(token_id)
-        .ok_or_else(|| anyhow::anyhow!("unknown kiosk token id: {token_id}"))?;
+        .ok_or_else(|| bmux_error::err!("unknown kiosk token id: {token_id}"))?;
 
     if record.profile != profile {
-        anyhow::bail!("token profile mismatch");
+        bmux_error::bail!("token profile mismatch");
     }
     if record.revoked_at_unix.is_some() {
-        anyhow::bail!("kiosk token is revoked");
+        bmux_error::bail!("kiosk token is revoked");
     }
     if record.expires_at_unix < current_unix_timestamp() {
-        anyhow::bail!("kiosk token is expired");
+        bmux_error::bail!("kiosk token is expired");
     }
     if record.one_shot && record.used_at_unix.is_some() {
-        anyhow::bail!("kiosk token already used");
+        bmux_error::bail!("kiosk token already used");
     }
     let provided_hash = sha256_hex(token_secret.as_bytes());
     if provided_hash != record.secret_sha256_hex {
-        anyhow::bail!("invalid kiosk token secret");
+        bmux_error::bail!("invalid kiosk token secret");
     }
 
     record.used_at_unix = Some(current_unix_timestamp());
@@ -231,7 +231,7 @@ fn resolve_kiosk_attach_target(
         if let Some(override_target) = target_override
             && override_target != pinned_target
         {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "kiosk profile '{profile}' pins target '{pinned_target}' and cannot be overridden by --target '{override_target}'"
             );
         }
@@ -382,7 +382,7 @@ fn select_profiles(
     let available: BTreeSet<&str> = resolved.keys().map(String::as_str).collect();
     for profile in profiles {
         if !available.contains(profile.as_str()) {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "unknown kiosk profile '{profile}' (known: {})",
                 resolved.keys().cloned().collect::<Vec<_>>().join(", ")
             );
@@ -449,7 +449,7 @@ fn render_wrapper_script(profile: &ResolvedKioskProfile) -> String {
 
 fn confirm_apply() -> Result<bool> {
     if !io::stdin().is_terminal() {
-        anyhow::bail!("kiosk init requires --yes in non-interactive mode");
+        bmux_error::bail!("kiosk init requires --yes in non-interactive mode");
     }
     print!("Apply kiosk init changes? [y/N]: ");
     io::stdout()
@@ -488,7 +488,7 @@ fn parse_raw_token(token: &str) -> Result<(&str, &str)> {
     let token_id = parts.next().unwrap_or_default();
     let secret = parts.next().unwrap_or_default();
     if prefix != "k1" || token_id.is_empty() || secret.is_empty() {
-        anyhow::bail!("invalid kiosk token format");
+        bmux_error::bail!("invalid kiosk token format");
     }
     Ok((token_id, secret))
 }

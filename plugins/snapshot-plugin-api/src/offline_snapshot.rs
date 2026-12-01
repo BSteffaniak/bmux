@@ -87,7 +87,7 @@ pub struct OfflineSessionKillReport {
 #[allow(clippy::needless_pass_by_value)] // Public API; by-value matches caller idiom.
 pub fn offline_kill_sessions(
     target: OfflineSessionKillTarget,
-) -> anyhow::Result<OfflineSessionKillReport> {
+) -> bmux_error::Result<OfflineSessionKillReport> {
     let paths = ConfigPaths::default();
     let snapshot_path = snapshot_path_from_config(&paths);
     if !snapshot_path.exists() {
@@ -114,7 +114,7 @@ pub fn offline_kill_sessions(
             if let Err(remove_error) = std::fs::remove_file(&snapshot_path)
                 && remove_error.kind() != std::io::ErrorKind::NotFound
             {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "failed reading snapshot for offline kill ({error}); failed removing invalid snapshot: {remove_error}"
                 );
             }
@@ -123,7 +123,7 @@ pub fn offline_kill_sessions(
                 ..OfflineSessionKillReport::default()
             });
         }
-        Err(error) => anyhow::bail!("failed reading snapshot for offline kill: {error}"),
+        Err(error) => bmux_error::bail!("failed reading snapshot for offline kill: {error}"),
     };
 
     // Decode the sessions section so we can resolve the selector.
@@ -199,9 +199,9 @@ pub fn offline_kill_sessions(
     // Rebuild envelope checksum with the mutated sections, then write
     // atomically.
     let rebuilt = CombinedSnapshotEnvelope::build(envelope.sections)
-        .map_err(|e| anyhow::anyhow!("rebuilding snapshot envelope: {e}"))?;
+        .map_err(|e| bmux_error::err!("rebuilding snapshot envelope: {e}"))?;
     write_envelope_atomic(&snapshot_path, &rebuilt)
-        .map_err(|e| anyhow::anyhow!("writing snapshot for offline kill: {e}"))?;
+        .map_err(|e| bmux_error::err!("writing snapshot for offline kill: {e}"))?;
 
     Ok(OfflineSessionKillReport {
         had_snapshot: true,
@@ -301,12 +301,12 @@ impl Drop for OfflineSnapshotMutationLock {
 
 fn acquire_offline_snapshot_lock(
     snapshot_path: &Path,
-) -> anyhow::Result<OfflineSnapshotMutationLock> {
+) -> bmux_error::Result<OfflineSnapshotMutationLock> {
     let parent = snapshot_path.parent().ok_or_else(|| {
-        anyhow::anyhow!("failed acquiring offline snapshot lock: snapshot has no parent directory")
+        bmux_error::err!("failed acquiring offline snapshot lock: snapshot has no parent directory")
     })?;
     std::fs::create_dir_all(parent).map_err(|e| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "failed creating snapshot directory {}: {e}",
             parent.display()
         )
@@ -330,7 +330,7 @@ fn acquire_offline_snapshot_lock(
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if started.elapsed() >= OFFLINE_SNAPSHOT_LOCK_TIMEOUT {
-                    anyhow::bail!(
+                    bmux_error::bail!(
                         "timed out waiting for snapshot lock {}; retry once no other snapshot mutation is in progress",
                         lock_path.display()
                     );
@@ -338,7 +338,7 @@ fn acquire_offline_snapshot_lock(
                 std::thread::sleep(OFFLINE_SNAPSHOT_LOCK_RETRY_INTERVAL);
             }
             Err(error) => {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "failed acquiring snapshot lock {}: {error}",
                     lock_path.display()
                 );
@@ -352,19 +352,19 @@ fn acquire_offline_snapshot_lock(
 fn decode_section<T: for<'de> Deserialize<'de>>(
     envelope: &CombinedSnapshotEnvelope,
     id: &str,
-) -> anyhow::Result<Option<T>> {
+) -> bmux_error::Result<Option<T>> {
     let Some(section) = envelope.sections.iter().find(|s| s.id == id) else {
         return Ok(None);
     };
     let decoded: T = serde_json::from_slice(&section.bytes)
-        .map_err(|e| anyhow::anyhow!("decoding section '{id}': {e}"))?;
+        .map_err(|e| bmux_error::err!("decoding section '{id}': {e}"))?;
     Ok(Some(decoded))
 }
 
 fn get_section_json<T: for<'de> Deserialize<'de>>(
     envelope: &CombinedSnapshotEnvelope,
     id: &str,
-) -> anyhow::Result<Option<T>> {
+) -> bmux_error::Result<Option<T>> {
     decode_section(envelope, id)
 }
 
@@ -381,9 +381,9 @@ fn replace_section<T: serde::Serialize>(
     id: &str,
     payload: &T,
     version: u32,
-) -> anyhow::Result<()> {
-    let bytes =
-        serde_json::to_vec(payload).map_err(|e| anyhow::anyhow!("encoding section '{id}': {e}"))?;
+) -> bmux_error::Result<()> {
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|e| bmux_error::err!("encoding section '{id}': {e}"))?;
     if let Some(section) = envelope.sections.iter_mut().find(|s| s.id == id) {
         section.bytes = bytes;
         section.version = version;
@@ -505,7 +505,7 @@ fn terminate_process_groups_for_removed_sessions(
 fn prune_pane_runtime_for_removed_sessions(
     envelope: &mut CombinedSnapshotEnvelope,
     removed_sessions: &BTreeSet<Uuid>,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let Some(section) = envelope
         .sections
         .iter_mut()
@@ -514,7 +514,7 @@ fn prune_pane_runtime_for_removed_sessions(
         return Ok(());
     };
     let mut value: serde_json::Value = serde_json::from_slice(&section.bytes)
-        .map_err(|e| anyhow::anyhow!("decoding pane-runtime section: {e}"))?;
+        .map_err(|e| bmux_error::err!("decoding pane-runtime section: {e}"))?;
     if let Some(sessions_array) = value.get_mut("sessions").and_then(|v| v.as_array_mut()) {
         sessions_array.retain(|session_value| {
             let Some(session_id) = session_value
@@ -528,7 +528,7 @@ fn prune_pane_runtime_for_removed_sessions(
         });
     }
     section.bytes = serde_json::to_vec(&value)
-        .map_err(|e| anyhow::anyhow!("re-encoding pane-runtime section: {e}"))?;
+        .map_err(|e| bmux_error::err!("re-encoding pane-runtime section: {e}"))?;
     Ok(())
 }
 
@@ -537,7 +537,7 @@ fn prune_pane_runtime_for_removed_sessions(
 fn prune_contexts_for_removed_sessions(
     envelope: &mut CombinedSnapshotEnvelope,
     removed_sessions: &BTreeSet<Uuid>,
-) -> anyhow::Result<Vec<Uuid>> {
+) -> bmux_error::Result<Vec<Uuid>> {
     let Some(mut contexts) = decode_section::<ContextStateSnapshot>(envelope, CONTEXTS_SECTION_ID)?
     else {
         return Ok(Vec::new());
@@ -584,7 +584,7 @@ fn prune_follow_state_for_removed(
     envelope: &mut CombinedSnapshotEnvelope,
     removed_sessions: &BTreeSet<Uuid>,
     removed_contexts: &[Uuid],
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let Some(mut follow) = decode_section::<FollowStateSnapshot>(envelope, CLIENTS_SECTION_ID)?
     else {
         return Ok(());

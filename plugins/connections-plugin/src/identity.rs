@@ -4,7 +4,7 @@
 //! - host key: `state_dir/connections/host.key`
 //! - device key: `state_dir/connections/devices/<profile>.key`
 use crate::storage::{self, HeldLock, PrivateDirectory};
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::path::Path;
@@ -42,7 +42,7 @@ fn load_or_create(
     };
     // Never include secret-bearing parser input in diagnostics.
     let record: KeyRecord =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid key record"))?;
+        serde_json::from_slice(&bytes).map_err(|_| bmux_error::err!("invalid key record"))?;
     let secret = iroh::SecretKey::from_bytes(&record.secret);
     if record.version != 1
         || record.purpose != purpose

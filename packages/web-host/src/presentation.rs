@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_tui::presentation::PreparedPresentation;
 use bmux_web_renderer::BrowserFrame;
 
@@ -65,7 +65,7 @@ impl BrowserPublisher {
         result
     }
 
-    fn report_error(&self, error: Option<&anyhow::Error>) {
+    fn report_error(&self, error: Option<&bmux_error::Error>) {
         // Both construction and retained status are bounded; no frame data is retained here.
         // Renderer/host errors describe rejection stages, budget counts and contract failures.
         struct BoundedStatus(String);
@@ -92,7 +92,7 @@ impl BrowserPublisher {
     }
 
     fn commit_frame(&mut self, frame: BrowserFrame) -> Result<u64> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !self.previous.as_ref().is_some_and(|previous| {
                 previous.generation() == frame.generation()
                     && frame.revision() <= previous.revision()

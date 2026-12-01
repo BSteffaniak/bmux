@@ -4,7 +4,7 @@ pub mod listener;
 pub mod manager;
 
 use crate::config::RelayPolicy;
-use anyhow::Result;
+use bmux_error::Result;
 use std::net::SocketAddr;
 use std::time::Duration;
 

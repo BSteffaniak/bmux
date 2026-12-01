@@ -198,9 +198,9 @@ pub(crate) fn publish_noreplace(source: &Path, target: &Path) -> io::Result<()> 
     Ok(())
 }
 
-pub(crate) fn validate_runtime_socket(socket: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(socket.is_absolute(), "runtime endpoint must be absolute");
-    anyhow::ensure!(!socket.as_os_str().is_empty(), "runtime endpoint is empty");
+pub(crate) fn validate_runtime_socket(socket: &Path) -> bmux_error::Result<()> {
+    bmux_error::ensure!(socket.is_absolute(), "runtime endpoint must be absolute");
+    bmux_error::ensure!(!socket.as_os_str().is_empty(), "runtime endpoint is empty");
     Ok(())
 }
 

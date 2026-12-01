@@ -5,13 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
 use bmux_cli_schema::{SlotInstallMode, SlotOutputFormat, SlotPrintFormat, SlotShellKind};
 use bmux_env::{
     InstallMode, InstallOutcome, InstallParams, PrintFormat, ShellKind,
     SlotOutputFormat as EnvSlotOutputFormat, UninstallOutcome, cmd_exec, cmd_install, cmd_print,
     cmd_shell, cmd_slot_doctor, cmd_slot_list, cmd_slot_paths, cmd_slot_show, cmd_uninstall,
 };
+use bmux_error::Result;
 
 // ---------------------------------------------------------------------------
 // Format conversions (schema types -> bmux_env types).

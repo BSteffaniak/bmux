@@ -3,7 +3,7 @@
 //! Domain-owned transactions authorize shared plugin writes. Execution receipts
 //! remain under the stable state root and are routed by their owning target;
 //! unrelated retained executions never prevent admitting independent terminals.
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 
 use crate::runtime_paths::{RuntimeRoots, validate_absolute};
 

@@ -151,19 +151,19 @@ pub(crate) fn is_fenced(host: &crate::runtime::PaneRuntimeHost) -> Result<bool, 
         .map_err(|_| "idle admission lock poisoned".into())
 }
 
-pub(crate) fn admit(host: &crate::runtime::PaneRuntimeHost) -> anyhow::Result<Admission> {
+pub(crate) fn admit(host: &crate::runtime::PaneRuntimeHost) -> bmux_error::Result<Admission> {
     admit_on(&host.idle().0)
 }
 
-fn admit_on(authority: &Arc<Mutex<State>>) -> anyhow::Result<Admission> {
+fn admit_on(authority: &Arc<Mutex<State>>) -> bmux_error::Result<Admission> {
     let mut state = authority
         .lock()
-        .map_err(|_| anyhow::anyhow!("idle admission lock poisoned"))?;
-    anyhow::ensure!(!state.fenced, "managed runtime fenced for idle shutdown");
+        .map_err(|_| bmux_error::err!("idle admission lock poisoned"))?;
+    bmux_error::ensure!(!state.fenced, "managed runtime fenced for idle shutdown");
     state.admissions = state
         .admissions
         .checked_add(1)
-        .ok_or_else(|| anyhow::anyhow!("admission capacity exhausted"))?;
+        .ok_or_else(|| bmux_error::err!("admission capacity exhausted"))?;
     state.idle_since = None;
     Ok(Admission(Arc::clone(authority)))
 }

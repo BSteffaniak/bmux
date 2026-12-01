@@ -20,6 +20,6 @@ pub(crate) fn stop_foreground_group(
 pub(crate) fn send_process_signal(
     _process: &bmux_pane_runtime_state::PaneProcessIdentity,
     _signal: bmux_pane_runtime_state::PaneProcessSignal,
-) -> anyhow::Result<()> {
-    anyhow::bail!("pane process signaling is unsupported on this platform")
+) -> bmux_error::Result<()> {
+    bmux_error::bail!("pane process signaling is unsupported on this platform")
 }

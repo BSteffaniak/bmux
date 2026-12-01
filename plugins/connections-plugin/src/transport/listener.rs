@@ -8,7 +8,7 @@ use crate::audit::{Event as AuditEvent, Kind as AuditKind, RefusalLimiter};
 use crate::pairing::protocol::{self, DeviceMessage, HostMessage, Refusal};
 use crate::pairing::{Decision, Sessions};
 use crate::trust::{DeviceState, TrustChange, TrustStore};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngressError, StreamIngressHandle, StreamRevocation,
 };
@@ -54,7 +54,7 @@ fn host_transport() -> iroh::endpoint::QuicTransportConfig {
 }
 
 #[derive(Debug)]
-pub struct BindFailure(pub anyhow::Error);
+pub struct BindFailure(pub bmux_error::Error);
 
 impl std::fmt::Display for BindFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -194,7 +194,7 @@ impl Listener {
             .transport_config(host_transport())
             .bind()
             .await
-            .map_err(|error| BindFailure(anyhow::Error::new(error)))?;
+            .map_err(|error| BindFailure(bmux_error::Error::new(error)))?;
         let live = Arc::new(LiveRegistry::default());
         let (stop, stopped) = tokio::sync::watch::channel(false);
         // On the host runtime, in the activation scope when started from it.

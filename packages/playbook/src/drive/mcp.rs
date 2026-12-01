@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use anyhow::Result;
+use bmux_error::Result;
 use serde_json::{Value, json};
 use switchy_async::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -136,7 +136,7 @@ async fn run_tool(driver: &Driver, name: &str, args: &Value) -> Result<Value> {
             let source = match (str_arg(args, "script"), str_arg(args, "file")) {
                 (Some(script), _) => script.to_owned(),
                 (None, Some(file)) => std::fs::read_to_string(file)?,
-                (None, None) => anyhow::bail!("give `script` (its text) or `file` (a path)"),
+                (None, None) => bmux_error::bail!("give `script` (its text) or `file` (a path)"),
             };
             let sizes = args
                 .get("sizes")
@@ -185,7 +185,7 @@ fn number_arg(args: &Value, key: &str) -> Option<String> {
 }
 
 fn required(args: &Value, key: &str) -> Result<String> {
-    number_arg(args, key).ok_or_else(|| anyhow::anyhow!("missing argument `{key}`"))
+    number_arg(args, key).ok_or_else(|| bmux_error::err!("missing argument `{key}`"))
 }
 
 fn string_list(args: &Value, key: &str) -> Vec<String> {
@@ -226,7 +226,7 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
                 }
             }
             let command = string_list(args, "command");
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !command.is_empty(),
                 "`command` must list the program and its arguments"
             );
@@ -239,7 +239,7 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
         }
         "press" => {
             let keys = string_list(args, "keys");
-            anyhow::ensure!(!keys.is_empty(), "`keys` must list at least one key");
+            bmux_error::ensure!(!keys.is_empty(), "`keys` must list at least one key");
             words.extend(keys);
         }
         "paste" => words.push(required(args, "text")?),
@@ -290,7 +290,7 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
             flag(&mut words, "style", "--style");
         }
         "stop" => flag(&mut words, "grace_secs", "--grace"),
-        other => anyhow::bail!("unknown tool `{other}`"),
+        other => bmux_error::bail!("unknown tool `{other}`"),
     }
     if matches!(
         name,

@@ -351,13 +351,13 @@ dependencies = [
 name = "bmux_cluster_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_layout_protocol",
  "bmux_clients_plugin_api",
  "bmux_cluster_plugin_api",
  "bmux_codec",
  "bmux_config",
  "bmux_connections_plugin_api",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
@@ -407,7 +407,6 @@ dependencies = [
 name = "bmux_config"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_config_composition",
  "bmux_config_doc",
  "bmux_config_doc_derive",
@@ -470,6 +469,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_error"
+version = "0.0.1-alpha.4"
+
+[[package]]
 name = "bmux_event_models"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -494,9 +497,6 @@ dependencies = [
 [[package]]
 name = "bmux_keybind"
 version = "0.0.1-alpha.4"
-dependencies = [
- "anyhow",
-]
 
 [[package]]
 name = "bmux_keyboard"
@@ -506,7 +506,7 @@ version = "0.0.1-alpha.4"
 name = "bmux_local_terminal"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_pty",
  "switchy_async",
 ]
@@ -515,7 +515,6 @@ dependencies = [
 name = "bmux_pane_runtime_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_application_resurrection_plugin_api",
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
@@ -525,6 +524,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_config",
  "bmux_context_state",
+ "bmux_error",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_state",
@@ -581,9 +581,9 @@ dependencies = [
 name = "bmux_pane_runtime_state"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
  "bmux_attach_image_protocol",
  "bmux_attach_layout_protocol",
+ "bmux_error",
  "bmux_ipc",
  "bmux_session_models",
  "serde",
@@ -766,7 +766,7 @@ dependencies = [
 name = "bmux_session_state"
 version = "0.0.1-alpha.4"
 dependencies = [
- "anyhow",
+ "bmux_error",
  "bmux_session_models",
  "serde",
 ]

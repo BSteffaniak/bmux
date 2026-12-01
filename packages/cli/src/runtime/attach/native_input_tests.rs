@@ -403,7 +403,7 @@ async fn pane_zoom_failed_delivery_retains_query_and_mapping_authority() {
     let rejected = Arc::new(AtomicBool::new(false));
     let reject = rejected.clone();
     let (handle, mut host) = NativeAttachHost::channel(80, 24, 7, move |_| {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !reject.load(Ordering::Acquire),
             "injected zoom delivery failure"
         );

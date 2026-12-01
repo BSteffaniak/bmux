@@ -26,7 +26,7 @@ use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
 
 use crate::declaration::provides::{playbook_commands, playbook_state};
 
-pub type SandboxCleanup = fn(bool, bool, Option<u64>, Option<&str>, bool) -> anyhow::Result<u8>;
+pub type SandboxCleanup = fn(bool, bool, Option<u64>, Option<&str>, bool) -> bmux_error::Result<u8>;
 pub type ExecutionHost = Arc<dyn bmux_playbook::host::HostAdapter>;
 
 #[derive(Default)]

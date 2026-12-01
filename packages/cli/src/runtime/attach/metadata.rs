@@ -19,14 +19,14 @@ fn visible_strips(
     source: switchy_uuid::Uuid,
     rect: Rect,
     work: &mut usize,
-) -> anyhow::Result<Vec<Rect>> {
+) -> bmux_error::Result<Vec<Rect>> {
     let mut strips = Vec::new();
     for y in rect.y..rect.bottom() {
         let mut start = None;
         for x in rect.x..rect.right() {
             *work = work.saturating_add(graph.surfaces().len().max(1));
             if *work > 4_194_304 {
-                anyhow::bail!("metadata visibility work budget exceeded");
+                bmux_error::bail!("metadata visibility work budget exceeded");
             }
             if graph.point_visible_from(source, x, y) {
                 start.get_or_insert(x);
@@ -45,7 +45,7 @@ fn visible_strips(
 pub(super) fn project(
     graph: &RetainedCompositor,
     area: Rect,
-) -> anyhow::Result<MetadataProjection> {
+) -> bmux_error::Result<MetadataProjection> {
     project_with_sources(graph, area, &BTreeMap::new())
 }
 
@@ -58,7 +58,7 @@ pub(super) fn project_with_sources(
     graph: &RetainedCompositor,
     area: Rect,
     projected: &BTreeMap<switchy_uuid::Uuid, bmux_plugin::surface::PluginSurfaceMetadata>,
-) -> anyhow::Result<MetadataProjection> {
+) -> bmux_error::Result<MetadataProjection> {
     let mut result = MetadataProjection {
         selection: SelectionScene::new(),
         semantics: SemanticScene::new(),
@@ -73,7 +73,7 @@ pub(super) fn project_with_sources(
     for surface in graph.ordered_surfaces() {
         let metadata = if surface.content_transform.is_some() {
             projected.get(&surface.id).ok_or_else(|| {
-                anyhow::anyhow!(
+                bmux_error::err!(
                     "transformed surface {} requires projection-aware source metadata",
                     surface.id
                 )
@@ -86,11 +86,11 @@ pub(super) fn project_with_sources(
         if let Some(scene) = &metadata.selection {
             fragment_work = fragment_work.saturating_add(scene.fragments().len());
             if scene.scopes().len() > 256 || fragment_work > 65_536 {
-                anyhow::bail!("source selection entry budget exceeded");
+                bmux_error::bail!("source selection entry budget exceeded");
             }
             scene
                 .validate()
-                .map_err(|error| anyhow::anyhow!("invalid source selection: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("invalid source selection: {error:?}"))?;
         }
         let prefix = surface.owner.as_ref().map_or_else(
             || surface.id.to_string(),
@@ -137,7 +137,7 @@ pub(super) fn project_with_sources(
             for (id, text) in &metadata.text {
                 source_work = source_work.saturating_add(text.len());
                 if text.len() > 65_536 || source_work > 4_194_304 {
-                    anyhow::bail!("source boundary validation budget exceeded");
+                    bmux_error::bail!("source boundary validation budget exceeded");
                 }
                 let mut offsets: std::collections::BTreeSet<_> =
                     bmux_unicode_segmentation::grapheme_indices(text)
@@ -169,10 +169,10 @@ pub(super) fn project_with_sources(
                             .as_ref()
                             .is_some_and(|range| !expansion(range))
                     {
-                        anyhow::bail!("selection range is not aligned to source graphemes");
+                        bmux_error::bail!("selection range is not aligned to source graphemes");
                     }
                 } else if surface.content_transform.is_some() {
-                    anyhow::bail!("projected selection requires matching source text");
+                    bmux_error::bail!("projected selection requires matching source text");
                 }
                 let rect = absolute(fragment.area);
                 let strips = visible_strips(graph, surface.id, rect.intersection(area), &mut work)?;
@@ -257,7 +257,7 @@ pub(super) fn project_with_sources(
         }
         if let Some(scene) = &metadata.semantics {
             if scene.regions().len() > 4096 {
-                anyhow::bail!("semantic entry budget exceeded");
+                bmux_error::bail!("semantic entry budget exceeded");
             }
             for region in scene.regions() {
                 let exact = bounds(region.area);
@@ -323,7 +323,7 @@ pub(super) fn project_with_sources(
                 || result.text.len() >= 4096
                 || text_bytes > 1_048_576
             {
-                anyhow::bail!("logical source text budget exceeded");
+                bmux_error::bail!("logical source text budget exceeded");
             }
             result.text.insert(id.into(), text.clone());
         }
@@ -335,13 +335,13 @@ pub(super) fn project_with_sources(
             .saturating_add(result.semantics.regions().len())
             > 131_072
         {
-            anyhow::bail!("metadata entry budget exceeded");
+            bmux_error::bail!("metadata entry budget exceeded");
         }
     }
     result
         .selection
         .validate()
-        .map_err(|error| anyhow::anyhow!("invalid projected logical scene: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("invalid projected logical scene: {error:?}"))?;
     Ok(result)
 }
 

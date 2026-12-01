@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_client::{BmuxClient, ServerEvent, StreamingBmuxClient};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach;
 use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, STATE_KIND};
@@ -108,7 +108,7 @@ impl Daemon {
             if Instant::now() >= until {
                 let _ = command.kill();
                 let _ = command.wait();
-                anyhow::bail!("bmux {args:?} did not finish");
+                bmux_error::bail!("bmux {args:?} did not finish");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -127,7 +127,7 @@ impl Daemon {
             if Instant::now() >= until {
                 let _ = child.kill();
                 let _ = child.wait();
-                anyhow::bail!("daemon did not exit after stop");
+                bmux_error::bail!("daemon did not exit after stop");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -222,7 +222,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<Uuid> {
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     Ok(ack.id)
 }
 
@@ -230,7 +230,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<Uuid> {
 async fn catalog_names(client: &mut BmuxClient) -> Result<Vec<String>> {
     let mut names: Vec<_> = catalog::client::list_tabs(client)
         .await?
-        .map_err(|error| anyhow::anyhow!("list tabs: {error}"))?
+        .map_err(|error| bmux_error::err!("list tabs: {error}"))?
         .into_iter()
         .map(|tab| tab.name)
         .collect();
@@ -241,7 +241,7 @@ async fn catalog_names(client: &mut BmuxClient) -> Result<Vec<String>> {
 async fn default_view(owner: &mut BmuxClient) -> Result<PersonalView> {
     views::client::default_view(owner)
         .await?
-        .map_err(|error| anyhow::anyhow!("default view: {error:?}"))
+        .map_err(|error| bmux_error::err!("default view: {error:?}"))
 }
 
 /// `(context, label)` of each member of the view's only arranged workspace.
@@ -317,10 +317,10 @@ async fn arrange_with_retries(
     // ensure-default creates once.
     let ensured = commands::client::ensure_default(&mut owner, ids.ensure)
         .await?
-        .map_err(|error| anyhow::anyhow!("ensure default: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("ensure default: {error:?}"))?;
     let again = commands::client::ensure_default(&mut owner, ids.ensure)
         .await?
-        .map_err(|error| anyhow::anyhow!("replayed ensure default: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("replayed ensure default: {error:?}"))?;
     ensure!(
         same_ack(&ensured, &again),
         "replayed ensure-default differs"
@@ -332,11 +332,11 @@ async fn arrange_with_retries(
     let seeded =
         commands::client::add_tab(&mut owner, ids.seed, view_id, ensured.revision, alpha, None)
             .await?
-            .map_err(|error| anyhow::anyhow!("seed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("seed: {error:?}"))?;
     let replayed =
         commands::client::add_tab(&mut owner, ids.seed, view_id, ensured.revision, alpha, None)
             .await?
-            .map_err(|error| anyhow::anyhow!("replayed seed: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("replayed seed: {error:?}"))?;
     ensure!(same_ack(&seeded, &replayed), "replayed add-tab differs");
     let view = default_view(&mut owner).await?;
     ensure!(
@@ -356,7 +356,7 @@ async fn arrange_with_retries(
         Some(member(&view, alpha)?),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("move: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("move: {error:?}"))?;
     let replayed = commands::client::move_tab(
         &mut owner,
         ids.move_first,
@@ -366,7 +366,7 @@ async fn arrange_with_retries(
         Some(member(&view, alpha)?),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("replayed move: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("replayed move: {error:?}"))?;
     ensure!(same_ack(&moved, &replayed), "replayed move-tab differs");
 
     // Remove beta from the view, replayed; reusing the id for another
@@ -379,7 +379,7 @@ async fn arrange_with_retries(
         member(&view, beta)?,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("remove: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("remove: {error:?}"))?;
     let replayed = commands::client::remove_tab(
         &mut owner,
         ids.remove,
@@ -388,7 +388,7 @@ async fn arrange_with_retries(
         member(&view, beta)?,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("replayed remove: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("replayed remove: {error:?}"))?;
     ensure!(same_ack(&removed, &replayed), "replayed remove-tab differs");
     let conflict = commands::client::remove_tab(
         &mut owner,
@@ -413,7 +413,7 @@ async fn arrange_with_retries(
         Some("Apple".into()),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("label: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("label: {error:?}"))?;
     let replayed = commands::client::set_label(
         &mut owner,
         ids.label,
@@ -423,7 +423,7 @@ async fn arrange_with_retries(
         Some("Apple".into()),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("replayed label: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("replayed label: {error:?}"))?;
     ensure!(same_ack(&labeled, &replayed), "replayed set-label differs");
     let view = default_view(&mut owner).await?;
     ensure!(
@@ -436,10 +436,10 @@ async fn arrange_with_retries(
     // create-view creates one view however often it is retried.
     let created = commands::client::create_view(&mut owner, ids.create, ids.work, "work".into())
         .await?
-        .map_err(|error| anyhow::anyhow!("create view: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("create view: {error:?}"))?;
     let replayed = commands::client::create_view(&mut owner, ids.create, ids.work, "work".into())
         .await?
-        .map_err(|error| anyhow::anyhow!("replayed create view: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("replayed create view: {error:?}"))?;
     ensure!(
         same_ack(&created, &replayed),
         "replayed create-view differs"
@@ -453,7 +453,7 @@ async fn arrange_with_retries(
     );
     let listed = views::client::list_views(&mut owner)
         .await?
-        .map_err(|error| anyhow::anyhow!("list views: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("list views: {error:?}"))?;
     ensure!(
         listed.len() == 2 && listed.iter().filter(|view| view.name == "work").count() == 1,
         "retried creation duplicated a view: {listed:?}"
@@ -463,7 +463,7 @@ async fn arrange_with_retries(
     // nothing, and confirmed deletion prunes it from the view.
     bmux_tabs_plugin_api::tabs_commands::client::kill_tab(&mut control, delta.to_string(), false)
         .await?
-        .map_err(|error| anyhow::anyhow!("close delta: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("close delta: {error:?}"))?;
     let retried = bmux_tabs_plugin_api::tabs_commands::client::kill_tab(
         &mut control,
         delta.to_string(),
@@ -528,7 +528,7 @@ async fn verify_restored(
     );
     let listed = views::client::list_views(&mut owner)
         .await?
-        .map_err(|error| anyhow::anyhow!("list views: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("list views: {error:?}"))?;
     ensure!(
         listed.len() == 2 && listed.iter().any(|view| view.view_id == ids.work),
         "restart lost or duplicated a view: {listed:?}"
@@ -555,7 +555,7 @@ async fn verify_restored(
     );
     let replayed = commands::client::create_view(&mut owner, ids.create, ids.work, "work".into())
         .await?
-        .map_err(|error| anyhow::anyhow!("create view replay after restart: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("create view replay after restart: {error:?}"))?;
     ensure!(
         same_ack(&replayed, created),
         "create-view replay after restart differs"
@@ -563,7 +563,7 @@ async fn verify_restored(
     ensure!(
         views::client::list_views(&mut owner)
             .await?
-            .map_err(|error| anyhow::anyhow!("list views: {error:?}"))?
+            .map_err(|error| bmux_error::err!("list views: {error:?}"))?
             .len()
             == 2,
         "create-view replay after restart duplicated the view"
@@ -624,10 +624,10 @@ async fn attach_and_wait(
         true,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("attach grant: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("attach grant: {error:?}"))?;
     attach::client::attach_open(&mut client, grant.session_id, grant.token)
         .await?
-        .map_err(|error| anyhow::anyhow!("attach open: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("attach open: {error:?}"))?;
     client.enable_event_push().await?;
     let until = switchy_async::time::Instant::now() + STARTUP;
     let mut last = None;
@@ -643,8 +643,8 @@ async fn attach_and_wait(
                 last = Some(projection);
             }
             Ok(Some(_)) => {}
-            Ok(None) => anyhow::bail!("attachment connection closed"),
-            Err(_) => anyhow::bail!("the attachment never received the arrangement: {last:?}"),
+            Ok(None) => bmux_error::bail!("attachment connection closed"),
+            Err(_) => bmux_error::bail!("the attachment never received the arrangement: {last:?}"),
         }
     }
 }
@@ -662,7 +662,7 @@ async fn move_alpha_first(server: &Daemon, one: Uuid, tabs: &Tabs) -> Result<()>
         Some(member(&view, tabs.gamma)?),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("move: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("move: {error:?}"))?;
     Ok(())
 }
 

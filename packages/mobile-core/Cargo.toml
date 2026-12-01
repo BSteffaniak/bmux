@@ -28,7 +28,7 @@ bmux_sessions_plugin_api = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
-anyhow = { workspace = true, features = ["std"] }
+bmux_error = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

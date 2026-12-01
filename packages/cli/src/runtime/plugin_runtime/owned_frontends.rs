@@ -15,7 +15,7 @@
 #[path = "owned_frontends_tests.rs"]
 mod tests;
 use super::{ProductionPlugin, RuntimeCommandState};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin_sdk::NativeCommandContext;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -80,7 +80,7 @@ impl OwnedFrontends {
         let mut instances = self
             .instances
             .lock()
-            .map_err(|_| anyhow::anyhow!("owned frontend instances poisoned"))?;
+            .map_err(|_| bmux_error::err!("owned frontend instances poisoned"))?;
         if let Some(existing) = instances.get(id) {
             return Ok(Some(existing.clone()));
         }
@@ -118,7 +118,7 @@ impl OwnedFrontends {
             {
                 tracing::warn!(plugin_id = %id, %cleanup, "failed frontend activation cleanup");
             }
-            return Err(anyhow::Error::from(error))
+            return Err(bmux_error::Error::from(error))
                 .with_context(|| format!("frontend plugin '{id}' activation failed"));
         }
         instances.insert(id.to_string(), loaded.clone());
@@ -135,7 +135,7 @@ impl OwnedFrontends {
             &mut *self
                 .instances
                 .lock()
-                .map_err(|_| anyhow::anyhow!("owned frontend instances poisoned"))?,
+                .map_err(|_| bmux_error::err!("owned frontend instances poisoned"))?,
         );
         let mut first_error = None;
         for (id, instance) in instances {
@@ -145,7 +145,7 @@ impl OwnedFrontends {
                 // Revoke what deactivation could not settle.
                 let _ = instance.cancel_background_tasks();
                 first_error.get_or_insert_with(|| {
-                    anyhow::anyhow!("frontend plugin '{id}' deactivation failed: {error}")
+                    bmux_error::err!("frontend plugin '{id}' deactivation failed: {error}")
                 });
             }
         }

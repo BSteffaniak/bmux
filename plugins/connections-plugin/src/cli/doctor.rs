@@ -14,9 +14,9 @@ use crate::transport::manager::{
 use crate::transport::{
     PathInfo, SESSION_ALPN, close, describe_paths, endpoint_addr, erased, path_of, paths_of,
 };
-use anyhow::Result;
 use bmux_client::{BmuxClient, ClientError};
 use bmux_connections_plugin_api::hosting_state;
+use bmux_error::Result;
 use bmux_plugin_sdk::NativeCommandContext;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -113,14 +113,14 @@ struct Stop;
 pub async fn run(context: &NativeCommandContext) -> Result<i32> {
     let args = &context.arguments;
     let [host] = positional(args, &["--timeout"]).try_into().map_err(|_| {
-        anyhow::anyhow!("usage: bmux remote doctor <host> [--json] [--timeout SECS]")
+        bmux_error::err!("usage: bmux remote doctor <host> [--json] [--timeout SECS]")
     })?;
     let timeout = option(args, "--timeout").map_or(Ok(DEFAULT_TIMEOUT), |text| {
         text.parse::<u64>()
             .ok()
             .filter(|secs| (1..=120).contains(secs))
             .map(Duration::from_secs)
-            .ok_or_else(|| anyhow::anyhow!("--timeout takes 1..=120 seconds"))
+            .ok_or_else(|| bmux_error::err!("--timeout takes 1..=120 seconds"))
     })?;
     let paths = super::paths(context);
     let mut report = Report {
@@ -430,7 +430,7 @@ async fn handshake(
     let connection = match tokio::time::timeout(remaining, connecting).await {
         Ok(Ok(connection)) => connection,
         Ok(Err(error)) => {
-            let text = format!("{:#}", anyhow::Error::new(error));
+            let text = format!("{:#}", bmux_error::Error::new(error));
             let (failure, message) = classify_connect(&alias, &text, relay_ok);
             let message = if failure == Failure::HostOffline {
                 format!("{message} ({text})")
@@ -491,7 +491,7 @@ async fn admit_and_call(
             resolved.known.principal,
         )
         .await
-        .map_err(anyhow::Error::new)
+        .map_err(bmux_error::Error::new)
     };
     let mut client = match hello.await {
         Ok(client) => client,

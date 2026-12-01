@@ -7,7 +7,7 @@ use crate::known_hosts::{KnownHost, KnownHosts, valid_alias};
 use crate::paired_hosts::{PairRequest, PairedHosts};
 use crate::transport::manager::{ConnectionManager, HostRoute, refused};
 use crate::transport::path_of;
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin::{HostRuntimeApi, TypedServiceCaller};
 use bmux_plugin_sdk::{CoreCliCommandRequest, NativeCommandContext};
 use std::io::IsTerminal;
@@ -201,7 +201,7 @@ pub fn rename(context: &NativeCommandContext) -> Result<i32> {
     let paths = super::paths(context);
     let [old, new] = positional(&context.arguments, &[])
         .try_into()
-        .map_err(|_| anyhow::anyhow!("usage: bmux remote rename <old> <new>"))?;
+        .map_err(|_| bmux_error::err!("usage: bmux remote rename <old> <new>"))?;
     KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.rename(&old, &new)?;
     println!("Renamed saved host {old} to {new}.");
     Ok(0)
@@ -211,7 +211,7 @@ pub fn forget(context: &NativeCommandContext) -> Result<i32> {
     let paths = super::paths(context);
     let [alias] = positional(&context.arguments, &[])
         .try_into()
-        .map_err(|_| anyhow::anyhow!("usage: bmux remote forget <host>"))?;
+        .map_err(|_| bmux_error::err!("usage: bmux remote forget <host>"))?;
     KnownHosts::open(&paths.state_dir, CLIENT_PROFILE)?.forget(&alias)?;
     println!(
         "Forgot {alias} on this device. The host still lists this device until its owner runs `bmux remote revoke`."

@@ -26,7 +26,7 @@ use crate::platform::{
     resolve_process_working_directory, send_process_signal,
 };
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_attach_layout_protocol::{
     AttachFocusTarget, AttachInputModeState, AttachLayer, AttachMouseProtocolEncoding,
     AttachMouseProtocolMode, AttachMouseProtocolState, AttachPaneChunk, AttachPaneInputMode,
@@ -535,13 +535,13 @@ fn resolve_shell_with_baseline(
     persisted_shell: &str,
     configured_shell: &str,
     baseline_shell: &str,
-) -> anyhow::Result<String> {
+) -> bmux_error::Result<String> {
     [persisted_shell.trim(), configured_shell.trim(), baseline_shell]
         .into_iter()
         .find(|candidate| program_is_usable(candidate))
         .map(ToOwned::to_owned)
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "no usable shell found (persisted='{persisted_shell}', configured='{configured_shell}', baseline='{baseline_shell}')"
             )
         })
@@ -550,7 +550,7 @@ fn resolve_shell_with_baseline(
 fn resolve_pane_launch(
     pane_meta: &PaneRuntimeMeta,
     configured_shell: &str,
-) -> anyhow::Result<ResolvedPaneLaunch> {
+) -> bmux_error::Result<ResolvedPaneLaunch> {
     let shell = if pane_meta.launch.is_some() {
         pane_meta.shell.clone()
     } else {
@@ -597,14 +597,14 @@ fn apply_resolved_pane_launch(pane_meta: &mut PaneRuntimeMeta, resolved: &Resolv
     }
 }
 
-fn validate_explicit_launch(launch: &PaneLaunchSpec) -> anyhow::Result<()> {
+fn validate_explicit_launch(launch: &PaneLaunchSpec) -> bmux_error::Result<()> {
     if launch.program.trim().is_empty() {
-        anyhow::bail!("explicit launch program is empty");
+        bmux_error::bail!("explicit launch program is empty");
     }
     if let Some(cwd) = launch.cwd.as_deref()
         && (cwd.trim().is_empty() || !crate::files::is_dir(Path::new(cwd)))
     {
-        anyhow::bail!("explicit launch cwd is unavailable: '{cwd}'");
+        bmux_error::bail!("explicit launch cwd is unavailable: '{cwd}'");
     }
     Ok(())
 }
@@ -843,7 +843,7 @@ async fn shutdown_panes_owned(
                 let frozen = lifetime
                     .resurrection
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("resurrection lock poisoned"))
+                    .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
                     .and_then(|mut state| state.freeze());
                 if let Err(error) = frozen {
                     lifetime
@@ -964,13 +964,13 @@ async fn stop_unpublished_pane(pane: &mut PaneRuntimeHandle) -> Result<()> {
     }
     switchy_async::time::timeout(Duration::from_secs(5), &mut pane.task)
         .await
-        .map_err(|_| anyhow::anyhow!("unpublished pane cleanup timed out"))?
-        .map_err(|error| anyhow::anyhow!("unpublished pane task cleanup failed: {error}"))?;
+        .map_err(|_| bmux_error::err!("unpublished pane cleanup timed out"))?
+        .map_err(|error| bmux_error::err!("unpublished pane task cleanup failed: {error}"))?;
     pane.cleanup
         .borrow()
         .clone()
         .unwrap_or_else(|| Err("pane cleanup ended without process/thread acknowledgement".into()))
-        .map_err(anyhow::Error::msg)
+        .map_err(bmux_error::Error::msg)
 }
 
 async fn shutdown_pane_handle(host: &crate::runtime::PaneRuntimeHost, pane: PaneRuntimeHandle) {
@@ -1707,7 +1707,7 @@ impl PreparedFreshRuntime {
     fn launch(&mut self) -> Result<()> {
         if let Some(launch) = self.launch.take() {
             launch.send(()).map_err(|()| {
-                anyhow::anyhow!("prepared runtime startup task exited before launch")
+                bmux_error::err!("prepared runtime startup task exited before launch")
             })?;
         }
         Ok(())
@@ -1725,15 +1725,15 @@ impl PreparedFreshRuntime {
             let mut startup = pane.startup.clone();
             loop {
                 if let Some(result) = startup.borrow_and_update().clone() {
-                    result.map_err(anyhow::Error::msg)?;
+                    result.map_err(bmux_error::Error::msg)?;
                     break;
                 }
                 startup
                     .changed()
                     .await
-                    .map_err(|_| anyhow::anyhow!("pane startup ended without readiness"))?;
+                    .map_err(|_| bmux_error::err!("pane startup ended without readiness"))?;
             }
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !pane.exited.load(Ordering::SeqCst) || pane.meta.launch.is_some(),
                 "pane exited before startup commit"
             );
@@ -2057,18 +2057,18 @@ impl PaneResurrectionRuntime {
         }
     }
 
-    fn freeze(&mut self) -> anyhow::Result<()> {
+    fn freeze(&mut self) -> bmux_error::Result<()> {
         self.freeze_with(|launch| {
             launch.map_or(Ok(()), |launch| {
-                launch.close_checked().map_err(anyhow::Error::msg)
+                launch.close_checked().map_err(bmux_error::Error::msg)
             })
         })
     }
 
     fn freeze_with(
         &mut self,
-        close: impl FnOnce(Option<&crate::application_resurrection::Launch>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+        close: impl FnOnce(Option<&crate::application_resurrection::Launch>) -> bmux_error::Result<()>,
+    ) -> bmux_error::Result<()> {
         // In-memory fencing is unconditional: a failed durable close must not
         // allow final prompt events to erase the invocation we are preserving.
         // Keep one close attempt and its result: a stale-endpoint error from a
@@ -2079,7 +2079,7 @@ impl PaneResurrectionRuntime {
             return self
                 .freeze_error
                 .clone()
-                .map_or(Ok(()), |error| Err(anyhow::Error::msg(error)));
+                .map_or(Ok(()), |error| Err(bmux_error::Error::msg(error)));
         }
         self.frozen = true;
         if let Err(error) = close(self.launch.as_ref()) {
@@ -2244,7 +2244,7 @@ impl PaneLifetime {
         let frozen = self
             .resurrection
             .lock()
-            .map_err(|_| anyhow::anyhow!("resurrection lock poisoned"))
+            .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
             .and_then(|mut resurrection| resurrection.freeze());
         if let Err(error) = frozen {
             self.execution.record_cleanup_error(format!(
@@ -4195,7 +4195,7 @@ fn clear_managed_launch_env(command: &mut SpawnCommand) {
 fn configure_device_seal_broker_env(command: &mut SpawnCommand) -> Result<()> {
     if switchy_env::var("BMUX_DEVICE_SEAL_SCOPE").is_ok_and(|scope| scope == "client") {
         // Empty or missing tells sshenv to use local credentials instead.
-        anyhow::ensure!(
+        bmux_error::ensure!(
             cfg!(feature = "device-seal"),
             "client-scoped device-seal broker is disabled"
         );
@@ -6413,7 +6413,7 @@ fn collect_runtime_layout_pane_ids(node: &PaneLayoutNode, out: &mut BTreeSet<Uui
     match node {
         PaneLayoutNode::Leaf { pane_id } => {
             if !out.insert(*pane_id) {
-                anyhow::bail!("duplicate pane id {pane_id} in runtime layout")
+                bmux_error::bail!("duplicate pane id {pane_id} in runtime layout")
             }
         }
         PaneLayoutNode::Split {
@@ -6423,7 +6423,7 @@ fn collect_runtime_layout_pane_ids(node: &PaneLayoutNode, out: &mut BTreeSet<Uui
             ..
         } => {
             if !(0.1..=0.9).contains(ratio) {
-                anyhow::bail!("runtime split ratio {ratio} out of range [0.1, 0.9]")
+                bmux_error::bail!("runtime split ratio {ratio} out of range [0.1, 0.9]")
             }
             collect_runtime_layout_pane_ids(first, out)?;
             collect_runtime_layout_pane_ids(second, out)?;
@@ -6502,7 +6502,7 @@ fn validate_runtime_layout_matches_panes(runtime: &SessionRuntimeHandle) -> Resu
         collect_runtime_layout_pane_ids(layout_root, &mut layout_ids)?;
     }
     if pane_ids != layout_ids {
-        anyhow::bail!(
+        bmux_error::bail!(
             "runtime layout panes do not match tiled runtime pane map (layout: {}, panes: {})",
             layout_ids.len(),
             pane_ids.len()
@@ -7229,14 +7229,14 @@ fn validate_initial_shell_options(
     if let Some(cwd) = options.and_then(|options| options.cwd.as_deref())
         && (!Path::new(cwd).is_absolute() || !crate::files::is_dir(Path::new(cwd)))
     {
-        anyhow::bail!("initial shell directory must be an available absolute directory: {cwd}");
+        bmux_error::bail!("initial shell directory must be an available absolute directory: {cwd}");
     }
     Ok(())
 }
 
 fn pane_launch_spec_from_command(command: PaneLaunchCommand) -> Result<PaneLaunchSpec> {
     if command.program.trim().is_empty() {
-        anyhow::bail!("pane launch command program cannot be empty");
+        bmux_error::bail!("pane launch command program cannot be empty");
     }
     Ok(PaneLaunchSpec {
         program: command.program,
@@ -7362,14 +7362,14 @@ impl SessionRuntimeManager {
         prepared: &mut PreparedFreshRuntime,
         publish: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !self.runtimes.contains_key(&session_id),
             "runtime already exists for session {}",
             session_id.0
         );
         let pending = prepared.runtime.as_ref().expect("uncommitted runtime");
         for pane in pending.panes.values() {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 matches!(&*pane.startup.borrow(), Some(Ok(())))
                     && (!pane.exited.load(Ordering::SeqCst) || pane.meta.launch.is_some()),
                 "pane is not ready for startup commit"
@@ -7436,7 +7436,7 @@ impl SessionRuntimeManager {
         reservations::check_authority(&self.host)?;
         validate_initial_shell_options(options.as_ref())?;
         if self.runtimes.contains_key(&session_id) {
-            anyhow::bail!("runtime already exists for session {}", session_id.0);
+            bmux_error::bail!("runtime already exists for session {}", session_id.0);
         }
 
         let cleanup = PreparedCleanup::reserve(&self.host)?;
@@ -7463,7 +7463,7 @@ impl SessionRuntimeManager {
             first_pane
                 .resurrection_state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("execution identity lock poisoned"))?
+                .map_err(|_| bmux_error::err!("execution identity lock poisoned"))?
                 .observation_execution = reference.execution_token;
         }
         first_pane
@@ -7514,14 +7514,14 @@ impl SessionRuntimeManager {
         } = request;
 
         if self.runtimes.contains_key(&session_id) {
-            anyhow::bail!("runtime already exists for session {}", session_id.0);
+            bmux_error::bail!("runtime already exists for session {}", session_id.0);
         }
 
         if panes.is_empty() {
-            anyhow::bail!("restored runtime must include panes");
+            bmux_error::bail!("restored runtime must include panes");
         }
         if !panes.iter().any(|pane| pane.id == focused_pane_id) {
-            anyhow::bail!("focused pane missing from restored runtime");
+            bmux_error::bail!("focused pane missing from restored runtime");
         }
         // Heal persisted shell/cwd/command metadata before resolving padding rules
         // and initial PTY geometry, so shell/command matchers see the same metadata
@@ -8053,7 +8053,7 @@ impl SessionRuntimeManager {
                 .iter()
                 .map(|arg| {
                     arg.to_str().map(str::to_owned).ok_or_else(|| {
-                        anyhow::anyhow!(
+                        bmux_error::err!(
                             "non-UTF8 program argument unsupported by execution contract"
                         )
                     })
@@ -8111,7 +8111,7 @@ impl SessionRuntimeManager {
             let authorization =
                 switchy_async::task::spawn_blocking(move || spawn_authorization.authorize_spawn())
                     .await
-                    .map_err(|error| anyhow::anyhow!("spawn authorization worker failed: {error}"))
+                    .map_err(|error| bmux_error::err!("spawn authorization worker failed: {error}"))
                     .and_then(std::convert::identity);
             if let Err(error) = authorization {
                 fail_startup!(format!("execution spawn authorization rejected: {error}"));
@@ -8265,7 +8265,7 @@ impl SessionRuntimeManager {
                 Ok(()) => session_preparation
                     .spawn(&pty_pair.slave, &command)
                     .map(|child| StartupChild::new(&host, child))
-                    .map_err(anyhow::Error::from),
+                    .map_err(bmux_error::Error::from),
                 Err(error) => Err(error),
             };
             let mut child = match spawned {
@@ -8288,7 +8288,7 @@ impl SessionRuntimeManager {
             // Adopt the session before anything else can observe the pane, so
             // every later stop goes through the session, never a bare pid.
             let adopted = target_pid
-                .ok_or_else(|| anyhow::anyhow!("terminal target has no process id"))
+                .ok_or_else(|| bmux_error::err!("terminal target has no process id"))
                 .and_then(|pid| {
                     session_control::SessionControl::adopt(
                         &host,
@@ -8977,7 +8977,7 @@ impl SessionRuntimeManager {
                             move || {
                                 let frozen = resurrection
                                     .lock()
-                                    .map_err(|_| anyhow::anyhow!("resurrection lock poisoned"))
+                                    .map_err(|_| bmux_error::err!("resurrection lock poisoned"))
                                     .and_then(|mut state| state.freeze());
                                 if let Err(error) = frozen {
                                     execution.record_cleanup_error(format!(
@@ -9312,18 +9312,18 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("session runtime unavailable"))?;
+            .ok_or_else(|| bmux_error::err!("session runtime unavailable"))?;
         let target =
             resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                .ok_or_else(|| anyhow::anyhow!("split target unavailable"))?;
+                .ok_or_else(|| bmux_error::err!("split target unavailable"))?;
         let source = session
             .panes
             .get(&target)
-            .ok_or_else(|| anyhow::anyhow!("split target unavailable"))?;
+            .ok_or_else(|| bmux_error::err!("split target unavailable"))?;
         let target_execution = source
             .resurrection_state
             .lock()
-            .map_err(|_| anyhow::anyhow!("split target metadata poisoned"))?
+            .map_err(|_| bmux_error::err!("split target metadata poisoned"))?
             .observation_execution;
         let cleanup = PreparedCleanup::reserve(&self.host)?;
         let prefix = match direction {
@@ -9366,42 +9366,42 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("split session disappeared"))?;
+            .ok_or_else(|| bmux_error::err!("split session disappeared"))?;
         let source = session
             .panes
             .get(&prepared.target)
-            .ok_or_else(|| anyhow::anyhow!("split target disappeared"))?;
-        anyhow::ensure!(
+            .ok_or_else(|| bmux_error::err!("split target disappeared"))?;
+        bmux_error::ensure!(
             !source.exited.load(Ordering::SeqCst),
             "split target execution exited"
         );
-        anyhow::ensure!(
+        bmux_error::ensure!(
             source
                 .resurrection_state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("split target metadata poisoned"))?
+                .map_err(|_| bmux_error::err!("split target metadata poisoned"))?
                 .observation_execution
                 == prepared.target_execution,
             "split target execution changed"
         );
         let pane = prepared.pane.as_ref().expect("prepared split owns pane");
-        anyhow::ensure!(
+        bmux_error::ensure!(
             matches!(&*pane.startup.borrow(), Some(Ok(()))) && !pane.exited.load(Ordering::SeqCst),
             "split startup unavailable"
         );
         let pane_id = pane.meta.id;
         let mut layout = session.layout_root.clone();
         if let Some(layout) = &mut layout {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 layout.replace_leaf_with_split(prepared.target, direction, ratio, pane_id),
                 "split target layout changed"
             );
         } else {
-            anyhow::bail!("split layout unavailable");
+            bmux_error::bail!("split layout unavailable");
         }
         let pane = prepared.pane.take().expect("prepared split owns pane");
         for client in &session.attached_clients {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 crate::private_input::register_producer(host, pane_id, client.0),
                 "input producer budget exhausted"
             );
@@ -9461,14 +9461,14 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             let target_pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                    .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                    .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let focused = session
                 .panes
                 .get(&target_pane_id)
-                .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let name_prefix = match direction {
                 PaneSplitDirection::Vertical => "v",
                 PaneSplitDirection::Horizontal => "h",
@@ -9487,7 +9487,7 @@ impl SessionRuntimeManager {
         let mut next_layout = self.runtimes[&session_id].layout_root.clone();
         if let Some(layout) = &mut next_layout {
             if !layout.replace_leaf_with_split(target_pane_id, direction, 0.5, pane_id) {
-                anyhow::bail!("failed to apply split to layout tree");
+                bmux_error::bail!("failed to apply split to layout tree");
             }
         } else {
             next_layout = Some(PaneLayoutNode::Leaf { pane_id });
@@ -9507,7 +9507,7 @@ impl SessionRuntimeManager {
             initial_shell,
         );
         for client_id in client_ids {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 crate::private_input::register_producer(host, pane_id, client_id.0),
                 "input producer budget exhausted"
             );
@@ -9519,7 +9519,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         session.panes.insert(pane_id, handle);
         session.layout_root = next_layout;
         session.zoomed_pane_id = None;
@@ -9533,12 +9533,12 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         // If zoomed, stay zoomed but update to the new focused pane.
         let was_zoomed = session.zoomed_pane_id.is_some();
         let pane_ids = ordered_pane_ids(session);
         if pane_ids.is_empty() {
-            anyhow::bail!("no panes in session runtime")
+            bmux_error::bail!("no panes in session runtime")
         }
         let current_index = pane_ids
             .iter()
@@ -9567,11 +9567,11 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         // If zoomed, stay zoomed but update to the new focused pane.
         let was_zoomed = session.zoomed_pane_id.is_some();
         let pane_id = resolve_pane_id_from_selector(session, target)
-            .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+            .ok_or_else(|| bmux_error::err!("target pane not found"))?;
         session.focused_pane_id = pane_id;
         if was_zoomed {
             session.zoomed_pane_id = Some(pane_id);
@@ -9596,10 +9596,10 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get_mut(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             let pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                    .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                    .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let remove_count = 1 + session
                 .floating_surfaces
                 .iter()
@@ -9611,14 +9611,14 @@ impl SessionRuntimeManager {
         };
 
         if remove_runtime {
-            anyhow::bail!("cannot close the final pane without an explicit session action");
+            bmux_error::bail!("cannot close the final pane without an explicit session action");
         }
 
         let pane_input_index = Arc::clone(&self.pane_input_index);
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         let next_focus = session.layout_root.as_ref().and_then(|layout_root| {
             next_focus_after_close(
                 layout_root,
@@ -9630,7 +9630,7 @@ impl SessionRuntimeManager {
         let pane = session
             .panes
             .remove(&pane_id)
-            .ok_or_else(|| anyhow::anyhow!("focused pane not found"))?;
+            .ok_or_else(|| bmux_error::err!("focused pane not found"))?;
         session
             .scrollback_pins
             .retain(|(_, pinned_pane_id), _| *pinned_pane_id != pane_id);
@@ -9710,14 +9710,14 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             let pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                    .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                    .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let pane = session
                 .panes
                 .get(&pane_id)
-                .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let preserved_cwd = pane
                 .resurrection_state
                 .lock()
@@ -9745,11 +9745,11 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get_mut(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             session
                 .panes
                 .remove(&pane_meta.id)
-                .ok_or_else(|| anyhow::anyhow!("target pane not found"))?
+                .ok_or_else(|| bmux_error::err!("target pane not found"))?
         };
         self.unregister_pane_input(pane_meta.id);
         let shutdown_host = host.clone();
@@ -9764,7 +9764,7 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             session.attached_clients.iter().copied().collect::<Vec<_>>()
         };
         for client_id in client_ids {
@@ -9780,7 +9780,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         session.panes.insert(restarted_pane_id, new_pane);
         session.focused_pane_id = restarted_pane_id;
         self.register_pane_input(
@@ -9801,12 +9801,12 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         // Auto-unzoom on layout mutation.
         session.zoomed_pane_id = None;
         let pane_id =
             resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                .ok_or_else(|| anyhow::anyhow!("target pane not found"))?;
+                .ok_or_else(|| bmux_error::err!("target pane not found"))?;
         let root = scene_root_from_viewport(session.attach_viewport);
         if let Some(layout_root) = &mut session.layout_root {
             let _ = layout_root.resize_focused(pane_id, direction, root, cells.max(1));
@@ -9819,7 +9819,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         let focused = session.focused_pane_id;
         if session.zoomed_pane_id.is_some() {
             session.zoomed_pane_id = None;
@@ -9863,7 +9863,7 @@ impl SessionRuntimeManager {
             let session = self
                 .runtimes
                 .get_mut(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
             let target_pane_id =
                 resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                     .unwrap_or(session.focused_pane_id);
@@ -9919,7 +9919,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get_mut(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         let _ = target_pane_id;
         session.panes.insert(pane_id, handle);
         session
@@ -9940,7 +9940,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         Ok(session
             .floating_surfaces
             .iter()
@@ -9966,9 +9966,9 @@ impl SessionRuntimeManager {
                     .any(|surface| surface.pane_id == pane_id)
                     .then_some(*owner_session_id)
             })
-            .ok_or_else(|| anyhow::anyhow!("floating pane not found"))?;
+            .ok_or_else(|| bmux_error::err!("floating pane not found"))?;
         let session = self.runtimes.get_mut(&owner_session_id).ok_or_else(|| {
-            anyhow::anyhow!("runtime not found for session {}", owner_session_id.0)
+            bmux_error::err!("runtime not found for session {}", owner_session_id.0)
         })?;
         let max_z = session
             .floating_surfaces
@@ -9986,7 +9986,7 @@ impl SessionRuntimeManager {
             .floating_surfaces
             .iter_mut()
             .find(|surface| surface.pane_id == pane_id)
-            .ok_or_else(|| anyhow::anyhow!("floating pane not found"))?;
+            .ok_or_else(|| bmux_error::err!("floating pane not found"))?;
         update(surface, min_z, max_z);
         let summary = floating_summary(*surface);
         self.apply_stored_attach_viewport(owner_session_id);
@@ -10038,7 +10038,7 @@ impl SessionRuntimeManager {
                 session.focused_pane_id = pane_id;
             }
         }
-        let surface = found.ok_or_else(|| anyhow::anyhow!("floating pane not found"))?;
+        let surface = found.ok_or_else(|| bmux_error::err!("floating pane not found"))?;
         if let Some(owner_session_id) = owner_session_id {
             self.apply_stored_attach_viewport(owner_session_id);
         }
@@ -10097,14 +10097,14 @@ impl SessionRuntimeManager {
             .unwrap_or(session_id);
         let remove_runtime = {
             let session = self.runtimes.get(&owner_session_id).ok_or_else(|| {
-                anyhow::anyhow!("runtime not found for session {}", owner_session_id.0)
+                bmux_error::err!("runtime not found for session {}", owner_session_id.0)
             })?;
             if !session
                 .floating_surfaces
                 .iter()
                 .any(|surface| surface.pane_id == pane_id)
             {
-                anyhow::bail!("floating pane not found");
+                bmux_error::bail!("floating pane not found");
             }
             let remove_count = 1 + session
                 .floating_surfaces
@@ -10116,7 +10116,7 @@ impl SessionRuntimeManager {
             session.panes.len() <= remove_count
         };
         if remove_runtime {
-            anyhow::bail!("cannot close the final pane without an explicit session action");
+            bmux_error::bail!("cannot close the final pane without an explicit session action");
         }
         self.close_pane(owner_session_id, Some(PaneSelector::ById(pane_id)))
     }
@@ -10126,7 +10126,7 @@ impl SessionRuntimeManager {
         let session = self
             .runtimes
             .get(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         let pane_ids = ordered_pane_ids(session);
         let panes = pane_ids
             .iter()
@@ -10366,7 +10366,7 @@ impl SessionRuntimeManager {
     fn persistence_snapshot_parts(
         &self,
         session_id: SessionId,
-    ) -> anyhow::Result<Option<PersistenceSnapshotParts>> {
+    ) -> bmux_error::Result<Option<PersistenceSnapshotParts>> {
         let Some(runtime) = self.runtimes.get(&session_id) else {
             return Ok(None);
         };
@@ -10380,7 +10380,7 @@ impl SessionRuntimeManager {
         let mut panes = Vec::with_capacity(pane_ids.len());
         for pane_id in pane_ids {
             let Some(pane) = runtime.panes.get(&pane_id) else {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "layout references missing pane {pane_id} in session {}",
                     session_id.0
                 );
@@ -10662,12 +10662,12 @@ impl SessionRuntimeManager {
             .runtimes
             .get(&session_id)
             .map(|runtime| runtime.panes.keys().copied().collect::<BTreeSet<_>>())
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         Self::drop_padding_preview_targets(&mut self.padding_previews, &removed_pane_ids);
         let runtime = self
             .runtimes
             .remove(&session_id)
-            .ok_or_else(|| anyhow::anyhow!("runtime not found for session {}", session_id.0))?;
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         self.unregister_session_inputs(session_id, runtime.panes.keys().copied());
 
         Ok(RemovedRuntime {
@@ -11087,14 +11087,14 @@ impl ServerSessionRuntimeAdapter {
         authorize: impl Fn() -> Result<()>,
     ) -> Result<Uuid> {
         let runtime = switchy_async::runtime::Handle::try_current()?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
             "synchronous split requires the server's multi-thread runtime"
         );
         authorize()?;
         let mut prepared = self
             .with_lock(|m| m.prepare_split(session_id, target, direction, options))
-            .ok_or_else(Self::lock_poisoned_anyhow)??;
+            .ok_or_else(Self::lock_poisoned_error)??;
         switchy_async::task::block_in_place(|| {
             runtime.block_on(async {
                 let readiness = async {
@@ -11103,24 +11103,24 @@ impl ServerSessionRuntimeAdapter {
                         .take()
                         .expect("split launch")
                         .send(())
-                        .map_err(|()| anyhow::anyhow!("split startup task ended"))?;
+                        .map_err(|()| bmux_error::err!("split startup task ended"))?;
                     let mut startup = prepared.pane.as_ref().expect("split owner").startup.clone();
                     switchy_async::time::timeout(Duration::from_secs(10), async {
                         loop {
                             if let Some(result) = startup.borrow_and_update().clone() {
-                                return result.map_err(anyhow::Error::msg);
+                                return result.map_err(bmux_error::Error::msg);
                             }
                             startup
                                 .changed()
                                 .await
-                                .map_err(|_| anyhow::anyhow!("split startup ended"))?;
+                                .map_err(|_| bmux_error::err!("split startup ended"))?;
                         }
                     })
                     .await
-                    .map_err(|_| anyhow::anyhow!("split startup timed out"))??;
+                    .map_err(|_| bmux_error::err!("split startup timed out"))??;
                     authorize()?;
                     self.with_lock(|m| m.commit_split(session_id, &mut prepared, direction, ratio))
-                        .ok_or_else(Self::lock_poisoned_anyhow)?
+                        .ok_or_else(Self::lock_poisoned_error)?
                 }
                 .await;
                 if let Err(error) = readiness {
@@ -11163,13 +11163,13 @@ impl ServerSessionRuntimeAdapter {
         authorize()?;
         let mut prepared = self
             .with_lock(|manager| manager.prepare_fresh_runtime(session_id, options))
-            .ok_or_else(Self::lock_poisoned_anyhow)??;
+            .ok_or_else(Self::lock_poisoned_error)??;
         // Startup must be driven without holding the manager: readers and
         // unrelated service requests need to make progress while the PTY starts.
         let startup =
             switchy_async::time::timeout(Duration::from_secs(10), prepared.wait_until_ready())
                 .await
-                .map_err(|_| anyhow::anyhow!("pane startup readiness timed out"))
+                .map_err(|_| bmux_error::err!("pane startup readiness timed out"))
                 .and_then(std::convert::identity);
         if let Err(error) = startup {
             let mut cleanup_errors = Vec::new();
@@ -11190,7 +11190,7 @@ impl ServerSessionRuntimeAdapter {
             self.with_lock(|manager| {
                 manager.commit_fresh_runtime(session_id, &mut prepared, publish)
             })
-            .ok_or_else(Self::lock_poisoned_anyhow)
+            .ok_or_else(Self::lock_poisoned_error)
             .and_then(std::convert::identity)
         });
         if let Err(error) = commit {
@@ -11252,7 +11252,7 @@ impl ServerSessionRuntimeAdapter {
         let mut starts = self
             .starts
             .lock()
-            .map_err(|_| anyhow::anyhow!("runtime starts lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("runtime starts lock poisoned"))?;
         if let Some(start) = starts.get(&session_id) {
             return Ok(start.clone());
         }
@@ -11416,8 +11416,8 @@ impl ServerSessionRuntimeAdapter {
         }
     }
 
-    fn lock_poisoned_anyhow() -> anyhow::Error {
-        anyhow::anyhow!("session runtime manager lock poisoned")
+    fn lock_poisoned_error() -> bmux_error::Error {
+        bmux_error::err!("session runtime manager lock poisoned")
     }
 
     fn take_shutdown_handle(
@@ -11509,7 +11509,7 @@ fn frames_for_panes(
 }
 
 impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeAdapter {
-    fn start_runtime(&self, session_id: SessionId) -> anyhow::Result<()> {
+    fn start_runtime(&self, session_id: SessionId) -> bmux_error::Result<()> {
         self.start_runtime_within(session_id, None)
     }
 
@@ -11517,9 +11517,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         &self,
         session_id: SessionId,
         budget: Option<Duration>,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         let runtime = switchy_async::runtime::Handle::try_current()?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
             "synchronous runtime creation requires the server's multi-thread runtime"
         );
@@ -11541,8 +11541,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         });
         match outcome {
             Ok(Some(Ok(()))) => Ok(()),
-            Ok(Some(Err(error))) => Err(anyhow::anyhow!(error)),
-            Ok(None) => anyhow::bail!("runtime start for session {} ended unfinished", session_id.0),
+            Ok(Some(Err(error))) => Err(bmux_error::Error::msg(error)),
+            Ok(None) => bmux_error::bail!("runtime start for session {} ended unfinished", session_id.0),
             Err(_) => Err(bmux_pane_runtime_state::RuntimeStartPending { session_id }.into()),
         }
     }
@@ -11552,9 +11552,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         panes: &[bmux_pane_runtime_state::PaneRuntimeMeta],
         request: RestoreRuntimeRequest,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         self.with_lock(|m| m.restore_runtime(session_id, panes, request))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn remove_runtime(
@@ -11592,7 +11592,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
-    ) -> anyhow::Result<Uuid> {
+    ) -> bmux_error::Result<Uuid> {
         self.split_fresh_shell(session_id, target, direction, None, 0.5, || Ok(()))
     }
 
@@ -11603,27 +11603,27 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         direction: PaneSplitDirection,
         name: Option<String>,
         command: PaneLaunchCommand,
-    ) -> anyhow::Result<Uuid> {
+    ) -> bmux_error::Result<Uuid> {
         self.with_lock(|m| m.launch_pane(session_id, target, direction, name, command))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn focus_pane(
         &self,
         session_id: SessionId,
         direction: PaneFocusDirection,
-    ) -> anyhow::Result<Uuid> {
+    ) -> bmux_error::Result<Uuid> {
         self.with_lock(|m| m.focus_pane(session_id, direction))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn focus_pane_target(
         &self,
         session_id: SessionId,
         target: &PaneSelector,
-    ) -> anyhow::Result<Uuid> {
+    ) -> bmux_error::Result<Uuid> {
         self.with_lock(|m| m.focus_pane_target(session_id, target))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn resize_pane(
@@ -11632,9 +11632,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         target: Option<PaneSelector>,
         direction: PaneResizeDirection,
         cells: u16,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         self.with_lock(|m| m.resize_pane(session_id, target, direction, cells))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn set_pane_pty_size(
@@ -11643,20 +11643,20 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         pane_id: Uuid,
         rows: u16,
         cols: u16,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         self.with_lock_read_named("set_pane_pty_size", |manager| {
             let runtime = manager
                 .runtimes
                 .get(&session_id)
-                .ok_or_else(|| anyhow::anyhow!("session {} not found", session_id.0))?;
+                .ok_or_else(|| bmux_error::err!("session {} not found", session_id.0))?;
             let pane = runtime
                 .panes
                 .get(&pane_id)
-                .ok_or_else(|| anyhow::anyhow!("pane {pane_id} not found"))?;
+                .ok_or_else(|| bmux_error::err!("pane {pane_id} not found"))?;
             pane.resize_pty(rows, cols);
             Ok(())
         })
-        .ok_or_else(Self::lock_poisoned_anyhow)?
+        .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn signal_pane_process(
@@ -11664,10 +11664,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         pane_id: Uuid,
         signal: bmux_pane_runtime_state::PaneProcessSignal,
-    ) -> anyhow::Result<()> {
+    ) -> bmux_error::Result<()> {
         let process = self
             .pane_process_identity(session_id, pane_id)
-            .ok_or_else(|| anyhow::anyhow!("pane {pane_id} not found"))?;
+            .ok_or_else(|| bmux_error::err!("pane {pane_id} not found"))?;
         send_process_signal(&process, signal)
     }
 
@@ -11675,10 +11675,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
-    ) -> anyhow::Result<(Uuid, Option<bmux_pane_runtime_state::RemovedRuntimeInfo>)> {
+    ) -> bmux_error::Result<(Uuid, Option<bmux_pane_runtime_state::RemovedRuntimeInfo>)> {
         let (pane_id, removed) = self
             .with_lock(|m| m.close_pane(session_id, target))
-            .ok_or_else(Self::lock_poisoned_anyhow)??;
+            .ok_or_else(Self::lock_poisoned_error)??;
         let info = removed.map(|r| Self::remove_to_info(r.session_id, r.handle));
         Ok((pane_id, info))
     }
@@ -11687,14 +11687,14 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
-    ) -> anyhow::Result<Uuid> {
+    ) -> bmux_error::Result<Uuid> {
         self.with_lock(|m| m.restart_pane(session_id, target))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn toggle_zoom(&self, session_id: SessionId) -> anyhow::Result<(Uuid, bool)> {
+    fn toggle_zoom(&self, session_id: SessionId) -> bmux_error::Result<(Uuid, bool)> {
         self.with_lock(|m| m.toggle_zoom(session_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn create_floating_pane(
@@ -11710,7 +11710,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         anchor_pane_id: Option<Uuid>,
         context_id: Option<Uuid>,
         client_id: Option<ClientId>,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| {
             m.create_floating_pane(
                 session_id,
@@ -11726,15 +11726,15 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 client_id,
             )
         })
-        .ok_or_else(Self::lock_poisoned_anyhow)?
+        .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn list_floating_panes(
         &self,
         session_id: SessionId,
-    ) -> anyhow::Result<Vec<FloatingPaneRuntimeSummary>> {
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>> {
         self.with_lock_read(|m| m.list_floating_panes(session_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn move_floating_pane(
@@ -11743,9 +11743,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         pane_id: Uuid,
         x: u16,
         y: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.move_floating_pane(session_id, pane_id, x, y))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn resize_floating_pane(
@@ -11754,36 +11754,36 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         pane_id: Uuid,
         w: u16,
         h: u16,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.resize_floating_pane(session_id, pane_id, w, h))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn focus_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.focus_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn raise_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.raise_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn lower_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.lower_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn set_floating_pane_z(
@@ -11791,9 +11791,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         pane_id: Uuid,
         z: i32,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.set_floating_pane_z(session_id, pane_id, z))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn set_floating_pane_layer(
@@ -11801,26 +11801,26 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         pane_id: Uuid,
         layer: FloatingPaneLayer,
-    ) -> anyhow::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         self.with_lock(|m| m.set_floating_pane_layer(session_id, pane_id, layer))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn close_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-    ) -> anyhow::Result<(Uuid, Option<bmux_pane_runtime_state::RemovedRuntimeInfo>)> {
+    ) -> bmux_error::Result<(Uuid, Option<bmux_pane_runtime_state::RemovedRuntimeInfo>)> {
         let (pane_id, removed) = self
             .with_lock(|m| m.close_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)??;
+            .ok_or_else(Self::lock_poisoned_error)??;
         let info = removed.map(|r| Self::remove_to_info(r.session_id, r.handle));
         Ok((pane_id, info))
     }
 
-    fn list_panes(&self, session_id: SessionId) -> anyhow::Result<Vec<PaneSummary>> {
+    fn list_panes(&self, session_id: SessionId) -> bmux_error::Result<Vec<PaneSummary>> {
         self.with_lock_read(|m| m.list_panes(session_id))
-            .ok_or_else(Self::lock_poisoned_anyhow)?
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn pane_scrollback_metadata(
@@ -13192,12 +13192,12 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     fn snapshot_session_runtime_for_persistence(
         &self,
         session_id: SessionId,
-    ) -> anyhow::Result<Option<bmux_pane_runtime_state::SessionRuntimeSnapshot>> {
+    ) -> bmux_error::Result<Option<bmux_pane_runtime_state::SessionRuntimeSnapshot>> {
         let Some(parts) = self
             .with_lock_read_named("snapshot_session_runtime_for_persistence.resolve", |m| {
                 m.persistence_snapshot_parts(session_id)
             })
-            .unwrap_or_else(|| Err(anyhow::anyhow!("session runtime manager lock poisoned")))?
+            .unwrap_or_else(|| Err(bmux_error::err!("session runtime manager lock poisoned")))?
         else {
             return Ok(None);
         };
@@ -13217,7 +13217,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 let state = pane
                     .resurrection_state
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("resurrection state lock poisoned"))?;
+                    .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
                 (!state.frozen
                     && !pane.exited.load(Ordering::SeqCst)
                     && state.active_command_source != Some(PaneCommandSource::Verbatim)
@@ -13254,7 +13254,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let mut state = pane
                 .resurrection_state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("resurrection state lock poisoned"))?;
+                .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
             if let Some(version) = version
                 && !pane.exited.load(Ordering::SeqCst)
                 && same_process
@@ -13660,7 +13660,7 @@ impl std::fmt::Display for SpawnFailure {
 
 impl std::error::Error for SpawnFailure {}
 
-fn spawn_error_after_cleanup(error: anyhow::Error, cleanup_errors: Vec<String>) -> anyhow::Error {
+fn spawn_error_after_cleanup(error: bmux_error::Error, cleanup_errors: Vec<String>) -> bmux_error::Error {
     if cleanup_errors.is_empty() {
         error
     } else {
@@ -13683,12 +13683,12 @@ fn spawn_error_after_cleanup(error: anyhow::Error, cleanup_errors: Vec<String>) 
 
 pub(crate) fn spawn_failure(
     error: bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError,
-) -> anyhow::Error {
-    anyhow::Error::new(SpawnFailure(error))
+) -> bmux_error::Error {
+    bmux_error::Error::new(SpawnFailure(error))
 }
 
 pub(crate) fn spawn_wire_error(
-    error: anyhow::Error,
+    error: bmux_error::Error,
 ) -> bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError {
     use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError;
     match error.downcast::<SpawnFailure>() {
@@ -13724,7 +13724,7 @@ pub(crate) fn new_session_v1(
         .handle::<bmux_session_state::SessionManagerHandle>()
         .ok_or_else(|| spawn_failure(SpawnError::SourceUnavailable))?;
     let runtime = switchy_async::runtime::Handle::try_current()?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread,
         "new-session requires multi-thread runtime"
     );
@@ -13763,9 +13763,9 @@ pub(crate) fn split_shell_v1(
     let direction = match request.direction.as_str() {
         "horizontal" => PaneSplitDirection::Horizontal,
         "vertical" => PaneSplitDirection::Vertical,
-        _ => anyhow::bail!("unsupported split direction"),
+        _ => bmux_error::bail!("unsupported split direction"),
     };
-    anyhow::ensure!(
+    bmux_error::ensure!(
         (10..=90).contains(&request.ratio_percent),
         "split ratio must be 10..90"
     );
@@ -14590,7 +14590,7 @@ pub(crate) fn activate_pane_runtime(
         let states = {
             let manager = manager
                 .lock()
-                .map_err(|_| anyhow::anyhow!("runtime lock poisoned"))?;
+                .map_err(|_| bmux_error::err!("runtime lock poisoned"))?;
             manager
                 .runtimes
                 .values()
@@ -14605,7 +14605,7 @@ pub(crate) fn activate_pane_runtime(
         for state in states {
             let mut state = state
                 .lock()
-                .map_err(|_| anyhow::anyhow!("resurrection lock poisoned"))?;
+                .map_err(|_| bmux_error::err!("resurrection lock poisoned"))?;
             // The metadata reader holds this same lock across boundary commit and
             // identity publication. Closing drains descriptor writers as well.
             state.freeze()?;
@@ -17698,7 +17698,7 @@ exit 7"#
             active_command_source: Some(PaneCommandSource::Verbatim),
             ..PaneResurrectionRuntime::default()
         };
-        let result = state.freeze_with(|_| anyhow::bail!("injected durable close failure"));
+        let result = state.freeze_with(|_| bmux_error::bail!("injected durable close failure"));
         assert!(result.is_err());
         state.apply_event(PaneShellMetadataEvent::Prompt {
             cwd: "/late".into(),
@@ -23062,7 +23062,7 @@ exit 7"#
             assert_eq!(spawn_wire_error(spawn_failure(error.clone())), error);
         }
         assert!(matches!(
-            spawn_wire_error(anyhow::anyhow!("launch failed")),
+            spawn_wire_error(bmux_error::err!("launch failed")),
             SpawnError::LaunchFailed { .. }
         ));
     }
@@ -23865,7 +23865,7 @@ exit 7"#
                     // publication gate still excludes its projection reader.
                     switchy_thread::thread::sleep(Duration::from_millis(200));
                     published.store(true, Ordering::SeqCst);
-                    anyhow::bail!("injected roster persistence failure")
+                    bmux_error::bail!("injected roster persistence failure")
                 },
             )
             .await;
@@ -23977,12 +23977,12 @@ exit 7"#
         switchy_async::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(result) = startup.borrow_and_update().clone() {
-                    break result.map_err(anyhow::Error::msg);
+                    break result.map_err(bmux_error::Error::msg);
                 }
                 startup
                     .changed()
                     .await
-                    .map_err(|_| anyhow::anyhow!("startup channel closed"))?;
+                    .map_err(|_| bmux_error::err!("startup channel closed"))?;
             }
         })
         .await??;

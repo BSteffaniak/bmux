@@ -1,9 +1,9 @@
-use anyhow::{Context, Result, bail};
 use bmux_cli::attach::{
     self, PromptFormField, PromptFormSection, PromptOption, PromptRequest, PromptResponse,
     PromptSubmitError, PromptValidation, PromptValue,
 };
 use bmux_client::BmuxClient;
+use bmux_error::{Context, Result, bail};
 use bmux_sandbox_harness::SandboxHarness;
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
@@ -34,7 +34,7 @@ async fn typed_new_session(client: &mut BmuxClient, name: Option<String>) -> Res
     > = bmux_codec::from_positional_bytes(&bytes).context("decoding new-session response")?;
     outcome
         .map(|ack| ack.id)
-        .map_err(|err| anyhow::anyhow!("new-session failed: {err:?}"))
+        .map_err(|err| bmux_error::err!("new-session failed: {err:?}"))
 }
 
 const PROMPT_HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(8);

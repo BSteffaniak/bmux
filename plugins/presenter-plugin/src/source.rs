@@ -1,5 +1,5 @@
 //! Source loading is explicit and local; remote viewers never execute deck providers.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_presenter::Deck;
 use std::path::Path;
 
@@ -28,7 +28,7 @@ pub(crate) fn loaded(path: &Path) -> Result<bmux_presenter_runtime::loader::Load
             "deck exceeds source budget"
         );
         let deck: Deck = serde_json::from_slice(&bytes)?;
-        return loader.prepare(deck, base).map_err(anyhow::Error::from);
+        return loader.prepare(deck, base).map_err(bmux_error::Error::from);
     }
     let loaded = loader.load_markdown(&path)?;
     ensure!(!loaded.deck.slides.is_empty(), "deck contains no slides");

@@ -5,7 +5,7 @@
 //! UI broker. Rejected presentation retries at most three times with backoff,
 //! without acknowledging output or advancing committed interaction state.
 
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
@@ -839,7 +839,7 @@ impl<W: AttachWorker> Application<W> {
         if let Some(last) = self.last_output {
             let actions = context
                 .take_accessibility_actions()
-                .map_err(|error| anyhow::anyhow!("native accessibility input: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("native accessibility input: {error:?}"))?;
             for action in actions {
                 if action.generation == self.semantic_generation {
                     self.worker.accessibility(last, action)?;
@@ -911,7 +911,7 @@ pub fn run() -> Result<()> {
                 let status = command
                     .status()
                     .context("enter selected sandbox environment")?;
-                anyhow::ensure!(status.success(), "sandbox application exited: {status}");
+                bmux_error::ensure!(status.success(), "sandbox application exited: {status}");
                 return Ok(());
             }
         }
@@ -964,7 +964,7 @@ pub fn run() -> Result<()> {
         arguments.command,
         Some(ConfigurationCommand::ManagedConnect)
     ) {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             sandbox.is_none() && slot.is_none(),
             "managed-connect requires managed runtime selection"
         );
@@ -1075,12 +1075,12 @@ impl Arguments {
                 )
             })
             .transpose()?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             sandbox.is_none() || slot.is_none(),
             "slot selection conflicts with sandbox execution context"
         );
         if sandbox.is_some() {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 self.runtime_root.is_none()
                     && self.managed_root.is_none()
                     && self.companion.is_none(),
@@ -1110,7 +1110,7 @@ impl Arguments {
             .as_ref()
             .map(|name| bmux_config::ConfigScopeTarget::with_cwd(name.clone(), cwd.clone()));
         let mut inputs = if let Some(context) = &sandbox {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 self.config.is_none() && self.bmux_config.is_none(),
                 "sandbox configuration is selected by its descriptor; overlays require a new sandbox snapshot"
             );
@@ -1190,7 +1190,7 @@ fn live_pane_binding(
     event: &bmux_cli::attach::NativeAttachEvent,
 ) -> Result<crate::pane_zoom::PaneViewBinding> {
     let bmux_cli::attach::NativeAttachEvent::SetPaneZoom { target, .. } = event else {
-        anyhow::bail!("not a pane zoom target");
+        bmux_error::bail!("not a pane zoom target");
     };
     crate::pane_zoom::PaneViewBinding::new(
         &format!(
@@ -1432,7 +1432,7 @@ impl AttachWorker for BmuxWorker {
             },
             |event, scale| {
                 let bmux_cli::attach::NativeAttachEvent::SetPaneZoom { target, .. } = event else {
-                    anyhow::bail!("not a pane zoom request");
+                    bmux_error::bail!("not a pane zoom request");
                 };
                 let scale_millis = (scale * 1000.0).round().clamp(125.0, 8000.0) as u16;
                 let receipt = handle.try_set_pane_zoom(*target, scale_millis)?;
@@ -1553,7 +1553,7 @@ impl AttachWorker for BmuxWorker {
                         }
                         ready_tx
                             .send(Ok(()))
-                            .map_err(|_| anyhow::anyhow!("native startup was abandoned"))?;
+                            .map_err(|_| bmux_error::err!("native startup was abandoned"))?;
                         // A late initialization result cannot admit attachment
                         // after the window thread's bounded wait has failed.
                         admit_rx
@@ -1585,7 +1585,7 @@ impl AttachWorker for BmuxWorker {
         ready_rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .context("wait for native attachment initialization")?
-            .map_err(anyhow::Error::msg)?;
+            .map_err(bmux_error::Error::msg)?;
         admit_tx
             .send(())
             .context("admit initialized native attachment")?;
@@ -1915,7 +1915,7 @@ fn apply_window_typography(
             }
             let factor = ((count as f64 / 100_000.0).sqrt() * 1.01) as f32;
             let next = (typography.font_size * factor).min(256.0_f32.min(256.0 / dpi));
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 next > typography.font_size,
                 "native surface exceeds bounded typography capacity"
             );

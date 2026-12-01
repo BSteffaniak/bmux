@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 // Restore terminal echo on success and every error path. No shell subprocess or
 // command-line argument ever contains the invitation.
 pub(super) struct Echo(libc::termios);

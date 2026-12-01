@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use bmux_error::{Context as _, Result, bail};
 
 use super::cli::{self, Command};
 use super::{Expect, Input, StartOptions, WaitFor};

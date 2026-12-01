@@ -1,7 +1,7 @@
-use anyhow::{Context, Result};
 use bmux_config::{
     BmuxConfig, ConfigLoadOverrides, ConfigPaths, ConfigScopeTarget, ScopedConfigLoadRequest,
 };
+use bmux_error::{Context, Result};
 use bmux_keybind::{RuntimeAction, parse_action};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -52,7 +52,7 @@ pub(super) fn run_config_path(as_json: bool) -> Result<u8> {
 }
 
 pub(super) fn run_config_show(as_json: bool) -> Result<u8> {
-    let config = BmuxConfig::load().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let config = BmuxConfig::load().map_err(|e| bmux_error::err!("{e}"))?;
 
     if as_json {
         println!(
@@ -90,7 +90,7 @@ pub(super) fn run_config_scope_explain(
         &ConfigLoadOverrides::default(),
         &request,
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    .map_err(|e| bmux_error::err!("{e}"))?;
 
     if as_json {
         println!(
@@ -135,7 +135,7 @@ pub(super) fn run_config_scope_explain(
 }
 
 pub(super) fn run_config_get(key: &str, as_json: bool) -> Result<u8> {
-    let config = BmuxConfig::load().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let config = BmuxConfig::load().map_err(|e| bmux_error::err!("{e}"))?;
     let table =
         toml::Value::try_from(&config).context("failed to serialize config to TOML value")?;
 
@@ -199,7 +199,7 @@ pub(super) fn run_config_set(key: &str, raw_value: &str) -> Result<u8> {
 
 pub(super) fn run_config_profiles_list(as_json: bool) -> Result<u8> {
     let (_config, resolution) =
-        BmuxConfig::load_with_resolution().map_err(|e| anyhow::anyhow!("{e}"))?;
+        BmuxConfig::load_with_resolution().map_err(|e| bmux_error::err!("{e}"))?;
     if as_json {
         println!(
             "{}",
@@ -219,7 +219,7 @@ pub(super) fn run_config_profiles_list(as_json: bool) -> Result<u8> {
 pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (config, resolution) = BmuxConfig::load_from_path_with_resolution(&path, Some(profile))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
     let value = toml::Value::try_from(&config).context("failed to serialize config")?;
     if as_json {
         println!(
@@ -245,7 +245,7 @@ pub(super) fn run_config_profiles_show(profile: &str, as_json: bool) -> Result<u
 pub(super) fn run_config_profiles_resolve(profile: Option<&str>, as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (_config, resolution) = BmuxConfig::load_from_path_with_resolution(&path, profile)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
     if as_json {
         println!(
             "{}",
@@ -275,7 +275,7 @@ pub(super) fn run_config_profiles_resolve(profile: Option<&str>, as_json: bool) 
 pub(super) fn run_config_profiles_explain(profile: Option<&str>, as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (_config, explain) = BmuxConfig::load_from_path_with_explain(&path, profile)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
 
     if as_json {
         println!(
@@ -330,9 +330,9 @@ pub(super) fn run_config_profiles_explain(profile: Option<&str>, as_json: bool) 
 pub(super) fn run_config_profiles_diff(from: &str, to: &str, as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (from_config, _) = BmuxConfig::load_from_path_with_resolution(&path, Some(from))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
     let (to_config, _) = BmuxConfig::load_from_path_with_resolution(&path, Some(to))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
     let from_value =
         toml::Value::try_from(&from_config).context("failed to serialize from config")?;
     let to_value = toml::Value::try_from(&to_config).context("failed to serialize to config")?;
@@ -379,7 +379,7 @@ pub(super) fn run_config_profiles_diff(from: &str, to: &str, as_json: bool) -> R
 pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (config, resolution) = BmuxConfig::load_from_path_with_resolution(&path, None)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
 
     let mut warnings = Vec::new();
     warnings.extend(unreachable_mode_warnings(&config));
@@ -388,7 +388,7 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
     let timeout_ms = config
         .keybindings
         .resolve_timeout()
-        .map_err(anyhow::Error::msg)
+        .map_err(bmux_error::Error::msg)
         .context("failed resolving keymap timeout")?
         .timeout_ms();
     let (_runtime_bindings, global_bindings, scroll_bindings) =
@@ -450,7 +450,7 @@ pub(super) fn run_config_profiles_lint(as_json: bool) -> Result<u8> {
 pub(super) fn run_config_profiles_evaluate(as_json: bool) -> Result<u8> {
     let path = config_file_path();
     let (_config, resolution) = BmuxConfig::load_from_path_with_resolution(&path, None)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| bmux_error::err!("{e}"))?;
     if as_json {
         println!(
             "{}",
@@ -476,10 +476,10 @@ pub(super) fn run_config_profiles_switch(
     let path = config_file_path();
     let (before_config, before_resolution) =
         BmuxConfig::load_from_path_with_resolution(&path, None)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            .map_err(|e| bmux_error::err!("{e}"))?;
     let (after_config, after_resolution) =
         BmuxConfig::load_from_path_with_resolution(&path, Some(profile))
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            .map_err(|e| bmux_error::err!("{e}"))?;
 
     let before_value =
         toml::Value::try_from(&before_config).context("failed to serialize previous config")?;
@@ -734,7 +734,7 @@ fn set_dotted_key(
 ) -> Result<()> {
     let segments: Vec<&str> = key.split('.').collect();
     if segments.is_empty() {
-        anyhow::bail!("key must not be empty");
+        bmux_error::bail!("key must not be empty");
     }
 
     let mut table = doc.as_table_mut();
@@ -744,7 +744,7 @@ fn set_dotted_key(
         }
         match table.get_mut(segment) {
             Some(toml_edit::Item::Table(t)) => table = t,
-            Some(_) => anyhow::bail!(
+            Some(_) => bmux_error::bail!(
                 "cannot traverse into non-table key '{segment}' while setting '{key}'"
             ),
             None => unreachable!(),

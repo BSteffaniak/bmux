@@ -27,7 +27,7 @@ pub mod playbook;
 /// # Errors
 /// Returns CLI startup/execution errors. Plugin admission requires this owner;
 /// a borrowed runtime handle alone cannot establish lifetime authority.
-pub async fn run_cli_with_runtime(owner: runtime_owner::RuntimeOwner) -> anyhow::Result<u8> {
+pub async fn run_cli_with_runtime(owner: runtime_owner::RuntimeOwner) -> bmux_error::Result<u8> {
     if let Some(code) = run_pre_runtime_mode()? {
         return Ok(code);
     }
@@ -42,7 +42,7 @@ pub async fn run_cli_with_runtime(owner: runtime_owner::RuntimeOwner) -> anyhow:
 /// requires [`run_cli_with_runtime`] and fails explicitly without an owner.
 /// # Errors
 /// Returns parsing, execution, startup, or missing runtime-ownership errors.
-pub async fn run_cli() -> anyhow::Result<u8> {
+pub async fn run_cli() -> bmux_error::Result<u8> {
     if let Some(code) = run_pre_runtime_mode()? {
         return Ok(code);
     }
@@ -65,16 +65,16 @@ pub async fn run_cli() -> anyhow::Result<u8> {
         reason = "every private mode is feature-gated"
     )
 )]
-fn run_pre_runtime_mode() -> anyhow::Result<Option<u8>> {
+fn run_pre_runtime_mode() -> bmux_error::Result<Option<u8>> {
     #[cfg(feature = "bench")]
     if let Some(arguments) = benchmark_arguments(std::env::args_os()) {
         return bmux_bench_cli::run_from(arguments)
             .map(Some)
-            .map_err(anyhow::Error::msg);
+            .map_err(bmux_error::Error::msg);
     }
     #[cfg(all(unix, feature = "bundled-plugin-application-resurrection"))]
     if let Some(code) =
-        bmux_application_resurrection_plugin::shell::try_run().map_err(anyhow::Error::msg)?
+        bmux_application_resurrection_plugin::shell::try_run().map_err(bmux_error::Error::msg)?
     {
         return Ok(Some(code));
     }

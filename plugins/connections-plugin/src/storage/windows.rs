@@ -1,7 +1,7 @@
 //! Windows storage is rooted in retained NT directory handles, never joined paths.
 //! Every component is opened without following reparse points. Records require
 //! the current-user owner/private DACL and a single link before use.
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read, Write};

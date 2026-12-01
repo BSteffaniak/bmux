@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_client::{BmuxClient, ClientError};
+use bmux_error::{Context, Result};
 use bmux_session_models::SessionSelector;
 use bmux_sessions_plugin_api::DestructiveOpErrorKind;
 use bmux_sessions_plugin_api::sessions_commands;
@@ -93,7 +93,7 @@ fn format_destructive_op_error(
     noun: &str,
     error: ClientError,
     force_local: bool,
-    map_error: fn(ClientError) -> anyhow::Error,
+    map_error: fn(ClientError) -> bmux_error::Error,
 ) -> String {
     match classify_destructive_op_error(&error) {
         DestructiveOpErrorKind::SessionPolicyDenied => format!(
@@ -123,7 +123,7 @@ async fn kill_preflight_identity(
     }
     let identity = client.whoami_principal().await.map_err(host.map_error)?;
     if !identity.force_local_permitted {
-        anyhow::bail!(
+        bmux_error::bail!(
             "`--force-local` is only available to the server control principal.\ncurrent principal: {}\nserver control principal: {}\nInspect with `bmux server whoami-principal`.",
             identity.principal_id,
             identity.server_control_principal_id
@@ -141,7 +141,7 @@ async fn print_bulk_kill_preflight(
     let identity = client.whoami_principal().await.map_err(host.map_error)?;
     if force_local {
         if !identity.force_local_permitted {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "`--force-local` is only available to the server control principal.\ncurrent principal: {}\nserver control principal: {}\nInspect with `bmux server whoami-principal`.",
                 identity.principal_id,
                 identity.server_control_principal_id
@@ -189,7 +189,7 @@ pub async fn run_session_kill(
     let Some(mut client) = (host.connect_if_running)("bmux-cli-kill-session")? else {
         let report = offline_kill_sessions(OfflineSessionKillTarget::One(selector.clone()))?;
         let Some(killed_id) = report.removed_session_ids.first().copied() else {
-            anyhow::bail!("{}", session_not_found_message_for_selector(&selector));
+            bmux_error::bail!("{}", session_not_found_message_for_selector(&selector));
         };
         println!("killed session: {killed_id}");
         println!(
@@ -202,11 +202,11 @@ pub async fn run_session_kill(
     let killed_id = typed_kill_session(&mut client, selector, force_local)
         .await
         .map_err(|error| {
-            anyhow::anyhow!(format_destructive_op_error(
+            bmux_error::Error::msg(format_destructive_op_error(
                 "session",
                 error,
                 force_local,
-                host.map_error
+                host.map_error,
             ))
         })?;
     println!("killed session: {killed_id}");
@@ -285,7 +285,7 @@ mod tests {
                 message: "session policy denied for this operation".to_string(),
             },
             false,
-            anyhow::Error::new,
+            bmux_error::Error::new,
         );
 
         assert!(message.contains("not permitted by current session policy"));
@@ -299,7 +299,7 @@ mod tests {
                 message: "force-local is only allowed for the server control principal".to_string(),
             },
             true,
-            anyhow::Error::new,
+            bmux_error::Error::new,
         );
 
         assert!(message.contains("--force-local"));

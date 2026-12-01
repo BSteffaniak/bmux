@@ -1,5 +1,5 @@
 use crate::{RecordingOwner, auto_export_output_path, export};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use bmux_recording_plugin_api::{recording_commands, recording_state, recording_types};
 use bmux_recording_protocol::{
@@ -219,7 +219,7 @@ fn run_recording_command_inner(
         "recording-prune" => run_prune(owner, context, &args),
         "server-recording" => run_server_recording(context),
         "playbook-from-recording" => run_playbook_from_recording(owner, context, &args),
-        _ => Err(anyhow::anyhow!(
+        _ => Err(bmux_error::err!(
             "unknown recording command '{}'",
             context.command
         )),
@@ -417,7 +417,7 @@ fn run_playbook_from_recording(
 ) -> Result<i32> {
     let positional = args.positional();
     let Some(recording_id) = positional.first() else {
-        anyhow::bail!("playbook from-recording requires a recording id/name or unique prefix");
+        bmux_error::bail!("playbook from-recording requires a recording id/name or unique prefix");
     };
     let events = load_recording_events(owner, context, recording_id)?;
     let playbook_dsl = crate::from_recording::events_to_playbook(&events);
@@ -433,7 +433,9 @@ fn run_playbook_from_recording(
 
 fn run_server_recording(context: &NativeCommandContext) -> Result<i32> {
     let Some(subcommand) = context.arguments.first().map(String::as_str) else {
-        anyhow::bail!("server recording requires a subcommand: start, stop, status, path, clear");
+        bmux_error::bail!(
+            "server recording requires a subcommand: start, stop, status, path, clear"
+        );
     };
     let args = ArgCursor::new(&context.arguments[1..]);
     match subcommand {
@@ -442,7 +444,7 @@ fn run_server_recording(context: &NativeCommandContext) -> Result<i32> {
         "status" => run_server_recording_status(context, &args),
         "path" => run_server_recording_path(context, &args),
         "clear" => run_server_recording_clear(context, &args),
-        other => anyhow::bail!("unknown server recording subcommand '{other}'"),
+        other => bmux_error::bail!("unknown server recording subcommand '{other}'"),
     }
 }
 
@@ -665,7 +667,7 @@ fn run_server_recording_clear(context: &NativeCommandContext, args: &ArgCursor<'
 
 fn bool_flag_override(enabled: bool, disabled: bool, name: &str) -> Result<Option<bool>> {
     if enabled && disabled {
-        anyhow::bail!("--{name} conflicts with --no-{name}");
+        bmux_error::bail!("--{name} conflicts with --no-{name}");
     }
     Ok(if enabled {
         Some(true)
@@ -748,7 +750,7 @@ fn run_delete(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(raw) = args.positional().first().copied() else {
-        anyhow::bail!("recording delete requires a recording id/name");
+        bmux_error::bail!("recording delete requires a recording id/name");
     };
     let recordings = list_or_query_recordings(owner, context)?;
     let resolved = resolve_recording_id_prefix(raw, &recordings)?;
@@ -820,9 +822,9 @@ fn run_cut(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> 
             let reason = completed_job
                 .error
                 .unwrap_or_else(|| "recording cut failed".to_string());
-            Err(anyhow::anyhow!(reason))
+            Err(bmux_error::Error::msg(reason))
         }
-        other => Err(anyhow::anyhow!(
+        other => Err(bmux_error::err!(
             "recording cut job ended unexpectedly with status {other:?}"
         )),
     }
@@ -840,10 +842,10 @@ struct CutArgs {
 impl CutArgs {
     fn validate(self) -> Result<()> {
         if self.last_seconds.is_some() && self.start_epoch_ms.is_some() {
-            anyhow::bail!("--last-seconds conflicts with --start-epoch-ms")
+            bmux_error::bail!("--last-seconds conflicts with --start-epoch-ms")
         }
         if self.end_epoch_ms.is_some() && self.start_epoch_ms.is_none() {
-            anyhow::bail!("--end-epoch-ms requires --start-epoch-ms")
+            bmux_error::bail!("--end-epoch-ms requires --start-epoch-ms")
         }
         Ok(())
     }
@@ -866,7 +868,7 @@ fn queue_cut_generated_and_wait(
         window.end_epoch_ms,
         Some(without_input),
     ))
-    .map_err(|error| anyhow::anyhow!("recording queue-cut dispatch failed: {error}"))?;
+    .map_err(|error| bmux_error::err!("recording queue-cut dispatch failed: {error}"))?;
     println!("recording cut queued: {}", last_job.id);
     while !matches!(
         last_job.status,
@@ -879,8 +881,8 @@ fn queue_cut_generated_and_wait(
             &mut client,
             job_id,
         ))
-        .map_err(|error| anyhow::anyhow!("recording job-status dispatch failed: {error}"))?
-        .ok_or_else(|| anyhow::anyhow!("recording job disappeared: {job_id}"))?;
+        .map_err(|error| bmux_error::err!("recording job-status dispatch failed: {error}"))?
+        .ok_or_else(|| bmux_error::err!("recording job disappeared: {job_id}"))?;
     }
     Ok(last_job)
 }
@@ -927,7 +929,7 @@ fn run_inspect(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(recording_id) = args.positional().first().copied() else {
-        anyhow::bail!("recording inspect requires a recording id/name");
+        bmux_error::bail!("recording inspect requires a recording id/name");
     };
     let limit = args.usize_option("limit")?.unwrap_or(20).max(1);
     let kind = args.option("kind").map(|value| value.to_ascii_lowercase());
@@ -960,10 +962,10 @@ fn run_analyze(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(recording_id) = args.positional().first().copied() else {
-        anyhow::bail!("recording analyze requires a recording id/name");
+        bmux_error::bail!("recording analyze requires a recording id/name");
     };
     if !args.has_flag("perf") {
-        anyhow::bail!("recording analyze currently supports only --perf");
+        bmux_error::bail!("recording analyze currently supports only --perf");
     }
     let json = args.has_flag("json");
     let summary = resolve_recording_summary(owner, context, recording_id)?;
@@ -983,7 +985,7 @@ fn run_replay(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(recording_id) = args.positional().first().copied() else {
-        anyhow::bail!("recording replay requires a recording id/name");
+        bmux_error::bail!("recording replay requires a recording id/name");
     };
     let mode = args
         .option("mode")
@@ -1021,7 +1023,7 @@ fn run_verify_smoke(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(recording_id) = args.positional().first().copied() else {
-        anyhow::bail!("recording verify-smoke requires a recording id/name");
+        bmux_error::bail!("recording verify-smoke requires a recording id/name");
     };
     let events = load_recording_events(owner, context, recording_id)?;
     let report = verify_recording_report(
@@ -1035,13 +1037,13 @@ fn run_verify_smoke(
     Ok(i32::from(!report.pass))
 }
 
-fn recording_plugin_error(error: recording_types::RecordingError) -> anyhow::Error {
+fn recording_plugin_error(error: recording_types::RecordingError) -> bmux_error::Error {
     match error {
-        recording_types::RecordingError::NoActive => anyhow::anyhow!("no active recording"),
+        recording_types::RecordingError::NoActive => bmux_error::err!("no active recording"),
         recording_types::RecordingError::Unavailable => {
-            anyhow::anyhow!("recording runtime unavailable")
+            bmux_error::err!("recording runtime unavailable")
         }
-        recording_types::RecordingError::Failed { reason } => anyhow::anyhow!(reason),
+        recording_types::RecordingError::Failed { reason } => bmux_error::Error::msg(reason),
     }
 }
 
@@ -1050,7 +1052,7 @@ fn parse_profile(value: &str) -> Result<recording_types::RecordingProfile> {
         "full" => Ok(recording_types::RecordingProfile::Full),
         "functional" => Ok(recording_types::RecordingProfile::Functional),
         "visual" => Ok(recording_types::RecordingProfile::Visual),
-        _ => anyhow::bail!("unsupported recording profile '{value}'"),
+        _ => bmux_error::bail!("unsupported recording profile '{value}'"),
     }
 }
 
@@ -1065,7 +1067,7 @@ fn parse_event_kind(value: &str) -> Result<RecordingEventKind> {
         "request_done" => Ok(RecordingEventKind::RequestDone),
         "request_error" => Ok(RecordingEventKind::RequestError),
         "custom" => Ok(RecordingEventKind::Custom),
-        _ => anyhow::bail!("unsupported recording event kind '{value}'"),
+        _ => bmux_error::bail!("unsupported recording event kind '{value}'"),
     }
 }
 
@@ -1120,7 +1122,7 @@ fn normalize_recording_name(name: Option<&str>) -> Result<Option<String>> {
         .filter(|value| !value.is_empty())
         .map(|value| {
             if value.len() > 128 {
-                anyhow::bail!("recording name must be at most 128 bytes");
+                bmux_error::bail!("recording name must be at most 128 bytes");
             }
             Ok(value.to_string())
         })
@@ -1219,7 +1221,7 @@ fn parse_list_sort(value: &str) -> Result<ListSort> {
         "name" => Ok(ListSort::Name),
         "events" => Ok(ListSort::Events),
         "size" => Ok(ListSort::Size),
-        _ => anyhow::bail!("unsupported recording list sort '{value}'"),
+        _ => bmux_error::bail!("unsupported recording list sort '{value}'"),
     }
 }
 
@@ -1227,7 +1229,7 @@ fn parse_list_order(value: &str) -> Result<ListOrder> {
     match value {
         "asc" => Ok(ListOrder::Asc),
         "desc" => Ok(ListOrder::Desc),
-        _ => anyhow::bail!("unsupported recording list order '{value}'"),
+        _ => bmux_error::bail!("unsupported recording list order '{value}'"),
     }
 }
 
@@ -1236,7 +1238,7 @@ fn parse_list_status(value: &str) -> Result<ListStatus> {
         "all" => Ok(ListStatus::All),
         "active" => Ok(ListStatus::Active),
         "done" => Ok(ListStatus::Done),
-        _ => anyhow::bail!("unsupported recording list status '{value}'"),
+        _ => bmux_error::bail!("unsupported recording list status '{value}'"),
     }
 }
 
@@ -1354,7 +1356,7 @@ fn resolve_recording_summary(
     recordings
         .into_iter()
         .find(|recording| recording.id == id)
-        .ok_or_else(|| anyhow::anyhow!("recording '{recording_id}' not found after resolving id"))
+        .ok_or_else(|| bmux_error::err!("recording '{recording_id}' not found after resolving id"))
 }
 
 fn load_recording_events(
@@ -1396,7 +1398,7 @@ fn load_recording_events(
             )
         })?;
         let result = read_frames(&bytes).map_err(|error| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "failed parsing recording segment {}: {error}",
                 segment_path.display()
             )
@@ -1409,7 +1411,7 @@ fn load_recording_events(
 fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> Result<Uuid> {
     let query = value.trim();
     if query.is_empty() {
-        anyhow::bail!("recording id/name cannot be empty");
+        bmux_error::bail!("recording id/name cannot be empty");
     }
     if let Ok(id) = Uuid::parse_str(query)
         && recordings.iter().any(|recording| recording.id == id)
@@ -1429,7 +1431,7 @@ fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> 
     match exact_name_matches.as_slice() {
         [id] => return Ok(*id),
         [] => {}
-        _ => anyhow::bail!("recording name '{query}' is ambiguous"),
+        _ => bmux_error::bail!("recording name '{query}' is ambiguous"),
     }
     let normalized = query.to_ascii_lowercase();
     let mut seen = HashSet::new();
@@ -1448,8 +1450,8 @@ fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> 
         .collect::<Vec<_>>();
     match matches.as_slice() {
         [id] => Ok(*id),
-        [] => anyhow::bail!("no recording matches id/name '{value}'"),
-        _ => anyhow::bail!("recording id/name '{value}' is ambiguous"),
+        [] => bmux_error::bail!("no recording matches id/name '{value}'"),
+        _ => bmux_error::bail!("recording id/name '{value}' is ambiguous"),
     }
 }
 
@@ -1457,7 +1459,7 @@ fn delete_recording_dir_at(recordings_root: &Path, recording_id: Uuid) -> Result
     let dir = recordings_root.join(recording_id.to_string());
     let manifest = dir.join("manifest.json");
     if !manifest.exists() {
-        anyhow::bail!("recording not found: {recording_id}");
+        bmux_error::bail!("recording not found: {recording_id}");
     }
     std::fs::remove_dir_all(&dir)
         .with_context(|| format!("failed removing recording directory {}", dir.display()))?;
@@ -1487,7 +1489,7 @@ fn delete_all_recordings_from_dir(root: &Path) -> Result<usize> {
 
 fn confirm_delete_all_recordings() -> Result<bool> {
     if !io::stdin().is_terminal() {
-        anyhow::bail!("recording delete-all requires --yes in non-interactive mode");
+        bmux_error::bail!("recording delete-all requires --yes in non-interactive mode");
     }
     println!("Delete all recordings? [y/N]");
     let mut answer = String::new();
@@ -1658,7 +1660,7 @@ fn parse_replay_mode(value: &str) -> Result<ReplayMode> {
         "watch" => Ok(ReplayMode::Watch),
         "interactive" => Ok(ReplayMode::Interactive),
         "verify" => Ok(ReplayMode::Verify),
-        _ => anyhow::bail!("unsupported recording replay mode '{value}'"),
+        _ => bmux_error::bail!("unsupported recording replay mode '{value}'"),
     }
 }
 

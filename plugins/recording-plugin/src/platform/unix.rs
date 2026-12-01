@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
 use switchy_async::signal::unix::{Signal, SignalKind, signal};
 
@@ -24,7 +24,7 @@ impl StopEvents {
         })
     }
 
-    pub(crate) async fn recv(&mut self) -> anyhow::Error {
+    pub(crate) async fn recv(&mut self) -> bmux_error::Error {
         switchy_async::select! {
             _ = self.interrupt.recv() => StopEvent::Interrupted.into_error(),
             _ = self.terminate.recv() => StopEvent::Terminated.into_error(),
@@ -34,8 +34,8 @@ impl StopEvents {
     }
 }
 
-fn suspension_error() -> anyhow::Error {
-    anyhow::anyhow!("outer terminal suspension unsupported; execution retained; input suspended, no automatic resume")
+fn suspension_error() -> bmux_error::Error {
+    bmux_error::err!("outer terminal suspension unsupported; execution retained; input suspended, no automatic resume")
         .context(crate::interactive_terminal::InteractiveFailureKind::Unsupported)
 }
 

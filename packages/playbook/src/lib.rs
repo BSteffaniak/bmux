@@ -37,11 +37,13 @@ pub use report::format_result;
 /// Parse the viewport override used by batch and interactive playbooks.
 /// # Errors
 /// Rejects malformed or undersized dimensions.
-pub fn parse_viewport_string(viewport: &str) -> anyhow::Result<(u16, u16)> {
-    use anyhow::Context as _;
+pub fn parse_viewport_string(viewport: &str) -> bmux_error::Result<(u16, u16)> {
+    use bmux_error::Context as _;
     let parts: Vec<&str> = viewport.split('x').collect();
     if parts.len() != 2 {
-        anyhow::bail!("invalid viewport format: expected COLSxROWS (e.g. 80x24), got '{viewport}'");
+        bmux_error::bail!(
+            "invalid viewport format: expected COLSxROWS (e.g. 80x24), got '{viewport}'"
+        );
     }
     let cols: u16 = parts[0]
         .parse()
@@ -50,7 +52,7 @@ pub fn parse_viewport_string(viewport: &str) -> anyhow::Result<(u16, u16)> {
         .parse()
         .with_context(|| format!("invalid viewport rows: '{}'", parts[1]))?;
     if cols < 10 || rows < 5 {
-        anyhow::bail!("viewport too small (minimum 10x5): {cols}x{rows}");
+        bmux_error::bail!("viewport too small (minimum 10x5): {cols}x{rows}");
     }
     Ok((cols, rows))
 }
@@ -106,6 +108,6 @@ pub async fn run(
     target_server: bool,
     options: RunOptions,
     host: std::sync::Arc<dyn host::HostAdapter>,
-) -> anyhow::Result<types::PlaybookResult> {
+) -> bmux_error::Result<types::PlaybookResult> {
     engine::run_playbook(playbook, target_server, options, host).await
 }

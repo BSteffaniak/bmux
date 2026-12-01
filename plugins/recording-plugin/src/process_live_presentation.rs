@@ -57,7 +57,7 @@ impl ProcessService {
     ///
     /// # Errors
     /// Returns typed-dispatch transport or capability availability failures.
-    pub(crate) async fn live_capabilities(&self) -> anyhow::Result<LiveCapabilities> {
+    pub(crate) async fn live_capabilities(&self) -> bmux_error::Result<LiveCapabilities> {
         let mut client = ProcessDispatchClient::new(&self.caller);
         Ok(live::client::capabilities(&mut client).await?)
     }

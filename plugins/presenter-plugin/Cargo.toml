@@ -12,7 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-anyhow = { workspace = true }
+bmux_error = { workspace = true }
 bmux_broadcast_plugin_api = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }

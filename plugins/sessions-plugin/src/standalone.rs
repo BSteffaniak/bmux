@@ -5,18 +5,18 @@ use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource, Plugi
 use std::sync::Arc;
 
 type CommandFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<u8>> + Send + 'a>>;
+    std::pin::Pin<Box<dyn std::future::Future<Output = bmux_error::Result<u8>> + Send + 'a>>;
 
-type Attach = dyn Fn(Option<&str>, Option<&str>, bool) -> anyhow::Result<u8> + Send + Sync;
+type Attach = dyn Fn(Option<&str>, Option<&str>, bool) -> bmux_error::Result<u8> + Send + Sync;
 #[derive(Clone)]
 pub struct TerminalClient {
     /// Poll standalone I/O on the runtime owning the selected transport.
-    pub drive: for<'a> fn(CommandFuture<'a>) -> anyhow::Result<u8>,
+    pub drive: for<'a> fn(CommandFuture<'a>) -> bmux_error::Result<u8>,
     pub connect_if_running:
-        Arc<dyn Fn(&'static str) -> anyhow::Result<Option<BmuxClient>> + Send + Sync>,
+        Arc<dyn Fn(&'static str) -> bmux_error::Result<Option<BmuxClient>> + Send + Sync>,
     pub attach: Arc<Attach>,
-    pub detach: Arc<dyn Fn() -> anyhow::Result<u8> + Send + Sync>,
-    pub map_error: fn(ClientError) -> anyhow::Error,
+    pub detach: Arc<dyn Fn() -> bmux_error::Result<u8> + Send + Sync>,
+    pub map_error: fn(ClientError) -> bmux_error::Error,
 }
 
 /// Bind a standalone invocation to its selected transport.
@@ -91,7 +91,7 @@ pub(super) fn run_terminal_command(
                     let target = args
                         .iter()
                         .find(|s| s.as_str() != "--force-local")
-                        .ok_or_else(|| anyhow::anyhow!("missing session target"))?;
+                        .ok_or_else(|| bmux_error::err!("missing session target"))?;
                     kill::run_session_kill(target, force, client).await
                 }
             }))

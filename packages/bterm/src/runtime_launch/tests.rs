@@ -85,7 +85,7 @@ fn service_incompatibility_is_not_optional_absence_or_starting() {
         bmux_ipc::ErrorCode::ServiceIncompatible,
         bmux_ipc::ErrorCode::UnsupportedRepresentation,
     ] {
-        let error = anyhow::Error::new(bmux_client::ClientError::ServerError {
+        let error = bmux_error::Error::new(bmux_client::ClientError::ServerError {
             code,
             message: "unsupported selected contract".into(),
         })
@@ -96,7 +96,7 @@ fn service_incompatibility_is_not_optional_absence_or_starting() {
         );
     }
     for code in [bmux_ipc::ErrorCode::NotFound, bmux_ipc::ErrorCode::Internal] {
-        let error = anyhow::Error::new(bmux_client::ClientError::ServerError {
+        let error = bmux_error::Error::new(bmux_client::ClientError::ServerError {
             code,
             message: "ServiceIncompatible is only text".into(),
         });
@@ -726,7 +726,7 @@ fn launch_failure_classification_sees_client_errors_behind_context() {
     use bmux_client::ClientError;
     use bmux_ipc::transport::IpcTransportError;
     let io = |kind| {
-        anyhow::Error::new(ClientError::Transport(IpcTransportError::Io(
+        bmux_error::Error::new(ClientError::Transport(IpcTransportError::Io(
             std::io::Error::from(kind),
         )))
         .context("connecting")
@@ -740,9 +740,9 @@ fn launch_failure_classification_sees_client_errors_behind_context() {
     assert!(!retryable_disconnect(&io(
         std::io::ErrorKind::PermissionDenied
     )));
-    assert!(!retryable_disconnect(&anyhow::anyhow!("plain")));
+    assert!(!retryable_disconnect(&bmux_error::err!("plain")));
 
-    let refused = anyhow::Error::new(ClientError::ServerError {
+    let refused = bmux_error::Error::new(ClientError::ServerError {
         code: bmux_ipc::ErrorCode::ServiceIncompatible,
         message: "provider too old".to_string(),
     })

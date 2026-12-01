@@ -1,5 +1,5 @@
 //! Explicit executable-input approval. Deck parsing and component build never call this.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_presenter::{Block, BlockKind, Deck};
 use std::{
     collections::BTreeMap,

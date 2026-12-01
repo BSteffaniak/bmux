@@ -5,7 +5,7 @@ use crate::connection::{
     write_server_runtime_metadata,
 };
 use crate::input::{InputProcessor, Keymap, RuntimeAction};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, push_process_config_overrides};
 use std::time::{Duration, Instant};
@@ -111,7 +111,7 @@ use server_runtime::{
 
 /// Re-export of [`server_runtime::is_pid_running`] for cross-module callers
 /// (e.g. `crate::connection`).
-pub fn is_pid_running_crate(pid: u32) -> anyhow::Result<bool> {
+pub fn is_pid_running_crate(pid: u32) -> bmux_error::Result<bool> {
     server_runtime::is_pid_running(pid)
 }
 use session_cli::attach_quit_failure_status;

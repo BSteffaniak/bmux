@@ -1,5 +1,5 @@
 use ab_glyph::{Font, FontArc, FontVec, PxScale, ScaleFont, point};
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_fonts::FontPreset;
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent,
@@ -188,7 +188,7 @@ fn export_recording_for_recording_dir(
     show_progress: bool,
 ) -> Result<()> {
     if !recording_dir.exists() {
-        anyhow::bail!("recording not found: {recording_id}")
+        bmux_error::bail!("recording not found: {recording_id}")
     }
     ensure_supported_manifest(recording_dir)?;
 
@@ -200,7 +200,7 @@ fn export_recording_for_recording_dir(
         match infer_display_track_client(recording_dir) {
             InferredClient::One(id) => id,
             InferredClient::Multiple(ids) => {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "multiple display tracks found; pass --view-client with one of: {}",
                     ids.iter()
                         .map(std::string::ToString::to_string)
@@ -209,14 +209,14 @@ fn export_recording_for_recording_dir(
                 );
             }
             InferredClient::None => {
-                anyhow::bail!("no display tracks found in recording; cannot export");
+                bmux_error::bail!("no display tracks found in recording; cannot export");
             }
         }
     };
 
     let events = load_display_track_events(recording_dir, selected_client)?;
     if events.is_empty() {
-        anyhow::bail!(
+        bmux_error::bail!(
             "display track is empty for client {selected_client}; cannot export exact-view media"
         )
     }
@@ -303,7 +303,7 @@ fn ensure_supported_manifest(recording_dir: &Path) -> Result<()> {
             )
         })?;
     if manifest.summary.format_version != RECORDING_FORMAT_VERSION {
-        anyhow::bail!(
+        bmux_error::bail!(
             "recording format version {} is unsupported; expected {}. re-record with current bmux",
             manifest.summary.format_version,
             RECORDING_FORMAT_VERSION
@@ -348,8 +348,8 @@ fn resolve_recording_dir(recordings_root: &Path, value: &str) -> Result<(Uuid, P
 
     match matches.as_slice() {
         [(id, path)] => Ok((*id, path.clone())),
-        [] => anyhow::bail!("no recording matches id prefix '{value}'"),
-        _ => anyhow::bail!("recording id prefix '{value}' is ambiguous"),
+        [] => bmux_error::bail!("no recording matches id prefix '{value}'"),
+        _ => bmux_error::bail!("recording id prefix '{value}' is ambiguous"),
     }
 }
 
@@ -408,9 +408,9 @@ fn load_display_track_events(
     let bytes = std::fs::read(&path)
         .with_context(|| format!("failed reading display track {}", path.display()))?;
     let result = read_frames(&bytes)
-        .map_err(|e| anyhow::anyhow!("failed parsing display track {}: {e}", path.display()))?;
+        .map_err(|e| bmux_error::err!("failed parsing display track {}: {e}", path.display()))?;
     if result.bytes_remaining > 0 {
-        anyhow::bail!(
+        bmux_error::bail!(
             "display track {} is incomplete: {} trailing bytes; refusing partial export",
             path.display(),
             result.bytes_remaining
@@ -453,13 +453,13 @@ fn resolve_export_cell_metrics(
     cell_height: Option<u16>,
 ) -> Result<CellMetrics> {
     if cell_size.is_some_and(|(w, h)| w == 0 || h == 0) {
-        anyhow::bail!("--cell-size values must be greater than zero")
+        bmux_error::bail!("--cell-size values must be greater than zero")
     }
     if cell_width.is_some_and(|value| value == 0) {
-        anyhow::bail!("--cell-width must be greater than zero")
+        bmux_error::bail!("--cell-width must be greater than zero")
     }
     if cell_height.is_some_and(|value| value == 0) {
-        anyhow::bail!("--cell-height must be greater than zero")
+        bmux_error::bail!("--cell-height must be greater than zero")
     }
 
     let (size_width, size_height) = cell_size.unwrap_or((0, 0));
@@ -616,7 +616,7 @@ fn infer_export_terminal_bounds(events: &[DisplayTrackEnvelope]) -> Result<(u16,
         return Ok((stream_cols.max(cursor_cols), stream_rows.max(cursor_rows)));
     }
 
-    anyhow::bail!(
+    bmux_error::bail!(
         "recording export cannot infer terminal bounds: display track is missing resize events and stream-opened grid metrics"
     )
 }
@@ -747,7 +747,7 @@ fn parse_cursor_color(value: &str) -> Result<Option<(u8, u8, u8)>> {
         return Ok(None);
     }
     let Some(rgb) = parse_rgb_color(trimmed) else {
-        anyhow::bail!("invalid cursor color '{value}'; expected auto or a color value")
+        bmux_error::bail!("invalid cursor color '{value}'; expected auto or a color value")
     };
     Ok(Some(rgb))
 }
@@ -1482,7 +1482,7 @@ fn export_recording_gif(
         if max_frames.is_some_and(|limit| index >= limit) {
             break;
         }
-        anyhow::ensure!(index < 1_000_000, "GIF sample limit exceeded");
+        bmux_error::ensure!(index < 1_000_000, "GIF sample limit exceeded");
         profiler.record_frame_considered();
         let apply_started_at = profiler.stage_started();
         let mut frame_had_display_change = false;
@@ -1770,7 +1770,7 @@ fn export_recording_gif(
     profiler.finish(processed_frame_events, emitted_frames);
 
     if emitted_frames == 0 || processed_frame_events == 0 {
-        anyhow::bail!("no drawable frame events found in display track")
+        bmux_error::bail!("no drawable frame events found in display track")
     }
     if let Some(path) = export_metadata {
         let metadata_path = PathBuf::from(path);
@@ -2562,7 +2562,7 @@ impl ResvgFrameRenderer {
         let tree = usvg::Tree::from_str(&self.svg, &self.options_usvg)
             .context("failed to parse SVG frame")?;
         let mut pixmap = tiny_skia::Pixmap::new(self.width_u32, self.height_u32)
-            .ok_or_else(|| anyhow::anyhow!("failed to allocate pixmap for SVG frame"))?;
+            .ok_or_else(|| bmux_error::err!("failed to allocate pixmap for SVG frame"))?;
         resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
         Ok(pixmap.take())
     }
@@ -3111,10 +3111,10 @@ fn build_render_options(
     font_path: &[String],
 ) -> Result<RenderOptions> {
     if font_size.is_some_and(|value| value <= 0.0) {
-        anyhow::bail!("--font-size must be greater than zero")
+        bmux_error::bail!("--font-size must be greater than zero")
     }
     if line_height.is_some_and(|value| value <= 0.0) {
-        anyhow::bail!("--line-height must be greater than zero")
+        bmux_error::bail!("--line-height must be greater than zero")
     }
     let font_families = font_family
         .map(parse_csv_values)
@@ -3475,7 +3475,7 @@ fn parse_palette_default_override(
         return Ok(None);
     }
     let Some(rgb) = parse_rgb_color(trimmed) else {
-        anyhow::bail!("invalid {field_name} '{raw}'; expected auto or a color value")
+        bmux_error::bail!("invalid {field_name} '{raw}'; expected auto or a color value")
     };
     Ok(Some(rgb))
 }
@@ -3489,13 +3489,13 @@ fn parse_palette_color_overrides(values: &[String]) -> Result<Vec<PaletteOverrid
 
 fn parse_palette_color_override(value: &str) -> Result<PaletteOverride> {
     let (index_raw, color_raw) = value.split_once('=').ok_or_else(|| {
-        anyhow::anyhow!("invalid palette override '{value}'; expected INDEX=COLOR")
+        bmux_error::err!("invalid palette override '{value}'; expected INDEX=COLOR")
     })?;
     let index = parse_palette_index(index_raw.trim())
-        .ok_or_else(|| anyhow::anyhow!("invalid palette index '{index_raw}'; expected 0..255"))?;
+        .ok_or_else(|| bmux_error::err!("invalid palette index '{index_raw}'; expected 0..255"))?;
     let color = color_raw.trim();
     let rgb = parse_rgb_color(color).ok_or_else(|| {
-        anyhow::anyhow!("invalid palette color '{color_raw}'; expected a color value")
+        bmux_error::err!("invalid palette color '{color_raw}'; expected a color value")
     })?;
     Ok((index, rgb))
 }

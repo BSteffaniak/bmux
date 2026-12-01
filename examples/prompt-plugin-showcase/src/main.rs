@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_cli::attach;
 use bmux_client::BmuxClient;
 use bmux_sandbox_harness::SandboxHarness;
@@ -30,7 +30,7 @@ async fn typed_new_session(client: &mut BmuxClient, name: Option<String>) -> Res
     > = bmux_codec::from_positional_bytes(&bytes).context("decoding new-session response")?;
     outcome
         .map(|ack| ack.id)
-        .map_err(|err| anyhow::anyhow!("new-session failed: {err:?}"))
+        .map_err(|err| bmux_error::err!("new-session failed: {err:?}"))
 }
 
 #[switchy_async::main]

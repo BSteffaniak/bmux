@@ -201,7 +201,7 @@ fn layout_from_snapshot(node: &PaneRuntimeSnapshotV1Layout) -> PaneLayoutNode {
 /// Stateful-plugin participant that marshals the pane-runtime plugin's
 /// runtime into a [`PaneRuntimeSnapshotV1`].
 pub struct PaneRuntimeStateful {
-    freeze: Box<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
+    freeze: Box<dyn Fn() -> bmux_error::Result<()> + Send + Sync>,
     host: crate::runtime::PaneRuntimeHost,
 }
 
@@ -212,7 +212,7 @@ impl PaneRuntimeStateful {
     /// pane-runtime plugin activation after the manager has been constructed.
     pub(crate) fn register(
         host: &crate::runtime::PaneRuntimeHost,
-        freeze: impl Fn() -> anyhow::Result<()> + Send + Sync + 'static,
+        freeze: impl Fn() -> bmux_error::Result<()> + Send + Sync + 'static,
     ) {
         let participant = Self {
             freeze: Box::new(freeze),
@@ -236,7 +236,7 @@ impl PaneRuntimeStateful {
 /// pane-runtime payload for persistence.
 fn build_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
-) -> anyhow::Result<PaneRuntimeSnapshotV1> {
+) -> bmux_error::Result<PaneRuntimeSnapshotV1> {
     let sessions = host.session_handle().0.list_sessions();
     let runtime_manager = host.session_runtime_handle();
     let padding_overrides = host
@@ -328,7 +328,7 @@ fn build_pane_runtime_payload(
 
     Ok(PaneRuntimeSnapshotV1 {
         managed_target_identity: crate::runtime::managed_target_identity(host)
-            .map_err(anyhow::Error::msg)?,
+            .map_err(bmux_error::Error::msg)?,
         sessions: out,
     })
 }
@@ -338,8 +338,8 @@ fn build_pane_runtime_payload(
 /// sessions-plugin participant's responsibility, restored earlier in
 /// the envelope iteration), reconstruct the pane runtime via
 /// `SessionRuntimeManager::restore_runtime`.
-fn validate_snapshot_owner(recorded: Option<&str>, selected: Option<&str>) -> anyhow::Result<()> {
-    anyhow::ensure!(
+fn validate_snapshot_owner(recorded: Option<&str>, selected: Option<&str>) -> bmux_error::Result<()> {
+    bmux_error::ensure!(
         recorded == selected,
         "pane snapshot belongs to a legacy or different managed target; retained authority requires explicit recovery, not replay"
     );
@@ -492,11 +492,11 @@ fn first_leaf(layout: &PaneRuntimeSnapshotV1Layout) -> Option<Uuid> {
 fn validate_payload_restore(
     host: &crate::runtime::PaneRuntimeHost,
     payload: &PaneRuntimeSnapshotV1,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     validate_snapshot_owner(
         payload.managed_target_identity.as_deref(),
         crate::runtime::managed_target_identity(host)
-            .map_err(anyhow::Error::msg)?
+            .map_err(bmux_error::Error::msg)?
             .as_deref(),
     )
 }
@@ -506,7 +506,7 @@ fn validate_payload_restore(
 fn apply_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
     payload: &PaneRuntimeSnapshotV1,
-) -> anyhow::Result<Vec<Uuid>> {
+) -> bmux_error::Result<Vec<Uuid>> {
     validate_payload_restore(host, payload)?;
     let (restorable, skipped) = restorable(payload);
     let session_manager = host.session_handle();
@@ -520,7 +520,7 @@ fn apply_pane_runtime_payload(
 
     for entry in &payload.sessions {
         if entry.panes.is_empty() {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "pane-runtime snapshot for session {} contains no panes",
                 entry.session_id
             );
@@ -541,7 +541,7 @@ fn apply_pane_runtime_payload(
         // in the session manager. If it doesn't, skip — there's no
         // owning session to attach the runtime to.
         if !session_manager.0.contains(session_id) {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "pane-runtime restore dependency missing owning session {}",
                 entry.session_id
             );
@@ -593,7 +593,7 @@ fn apply_pane_runtime_payload(
                 },
             )
             .map_err(|error| {
-                anyhow::anyhow!(
+                bmux_error::err!(
                     "failed restoring pane runtime for session {}: {error}",
                     entry.session_id
                 )
@@ -704,7 +704,7 @@ fn decode_pane_runtime_snapshot(
 pub(crate) fn persist_to(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
-) -> anyhow::Result<Vec<(Uuid, Vec<Uuid>)>> {
+) -> bmux_error::Result<Vec<(Uuid, Vec<Uuid>)>> {
     let payload = build_pane_runtime_payload(host)?;
     crate::atomic_state::commit(path, &payload)?;
     Ok(payload_panes(&payload))
@@ -722,7 +722,7 @@ pub(crate) fn restore_from(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
     insert_session: impl Fn(Uuid),
-) -> anyhow::Result<(Vec<(Uuid, Vec<Uuid>)>, Vec<Uuid>)> {
+) -> bmux_error::Result<(Vec<(Uuid, Vec<Uuid>)>, Vec<Uuid>)> {
     let bytes = match switchy_fs::sync::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -284,7 +284,7 @@ mod tests {
             let interrupted = Uuid::new_v4();
             assert!(
                 store
-                    .record_input_once(run, interrupted, || anyhow::bail!(
+                    .record_input_once(run, interrupted, || bmux_error::bail!(
                         "interrupted original owner"
                     ))
                     .is_err()

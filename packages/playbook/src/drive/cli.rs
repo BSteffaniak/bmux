@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use bmux_error::{Context as _, Result, bail};
 use clap::{Args, Parser, Subcommand};
 
 use super::{
@@ -299,7 +299,7 @@ impl StartArgs {
             let (key, value) = entry
                 .split_once('=')
                 .with_context(|| format!("--env {entry}: expected KEY=VALUE"))?;
-            anyhow::ensure!(!key.is_empty(), "--env {entry}: empty variable name");
+            bmux_error::ensure!(!key.is_empty(), "--env {entry}: empty variable name");
             env.insert(key.to_owned(), value.to_owned());
         }
         Ok(StartOptions {
@@ -347,7 +347,7 @@ pub fn parse_size(size: &str) -> Result<(u16, u16)> {
         .trim()
         .parse()
         .with_context(|| format!("invalid size '{size}'"))?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         (2..=1000).contains(&cols) && (2..=1000).contains(&rows),
         "size {size} must be between 2x2 and 1000x1000"
     );
@@ -364,7 +364,7 @@ pub fn parse_script_command(words: &[String]) -> Result<Command> {
     }
     Line::try_parse_from(words)
         .map(|line| line.command)
-        .map_err(|error| anyhow::anyhow!("{}", error.render().to_string().trim()))
+        .map_err(|error| bmux_error::err!("{}", error.render().to_string().trim()))
 }
 
 /// Whether a command can appear in a script.

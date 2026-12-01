@@ -134,7 +134,7 @@ impl Read for BootstrapReader {
 
 /// Closing a retired console can synchronously wait for its output drain.
 /// Keep it off the executor; the independent reader remains the sole EOF owner.
-pub(super) async fn close_retired_console<T: Send + 'static>(console: T) -> anyhow::Result<()> {
+pub(super) async fn close_retired_console<T: Send + 'static>(console: T) -> bmux_error::Result<()> {
     switchy_async::task::spawn_blocking(move || drop(console)).await?;
     Ok(())
 }

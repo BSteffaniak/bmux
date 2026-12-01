@@ -13,7 +13,7 @@ mod echo;
 #[path = "echo_windows.rs"]
 mod echo;
 
-use anyhow::{Result, bail, ensure};
+use bmux_error::{Result, bail, ensure};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
 use std::io::{BufRead, IsTerminal, Read, Write};
 
@@ -52,7 +52,7 @@ pub async fn blocking<T: Send + 'static>(
 ) -> Result<T> {
     bmux_plugin_sdk::rt::spawn_blocking_named("connections-command", work)
         .await
-        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .map_err(|error| bmux_error::err!("{error}"))?
 }
 
 /// Read one bounded line from stdin after printing `label` to stderr. With
@@ -79,7 +79,7 @@ pub fn prompt(label: &str, secret: bool) -> Result<String> {
     if bytes.is_empty() {
         bail!("no input");
     }
-    let line = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("input must be UTF-8"))?;
+    let line = String::from_utf8(bytes).map_err(|_| bmux_error::err!("input must be UTF-8"))?;
     Ok(line.trim().to_owned())
 }
 

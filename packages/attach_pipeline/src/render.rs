@@ -6,12 +6,12 @@ use crate::types::{
     PaneScrollbackViews, TerminalGraphicPlacementSignature, TerminalGraphicSourceSignature,
     TerminalGraphicsCache,
 };
-use anyhow::{Context, Result};
 use bmux_appearance::{
     RuntimeAppearance, RuntimeContentBlend, RuntimeContentEffect, RuntimeContentEffectBgPredicate,
     RuntimeContentEffectScope,
 };
 use bmux_attach_layout_protocol::{AttachFocusTarget, AttachScene, AttachSurfaceKind, PaneSummary};
+use bmux_error::{Context, Result};
 use bmux_plugin::TerminalGraphicFill;
 use bmux_plugin::render_paint::clip_extension_rect;
 use bmux_plugin::{

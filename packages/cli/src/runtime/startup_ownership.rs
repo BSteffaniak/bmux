@@ -15,10 +15,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-#[cfg(unix)]
-use anyhow::bail;
-use anyhow::{Context, Result, ensure};
 use bmux_config::ConfigPaths;
+#[cfg(unix)]
+use bmux_error::bail;
+use bmux_error::{Context, Result, ensure};
 
 const CLAIM_NAME: &str = "server-lifetime.lock";
 
@@ -53,8 +53,8 @@ impl Drop for StartupOwnership {
 pub(super) fn inherit_companion_startup_fence(
     paths: &bmux_config::ConfigPaths,
     foreground_internal: bool,
-) -> anyhow::Result<Option<File>> {
-    use anyhow::{Context as _, ensure};
+) -> bmux_error::Result<Option<File>> {
+    use bmux_error::{Context as _, ensure};
     let protocol = std::env::var_os("BMUX_COMPANION_STARTUP_LOCK_PROTOCOL");
     let selected = std::env::var_os("BMUX_COMPANION_STARTUP_LOCK");
     if protocol.is_none() && selected.is_none() {
@@ -108,7 +108,7 @@ pub(super) fn inherit_companion_startup_fence(
         Ok(Some(file))
     }
     #[cfg(not(unix))]
-    anyhow::bail!("inherited companion startup fences are unsupported on this platform")
+    bmux_error::bail!("inherited companion startup fences are unsupported on this platform")
 }
 
 /// Verify inherited digest claims before any plugin may advertise them. Keep
@@ -136,12 +136,12 @@ pub(super) fn attest_managed_executable(foreground_internal: bool) -> Result<Opt
         Ok(None)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    anyhow::bail!("managed executing-image attestation is unsupported on this platform")
+    bmux_error::bail!("managed executing-image attestation is unsupported on this platform")
 }
 
 #[cfg(target_os = "macos")]
 mod macos_attestation {
-    use anyhow::{Context as _, Result, ensure};
+    use bmux_error::{Context as _, Result, ensure};
     use serde::{Deserialize, Serialize};
     use sha2::{Digest as _, Sha256};
     use std::collections::BTreeSet;
@@ -465,7 +465,7 @@ impl StartupOwnership {
                 let mut file = self
                     .claim_file
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("lifetime claim poisoned"))?;
+                    .map_err(|_| bmux_error::err!("lifetime claim poisoned"))?;
                 ensure!(
                     file.metadata()?.len() <= 128,
                     "oversized endpoint ownership receipt"
@@ -530,7 +530,7 @@ impl StartupOwnership {
                 Err(error) => {
                     Err(error).context("named pipe is busy or uncertain; refusing replacement")
                 }
-                Ok(_) => anyhow::bail!("selected named pipe is live; refusing replacement"),
+                Ok(_) => bmux_error::bail!("selected named pipe is live; refusing replacement"),
             }
         })
         .await
@@ -549,7 +549,7 @@ impl StartupOwnership {
         let file = self
             .claim_file
             .lock()
-            .map_err(|_| anyhow::anyhow!("lifetime claim poisoned"))?;
+            .map_err(|_| bmux_error::err!("lifetime claim poisoned"))?;
         let metadata = file.metadata().context("inspect runtime lifetime claim")?;
         drop(file);
         ensure!(
@@ -597,7 +597,7 @@ impl StartupOwnership {
             let mut file = self
                 .claim_file
                 .lock()
-                .map_err(|_| anyhow::anyhow!("lifetime claim poisoned"))?;
+                .map_err(|_| bmux_error::err!("lifetime claim poisoned"))?;
             file.seek(SeekFrom::Start(0))?;
             file.set_len(0)?;
             writeln!(

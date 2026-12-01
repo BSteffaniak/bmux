@@ -4,9 +4,9 @@
 //! explicitly selected runtime. The executors attach against that runtime's
 //! config and paths instead of re-resolving ambient process configuration.
 
-use anyhow::Result;
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::Result;
 use std::time::Duration;
 
 use super::plugin_runtime::RuntimeCommandState;
@@ -33,7 +33,7 @@ pub(super) fn run_selected_with_target(
                 web_only,
                 ..
             } => {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     observer_socket.is_none() && !*web && !*web_only && web_assets.is_none(),
                     "attach observer and browser mirroring are not available on the selected command path; run `bmux attach` directly"
                 );
@@ -46,14 +46,16 @@ pub(super) fn run_selected_with_target(
                 ))
                 .await
             }
-            _ => anyhow::bail!("selected attach executor received another command"),
+            _ => bmux_error::bail!("selected attach executor received another command"),
         }
     };
     match switchy_async::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
             switchy_async::task::block_in_place(|| handle.block_on(run)).map(i32::from)
         }
-        Ok(_) => anyhow::bail!("selected attach executor requires a blocking execution context"),
+        Ok(_) => {
+            bmux_error::bail!("selected attach executor requires a blocking execution context")
+        }
         Err(_) => switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?

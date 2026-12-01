@@ -1,9 +1,9 @@
-use anyhow::Result;
 use bmux_client::{
     AttachProvider, AttachProviderBackend, AttachProviderError, AttachProviderFuture,
     AttachProviderRegistration, AttachProviderRegistrationError, AttachProviderRegistry,
     AttachProviderSession, AttachTarget, ResolvedAttachTarget,
 };
+use bmux_error::Result;
 use std::any::Any;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -158,7 +158,7 @@ impl ResolvedProviderAttach {
                 match session.backend {
                     bmux_client::AttachProviderBackend::Session(session) => Ok(session),
                     bmux_client::AttachProviderBackend::Legacy(_) => {
-                        anyhow::bail!("attach provider reopened as a server attachment")
+                        bmux_error::bail!("attach provider reopened as a server attachment")
                     }
                 }
             }
@@ -173,7 +173,7 @@ impl ResolvedProviderAttach {
         self.provider
             .open(self.resolved, resume, context)
             .await
-            .map_err(anyhow::Error::from)
+            .map_err(bmux_error::Error::from)
     }
 }
 
@@ -182,8 +182,8 @@ pub fn resolve(target: Option<&str>) -> Result<ResolvedProviderAttach> {
     let target = AttachTarget::parse(target.unwrap_or_default());
     let provider = host_registry()
         .resolve(&target)
-        .map_err(anyhow::Error::from)?;
-    let resolved = provider.resolve(&target).map_err(anyhow::Error::from)?;
+        .map_err(bmux_error::Error::from)?;
+    let resolved = provider.resolve(&target).map_err(bmux_error::Error::from)?;
     Ok(ResolvedProviderAttach { provider, resolved })
 }
 

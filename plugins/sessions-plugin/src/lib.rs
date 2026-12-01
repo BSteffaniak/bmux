@@ -102,31 +102,31 @@ impl SessionManagerReader for SessionManagerAdapter {
 }
 
 impl SessionManagerWriter for SessionManagerAdapter {
-    fn create_session(&self, name: Option<String>) -> anyhow::Result<SessionId> {
+    fn create_session(&self, name: Option<String>) -> bmux_error::Result<SessionId> {
         self.inner
             .write()
-            .map_err(|_| anyhow::anyhow!("session-manager lock poisoned"))?
+            .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?
             .create_session(name)
     }
 
-    fn insert_session(&self, session: Session) -> anyhow::Result<()> {
+    fn insert_session(&self, session: Session) -> bmux_error::Result<()> {
         self.inner
             .write()
-            .map_err(|_| anyhow::anyhow!("session-manager lock poisoned"))?
+            .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?
             .insert_session(session)
     }
 
-    fn rename_session(&self, session_id: SessionId, name: String) -> anyhow::Result<()> {
+    fn rename_session(&self, session_id: SessionId, name: String) -> bmux_error::Result<()> {
         self.inner
             .write()
-            .map_err(|_| anyhow::anyhow!("session-manager lock poisoned"))?
+            .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?
             .rename_session(session_id, name)
     }
 
-    fn remove_session(&self, session_id: SessionId) -> anyhow::Result<()> {
+    fn remove_session(&self, session_id: SessionId) -> bmux_error::Result<()> {
         self.inner
             .write()
-            .map_err(|_| anyhow::anyhow!("session-manager lock poisoned"))?
+            .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?
             .remove_session(&session_id)
     }
 

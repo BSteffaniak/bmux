@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::RecordStore;
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};

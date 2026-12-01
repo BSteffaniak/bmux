@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent, write_frame,
 };
@@ -166,13 +166,13 @@ struct CaptureFailure {
 }
 
 impl CaptureFailure {
-    fn error(&self) -> Option<anyhow::Error> {
+    fn error(&self) -> Option<bmux_error::Error> {
         self.cause
             .get()
-            .map(|cause| anyhow::anyhow!("display capture incomplete: {cause}"))
+            .map(|cause| bmux_error::err!("display capture incomplete: {cause}"))
     }
 
-    fn fail(&self, error: &anyhow::Error) {
+    fn fail(&self, error: &bmux_error::Error) {
         if self.cause.set(format!("{error:#}")).is_ok() {
             tracing::warn!(error = %error, "display capture degraded; recording incomplete; capture writes stopped");
         }
@@ -308,7 +308,7 @@ impl DisplayCaptureWriter {
         }
         if self.queued_commands.load(Ordering::Relaxed) >= DISPLAY_CAPTURE_QUEUE_CAPACITY {
             self.failure
-                .fail(&anyhow::anyhow!("display capture queue capacity exceeded"));
+                .fail(&bmux_error::err!("display capture queue capacity exceeded"));
             return false;
         }
         true
@@ -356,7 +356,7 @@ impl DisplayCaptureWriter {
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
-            return Err(anyhow::anyhow!("display capture writer thread panicked"));
+            return Err(bmux_error::err!("display capture writer thread panicked"));
         }
         result
     }
@@ -410,7 +410,7 @@ impl DisplayCaptureWriter {
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.queued_commands.fetch_sub(1, Ordering::Relaxed);
                 self.failure
-                    .fail(&anyhow::anyhow!("display capture writer is closed"));
+                    .fail(&bmux_error::err!("display capture writer is closed"));
                 self.failure.report_once()
             }
         }
@@ -418,7 +418,7 @@ impl DisplayCaptureWriter {
 
     fn record_dropped_event(&self) {
         self.failure
-            .fail(&anyhow::anyhow!("display capture queue capacity exceeded"));
+            .fail(&bmux_error::err!("display capture queue capacity exceeded"));
     }
 }
 
@@ -510,7 +510,7 @@ impl DisplaySegmentWriter {
             .as_mut()
             .context("display capture output stopped")?;
         write_frame(writer, &envelope)
-            .map_err(|e| anyhow::anyhow!("display track write_frame failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("display track write_frame failed: {e}"))?;
         Ok(RecordOutcome::Written)
     }
 

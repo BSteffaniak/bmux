@@ -1,7 +1,7 @@
 use std::io::{Stdout, stdout};
 use std::time::Duration;
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 use bmux_tui::event::Event;
 use bmux_tui::geometry::{Rect, Size};
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
 
 fn combine_restoration(result: Result<()>, restoration: Result<()>) -> Result<()> {
     match (result, restoration) {
-        (Err(error), Err(cleanup)) => Err(anyhow::anyhow!(
+        (Err(error), Err(cleanup)) => Err(bmux_error::err!(
             "{error}; restoration also failed: {cleanup}"
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),

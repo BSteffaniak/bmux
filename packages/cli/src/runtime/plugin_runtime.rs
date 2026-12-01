@@ -6,8 +6,8 @@ pub(super) mod recording_binding;
 mod selected;
 pub(super) use selected::ProductionPlugin;
 
-use anyhow::{Context, Result};
 use bmux_config::{BmuxConfig, ConfigPaths, PluginSourceConfig};
+use bmux_error::{Context, Result};
 use bmux_plugin::{PluginManifest, PluginRegistry, PluginRuntime, load_process_plugin};
 use bmux_plugin_sdk::{
     CURRENT_PLUGIN_ABI_VERSION, CURRENT_PLUGIN_API_VERSION, HostConnectionInfo, HostMetadata,
@@ -184,7 +184,7 @@ fn register_bundled_definition(
     plugin_id: &str,
     definition: bmux_plugin_sdk::definition::PluginDefinition,
 ) -> Result<String> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         definition.metadata.plugin_id == plugin_id,
         "bundled definition identity differs from declaration '{plugin_id}'"
     );
@@ -197,7 +197,7 @@ fn register_bundled_definition(
     // application registers it verbatim and never repairs contract metadata.
     let embedded = embedded.to_owned();
     if let Some(existing) = bmux_plugin::NativePluginLoader::registered_definition(plugin_id)? {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             existing.metadata() == &definition.metadata,
             "conflicting bundled definition for '{plugin_id}'"
         );
@@ -645,11 +645,11 @@ fn register_selected_dynamic_plugins(
             .with_context(|| format!("failed selecting source for plugin '{plugin_id}'"))?;
         if matches!(source, PluginSourceConfig::Dynamic { .. }) {
             let plugin = &selected.candidate().plugin;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 plugin.manifest.runtime == PluginRuntime::Native,
                 "selected dynamic plugin '{plugin_id}' must declare native runtime"
             );
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 registered_plugin_entry_exists(plugin),
                 "selected dynamic plugin '{plugin_id}' entry is not a file or is missing"
             );
@@ -709,7 +709,7 @@ fn inventory_component_role(
     let candidate = eligible
         .next()
         .with_context(|| format!("no candidates for '{plugin_id}'"))?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         eligible.next().is_none(),
         "ambiguous candidates for '{plugin_id}'; select an explicit manifest"
     );
@@ -1168,19 +1168,19 @@ fn validate_required_namespace_claim(
 ) -> Result<()> {
     let namespace = claim.namespace.trim();
     if namespace.is_empty() {
-        anyhow::bail!("plugins.routing.required_namespaces.namespace must not be empty");
+        bmux_error::bail!("plugins.routing.required_namespaces.namespace must not be empty");
     }
     let owner = command_registry
         .owner_for_namespace(namespace)
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "required namespace claim '{namespace}' is not owned by any enabled plugin"
             )
         })?;
     if let Some(expected_owner) = claim.owner.as_deref()
         && owner != expected_owner
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "required namespace claim '{namespace}' must be owned by plugin '{expected_owner}' (actual owner '{owner}')"
         );
     }
@@ -1192,10 +1192,10 @@ fn validate_required_path_claim(
     command_registry: &PluginCommandRegistry,
 ) -> Result<()> {
     if claim.path.is_empty() {
-        anyhow::bail!("plugins.routing.required_paths.path must not be empty");
+        bmux_error::bail!("plugins.routing.required_paths.path must not be empty");
     }
     if claim.path.iter().any(|segment| segment.trim().is_empty()) {
-        anyhow::bail!(
+        bmux_error::bail!(
             "plugins.routing.required_paths.path must not contain empty command segments"
         );
     }
@@ -1203,7 +1203,7 @@ fn validate_required_path_claim(
     let owner = command_registry
         .owner_for_path(&claim.path)
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            bmux_error::err!(
                 "required path claim '{}' is not owned by any enabled plugin",
                 claim.path.join(" ")
             )
@@ -1211,7 +1211,7 @@ fn validate_required_path_claim(
     if let Some(expected_owner) = claim.owner.as_deref()
         && owner != expected_owner
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "required path claim '{}' must be owned by plugin '{}' (actual owner '{}')",
             claim.path.join(" "),
             expected_owner,
@@ -1236,7 +1236,7 @@ pub(super) fn backend_enabled_plugins(
                 .component_roles
                 .contains(&bmux_plugin_sdk::definition::ComponentRole::Backend)
         {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !config.plugins.sources.contains_key(&id) && !config.plugins.enabled.contains(&id),
                 "plugin '{id}' was explicitly selected for server startup but does not export Backend; deploy its Frontend component in the attach host"
             );
@@ -1291,7 +1291,7 @@ pub(super) fn load_enabled_plugins(
             continue;
         }
         if explicitly_enabled.contains(plugin_id) {
-            anyhow::bail!("enabled plugin '{plugin_id}' disappeared during native load");
+            bmux_error::bail!("enabled plugin '{plugin_id}' disappeared during native load");
         }
         warn!("skipping bundled plugin '{plugin_id}' because it is no longer discoverable");
     }
@@ -1842,7 +1842,7 @@ fn ensure_typed_service_declared(
     }) {
         return Ok(());
     }
-    anyhow::bail!(
+    bmux_error::bail!(
         "plugin '{}' registered typed service capability='{}' kind='{kind:?}' interface='{}' but its effective declaration does not expose it; provide the interface from the plugin's BPDL world",
         plugin.declaration.id.as_str(),
         capability.as_str(),
@@ -2078,7 +2078,7 @@ pub(super) async fn activate_loaded_plugins(
             {
                 let _connection = enter_host_kernel_connection(connection_info.clone());
                 if let Err(cleanup) = plugin.deactivate_async(&context).await {
-                    return Err(anyhow::anyhow!(
+                    return Err(bmux_error::err!(
                         "activation failed for '{}': {error}; partial activation cleanup failed: {cleanup}",
                         plugin.declaration.id.as_str(),
                     ));
@@ -2214,7 +2214,7 @@ pub(super) async fn deactivate_loaded_plugins(
             failures.push(error.to_string());
         }
     }
-    anyhow::ensure!(
+    bmux_error::ensure!(
         failures.is_empty(),
         "background cleanup failed: {}",
         failures.join("; ")
@@ -2542,7 +2542,7 @@ async fn run_command_on_selected_target(
                             if let Err(error) = &result {
                                 connection_failure = Some(format!("selected command transport failed; no reconnect: {error}"));
                             }
-                            request.respond(result.map_err(anyhow::Error::from));
+                            request.respond(result.map_err(bmux_error::Error::from));
                             if connection_failure.is_some() { client = None; }
                         } else {
                             request.reject_unavailable(connection_failure.as_deref()
@@ -2752,7 +2752,7 @@ pub(super) fn plugin_command_policy_hints(
         .iter()
         .any(|enabled| enabled == plugin_id)
     {
-        anyhow::bail!(format_plugin_not_enabled_message(plugin_id));
+        bmux_error::bail!("{}", format_plugin_not_enabled_message(plugin_id));
     }
 
     let command = plugin
@@ -2761,7 +2761,7 @@ pub(super) fn plugin_command_policy_hints(
         .iter()
         .find(|entry| entry.name == command_name)
         .ok_or_else(|| {
-            anyhow::anyhow!("plugin '{plugin_id}' does not declare command '{command_name}'")
+            bmux_error::err!("plugin '{plugin_id}' does not declare command '{command_name}'")
         })?;
 
     Ok(PluginCommandPolicyHints {
@@ -2840,7 +2840,7 @@ fn bind_captured_command_route(
                 .map(bmux_plugin::enter_async_command_route)
         })
         .transpose()
-        .map_err(anyhow::Error::msg)
+        .map_err(bmux_error::Error::msg)
 }
 
 fn settle_command_cleanup<T>(work: impl std::future::Future<Output = T>) -> T {
@@ -2901,7 +2901,7 @@ fn run_plugin_command_internal_with_state(
     let enabled_plugins = state.enabled_plugins.clone();
 
     if !enabled_plugins.iter().any(|enabled| enabled == plugin_id) {
-        anyhow::bail!(format_plugin_not_enabled_message(plugin_id));
+        bmux_error::bail!("{}", format_plugin_not_enabled_message(plugin_id));
     }
     // Every entry point (CLI, keybinding, bridge, server) reaches the plugin
     // through this one place, so inline `--option=value` forms are accepted
@@ -2964,10 +2964,10 @@ fn run_plugin_command_internal_with_state(
         // preserves the full failure shape rather than only the
         // formatted message string the caller sees.
         tracing::Span::current().record("error", tracing::field::display(&error));
-        anyhow::anyhow!(format_plugin_command_run_error(
+        bmux_error::Error::msg(format_plugin_command_run_error(
             plugin_id,
             command_name,
-            &error
+            &error,
         ))
     })?;
     tracing::Span::current().record("status", status);
@@ -3123,7 +3123,7 @@ pub(in crate::runtime) fn with_activated_local_plugin<T>(
         if let Err(cleanup) = retire_command_local_plugin(&state, plugin, &loaded) {
             tracing::warn!(%plugin_id, %cleanup, "failed local plugin activation cleanup");
         }
-        return Err(anyhow::Error::from(error))
+        return Err(bmux_error::Error::from(error))
             .with_context(|| format!("plugin '{plugin_id}' activation failed"));
     }
     let result = work(&loaded);
@@ -3184,7 +3184,7 @@ fn block_on_command<T>(future: impl std::future::Future<Output = Result<T>>) -> 
         Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
             switchy_async::task::block_in_place(|| handle.block_on(future))
         }
-        Ok(_) => anyhow::bail!("plugin command requires a blocking execution context"),
+        Ok(_) => bmux_error::bail!("plugin command requires a blocking execution context"),
         Err(_) => switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -3251,7 +3251,7 @@ fn connections_definition(
         copy: Arc::new(move |text| {
             let _selected = SelectedCommandStateGuard::enter(&clipboard_state);
             super::attach::runtime::copy_text_with_clipboard_plugin(text).map_err(|e| {
-                anyhow::anyhow!(super::attach::runtime::format_clipboard_service_error(&e))
+                bmux_error::Error::msg(super::attach::runtime::format_clipboard_service_error(&e))
             })
         }),
         kiosk_attach: Arc::new(|grant| {
@@ -3323,7 +3323,7 @@ fn standalone_provider_definitions(
     definitions.insert(
         "bmux.cluster".to_string(),
         bmux_cluster_plugin::command_scoped_plugin_definition()
-            .map_err(|error| anyhow::anyhow!("cluster command definition invalid: {error}"))?,
+            .map_err(|error| bmux_error::err!("cluster command definition invalid: {error}"))?,
     );
     let _ = state;
     Ok(definitions)
@@ -3444,9 +3444,9 @@ pub(super) async fn run_external_plugin_command(args: &[String]) -> Result<u8> {
                     error.print()?;
                     return Ok(if error.use_stderr() { 2 } else { 0 });
                 }
-                return Err(anyhow::anyhow!(format_plugin_argument_validation_error(
-                    args, &error
-                )));
+                return Err(bmux_error::Error::msg(
+                    format_plugin_argument_validation_error(args, &error),
+                ));
             }
         };
     let resolve_us = resolve_started.elapsed().as_micros();
@@ -3609,7 +3609,7 @@ mod tests {
             request_tx.send(()).expect("request sibling service");
             response_rx
                 .recv_timeout(std::time::Duration::from_secs(2))
-                .map_err(anyhow::Error::from)?;
+                .map_err(bmux_error::Error::from)?;
             Ok(())
         });
         let service = async move {
@@ -5259,7 +5259,7 @@ allow_hyphen_values=true
 
     #[test]
     fn format_plugin_command_run_error_adds_policy_hint_when_denied() {
-        let error = anyhow::anyhow!("session policy denied for this operation");
+        let error = bmux_error::err!("session policy denied for this operation");
         let message = format_plugin_command_run_error("bmux.tabs", "kill", &error);
         assert!(message.contains("failed running plugin command 'bmux.tabs:kill'"));
         assert!(message.contains("operation denied by an active policy provider"));
@@ -5268,7 +5268,7 @@ allow_hyphen_values=true
 
     #[test]
     fn format_plugin_command_run_error_keeps_generic_failures_without_hint() {
-        let error = anyhow::anyhow!("unsupported service operation");
+        let error = bmux_error::err!("unsupported service operation");
         let message = format_plugin_command_run_error("bmux.permissions", "grant", &error);
         assert!(message.contains("failed running plugin command 'bmux.permissions:grant'"));
         assert!(!message.contains("operation denied by session policy"));
@@ -5309,7 +5309,7 @@ allow_hyphen_values=true
 
     #[test]
     fn format_plugin_argument_validation_error_adds_help_hint_for_missing_required() {
-        let error = anyhow::anyhow!("missing required option '--session'");
+        let error = bmux_error::err!("missing required option '--session'");
         let message = format_plugin_argument_validation_error(
             &["session".to_string(), "roles".to_string()],
             &error,
@@ -5321,7 +5321,7 @@ allow_hyphen_values=true
 
     #[test]
     fn format_plugin_argument_validation_error_keeps_non_required_errors_without_hint() {
-        let error = anyhow::anyhow!("unknown option '--wat'");
+        let error = bmux_error::err!("unknown option '--wat'");
         let message = format_plugin_argument_validation_error(
             &["session".to_string(), "roles".to_string()],
             &error,

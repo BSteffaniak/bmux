@@ -128,7 +128,12 @@ impl Sessions {
     }
 
     /// Open a session, ending any previous one.
-    pub fn open(&self, role: Role, name: Option<String>, ttl: Duration) -> anyhow::Result<Opened> {
+    pub fn open(
+        &self,
+        role: Role,
+        name: Option<String>,
+        ttl: Duration,
+    ) -> bmux_error::Result<Opened> {
         let ttl = ttl.clamp(Duration::from_secs(1), MAX_TTL);
         let secret = Secret::generate()?;
         let id = Uuid::new_v4().to_string();
@@ -245,12 +250,12 @@ impl Sessions {
     }
 
     /// The next queued event, or how long until the session expires.
-    fn poll_event(&self, session_id: &str) -> anyhow::Result<Result<Event, Duration>> {
+    fn poll_event(&self, session_id: &str) -> bmux_error::Result<Result<Event, Duration>> {
         let mut state = self.lock();
         let session = state
             .as_mut()
             .filter(|session| session.id == session_id)
-            .ok_or_else(|| anyhow::anyhow!("pairing session is no longer open"))?;
+            .ok_or_else(|| bmux_error::err!("pairing session is no longer open"))?;
         session.expire_if_due();
         let next = session.events.pop_front().map_or_else(
             || {
@@ -266,7 +271,7 @@ impl Sessions {
     }
 
     /// Wait up to `wait` for the next event of `session_id`.
-    pub async fn next_event(&self, session_id: &str, wait: Duration) -> anyhow::Result<Event> {
+    pub async fn next_event(&self, session_id: &str, wait: Duration) -> bmux_error::Result<Event> {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let notified = self.changed.notified();
@@ -287,18 +292,18 @@ impl Sessions {
     }
 
     /// Take a waiting request for the owner's decision.
-    pub fn take(&self, session_id: &str, request_id: &str) -> anyhow::Result<Approval> {
+    pub fn take(&self, session_id: &str, request_id: &str) -> bmux_error::Result<Approval> {
         let mut state = self.lock();
         let session = state
             .as_mut()
             .filter(|session| session.id == session_id && session.ended.is_none())
-            .ok_or_else(|| anyhow::anyhow!("pairing session is no longer open"))?;
+            .ok_or_else(|| bmux_error::err!("pairing session is no longer open"))?;
         session.expire_if_due();
-        anyhow::ensure!(session.ended.is_none(), "the pairing link expired");
+        bmux_error::ensure!(session.ended.is_none(), "the pairing link expired");
         let waiting = session
             .waiting
             .remove(request_id)
-            .ok_or_else(|| anyhow::anyhow!("that pairing request is no longer waiting"))?;
+            .ok_or_else(|| bmux_error::err!("that pairing request is no longer waiting"))?;
         let (name, role) = (session.name.clone(), session.role);
         drop(state);
         Ok(Approval {

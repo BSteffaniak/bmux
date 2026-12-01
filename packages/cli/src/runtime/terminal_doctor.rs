@@ -1,6 +1,6 @@
-use anyhow::{Context, Result};
 use bmux_cli_schema::TraceFamily;
 use bmux_config::{BmuxConfig, ConfigPaths, ResolvedTimeout, TerminfoAutoInstall};
+use bmux_error::{Context, Result};
 use std::io::{self, IsTerminal};
 use std::process::Command as ProcessCommand;
 
@@ -73,7 +73,7 @@ fn run_terminal_install_terminfo_configured(
         }
         Ok(0)
     } else {
-        anyhow::bail!("terminfo install completed but bmux-256color is still unavailable")
+        bmux_error::bail!("terminfo install completed but bmux-256color is still unavailable")
     }
 }
 
@@ -548,7 +548,7 @@ pub(super) fn install_bmux_terminfo() -> Result<()> {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../terminfo/bmux-256color.terminfo");
     if !source.exists() {
-        anyhow::bail!("terminfo source file not found at {}", source.display());
+        bmux_error::bail!("terminfo source file not found at {}", source.display());
     }
 
     let output = ProcessCommand::new("tic")
@@ -557,7 +557,7 @@ pub(super) fn install_bmux_terminfo() -> Result<()> {
         .output()
         .context("failed to execute tic")?;
     if !output.status.success() {
-        anyhow::bail!(
+        bmux_error::bail!(
             "tic failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
@@ -752,7 +752,7 @@ fn run_keymap_doctor_with_config(
     let resolved_timeout = config
         .keybindings
         .resolve_timeout()
-        .map_err(anyhow::Error::msg)
+        .map_err(bmux_error::Error::msg)
         .context("failed resolving keymap timeout")?;
     let keymap = crate::input::Keymap::from_parts_with_scroll(
         &config.keybindings.prefix,
@@ -841,7 +841,7 @@ fn run_keymap_doctor_with_config(
 }
 
 pub(super) fn run_keymap_explain(key: &str, mode: Option<&str>, as_json: bool) -> Result<u8> {
-    let config = BmuxConfig::load().map_err(|error| anyhow::anyhow!("{error}"))?;
+    let config = BmuxConfig::load().map_err(|error| bmux_error::err!("{error}"))?;
     let (_runtime_bindings, global_bindings, _scroll_bindings) =
         crate::runtime::attach::runtime::filtered_attach_keybindings(&config);
     let canonical = canonical_chord_key(key);

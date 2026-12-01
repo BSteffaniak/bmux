@@ -1,5 +1,5 @@
 //! Native caller command orchestration; generated services own BMUX integration.
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_presenter_plugin_api::{presenter_host_v1 as manage, presenter_host_v2 as trusted_manage};
 use std::{
@@ -59,7 +59,7 @@ pub(crate) async fn run(
                             .map(std::path::PathBuf::from)
                             .collect(),
                     )
-                    .map_err(anyhow::Error::msg)?,
+                    .map_err(bmux_error::Error::msg)?,
                 );
             }
             player._playbook_approval = approval;
@@ -71,9 +71,9 @@ pub(crate) async fn run(
                     player.browser = Some(Arc::clone(&browser));
                     let result = crate::player::run(player).await;
                     let browser = Arc::try_unwrap(browser)
-                        .map_err(|_| anyhow::anyhow!("browser lifecycle still shared"))?
+                        .map_err(|_| bmux_error::err!("browser lifecycle still shared"))?
                         .into_inner()
-                        .map_err(|_| anyhow::anyhow!("browser poisoned"))?;
+                        .map_err(|_| bmux_error::err!("browser poisoned"))?;
                     browser.shutdown().await;
                     result
                 }
@@ -101,11 +101,11 @@ pub(crate) async fn run(
                 let info = if options.allow_playbooks {
                     let readiness = bmux_playbook_plugin_api::playbook_state::client::lookup_preparation(
                         &mut client, "presenter-readiness".to_owned(),
-                    ).await.map_err(|error| anyhow::anyhow!(
+                    ).await.map_err(|error| bmux_error::err!(
                         "managed presentation playbook provider unavailable; no local fallback: {error}"
                     ))?;
                     if let Err(bmux_playbook_plugin_api::playbook_types::PlaybookError::Rejected { message }) = readiness {
-                        anyhow::ensure!(message.starts_with("preparation identity not found"),
+                        bmux_error::ensure!(message.starts_with("preparation identity not found"),
                             "managed playbook provider unavailable: {message}");
                     }
                     trusted_manage::client::start(
@@ -129,7 +129,7 @@ pub(crate) async fn run(
                     )
                     .await?
                 }
-                .map_err(anyhow::Error::msg)?;
+                .map_err(bmux_error::Error::msg)?;
                 println!("bmux:{} (run {})", info.id, info.run_id);
                 if let Some(browser) = browser {
                     let join = crate::cli::JoinOptions {
@@ -225,7 +225,8 @@ pub(crate) async fn run(
                         bmux_presenter_runtime::InteractionMode::Shared
                     };
                     let (participant, next) = {
-                        let mut host = host.lock().map_err(|_| anyhow::anyhow!("host poisoned"))?;
+                        let mut host =
+                            host.lock().map_err(|_| bmux_error::err!("host poisoned"))?;
                         let participant = host.authenticate(
                             bmux_presenter_runtime::protocol::PROTOCOL_VERSION,
                             Some(&presenter),
@@ -282,7 +283,7 @@ pub(crate) async fn run(
                             () = switchy_async::time::sleep(Duration::from_millis(300)), if reload => {
                                 let next = std::fs::metadata(&reload_source).and_then(|m| m.modified()).ok();
                                 if next != modified {
-                                    match crate::source::loaded(&reload_source).and_then(|loaded| reload_host.lock().map_err(|_| anyhow::anyhow!("host poisoned")).and_then(|mut host| crate::services::reload(&mut host, loaded))) {
+                                    match crate::source::loaded(&reload_source).and_then(|loaded| reload_host.lock().map_err(|_| bmux_error::err!("host poisoned")).and_then(|mut host| crate::services::reload(&mut host, loaded))) {
                                         Ok(()) => modified = next,
                                         Err(error) => eprintln!("reload rejected; last valid deck retained: {error}"),
                                     }
@@ -301,7 +302,7 @@ pub(crate) async fn run(
                     )
                     .await;
                     let _ = transport_stop.send(true);
-                    result.map_err(anyhow::Error::from)
+                    result.map_err(bmux_error::Error::from)
                 };
                 let result = if let Some(browser) = browser_task {
                     let (transport, browser) = switchy_async::join!(transport, browser);

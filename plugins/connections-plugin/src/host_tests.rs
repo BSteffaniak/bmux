@@ -104,7 +104,7 @@ async fn pair_device(
     fixture: &Fixture,
     manager: &Arc<ConnectionManager>,
     approve: bool,
-) -> anyhow::Result<crate::pairing::client::Paired> {
+) -> bmux_error::Result<crate::pairing::client::Paired> {
     pair_named(fixture, manager, "laptop", approve).await
 }
 
@@ -113,7 +113,7 @@ async fn pair_named(
     manager: &Arc<ConnectionManager>,
     name: &str,
     approve: bool,
-) -> anyhow::Result<crate::pairing::client::Paired> {
+) -> bmux_error::Result<crate::pairing::client::Paired> {
     let opened = blocking(|| {
         fixture
             .host

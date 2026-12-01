@@ -11,7 +11,7 @@
 //! from the link, and the host reads the device key from the connection.
 use crate::link::Secret;
 use crate::trust::Role;
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use switchy_uuid::Uuid;
@@ -181,7 +181,7 @@ pub async fn read_frame<T: for<'de> Deserialize<'de>>(
     ensure!(length <= MAX_FRAME, "pairing frame too large");
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("malformed pairing frame"))
+    serde_json::from_slice(&bytes).map_err(|_| bmux_error::err!("malformed pairing frame"))
 }
 
 #[cfg(test)]

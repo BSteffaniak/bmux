@@ -24,8 +24,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
 use bmux_client::BmuxClient;
+use bmux_error::{Context as _, Result, bail};
 use serde::Serialize;
 
 pub use lint::{Finding, LintReport, Severity};
@@ -300,7 +300,7 @@ impl Driver {
         let Some((program, args)) = options.command.split_first() else {
             bail!("no program given: `bmux drive start -- <program> [args...]`");
         };
-        anyhow::ensure!(
+        bmux_error::ensure!(
             (2..=1000).contains(&options.cols) && (2..=1000).contains(&options.rows),
             "size must be between 2x2 and 1000x1000"
         );
@@ -359,7 +359,7 @@ impl Driver {
                 reported_findings: Vec::new(),
             };
             session::write_record(&dir, &record)?;
-            Ok::<_, anyhow::Error>((client, record))
+            Ok::<_, bmux_error::Error>((client, record))
         }
         .await;
         let (mut client, mut record) = match started {
@@ -584,7 +584,7 @@ impl Driver {
         quiet: Duration,
         timeout: Duration,
     ) -> Result<Report> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             (2..=1000).contains(&cols) && (2..=1000).contains(&rows),
             "size must be between 2x2 and 1000x1000"
         );
@@ -713,7 +713,7 @@ impl Driver {
                     &snapshot,
                     bmux_terminal_grid::GridLimits::default(),
                 )
-                .map_err(|error| anyhow::anyhow!("unreadable screen: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("unreadable screen: {error:?}"))?;
                 let mut frame = b"\x1b[?2026h".to_vec();
                 frame.extend(bmux_terminal_grid::full_screen_repaint_bytes(stream.grid()));
                 let state = if settle::is_running(&status) {
@@ -743,7 +743,7 @@ impl Driver {
                 switchy_async::time::sleep(Duration::from_millis(100)).await;
             }
             #[allow(unreachable_code)]
-            Ok::<(), anyhow::Error>(())
+            Ok::<(), bmux_error::Error>(())
         };
         let result = switchy_async::select! {
             result = mirror => result,
@@ -948,7 +948,7 @@ impl Driver {
             }
             report.lint = Some(self.lint_report(&mut client, &record, true).await?);
             report.script = Some(script::read(&dir)?);
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, bmux_error::Error>(())
         }
         .await;
         if let Err(error) = stopped {
@@ -1068,7 +1068,7 @@ impl Driver {
     ) -> Result<Report> {
         match &step.command {
             cli::Command::Start(args) => {
-                anyhow::ensure!(!*started, "a script starts one program");
+                bmux_error::ensure!(!*started, "a script starts one program");
                 let mut options = args.start_options(Some(name.to_owned()))?;
                 if let Some((cols, rows)) = size {
                     options.cols = cols;
@@ -1080,7 +1080,7 @@ impl Driver {
                 report
             }
             other => {
-                anyhow::ensure!(*started, "the script must begin with `start`");
+                bmux_error::ensure!(*started, "the script must begin with `start`");
                 cli::execute_in_session(self, other, Some(name)).await
             }
         }

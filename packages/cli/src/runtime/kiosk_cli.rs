@@ -4,8 +4,8 @@ use super::attach::runtime::{
 use super::{ConnectionContext, connect_with_context, map_cli_client_error};
 use crate::connection::ConnectionPolicyScope;
 use crate::pane_runtime_client::BmuxPaneRuntimeClientExt;
-use anyhow::Result;
 use bmux_client::BmuxClient;
+use bmux_error::Result;
 use std::sync::Arc;
 
 /// Attach with an authorized kiosk grant. A connector-backed target resumes

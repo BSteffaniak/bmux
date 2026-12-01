@@ -1,4 +1,3 @@
-use anyhow::{Context, Result};
 use bmux_appearance::{RUNTIME_APPEARANCE_STATE_KIND, RuntimeAppearance};
 use bmux_attach_layout_protocol::attach_layout_protocol::{
     AttachLayoutSnapshot, AttachSurfaceSummary, STATE_KIND as ATTACH_LAYOUT_STATE_KIND,
@@ -39,6 +38,7 @@ use bmux_config::{
 use bmux_context_state::ContextSelector;
 #[cfg(test)]
 use bmux_decoration_plugin_api::decoration_view_v1 as attach_decoration_view_api;
+use bmux_error::{Context, Result};
 use bmux_ipc::InvokeServiceKind;
 use bmux_keybind::{action_to_config_name, parse_action};
 use bmux_pane_runtime_plugin_api::pane_runtime_events as pane_events;
@@ -126,7 +126,7 @@ pub trait AttachTerminal: Write {
         None
     }
     fn accept_geometry(&mut self, _geometry: TerminalGeometry) -> Result<()> {
-        anyhow::bail!("driver cannot follow provider geometry")
+        bmux_error::bail!("driver cannot follow provider geometry")
     }
 
     fn enter_attach_mode(
@@ -140,11 +140,11 @@ pub trait AttachTerminal: Write {
 
     /// Pause/drain/reset the real input owner; unsupported producers deny private capture.
     fn fence_private_input(&mut self) -> Result<u64> {
-        anyhow::bail!("input producer cannot acknowledge a private barrier")
+        bmux_error::bail!("input producer cannot acknowledge a private barrier")
     }
     /// Resume only after the matching domain-owned barrier settles.
     fn resume_private_input(&mut self, _generation: u64) -> Result<()> {
-        anyhow::bail!("input producer cannot resume a private barrier")
+        bmux_error::bail!("input producer cannot resume a private barrier")
     }
 
     /// Optional trusted in-process action accompanying the just-consumed event.
@@ -196,7 +196,7 @@ trait AttachHost {
         0
     }
     fn native_resize(&mut self, _columns: u16, _rows: u16, _generation: u64) -> Result<()> {
-        anyhow::bail!("terminal host cannot receive native resize")
+        bmux_error::bail!("terminal host cannot receive native resize")
     }
     fn output(&mut self) -> Option<&mut dyn Write>;
     /// Whether the host has not yet taken all output handed to it (see `AttachTerminal`).
@@ -224,7 +224,7 @@ trait AttachHost {
         None
     }
     fn accept_geometry(&mut self, _geometry: TerminalGeometry) -> Result<()> {
-        anyhow::bail!("driver cannot follow provider geometry")
+        bmux_error::bail!("driver cannot follow provider geometry")
     }
 
     fn enter_attach_mode(
@@ -237,10 +237,10 @@ trait AttachHost {
     fn next_event(&mut self) -> AttachHostEventFuture<'_>;
 
     fn fence_private_input(&mut self) -> Result<u64> {
-        anyhow::bail!("input host cannot acknowledge a private barrier")
+        bmux_error::bail!("input host cannot acknowledge a private barrier")
     }
     fn resume_private_input(&mut self, _generation: u64) -> Result<()> {
-        anyhow::bail!("input host cannot resume a private barrier")
+        bmux_error::bail!("input host cannot resume a private barrier")
     }
 
     /// Optional trusted in-process action accompanying the just-consumed event.
@@ -558,14 +558,14 @@ impl NativeAttachHandle {
     /// # Errors
     /// Returns explicit backpressure on contention or invalid bounds.
     pub fn set_pane_zoom_max_scale(&self, max_scale_millis: u16) -> Result<()> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             (125..=8000).contains(&max_scale_millis),
             "invalid pane zoom raster cap"
         );
         let mut state = self
             .3
             .try_lock()
-            .map_err(|_| anyhow::anyhow!("pane zoom cap busy"))?;
+            .map_err(|_| bmux_error::err!("pane zoom cap busy"))?;
         state.max_scale_millis = Some(max_scale_millis);
         for target in state.targets.values_mut() {
             target.max_scale_millis = max_scale_millis;
@@ -617,7 +617,7 @@ impl NativeAttachHandle {
                     }
                 };
                 attempt.reject(reason);
-                Err(anyhow::anyhow!("native attach input queue: {error}"))
+                Err(bmux_error::err!("native attach input queue: {error}"))
             }
         }
     }
@@ -636,7 +636,7 @@ impl NativeAttachHandle {
             }
             Err(error) => {
                 attempt.reject(super::native_input_metrics::Rejection::Closed);
-                Err(anyhow::anyhow!("native attach input queue: {error}"))
+                Err(bmux_error::err!("native attach input queue: {error}"))
             }
         }
     }
@@ -702,7 +702,7 @@ fn native_clipboard_request(request: NativeClipboardRequest) -> Option<Result<Op
     Some(
         callback
             .lock()
-            .map_err(|_| anyhow::anyhow!("native clipboard callback poisoned"))
+            .map_err(|_| bmux_error::err!("native clipboard callback poisoned"))
             .and_then(|mut callback| callback(request)),
     )
 }
@@ -771,7 +771,7 @@ impl NativeAttachHost {
         + Sync
         + 'static,
     ) -> Result<(NativeAttachHandle, Self)> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             columns > 0 && rows > 0,
             "native attach viewport must be nonempty"
         );
@@ -804,7 +804,7 @@ impl NativeAttachHost {
                             move |prepared| {
                                 let revision = prepared.identity.revision;
                                 delivery(prepared).map_err(|error| {
-                                    anyhow::Error::new(super::observer::PresentationRejected(
+                                    bmux_error::Error::new(super::observer::PresentationRejected(
                                         error.to_string(),
                                     ))
                                 })?;
@@ -852,7 +852,7 @@ impl AttachHost for NativeAttachHost {
             .load(std::sync::atomic::Ordering::Acquire)
     }
     fn native_resize(&mut self, columns: u16, rows: u16, generation: u64) -> Result<()> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             columns > 0 && rows > 0 && generation > self.viewport_generation,
             "native viewport must be nonempty with an increasing generation"
         );
@@ -901,7 +901,7 @@ impl AttachHost for NativeAttachHost {
                     },
             } = &event
             {
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     delta_x.unsigned_abs() <= 256 && delta_y.unsigned_abs() <= 256,
                     "native scroll batch exceeds admission bound"
                 );
@@ -934,7 +934,7 @@ impl AttachHost for NativeAttachHost {
             {
                 // Bound work per native input. The UI accumulates fractional
                 // deltas before admission; preserve each admitted whole step.
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     u32::from(delta_x.unsigned_abs()) + u32::from(delta_y.unsigned_abs()) <= 256,
                     "native scroll burst exceeds bounded budget"
                 );
@@ -1005,7 +1005,7 @@ pub async fn run_native_with_client(
     );
     let clipboard = host.clipboard.take().or_else(|| {
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
-            anyhow::bail!("native clipboard is unavailable")
+            bmux_error::bail!("native clipboard is unavailable")
         })));
         Some(callback)
     });
@@ -1334,7 +1334,7 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
                 }],
             },
         )
-        .map_err(|error| anyhow::anyhow!("native IME surface: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("native IME surface: {error:?}"))?;
     view.dirty
         .mark_retained_surfaces_dirty(AttachDirtySource::PromptOverlay);
     Ok(())
@@ -1476,23 +1476,23 @@ impl HeadlessAttachTerminalHandle {
     pub fn send_event(&self, event: Event) -> Result<()> {
         self.event_tx
             .send(event)
-            .map_err(|_| anyhow::anyhow!("headless attach terminal event receiver closed"))
+            .map_err(|_| bmux_error::err!("headless attach terminal event receiver closed"))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         let mut output = self
             .output
             .lock()
-            .map_err(|_| anyhow::anyhow!("headless attach terminal output lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("headless attach terminal output lock poisoned"))?;
         *self
             .geometry
             .lock()
-            .map_err(|_| anyhow::anyhow!("headless attach terminal geometry lock poisoned"))? =
+            .map_err(|_| bmux_error::err!("headless attach terminal geometry lock poisoned"))? =
             TerminalGeometry { cols, rows };
         #[cfg(test)]
         self.screen
             .lock()
-            .map_err(|_| anyhow::anyhow!("headless screen lock poisoned"))?
+            .map_err(|_| bmux_error::err!("headless screen lock poisoned"))?
             .resize(cols, rows)?;
         let offset = output.bytes.len();
         output
@@ -1514,7 +1514,7 @@ impl HeadlessAttachTerminalHandle {
         let output = self
             .output
             .lock()
-            .map_err(|_| anyhow::anyhow!("headless attach terminal output lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("headless attach terminal output lock poisoned"))?;
         let (_, initial) = output.resizes[0];
         let mut stream = bmux_terminal_grid::TerminalGridStream::new(
             initial.cols,
@@ -1830,7 +1830,7 @@ impl AttachTerminal for RealAttachTerminal {
             || std::env::var_os("TMUX").is_some()
             || std::env::var_os("STY").is_some()
         {
-            anyhow::bail!("enclosing attach input producer is unsupported");
+            bmux_error::bail!("enclosing attach input producer is unsupported");
         }
         Ok(self.terminal.fence_input()?)
     }
@@ -2342,7 +2342,7 @@ fn attach_async_service_route(
 ) -> Result<bmux_plugin::AsyncServiceClient> {
     Ok(
         bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
-            .map_err(anyhow::Error::msg)?
+            .map_err(bmux_error::Error::msg)?
             .with_service_contracts(client.requires_service_contracts()),
     )
 }
@@ -2534,7 +2534,7 @@ async fn sync_input_producer_barriers<T: AttachHost + ?Sized>(
         Ok(Ok(barriers)) => barriers,
         Ok(Err(_)) => return Ok(()),
         Err(error) => {
-            let error = anyhow::Error::from(error);
+            let error = bmux_error::Error::from(error);
             return match super::ipc_policy::classify_attach_error(&error) {
                 super::ipc_policy::AttachIpcFailure::Transient
                 | super::ipc_policy::AttachIpcFailure::ConnectionLost => Err(error),
@@ -4439,7 +4439,7 @@ pub fn connector_kernel_client_factory(
             origin
                 .connect("bmux-cli-kernel-bridge")
                 .await
-                .map_err(anyhow::Error::from)
+                .map_err(bmux_error::Error::from)
         })
     })
 }
@@ -4524,7 +4524,7 @@ pub async fn run_session_attach_with_client_headless(
             .await
         }
         AttachProviderBackend::Session(_) => {
-            anyhow::bail!("native provider headless presentation is unsupported")
+            bmux_error::bail!("native provider headless presentation is unsupported")
         }
     }
 }
@@ -4570,7 +4570,7 @@ pub async fn run_session_attach_with_client_observer(
             ))
             .await
         }
-        AttachProviderBackend::Session(_) => anyhow::bail!(
+        AttachProviderBackend::Session(_) => bmux_error::bail!(
             "full-view browser observation requires a local retained attach; provider-only observation is unsupported"
         ),
     }
@@ -4782,7 +4782,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
     let mut snapshot = session
         .initial_snapshot()
         .await
-        .map_err(|error| anyhow::anyhow!("attach provider snapshot failed: {error}"))?;
+        .map_err(|error| bmux_error::err!("attach provider snapshot failed: {error}"))?;
 
     let native_config = match load_attach_config() {
         Ok(config) => config,
@@ -4838,7 +4838,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
                     use super::reconnect::ReattachFailure;
                     let mut session = open.await.map_err(ReattachFailure::Retry)?;
                     let snapshot = session.initial_snapshot().await.map_err(|error| {
-                        ReattachFailure::Retry(anyhow::anyhow!(
+                        ReattachFailure::Retry(bmux_error::err!(
                             "attach provider snapshot failed: {error}"
                         ))
                     })?;
@@ -4868,7 +4868,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
     if let Err(error) = detach_result
         && !outcome.exit_reason.server_went_away()
     {
-        return Err(anyhow::anyhow!("attach provider detach failed: {error}"));
+        return Err(bmux_error::err!("attach provider detach failed: {error}"));
     }
     Ok(outcome)
 }
@@ -4887,7 +4887,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
     let mut controls = AttachControlValidator::default();
     continuity
         .apply_snapshot(&snapshot)
-        .map_err(|error| anyhow::anyhow!("invalid attach provider snapshot: {error}"))?;
+        .map_err(|error| bmux_error::err!("invalid attach provider snapshot: {error}"))?;
     let mut scene = snapshot.scene.clone();
     let mut pane_buffers = provider_pane_buffers_from_snapshot(&snapshot)?;
     let mut terminal_graphics_cache = TerminalGraphicsCache::new();
@@ -4909,11 +4909,11 @@ async fn run_native_provider_session<T: AttachTerminal>(
     };
     controls
         .validate_viewport(&viewport)
-        .map_err(|error| anyhow::anyhow!("invalid initial viewport: {error}"))?;
+        .map_err(|error| bmux_error::err!("invalid initial viewport: {error}"))?;
     let ack = session
         .update_viewport(viewport)
         .await
-        .map_err(|error| anyhow::anyhow!("attach provider viewport failed: {error}"))?;
+        .map_err(|error| bmux_error::err!("attach provider viewport failed: {error}"))?;
     ensure_provider_ack("viewport", &ack)?;
 
     let ended = loop {
@@ -4942,7 +4942,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
                             NativeEventFailure::Continuity => NativeSessionEnd::Lost {
                                 resume: None,
                                 retry_after: None,
-                                otherwise: Err(anyhow::anyhow!(
+                                otherwise: Err(bmux_error::err!(
                                     "attach provider event failed: {error}"
                                 )),
                             },
@@ -5027,7 +5027,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
 /// A failed provider request: a provider that detached ends the attachment
 /// (`Some`); any other failed request (input, viewport, action) loses only
 /// that request and is logged. The event stream reports a provider that died.
-fn native_provider_request_failure(error: &anyhow::Error) -> Option<AttachExitReason> {
+fn native_provider_request_failure(error: &bmux_error::Error) -> Option<AttachExitReason> {
     if matches!(
         error.downcast_ref::<bmux_client::AttachSessionError>(),
         Some(bmux_client::AttachSessionError::Detached)
@@ -5055,7 +5055,7 @@ fn handle_native_provider_event<W: AttachTerminal>(
                 return Ok(Some(NativeSessionEnd::Lost {
                     resume: None,
                     retry_after: None,
-                    otherwise: Err(anyhow::anyhow!("invalid attach provider delta: {error}")),
+                    otherwise: Err(bmux_error::err!("invalid attach provider delta: {error}")),
                 }));
             }
             if let Some(replacement) = delta.changes.iter().find_map(|change| {
@@ -5086,7 +5086,7 @@ fn handle_native_provider_event<W: AttachTerminal>(
             }
             let validated = continuity.resume_state();
             let resume = match disconnect.resume {
-                Some(candidate) if candidate != validated => anyhow::bail!(
+                Some(candidate) if candidate != validated => bmux_error::bail!(
                     "attach provider disconnect resume state did not match validated state"
                 ),
                 Some(candidate) => candidate,
@@ -5174,7 +5174,7 @@ fn render_native_provider_scene<W: AttachTerminal>(
                 None,
             )?;
             canvas.set_cursor(cursor);
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, bmux_error::Error>(())
         },
     )?;
     match frame.presented {
@@ -5183,7 +5183,7 @@ fn render_native_provider_scene<W: AttachTerminal>(
         }
         bmux_attach_pipeline::frame_presenter::Presented::Unchanged => {}
         bmux_attach_pipeline::frame_presenter::Presented::Unsupported(reason) => {
-            anyhow::bail!("attach provider scene cannot be presented: {reason}")
+            bmux_error::bail!("attach provider scene cannot be presented: {reason}")
         }
     }
     terminal.flush()?;
@@ -5235,11 +5235,11 @@ async fn handle_native_provider_terminal_event(
             };
             controls
                 .validate_viewport(&viewport)
-                .map_err(anyhow::Error::from)?;
+                .map_err(bmux_error::Error::from)?;
             let ack = session
                 .update_viewport(viewport)
                 .await
-                .map_err(anyhow::Error::from)?;
+                .map_err(bmux_error::Error::from)?;
             ensure_provider_ack("viewport", &ack)?;
         }
         Event::Paste(text) => {
@@ -5320,7 +5320,7 @@ async fn handle_native_provider_terminal_event(
                 return Ok(false);
             };
             let stream = provider_stream_for_surface(continuity, pane_id).ok_or_else(|| {
-                anyhow::anyhow!("attach provider mouse target has no current stream")
+                bmux_error::err!("attach provider mouse target has no current stream")
             })?;
             let protocol = focused_provider_protocol(pane_buffers, Some(&stream));
             if protocol.mouse_mode() == bmux_terminal_grid::MouseProtocolMode::None {
@@ -5366,14 +5366,14 @@ fn native_provider_plugin_action(
     args: &[String],
 ) -> Result<bmux_client::AttachProviderAction> {
     if plugin_id != "bmux.tabs" {
-        anyhow::bail!(
+        bmux_error::bail!(
             "attach provider does not support caller-process plugin command '{plugin_id}:{command_name}'"
         );
     }
     let focused = || {
         focused_stream
             .map(|stream| stream.surface_id.to_string())
-            .ok_or_else(|| anyhow::anyhow!("attach provider has no focused logical pane"))
+            .ok_or_else(|| bmux_error::err!("attach provider has no focused logical pane"))
     };
     let option = |name: &str| {
         args.windows(2)
@@ -5384,7 +5384,7 @@ fn native_provider_plugin_action(
             "focus-pane-in-direction" => (
                 "focus",
                 vec![option("--direction").ok_or_else(|| {
-                    anyhow::anyhow!("focus-pane-in-direction requires --direction")
+                    bmux_error::err!("focus-pane-in-direction requires --direction")
                 })?],
             ),
             "close-active-pane" => ("close", vec![focused()?]),
@@ -5393,7 +5393,7 @@ fn native_provider_plugin_action(
                 vec![
                     focused()?,
                     option("--direction")
-                        .ok_or_else(|| anyhow::anyhow!("split-pane requires --direction"))?,
+                        .ok_or_else(|| bmux_error::err!("split-pane requires --direction"))?,
                 ],
             ),
             "zoom-pane" => ("zoom", vec![focused()?]),
@@ -5401,7 +5401,7 @@ fn native_provider_plugin_action(
             "next-tab" => ("window-next", Vec::new()),
             "goto-tab" => ("window-goto", args.to_vec()),
             "rename-tab" => ("rename-tab", args.to_vec()),
-            _ => anyhow::bail!("unsupported logical provider command '{command_name}'"),
+            _ => bmux_error::bail!("unsupported logical provider command '{command_name}'"),
         };
     Ok(bmux_client::AttachProviderAction {
         command_id: format!("provider-action:{command_sequence}:{plugin_id}:{command_name}"),
@@ -5490,7 +5490,7 @@ fn queue_native_provider_input(
     burst: &mut ProviderInputBurst,
 ) -> Result<()> {
     let stream =
-        focused_stream.ok_or_else(|| anyhow::anyhow!("attach provider has no focused stream"))?;
+        focused_stream.ok_or_else(|| bmux_error::err!("attach provider has no focused stream"))?;
     let input = AttachProviderInput {
         command_sequence,
         stream_id: stream.stream_id.clone(),
@@ -5499,7 +5499,7 @@ fn queue_native_provider_input(
     };
     controls
         .validate_input(&input, continuity)
-        .map_err(anyhow::Error::from)?;
+        .map_err(bmux_error::Error::from)?;
     burst.pending.push(input);
     Ok(())
 }
@@ -5527,7 +5527,7 @@ async fn flush_native_provider_input(
     let ack = session
         .send_inputs(inputs)
         .await
-        .map_err(anyhow::Error::from)?;
+        .map_err(bmux_error::Error::from)?;
     ensure_provider_ack("input", &ack)
 }
 
@@ -5538,11 +5538,11 @@ pub async fn execute_native_provider_action(
 ) -> Result<()> {
     controls
         .validate_action(&action)
-        .map_err(anyhow::Error::from)?;
+        .map_err(bmux_error::Error::from)?;
     let ack = session
         .execute_action(action)
         .await
-        .map_err(anyhow::Error::from)?;
+        .map_err(bmux_error::Error::from)?;
     ensure_provider_ack("action", &ack)
 }
 
@@ -5550,7 +5550,7 @@ fn ensure_provider_ack(operation: &str, ack: &bmux_client::AttachProviderAck) ->
     if ack.accepted {
         Ok(())
     } else {
-        anyhow::bail!(
+        bmux_error::bail!(
             "attach provider rejected {operation}: {}",
             ack.message.as_deref().unwrap_or("no reason provided")
         )
@@ -5731,20 +5731,20 @@ enum AdmissionTarget<'a> {
 #[derive(Debug)]
 enum AdmissionError {
     /// The session (or the followed client) does not exist.
-    TargetGone(anyhow::Error),
-    Failed(anyhow::Error),
+    TargetGone(bmux_error::Error),
+    Failed(bmux_error::Error),
 }
 
 impl AdmissionError {
-    fn into_error(self) -> anyhow::Error {
+    fn into_error(self) -> bmux_error::Error {
         match self {
             Self::TargetGone(error) | Self::Failed(error) => error,
         }
     }
 }
 
-impl From<anyhow::Error> for AdmissionError {
-    fn from(error: anyhow::Error) -> Self {
+impl From<bmux_error::Error> for AdmissionError {
+    fn from(error: bmux_error::Error) -> Self {
         Self::Failed(error)
     }
 }
@@ -5791,41 +5791,41 @@ async fn admit_attachment(
         client.subscribe_events().await?;
         clients_state::client::current_client(client)
             .await?
-            .map_err(|err| anyhow::anyhow!("clients-state current-client failed: {err:?}"))?;
+            .map_err(|err| bmux_error::err!("clients-state current-client failed: {err:?}"))?;
         bmux_clients_plugin_api::clients_commands::client::set_following(
             client,
             Some(leader_client_id),
             admission.global,
         )
         .await?
-        .map_err(|err| anyhow::anyhow!("clients-commands set-following failed: {err:?}"))?;
+        .map_err(|err| bmux_error::err!("clients-commands set-following failed: {err:?}"))?;
     }
 
     let self_client_id = clients_state::client::current_client(client)
         .await?
-        .map_err(|err| anyhow::anyhow!("clients-state current-client failed: {err:?}"))?
+        .map_err(|err| bmux_error::err!("clients-state current-client failed: {err:?}"))?
         .id;
 
     let attach_info = if admission.observation_only {
         use bmux_pane_runtime_plugin_api::attach_runtime_commands as commands;
         if admission.follow_target_id.is_some() {
             return Err(
-                anyhow::anyhow!("independent observers cannot follow client identity").into(),
+                bmux_error::err!("independent observers cannot follow client identity").into(),
             );
         }
         let selector = observer_session_selector(target)?;
         let grant = match commands::client::observer_grant(client, selector).await? {
             Ok(grant) => grant,
             Err(commands::AttachCommandError::SessionNotFound) => {
-                return Err(AdmissionError::TargetGone(anyhow::anyhow!(
+                return Err(AdmissionError::TargetGone(bmux_error::err!(
                     "observer grant rejected: session not found"
                 )));
             }
-            Err(error) => return Err(anyhow::anyhow!("observer grant rejected: {error:?}").into()),
+            Err(error) => return Err(bmux_error::err!("observer grant rejected: {error:?}").into()),
         };
         let ready = commands::client::observer_open(client, grant.session_id, grant.token)
             .await?
-            .map_err(|error| anyhow::anyhow!("observer open rejected: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("observer open rejected: {error:?}"))?;
         bmux_client::AttachOpenInfo {
             context_id: ready.context_id,
             session_id: ready.session_id,
@@ -5843,7 +5843,7 @@ async fn admit_attachment(
             AdmissionTarget::Selected(selector) => {
                 let selector = selector
                     .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("attach requires a session target"))?;
+                    .ok_or_else(|| bmux_error::err!("attach requires a session target"))?;
                 client.attach_grant(selector).await
             }
             AdmissionTarget::Attached {
@@ -5887,7 +5887,7 @@ fn observer_session_selector(
             name: Some(name.clone()),
         },
         AdmissionTarget::Selected(None) => {
-            return Err(anyhow::anyhow!("observer requires session").into());
+            return Err(bmux_error::err!("observer requires session").into());
         }
     })
 }
@@ -5902,12 +5902,12 @@ async fn follow_leader_context(
     let leader = clients
         .into_iter()
         .find(|entry| entry.id == leader_client_id)
-        .ok_or_else(|| AdmissionError::TargetGone(anyhow::anyhow!("follow target not found")))?;
+        .ok_or_else(|| AdmissionError::TargetGone(bmux_error::err!("follow target not found")))?;
     if let Some(context_id) = leader.selected_context_id {
         return Ok(context_id);
     }
     let Some(session_id) = leader.selected_session_id else {
-        return Err(anyhow::anyhow!("follow target has no selected context").into());
+        return Err(bmux_error::err!("follow target has no selected context").into());
     };
     let contexts = typed_list_contexts_bmux(client).await?;
     contexts
@@ -5918,7 +5918,7 @@ async fn follow_leader_context(
                 .is_some_and(|v| v == &session_id.to_string())
         })
         .map(|ctx| ctx.id)
-        .ok_or_else(|| anyhow::anyhow!("follow target has no selected context").into())
+        .ok_or_else(|| bmux_error::err!("follow target has no selected context").into())
 }
 
 /// A connection re-admitted to the attachment after a reconnect.
@@ -6088,10 +6088,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     reconnect: Option<super::reconnect::AttachReconnect>,
 ) -> Result<AttachRunOutcome> {
     if target.is_none() && follow.is_none() {
-        anyhow::bail!("attach requires a session target or --follow <client-uuid>");
+        bmux_error::bail!("attach requires a session target or --follow <client-uuid>");
     }
     if target.is_some() && follow.is_some() {
-        anyhow::bail!("attach accepts either a session target or --follow, not both");
+        bmux_error::bail!("attach accepts either a session target or --follow, not both");
     }
 
     tracing::info!(
@@ -6116,7 +6116,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             BmuxConfig::default()
         }
     });
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !terminal.observation_only() || follow.is_none(),
         "independent observer cannot mutate client following"
     );
@@ -9378,7 +9378,7 @@ async fn enforce_hot_path_plugin_policy(
     command_name: &str,
     attached_session_id: Uuid,
     attached_context_id: Option<Uuid>,
-) -> anyhow::Result<bmux_plugin_sdk::CommandExecutionKind> {
+) -> bmux_error::Result<bmux_plugin_sdk::CommandExecutionKind> {
     let command_state = command_state.ok_or_else(|| ClientError::ServerError {
         code: bmux_ipc::ErrorCode::InvalidRequest,
         message: "attach has no selected command runtime for plugin commands".to_string(),
@@ -9416,7 +9416,7 @@ async fn enforce_hot_path_plugin_policy(
 
     let client_id = clients_state::client::current_client(client)
         .await?
-        .map_err(|err| anyhow::anyhow!("clients-state current-client failed: {err:?}"))?
+        .map_err(|err| bmux_error::err!("clients-state current-client failed: {err:?}"))?
         .id;
     let principal_info = client.whoami_principal().await?;
     let execution_class = match hints.execution_class {
@@ -9728,15 +9728,15 @@ pub async fn handle_attach_plugin_command_action(
                             selected_effects.retain(|effect: &switchy_async::task::JoinHandle<()>| !effect.is_finished());
                             selected_effects.push(switchy_async::task::spawn(async move {
                                 let result = match response {
-                                    Ok(response) => response.await.map_err(anyhow::Error::from),
-                                    Err(error) => Err(anyhow::Error::from(error)),
+                                    Ok(response) => response.await.map_err(bmux_error::Error::from),
+                                    Err(error) => Err(bmux_error::Error::from(error)),
                                 };
                                 request.respond(result);
                             }));
                         }
                     }
                     Some(request) = requests.recv() => {
-                        let response = client.request_raw(request.request).await.map_err(anyhow::Error::from);
+                        let response = client.request_raw(request.request).await.map_err(bmux_error::Error::from);
                         let _ = request.response.send(response);
                     }
                 }
@@ -10769,7 +10769,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
     let provider_plugin_id = match &service.provider {
         bmux_plugin_sdk::ProviderId::Plugin(plugin_id) => plugin_id.clone(),
         bmux_plugin_sdk::ProviderId::Host => {
-            anyhow::bail!("clipboard service provider must be plugin-owned")
+            bmux_error::bail!("clipboard service provider must be plugin-owned")
         }
     };
     let provider_plugin_id = provider_plugin_id.as_str();
@@ -10844,7 +10844,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
             )
         })?;
     if let Some(error) = response.error {
-        anyhow::bail!(error.message);
+        return Err(bmux_error::Error::msg(error.message));
     }
 
     let _: () = bmux_plugin_sdk::decode_service_message(&response.payload)
@@ -10852,7 +10852,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn format_clipboard_service_error(error: &anyhow::Error) -> String {
+pub fn format_clipboard_service_error(error: &bmux_error::Error) -> String {
     let message = error.to_string();
     if message.contains("clipboard backend unavailable") {
         return "clipboard backend unavailable".to_string();
@@ -11299,7 +11299,7 @@ fn apply_attach_profile_switch_with_path(
     view_state: &mut AttachViewState,
     config_path: &std::path::Path,
 ) -> Result<()> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !NATIVE_CONFIG_LOADER.with(|slot| slot.borrow().is_some()),
         "this application pins configuration authority; select a profile in its source configuration and restart explicitly"
     );
@@ -11330,7 +11330,7 @@ fn apply_attach_profile_switch_with_path(
                     config_path,
                     Some(profile_id),
                 )
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
+                .map_err(|error| bmux_error::err!("{error}"))?;
                 (config, resolution.selected_profile)
             };
         let keymap = attach_keymap_from_config(&resolved_config);
@@ -12387,7 +12387,7 @@ fn request_native_presentation_retry(
 /// A frame the presenter could not show reached neither the host nor an observer. Its
 /// baselines were invalidated, so the next frame repaints in full; it is retried on the next
 /// source or viewport event rather than at once, which would only be rejected again.
-fn recover_presenter_rejection(view: &mut AttachViewState, error: &anyhow::Error) -> bool {
+fn recover_presenter_rejection(view: &mut AttachViewState, error: &bmux_error::Error) -> bool {
     let Some(rejection) = error.downcast_ref::<super::presenter::PresenterRejected>() else {
         return false;
     };
@@ -12399,7 +12399,7 @@ fn recover_presenter_rejection(view: &mut AttachViewState, error: &anyhow::Error
     true
 }
 
-fn recover_browser_rejection(view: &mut AttachViewState, error: &anyhow::Error) -> bool {
+fn recover_browser_rejection(view: &mut AttachViewState, error: &bmux_error::Error) -> bool {
     if view.observer.is_none()
         || error
             .downcast_ref::<super::observer::PresentationRejected>()
@@ -13308,7 +13308,7 @@ pub async fn reconcile_attached_session_from_catalog(
 pub async fn refresh_attach_status_catalog(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
-) -> anyhow::Result<()> {
+) -> bmux_error::Result<()> {
     let snapshot =
         control_catalog_state::client::snapshot(client, Some(view_state.control_catalog_revision))
             .await
@@ -15434,7 +15434,7 @@ async fn sync_remote_clipboard(
         "remote clipboard local payload read starting"
     );
     let read_result = bmux_clipboard::read_payload_detailed(sync.images)
-        .map_err(|error| anyhow::anyhow!(error))?;
+        .map_err(bmux_error::Error::new)?;
     let source = read_result.source.as_str();
     let attempts = read_result.report.attempts_summary();
     let payload = read_result.payload;
@@ -15561,13 +15561,13 @@ async fn sync_remote_clipboard(
             )
             .await
             .context("remote clipboard sync timed out")?
-            .map_err(|error| anyhow::anyhow!(error))?;
+            .map_err(bmux_error::Error::new)?;
             let response: ClipboardRemoteMaterializeV1Response =
                 bmux_codec::from_positional_bytes(&response_bytes)
                     .context("decoding clipboard materialize v1 response")?;
             ("v1", response.path, None, None)
         }
-        Err(error) => return Err(anyhow::anyhow!(error)),
+        Err(error) => return Err(bmux_error::Error::new(error)),
     };
     view_state.clipboard_sync_state.payload_hash = Some(payload_hash.clone());
     if clipboard_written.unwrap_or(true) {
@@ -19808,7 +19808,7 @@ mod tests {
                     seen.lock().unwrap().push(text);
                     Ok(None)
                 }
-                NativeClipboardRequest::ReadText => Err(anyhow::anyhow!("clipboard read refused")),
+                NativeClipboardRequest::ReadText => Err(bmux_error::err!("clipboard read refused")),
             })));
         let _scope =
             NativeClipboardScope(NATIVE_CLIPBOARD.with(|slot| slot.replace(Some(callback))));
@@ -19825,7 +19825,7 @@ mod tests {
     fn native_clipboard_paste_failure_is_recoverable_and_redacted() {
         let mut view = attach_view_state_with_scrollback_fixture();
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
-            Err(anyhow::anyhow!("secret clipboard backend content"))
+            Err(bmux_error::err!("secret clipboard backend content"))
         })));
         let _scope =
             NativeClipboardScope(NATIVE_CLIPBOARD.with(|slot| slot.replace(Some(callback))));
@@ -20466,7 +20466,7 @@ mod tests {
             .observer
             .as_mut()
             .unwrap()
-            .set_delivery(|_| anyhow::bail!("serialization rejected"));
+            .set_delivery(|_| bmux_error::bail!("serialization rejected"));
         headless
             .dirty
             .mark_full_frame(AttachDirtySource::ManualRedraw);
@@ -20609,7 +20609,7 @@ mod tests {
             .observer
             .as_mut()
             .unwrap()
-            .set_delivery(|_| anyhow::bail!("resource bytes: used=9437184, limit=8388608"));
+            .set_delivery(|_| bmux_error::bail!("resource bytes: used=9437184, limit=8388608"));
         for _ in 0..3 {
             state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
             render_observed_test_frame(&mut state, &layout);

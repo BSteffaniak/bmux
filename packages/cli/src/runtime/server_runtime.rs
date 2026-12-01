@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -118,7 +118,7 @@ pub(super) struct ProcessObservation {
 
 impl ProcessObservation {
     pub(super) fn open(pid: u32) -> Result<Self> {
-        anyhow::ensure!(pid > 0, "invalid server PID");
+        bmux_error::ensure!(pid > 0, "invalid server PID");
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::FromRawFd;
@@ -148,7 +148,7 @@ impl ProcessObservation {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "identity-safe local shutdown observation is unavailable on this platform; no signal sent"
             )
         }
@@ -172,7 +172,7 @@ impl ProcessObservation {
             if result < 0 {
                 return Err(std::io::Error::last_os_error()).context("failed polling server pidfd");
             }
-            anyhow::ensure!(pollfd.revents & libc::POLLNVAL == 0, "invalid server pidfd");
+            bmux_error::ensure!(pollfd.revents & libc::POLLNVAL == 0, "invalid server pidfd");
             Ok(pollfd.revents & (libc::POLLIN | libc::POLLHUP) != 0)
         }
         #[cfg(target_os = "macos")]
@@ -185,7 +185,7 @@ impl ProcessObservation {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "identity-safe local shutdown observation is unavailable on this platform"
             )
         }
@@ -274,7 +274,7 @@ impl ProcessObservation {
         }
         // SAFETY: kevent returned one initialized event.
         let event = unsafe { event.assume_init() };
-        anyhow::ensure!(
+        bmux_error::ensure!(
             event.flags & libc::EV_ERROR == 0,
             "server process kqueue returned an error"
         );
@@ -322,7 +322,7 @@ impl ProcessObservation {
             WAIT_FAILED => {
                 Err(std::io::Error::last_os_error()).context("failed polling server process handle")
             }
-            result => anyhow::bail!("unexpected server process wait result: {result}"),
+            result => bmux_error::bail!("unexpected server process wait result: {result}"),
         }
     }
 

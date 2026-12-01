@@ -107,7 +107,7 @@ fn clean_stop_socket_owner_fixture() {
     let listener = claim.bind_endpoint(&endpoint).unwrap();
     // Even an immediately failing initialization cannot skip the persisted bind receipt.
     let initialized: Result<()> =
-        runtime.block_on(async { anyhow::bail!("initialization failed") });
+        runtime.block_on(async { bmux_error::bail!("initialization failed") });
     assert!(initialized.is_err());
     let metadata = std::fs::symlink_metadata(paths.server_socket()).unwrap();
     assert_eq!(

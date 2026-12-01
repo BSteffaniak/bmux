@@ -8,8 +8,8 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
 use bmux_client::BmuxClient;
+use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as execution;
 use serde::Serialize;
 

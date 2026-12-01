@@ -1,6 +1,6 @@
 //! Shell-owned selection and lifetime policy; publication uses the host's generic
 //! executable-retention primitive.
-use anyhow::{Context as _, Result};
+use bmux_error::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
 pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
@@ -14,7 +14,7 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
     });
     let mut images = images
         .lock()
-        .map_err(|_| anyhow::anyhow!("shell callback image lock poisoned"))?;
+        .map_err(|_| bmux_error::err!("shell callback image lock poisoned"))?;
     switchy_fs::sync::create_dir_all(root)?;
     let root = switchy_fs::sync::canonicalize(root)?;
     let directory = root.join("callback-images");
@@ -36,7 +36,7 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
             "shell-callback",
             &image.hash,
         )
-        .map_err(anyhow::Error::msg)?;
+        .map_err(bmux_error::Error::msg)?;
         image.identity = crate::platform::files::file_identity(&path);
         image.path.clone_from(&path);
         return Ok(path);
@@ -57,7 +57,7 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
     let (path, hash) = match attested {
         Some(hash) => (
             crate::platform::files::retain_executable(&source, &directory, "shell-callback", &hash)
-                .map_err(anyhow::Error::msg)?,
+                .map_err(bmux_error::Error::msg)?,
             hash,
         ),
         None => crate::platform::files::retain_executable_snapshot(
@@ -65,7 +65,7 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
             &directory,
             "shell-callback",
         )
-        .map_err(anyhow::Error::msg)?,
+        .map_err(bmux_error::Error::msg)?,
     };
     // Images outlive this manager: nested shells and recovery can still need
     // them. Pruning is deliberately not part of pane teardown.

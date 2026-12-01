@@ -1204,7 +1204,7 @@ impl ProductionPlugin {
         &self,
         context: &bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
-    ) -> anyhow::Result<bmux_plugin_sdk::ServiceResponse> {
+    ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
         authority.dispatch(self.clone(), context.clone()).await
     }
 
@@ -1215,7 +1215,7 @@ impl ProductionPlugin {
         context: &bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
-    ) -> anyhow::Result<bmux_plugin_sdk::ServiceResponse> {
+    ) -> bmux_error::Result<bmux_plugin_sdk::ServiceResponse> {
         authority
             .dispatch_streaming(self.clone(), context.clone(), events)
             .await

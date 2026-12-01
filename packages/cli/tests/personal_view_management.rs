@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -198,7 +198,7 @@ fn host(paths: &ConfigPaths) -> Result<(NativeAttachHandle, NativeAttachHost, Fr
             .collect();
         *sink
             .lock()
-            .map_err(|_| anyhow::anyhow!("frame capture poisoned"))? = rows;
+            .map_err(|_| bmux_error::err!("frame capture poisoned"))? = rows;
         Ok(())
     })?;
     host.set_config_paths(paths.clone());
@@ -243,7 +243,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<(Uuid, Uuid)
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     let session = ack.session_id.context("created tab has no session")?;
     Ok((ack.id, session))
 }
@@ -357,13 +357,13 @@ fn config_text(shell: &std::path::Path, leader: Option<Uuid>) -> Result<String> 
 async fn views(owner: &mut BmuxClient) -> Result<Vec<(String, bool, Vec<Uuid>)>> {
     let summaries = bmux_tabs_plugin_api::tabs_personal_views::client::list_views(owner)
         .await?
-        .map_err(|error| anyhow::anyhow!("list views: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("list views: {error:?}"))?;
     let mut views = Vec::new();
     for summary in summaries {
         let view =
             bmux_tabs_plugin_api::tabs_personal_views::client::get_view(owner, summary.view_id)
                 .await?
-                .map_err(|error| anyhow::anyhow!("get view: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("get view: {error:?}"))?;
         views.push((
             view.name,
             view.is_default,
@@ -410,14 +410,14 @@ async fn exercise() -> Result<()> {
     let mut client_a = connect_as(&paths, one).await?;
     let follower_a = bmux_clients_plugin_api::clients_state::client::current_client(&mut client_a)
         .await?
-        .map_err(|error| anyhow::anyhow!("current client: {error:?}"))?
+        .map_err(|error| bmux_error::err!("current client: {error:?}"))?
         .id;
     let client_c = connect_as(&paths, one).await?;
     let mut client_b = connect_as(&paths, two).await?;
     let mut owner_one = connect_as(&paths, one).await?;
     let leader = bmux_clients_plugin_api::clients_state::client::current_client(&mut client_b)
         .await?
-        .map_err(|error| anyhow::anyhow!("current client: {error:?}"))?
+        .map_err(|error| bmux_error::err!("current client: {error:?}"))?
         .id;
     daemon.env.write_config(&config_text(
         &daemon.env.root().join("quiet-shell"),
@@ -472,7 +472,7 @@ async fn exercise() -> Result<()> {
                 "gamma2".to_string(),
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("rename gamma: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("rename gamma: {error:?}"))?;
             wait_bar(&frame_c, "c", &["alpha", "beta", "gamma2"], &[]).await?;
             wait_bar(&frame_b, "b", &["alpha", "beta", "gamma2"], &[]).await?;
             ensure!(
@@ -597,7 +597,7 @@ async fn exercise() -> Result<()> {
         for close in closes {
             close?;
         }
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let target = alpha_session.to_string();
     let (outcome_a, outcome_c, outcome_b, checks) =

@@ -1,5 +1,5 @@
 //! Socket-controlled sandbox command, executed in the invoking process.
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
 use clap::Parser;
 

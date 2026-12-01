@@ -10,7 +10,7 @@ use crate::roles::RoleGrants;
 use crate::storage::{self, RecordStore};
 use crate::transport::listener::{Listener, ListenerContext, LiveSummary};
 use crate::trust::{Device, Role, TrustStore};
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_plugin::stream_admission::StreamIngressHandle;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ pub fn preference(state_dir: &Path) -> Result<Option<bool>> {
         return Ok(None);
     };
     let preference: Preference = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid hosting preference"))?;
+        .map_err(|_| bmux_error::err!("invalid hosting preference"))?;
     Ok(preference.enabled)
 }
 
@@ -99,7 +99,7 @@ where
     ));
     receiver
         .recv()
-        .map_err(|_| anyhow::anyhow!("the host runtime did not run remote access work"))
+        .map_err(|_| bmux_error::err!("the host runtime did not run remote access work"))
 }
 
 /// This machine's printable host name, for the default saved-host alias.

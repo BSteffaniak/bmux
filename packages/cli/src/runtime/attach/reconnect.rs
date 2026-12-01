@@ -51,7 +51,7 @@ impl std::fmt::Display for ReconnectGiveUp {
 /// saved-host connector reports a revoked or unpaired device as an I/O
 /// `PermissionDenied`), since no retry can succeed.
 #[must_use]
-pub fn connector_connect_error(error: bmux_client::ClientError) -> anyhow::Error {
+pub fn connector_connect_error(error: bmux_client::ClientError) -> bmux_error::Error {
     let refused = matches!(
         &error,
         bmux_client::ClientError::Transport(bmux_ipc::transport::IpcTransportError::Io(io))
@@ -89,7 +89,7 @@ impl From<BmuxClient> for AttachConnection {
 }
 
 pub type AttachConnectFuture =
-    Pin<Box<dyn Future<Output = anyhow::Result<AttachConnection>> + Send>>;
+    Pin<Box<dyn Future<Output = bmux_error::Result<AttachConnection>> + Send>>;
 type AttachConnector = Arc<dyn Fn(AttachReconnectAttempt) -> AttachConnectFuture + Send + Sync>;
 
 /// When reconnect attempts run, and how many.
@@ -137,7 +137,7 @@ impl AttachReconnect {
     pub fn new<F, Fut>(connect: F) -> Self
     where
         F: Fn(AttachReconnectAttempt) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<AttachConnection>> + Send + 'static,
+        Fut: Future<Output = bmux_error::Result<AttachConnection>> + Send + 'static,
     {
         Self {
             connect: Arc::new(move |attempt| Box::pin(connect(attempt))),
@@ -171,7 +171,7 @@ impl AttachReconnect {
 }
 
 pub type ProviderReopenFuture =
-    Pin<Box<dyn Future<Output = anyhow::Result<Box<dyn bmux_client::AttachSession>>> + Send>>;
+    Pin<Box<dyn Future<Output = bmux_error::Result<Box<dyn bmux_client::AttachSession>>> + Send>>;
 type ProviderReopener =
     Arc<dyn Fn(Option<bmux_client::AttachResumeState>) -> ProviderReopenFuture + Send + Sync>;
 
@@ -188,7 +188,9 @@ impl ProviderReopen {
     pub fn new<F, Fut>(open: F) -> Self
     where
         F: Fn(Option<bmux_client::AttachResumeState>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = anyhow::Result<Box<dyn bmux_client::AttachSession>>> + Send + 'static,
+        Fut: Future<Output = bmux_error::Result<Box<dyn bmux_client::AttachSession>>>
+            + Send
+            + 'static,
     {
         Self {
             open: Arc::new(move |resume| Box::pin(open(resume))),
@@ -226,7 +228,7 @@ pub enum ReconnectEnd<T> {
 /// Why one attempt to re-admit the attachment failed.
 pub enum ReattachFailure {
     /// Try again later.
-    Retry(anyhow::Error),
+    Retry(bmux_error::Error),
     /// The server is back, but the attached session (or followed client) is
     /// not.
     Gone,
@@ -249,13 +251,13 @@ pub enum ReconnectInput {
 pub trait ReconnectHost {
     fn next_input(
         &mut self,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<ReconnectInput>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = bmux_error::Result<ReconnectInput>> + Send + '_>>;
 
     /// Show `banner` over what the terminal shows.
     ///
     /// # Errors
     /// Returns the terminal write failure.
-    fn show(&mut self, banner: &ConnectionBanner) -> anyhow::Result<()>;
+    fn show(&mut self, banner: &ConnectionBanner) -> bmux_error::Result<()>;
 }
 
 /// The exit a modal banner's action asks for.
@@ -273,7 +275,7 @@ fn answer(
     host: &mut (impl ReconnectHost + ?Sized),
     banner: &ConnectionBanner,
     input: ReconnectInput,
-) -> anyhow::Result<Option<AttachExitReason>> {
+) -> bmux_error::Result<Option<AttachExitReason>> {
     Ok(match input {
         ReconnectInput::Key(key) => banner.action_for(key).and_then(banner_exit),
         ReconnectInput::Closed(reason) => Some(reason),
@@ -308,7 +310,7 @@ pub async fn reconnect_in_place<H, T, A, Fut>(
     server_stopped: bool,
     seed: u64,
     mut attempt_once: A,
-) -> anyhow::Result<ReconnectEnd<T>>
+) -> bmux_error::Result<ReconnectEnd<T>>
 where
     H: ReconnectHost + ?Sized,
     A: FnMut(AttachReconnectAttempt) -> Fut,

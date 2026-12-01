@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{fs::File, io, path::Path};
 pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
@@ -61,7 +61,7 @@ pub(crate) fn publish_noreplace(source: &Path, target: &Path) -> Result<()> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (source, target);
-        anyhow::bail!("atomic no-replace artifact publication is unsupported on this platform")
+        bmux_error::bail!("atomic no-replace artifact publication is unsupported on this platform")
     }
 }
 

@@ -1,5 +1,5 @@
 //! Recording-owned durable process metadata; interaction is execution-token scoped.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_recording_plugin_api::recording_process_v4::{RunPhase, RunStatus};
 use std::path::{Path, PathBuf};
 use switchy_uuid::Uuid;

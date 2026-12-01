@@ -1,6 +1,6 @@
 //! Remote caller viewer. Generated BMUX services and standalone TLS share only
 //! runtime models; neither creates a second domain IPC envelope.
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_presenter_plugin_api::presenter_view_v2 as view;
 use bmux_presenter_runtime::{
@@ -27,7 +27,7 @@ impl PreparationCache {
             &snapshot.deck,
             &snapshot.assets,
         ))?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             key.len() <= 8 * 1024 * 1024,
             "preparation identity exceeds budget"
         );
@@ -58,7 +58,7 @@ impl Connection {
         match self {
             Self::Local { host, participant } => Ok(host
                 .lock()
-                .map_err(|_| anyhow::anyhow!("host poisoned"))?
+                .map_err(|_| bmux_error::err!("host poisoned"))?
                 .snapshot(participant)?),
             Self::Tls(client) => match client.request(Request::Snapshot).await? {
                 Response::Poll(Poll::Snapshot { snapshot, .. }) => Ok(*snapshot),
@@ -72,7 +72,7 @@ impl Connection {
             } => {
                 let s = view::client::snapshot(client, host.clone(), participant.clone())
                     .await?
-                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                    .map_err(|e| bmux_error::err!("{e:?}"))?;
                 decode(s)
             }
         }
@@ -81,7 +81,7 @@ impl Connection {
         match self {
             Self::Local { host, participant } => match host
                 .lock()
-                .map_err(|_| anyhow::anyhow!("host poisoned"))?
+                .map_err(|_| bmux_error::err!("host poisoned"))?
                 .poll(participant, Some(&cursor))?
             {
                 Poll::Snapshot { snapshot, .. } => Ok(Some(*snapshot)),
@@ -109,7 +109,7 @@ impl Connection {
                 Some(wire(cursor)),
             )
             .await?
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?
+            .map_err(|e| bmux_error::err!("{e:?}"))?
             {
                 view::Poll::Unchanged { .. } => Ok(None),
                 view::Poll::Snapshot { snapshot, .. } => decode(snapshot).map(Some),
@@ -126,7 +126,7 @@ impl Connection {
             Self::Local { host, participant } => {
                 let ack = host
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("host poisoned"))?
+                    .map_err(|_| bmux_error::err!("host poisoned"))?
                     .submit(
                         participant,
                         Submission {
@@ -191,7 +191,7 @@ impl Connection {
                     action,
                 )
                 .await?
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                .map_err(|e| bmux_error::err!("{e:?}"))?;
                 Ok((
                     runtime(ack.cursor),
                     format!("ack {}: {}", ack.action_id, ack.outcome),
@@ -204,14 +204,14 @@ impl Connection {
         snapshot: Snapshot,
         cache: &mut PreparationCache,
     ) -> Result<RemoteUpdate> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             snapshot
                 .surfaces
                 .iter()
                 .all(|surface| surface.validate(16_384, 2 * 1024 * 1024).is_ok()),
             "invalid audience mirror scene"
         );
-        anyhow::ensure!(
+        bmux_error::ensure!(
             snapshot.assets.len() <= 128,
             "remote asset count exceeds budget"
         );
@@ -226,7 +226,7 @@ impl Connection {
         let mut assets = Vec::new();
         let mut total = 0_usize;
         for info in &snapshot.assets {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 info.bytes <= 8 * 1024 * 1024
                     && total.saturating_add(info.bytes) <= 32 * 1024 * 1024,
                 "remote asset budget exceeded"
@@ -238,7 +238,7 @@ impl Connection {
                 let chunk = match self {
                     Self::Local { host, participant } => match host
                         .lock()
-                        .map_err(|_| anyhow::anyhow!("host poisoned"))?
+                        .map_err(|_| bmux_error::err!("host poisoned"))?
                         .asset(participant, &info.id, offset, 64 * 1024)?
                     {
                         Response::Asset { bytes, .. } => bytes,
@@ -275,8 +275,8 @@ impl Connection {
                             64 * 1024,
                         )
                         .await?
-                        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-                        anyhow::ensure!(
+                        .map_err(|e| bmux_error::err!("{e:?}"))?;
+                        bmux_error::ensure!(
                             chunk.id == info.id
                                 && chunk.offset == offset as u64
                                 && chunk.total == info.bytes as u64,
@@ -285,7 +285,7 @@ impl Connection {
                         chunk.data
                     }
                 };
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     !chunk.is_empty()
                         && chunk.len() <= 64 * 1024
                         && bytes.len() + chunk.len() <= info.bytes,
@@ -303,7 +303,7 @@ impl Connection {
         let rich = switchy_async::task::spawn_blocking(move || {
             let mut rich = crate::rich::RichAssets::prepare(&assets)?;
             rich.code = std::sync::Arc::new(crate::rich::highlight(&deck));
-            Ok::<_, anyhow::Error>(rich)
+            Ok::<_, bmux_error::Error>(rich)
         })
         .await??;
         cache.admitted = Some((key, rich.clone()));
@@ -377,7 +377,7 @@ pub(crate) async fn connect(
         };
         let auth = view::client::authenticate(&mut client, host.to_owned(), credential, mode)
             .await?
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            .map_err(|e| bmux_error::err!("{e:?}"))?;
         (
             Connection::Bmux {
                 client,
@@ -554,9 +554,9 @@ pub(crate) async fn run_connected(
     let _ = network.await;
     if let Some(browser) = browser {
         let browser = std::sync::Arc::try_unwrap(browser)
-            .map_err(|_| anyhow::anyhow!("browser lifecycle still shared"))?
+            .map_err(|_| bmux_error::err!("browser lifecycle still shared"))?
             .into_inner()
-            .map_err(|_| anyhow::anyhow!("browser poisoned"))?;
+            .map_err(|_| bmux_error::err!("browser poisoned"))?;
         browser.shutdown().await;
     }
     result

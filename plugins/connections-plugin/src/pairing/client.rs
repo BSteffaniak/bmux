@@ -4,7 +4,7 @@ use crate::link::PairingLink;
 use crate::transport::PAIR_ALPN;
 use crate::transport::manager::{ConnectionManager, HostRoute, refusal};
 use crate::trust::Role;
-use anyhow::{Result, bail};
+use bmux_error::{Result, bail};
 use std::time::Duration;
 use switchy_uuid::Uuid;
 
@@ -46,13 +46,13 @@ pub async fn pair(
         let (mut send, mut recv) = connection.open_bi().await?;
         protocol::write_frame(&mut send, &hello).await?;
         let first: HostMessage = protocol::read_frame(&mut recv).await?;
-        Ok::<_, anyhow::Error>((send, recv, first))
+        Ok::<_, bmux_error::Error>((send, recv, first))
     };
     let (send, mut recv, first) = match exchange.await {
         Ok(result) => result,
         Err(error) => {
             if let Some(reason) = refusal(&connection) {
-                bail!(reason);
+                return Err(bmux_error::Error::msg(reason));
             }
             return Err(error.context("pairing exchange failed"));
         }

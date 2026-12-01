@@ -1,5 +1,5 @@
 //! Linux desktop selection for native launches outside the desktop process tree.
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     ffi::OsString,

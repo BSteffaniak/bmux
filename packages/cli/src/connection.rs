@@ -5,13 +5,13 @@
 //! handed to the transport connectors plugins registered in this process;
 //! core never parses a connector's targets.
 
-use anyhow::{Context, Result};
 use bmux_client::{
     AttachEndpointConnectFuture, AttachEndpointConnector, BmuxClient, ClientError,
     TransportConnectError, TransportConnector, TransportConnectorRegistry,
     TransportConnectorResolutionError,
 };
 use bmux_config::{BmuxConfig, ConfigPaths, ConnectionTransport, StaleBuildAction};
+use bmux_error::{Context, Result};
 use bmux_ipc::IncompatibilityReason;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -220,19 +220,19 @@ fn resolve_target_reference(
         Err(error @ TransportConnectorResolutionError::Ambiguous { .. }) => Err(error.into()),
         Err(TransportConnectorResolutionError::NoConnector { .. }) => {
             if configured.is_some() {
-                anyhow::bail!(
+                bmux_error::bail!(
                     "target '{target}' is configured with a transport bmux no longer dials (ssh, tls or iroh); \
                      remove it from [connections.targets] and connect to a paired host by its saved name"
                 );
             }
-            anyhow::bail!(
+            bmux_error::bail!(
                 "no transport connector accepts target '{target}'; check the name, or enable the plugin that provides it"
             )
         }
     }
 }
 
-fn map_transport_connect_error(error: TransportConnectError) -> anyhow::Error {
+fn map_transport_connect_error(error: TransportConnectError) -> bmux_error::Error {
     match error {
         TransportConnectError::Resolution(error) => error.into(),
         TransportConnectError::Connect { target, source } => {
@@ -242,7 +242,7 @@ fn map_transport_connect_error(error: TransportConnectError) -> anyhow::Error {
                 }
                 other => other.to_string(),
             };
-            anyhow::anyhow!("failed connecting to target '{target}': {message}")
+            bmux_error::err!("failed connecting to target '{target}': {message}")
         }
     }
 }
@@ -286,14 +286,14 @@ impl std::fmt::Display for ReadableClientError {
 impl std::error::Error for ReadableClientError {}
 
 /// `error` shown as `message`, keeping the client error for its class.
-pub fn readable_client_error(message: impl Into<String>, error: ClientError) -> anyhow::Error {
-    anyhow::Error::new(ReadableClientError {
+pub fn readable_client_error(message: impl Into<String>, error: ClientError) -> bmux_error::Error {
+    bmux_error::Error::new(ReadableClientError {
         message: message.into(),
         error,
     })
 }
 
-pub fn map_client_connect_error(error: ClientError) -> anyhow::Error {
+pub fn map_client_connect_error(error: ClientError) -> bmux_error::Error {
     if let ClientError::ProtocolIncompatible { reason } = &error {
         return readable_client_error(format_protocol_incompatibility(reason), error);
     }
@@ -340,7 +340,7 @@ pub fn map_client_connect_error(error: ClientError) -> anyhow::Error {
         return readable_client_error(message, error);
     }
 
-    anyhow::Error::from(error)
+    bmux_error::Error::from(error)
 }
 
 fn local_ipc_endpoint_label_for_error(paths: &ConfigPaths) -> String {
@@ -407,7 +407,7 @@ fn check_cross_slot_mismatch(
     let server_slot = metadata.slot_name.as_deref();
     match (client_slot, server_slot) {
         (Some(client), Some(server)) if client != server => {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "cross-slot attach refused: this CLI is running under slot {client:?} \
                  but the server in this runtime dir was started under slot {server:?}.\n\
                  Run `bmux-{server}` to talk to that server, or stop it first \
@@ -420,7 +420,7 @@ fn check_cross_slot_mismatch(
             // client is slot-aware this is almost certainly a configuration
             // error (two installs pointing at the same runtime_dir). Hard-
             // refuse with a clear remediation hint.
-            anyhow::bail!(
+            bmux_error::bail!(
                 "cross-slot attach refused: this CLI is running under slot {client:?} \
                  but the existing server in this runtime dir has no slot recorded \
                  (legacy / pre-slots install).\n\
@@ -453,7 +453,7 @@ pub fn evaluate_stale_build_policy(
     let message = format_stale_build_message(&metadata, &current_build_id, action);
     match action {
         StaleBuildAction::Ignore => Ok(None),
-        StaleBuildAction::Error => anyhow::bail!(message),
+        StaleBuildAction::Error => Err(bmux_error::Error::msg(message)),
         StaleBuildAction::Warn => Ok(Some(ServerBuildPolicyEffect::Warn(message))),
     }
 }
@@ -534,7 +534,7 @@ pub fn write_server_runtime_metadata(pid: u32) -> Result<()> {
             && client != server
             && pid_alive
         {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "refusing to start server under slot {client:?}: another live server \
                  (pid={}) is already running here under slot {server:?}. \
                  Stop it first with `bmux-{server} server stop`.",

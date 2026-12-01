@@ -269,7 +269,7 @@ impl PerfEventEmitter {
         .map_err(recording_plugin_error)
     }
 
-    fn note_emit_failure(&mut self, event_name: &str, error: &anyhow::Error) {
+    fn note_emit_failure(&mut self, event_name: &str, error: &bmux_error::Error) {
         let now = Instant::now();
         if self
             .last_emit_failure_logged_at
@@ -289,13 +289,13 @@ impl PerfEventEmitter {
     }
 }
 
-fn recording_plugin_error(error: recording_types::RecordingError) -> anyhow::Error {
+fn recording_plugin_error(error: recording_types::RecordingError) -> bmux_error::Error {
     match error {
-        recording_types::RecordingError::NoActive => anyhow::anyhow!("no active recording"),
+        recording_types::RecordingError::NoActive => bmux_error::err!("no active recording"),
         recording_types::RecordingError::Unavailable => {
-            anyhow::anyhow!("recording runtime unavailable")
+            bmux_error::err!("recording runtime unavailable")
         }
-        recording_types::RecordingError::Failed { reason } => anyhow::anyhow!(reason),
+        recording_types::RecordingError::Failed { reason } => bmux_error::Error::msg(reason),
     }
 }
 

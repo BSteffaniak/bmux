@@ -33,7 +33,7 @@ pub(crate) enum StopEvent {
 }
 
 impl StopEvent {
-    pub(crate) fn into_error(self) -> anyhow::Error {
+    pub(crate) fn into_error(self) -> bmux_error::Error {
         use crate::interactive_terminal::InteractiveFailureKind;
         let (message, kind) = match self {
             Self::Interrupted => (
@@ -49,7 +49,7 @@ impl StopEvent {
                 InteractiveFailureKind::Disconnect,
             ),
         };
-        anyhow::anyhow!(message).context(kind)
+        bmux_error::Error::msg(message).context(kind)
     }
 }
 

@@ -14,7 +14,7 @@ version     = { workspace = true }
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
 switchy_async = { workspace = true, features = ["tokio"] }
-anyhow = { workspace = true, features = ["std"] }
+bmux_error = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_admin = { workspace = true }

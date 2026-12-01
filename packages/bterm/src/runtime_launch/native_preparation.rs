@@ -1,7 +1,7 @@
 //! Connection-owned preparation fencing for native window initialization.
 #[cfg(test)]
 mod tests;
-use anyhow::{Context as _, Result};
+use bmux_error::{Context as _, Result};
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::{ManagedPreparationLease, client};
 
 pub struct NativePreparation {
@@ -18,7 +18,7 @@ impl NativePreparation {
         let (committed, mut receiver) = switchy_async::sync::oneshot::channel();
         let (abandoned, mut abandonment) = switchy_async::sync::oneshot::channel();
         let task = switchy_async::task::spawn(async move {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 lease.ttl_seconds >= 3,
                 "managed preparation lease TTL is too short"
             );
@@ -35,15 +35,15 @@ impl NativePreparation {
                         let release = switchy_async::time::timeout(std::time::Duration::from_secs(5),
                             client::release_managed_preparation(&mut connection, lease.instance, lease.lease_id))
                             .await.context("release native preparation timed out")??;
-                        release.map_err(anyhow::Error::msg)?;
-                        anyhow::ensure!(committed, "native preparation abandoned");
+                        release.map_err(bmux_error::Error::msg)?;
+                        bmux_error::ensure!(committed, "native preparation abandoned");
                         return Ok(());
                     }
                     () = switchy_async::time::sleep(renewal) => {
                         let renewed = switchy_async::time::timeout(std::time::Duration::from_secs(5),
                             client::renew_managed_preparation(&mut connection, lease.instance, lease.lease_id))
-                            .await.context("renew native preparation timed out")??.map_err(anyhow::Error::msg)?;
-                        anyhow::ensure!(renewed.instance == lease.instance && renewed.lease_id == lease.lease_id
+                            .await.context("renew native preparation timed out")??.map_err(bmux_error::Error::msg)?;
+                        bmux_error::ensure!(renewed.instance == lease.instance && renewed.lease_id == lease.lease_id
                             && renewed.ttl_seconds == lease.ttl_seconds, "native preparation lease changed during renewal");
                     }
                 }

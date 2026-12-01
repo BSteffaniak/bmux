@@ -13,13 +13,13 @@ use super::state::{AttachPointerOwner, AttachUiEffect, AttachViewState, PaneRend
 use crate::input::{InputProcessor, RuntimeAction};
 #[cfg(test)]
 use crate::runtime::prompt::PromptRequest;
-use anyhow::{Result, bail};
 use bmux_attach_layout_protocol::{
     AttachFocusTarget, AttachLayer, AttachRect, AttachScene, AttachSurface, AttachSurfaceKind,
     PaneLayoutNode, PaneState, PaneSummary,
 };
 use bmux_client::{AttachLayoutState, AttachOpenInfo};
 use bmux_config::BmuxConfig;
+use bmux_error::{Result, bail};
 use bmux_keyboard::{KeyCode as BmuxKeyCode, KeyStroke};
 use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
@@ -581,7 +581,7 @@ impl AttachSimHarness {
         self.input_processor
             .set_scroll_mode(self.view_state.scrollback_active());
         let strokes = crate::input::parse_key_chord(chord)
-            .map_err(|error| anyhow::anyhow!("invalid attach key chord '{chord}': {error}"))?;
+            .map_err(|error| bmux_error::err!("invalid attach key chord '{chord}': {error}"))?;
         let mut emitted = Vec::new();
         for stroke in strokes {
             let event = terminal_event_from_stroke(stroke);

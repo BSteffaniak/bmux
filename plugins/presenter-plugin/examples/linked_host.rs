@@ -8,7 +8,7 @@ use bmux_presenter_runtime::{
 };
 use std::time::Duration;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> bmux_error::Result<()> {
     let deck = DeckBuilder::new("linked-host")
         .slide(
             SlideBuilder::new("controls")
@@ -17,7 +17,7 @@ fn main() -> anyhow::Result<()> {
                 .build(),
         )
         .build()
-        .map_err(anyhow::Error::msg)?;
+        .map_err(bmux_error::Error::msg)?;
     let assets = Vec::new();
     // An embedding application can instead register its own trusted Rust
     // LinkedComponentFactory implementations in a LinkedRegistry.
@@ -44,13 +44,13 @@ fn main() -> anyhow::Result<()> {
         .surfaces
         .iter()
         .find(|surface| surface.surface_id == "switch")
-        .ok_or_else(|| anyhow::anyhow!("toggle surface missing"))?;
+        .ok_or_else(|| bmux_error::err!("toggle surface missing"))?;
     host.submit(
         &participant,
         Submission {
             action_id: host
                 .next_action_id(&participant)?
-                .ok_or_else(|| anyhow::anyhow!("input unavailable"))?,
+                .ok_or_else(|| bmux_error::err!("input unavailable"))?,
             expected: snapshot.cursor,
             action: Action::DemoInput(SurfaceInput {
                 surface_id: toggle.surface_id.clone(),

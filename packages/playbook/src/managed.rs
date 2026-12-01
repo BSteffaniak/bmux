@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,7 +119,7 @@ impl ManagedRun {
         let (step, session) = *self
             .progress_context
             .lock()
-            .map_err(|_| anyhow::anyhow!("progress context poisoned"))?;
+            .map_err(|_| bmux_error::err!("progress context poisoned"))?;
         self.publish("running", step, session, false, None)
     }
 
@@ -180,7 +180,7 @@ impl ManagedRun {
         *self
             .progress_context
             .lock()
-            .map_err(|_| anyhow::anyhow!("progress context poisoned"))? = (step, session_id);
+            .map_err(|_| bmux_error::err!("progress context poisoned"))? = (step, session_id);
         let diagnostic = diagnostic.map(|value| value.chars().take(2048).collect::<String>());
         let speed = self.control()?.playback_speed;
         let snapshot = Snapshot {

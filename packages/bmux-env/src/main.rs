@@ -183,7 +183,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> anyhow::Result<u8> {
+fn run() -> bmux_error::Result<u8> {
     let cli = Cli::parse();
     let mut stdout = std::io::stdout().lock();
     match cli.command {

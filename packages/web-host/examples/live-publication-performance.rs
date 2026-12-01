@@ -23,7 +23,7 @@ fn main() {
 }
 
 #[cfg(feature = "presentation")]
-fn main() -> anyhow::Result<()> {
+fn main() -> bmux_error::Result<()> {
     harness::run()
 }
 
@@ -37,7 +37,7 @@ mod harness {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use anyhow::{Context, Result, ensure};
+    use bmux_error::{Context, Result, ensure};
     use bmux_tui::damage::Damage;
     use bmux_tui::geometry::Rect;
     use bmux_tui::image::{
@@ -270,7 +270,7 @@ mod harness {
             let result = self.runtime.block_on(receiver)?;
             worker
                 .join()
-                .map_err(|_| anyhow::anyhow!("HTTP helper panicked"))?;
+                .map_err(|_| bmux_error::err!("HTTP helper panicked"))?;
             result
         }
         fn decode(&self, bytes: &[u8], base: Option<&BrowserFrame>) -> Result<BrowserFrame> {
@@ -465,7 +465,7 @@ mod harness {
 
     #[cfg(not(unix))]
     fn monotonic_ns() -> Result<u128> {
-        anyhow::bail!("CLOCK_MONOTONIC timestamps are only available on Unix")
+        bmux_error::bail!("CLOCK_MONOTONIC timestamps are only available on Unix")
     }
 
     #[cfg(unix)]
@@ -534,7 +534,7 @@ mod harness {
                 "change" => 1,
                 "image-steady" => 2,
                 "image-change" => 3,
-                _ => anyhow::bail!("unsupported bounded driver command"),
+                _ => bmux_error::bail!("unsupported bounded driver command"),
             };
             revision += 1;
             let generation = if command.trim() == "reset" {

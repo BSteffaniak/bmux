@@ -3,12 +3,12 @@
 //! (`remote status` and `remote log` also work without a server: see
 //! `status`.)
 use super::{blocking, confirm, flag, option, positional, qr};
-use anyhow::{Context, Result, bail, ensure};
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::hosting_types::{
     Device, DeviceRole, DeviceState, PairingEventKind,
 };
 use bmux_connections_plugin_api::{hosting_admin_state, hosting_commands};
+use bmux_error::{Context, Result, bail, ensure};
 use std::time::Duration;
 
 const PAIR_TTL_SECS: u64 = 600;
@@ -125,13 +125,13 @@ pub async fn run(paths: &bmux_config::ConfigPaths, command: &str, args: &[String
         "remote-revoke" => {
             let [device] = positional(args, &[])
                 .try_into()
-                .map_err(|_| anyhow::anyhow!("usage: bmux remote revoke <device>"))?;
+                .map_err(|_| bmux_error::err!("usage: bmux remote revoke <device>"))?;
             let device = hosting_commands::client::revoke_device(&mut client, device).await?;
             println!("Revoked {}. Its connections were closed.", device.name);
         }
         "remote-role" => {
             let [device, role] = positional(args, &[]).try_into().map_err(|_| {
-                anyhow::anyhow!("usage: bmux remote role <device> <full|view-only>")
+                bmux_error::err!("usage: bmux remote role <device> <full|view-only>")
             })?;
             let device =
                 hosting_commands::client::set_device_role(&mut client, device, parse_role(&role)?)

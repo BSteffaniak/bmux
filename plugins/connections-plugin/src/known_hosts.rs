@@ -3,7 +3,7 @@
 //! client profile at `state_dir/connections/known-hosts/<profile>.json`.
 use crate::storage::{self, RecordStore};
 use crate::trust::Role;
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -69,7 +69,7 @@ impl KnownHosts {
             });
         };
         let record: Record = serde_json::from_slice(bytes)
-            .map_err(|_| anyhow::anyhow!("invalid known-hosts record"))?;
+            .map_err(|_| bmux_error::err!("invalid known-hosts record"))?;
         ensure!(record.version == 1, "unsupported known-hosts version");
         Ok(record)
     }
@@ -146,8 +146,8 @@ impl KnownHosts {
 }
 
 /// The error for a host that answered with a key other than the pinned one.
-pub fn host_key_changed(alias: &str) -> anyhow::Error {
-    anyhow::anyhow!(
+pub fn host_key_changed(alias: &str) -> bmux_error::Error {
+    bmux_error::err!(
         "the host saved as '{alias}' now presents a different host key. This happens when the host's key was reset, or when something else answers at its address. If the host was reset on purpose, run `bmux remote forget {alias}` and pair again with `bmux connect --pair`"
     )
 }

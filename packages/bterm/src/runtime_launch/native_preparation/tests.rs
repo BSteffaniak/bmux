@@ -16,7 +16,7 @@ fn fixture(task: switchy_async::task::JoinHandle<Result<()>>) -> NativePreparati
 
 #[switchy_async::test]
 async fn lost_preparation_never_polls_or_replays_attachment() {
-    let task = switchy_async::task::spawn(async { anyhow::bail!("lease lost") });
+    let task = switchy_async::task::spawn(async { bmux_error::bail!("lease lost") });
     while !task.is_finished() {
         switchy_async::task::yield_now().await;
     }

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 
 use super::types::{
     Action, Playbook, PlaybookConfig, PlaybookDriver, PlaybookRenderRowRef,
@@ -151,17 +151,17 @@ fn parse_config_directive(
                 super::types::validate_application_env_name(name)?;
                 config.env_from.insert(name.to_owned());
             }
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !rest.trim().is_empty(),
                 "@env-from requires environment names"
             );
         }
         "resource" => {
             let args = parse_kv_args(rest)?;
-            anyhow::ensure!(!args.is_empty(), "@resource requires NAME=relative-path");
+            bmux_error::ensure!(!args.is_empty(), "@resource requires NAME=relative-path");
             for (name, path) in args {
                 super::types::validate_application_env_name(&name)?;
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     config.resources.insert(name, path.into()).is_none(),
                     "duplicate resource name"
                 );
@@ -601,7 +601,7 @@ fn parse_render_trace_ops(value: &str) -> Result<Vec<PlaybookRenderTraceOp>> {
     }
     trimmed
         .split(',')
-        .map(|entry| PlaybookRenderTraceOp::parse_compact(entry).map_err(anyhow::Error::msg))
+        .map(|entry| PlaybookRenderTraceOp::parse_compact(entry).map_err(bmux_error::Error::msg))
         .collect()
 }
 

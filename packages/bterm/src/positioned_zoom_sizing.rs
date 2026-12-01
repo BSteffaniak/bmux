@@ -99,7 +99,7 @@ impl PositionedZoomSizing {
         &mut self,
         now: Instant,
         mut target_at: impl FnMut([f64; 2]) -> Option<NativePaneZoomTarget>,
-        mut send: impl FnMut(NativePaneZoomTarget) -> anyhow::Result<NativePaneZoomRequestReceipt>,
+        mut send: impl FnMut(NativePaneZoomTarget) -> bmux_error::Result<NativePaneZoomRequestReceipt>,
     ) -> bool {
         let mut pending = false;
         for (id, sample) in &self.samples {
@@ -263,7 +263,7 @@ mod tests {
         let mut send = |got: NativePaneZoomTarget| {
             assert_eq!(got, target);
             sends += 1;
-            anyhow::bail!("injected rejection")
+            bmux_error::bail!("injected rejection")
         };
         sizing.observe(
             target.identity,
@@ -292,7 +292,7 @@ mod tests {
             |_| Some(target),
             |_| {
                 retried = true;
-                anyhow::bail!("reentry");
+                bmux_error::bail!("reentry");
             }
         ));
         assert!(retried);
@@ -357,7 +357,7 @@ mod tests {
         assert!(sizing.tick(
             now,
             |_| Some(changed),
-            |_| anyhow::bail!("new geometry is eligible")
+            |_| bmux_error::bail!("new geometry is eligible")
         ));
     }
 }

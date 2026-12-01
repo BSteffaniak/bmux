@@ -1,6 +1,6 @@
 use std::os::windows::ffi::OsStrExt;
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
 use switchy_async::signal::windows::{
     CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close,
@@ -28,7 +28,7 @@ impl StopEvents {
         })
     }
 
-    pub(crate) async fn recv(&mut self) -> anyhow::Error {
+    pub(crate) async fn recv(&mut self) -> bmux_error::Error {
         let event = switchy_async::select! {
             _ = self.interrupt.recv() => StopEvent::Interrupted,
             _ = self.terminate.recv() => StopEvent::Terminated,

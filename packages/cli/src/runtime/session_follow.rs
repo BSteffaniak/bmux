@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_session_models::SessionSelector;
 use switchy_uuid::Uuid;
 

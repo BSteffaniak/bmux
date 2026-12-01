@@ -14,7 +14,7 @@ fn key(n: u8) -> iroh::PublicKey {
 }
 
 /// Reads one frame of `T` from `bytes` (then EOF).
-fn read<T: for<'de> serde::Deserialize<'de>>(bytes: &[u8]) -> anyhow::Result<T> {
+fn read<T: for<'de> serde::Deserialize<'de>>(bytes: &[u8]) -> bmux_error::Result<T> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();

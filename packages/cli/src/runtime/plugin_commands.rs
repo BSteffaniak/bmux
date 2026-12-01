@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, bail};
 use bmux_config::BmuxConfig;
+use bmux_error::{Context, Result, bail};
 use bmux_plugin::{PluginDeclaration, PluginRegistry};
 use bmux_plugin_sdk::{PluginCommand, PluginCommandArgument, PluginCommandArgumentKind};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -161,7 +161,7 @@ impl PluginCommandRegistry {
         {
             for (path, help) in &plugin.manifest.cli_help {
                 let segments: Vec<String> = path.split_whitespace().map(str::to_owned).collect();
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     path == &segments.join(" ")
                         && help.before.as_ref().is_none_or(|name| {
                             help.order.is_some_and(|order| order < 999)
@@ -181,7 +181,7 @@ impl PluginCommandRegistry {
                     && self.resolved_by_path.iter().any(|(leaf, entry)| {
                         leaf.starts_with(&segments) && entry.plugin_id == plugin.manifest.id
                     });
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     contributes,
                     "plugin '{}' declares help for unrelated path '{path}'",
                     plugin.manifest.id
@@ -194,7 +194,7 @@ impl PluginCommandRegistry {
                         order: help.order,
                     },
                 );
-                anyhow::ensure!(
+                bmux_error::ensure!(
                     prior.is_none(),
                     "conflicting help declarations for '{path}'"
                 );
@@ -811,7 +811,7 @@ expose_in_cli = true
         assert!(render(&["fixture", "tools", "help", "inspect"]).contains("Inspect data"));
     }
 
-    fn dynamic_help_registry(help: &str) -> anyhow::Result<PluginCommandRegistry> {
+    fn dynamic_help_registry(help: &str) -> bmux_error::Result<PluginCommandRegistry> {
         let manifest = PluginManifest::from_toml_str(&format!(
             r#"
 id = "example.dynamic"

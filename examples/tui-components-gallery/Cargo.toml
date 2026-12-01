@@ -13,7 +13,7 @@ version     = { workspace = true }
 
 [dependencies]
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-anyhow              = { workspace = true, features = ["std"] }
+bmux_error = { workspace = true }
 bmux_keyboard       = { workspace = true }
 bmux_text_edit      = { workspace = true }
 bmux_tui            = { workspace = true, features = ["terminal-io"] }

@@ -1,5 +1,5 @@
 //! Interactive command policy; PTY execution and terminal ownership stay separate.
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_recording_plugin_api::recording_process_v4 as process;
 use std::io::IsTerminal;
@@ -167,7 +167,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
         let environment = crate::platform::caller_environment();
         let runtime = switchy_async::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(execute(&owned, options, launch, environment))
-    }).join().map_err(|_| anyhow::anyhow!("record command worker panicked")).and_then(|result| result);
+    }).join().map_err(|_| bmux_error::err!("record command worker panicked")).and_then(|result| result);
     let (value, code) = match result {
         Ok(result) => result,
         Err(error) => (
@@ -278,7 +278,7 @@ async fn complete(
     }
     *status = process::client::status(&mut dedicated.client, status.run_id)
         .await?
-        .map_err(|error| anyhow::anyhow!("recording status: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("recording status: {error:?}"))?;
     ensure!(
         !matches!(status.phase, process::RunPhase::Failed) && status.errors.is_empty(),
         "recorded target failed; refusing successful artifact publication: {:?}",
@@ -293,7 +293,7 @@ async fn complete(
     }
     *status = process::client::finish(&mut dedicated.client, status.run_id, status.revision, false)
         .await?
-        .map_err(|error| anyhow::anyhow!("recording finalization: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("recording finalization: {error:?}"))?;
     ensure!(
         status.capture_finalized && status.durable_recording_complete && status.timing_complete,
         "recording is not durably complete"

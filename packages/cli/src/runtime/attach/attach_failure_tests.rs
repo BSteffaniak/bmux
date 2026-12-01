@@ -122,7 +122,7 @@ fn local_covers_failures_on_this_side() {
         AttachIpcFailure::Local
     );
     // A terminal failure in a step is this side's, never the server's.
-    let terminal = anyhow::Error::from(std::io::Error::other("terminal write failed"));
+    let terminal = bmux_error::Error::from(std::io::Error::other("terminal write failed"));
     assert_eq!(classify_attach_error(&terminal), AttachIpcFailure::Local);
 }
 
@@ -143,13 +143,13 @@ fn step_failures_keep_their_class_through_wrapping() {
         AttachIpcFailure::ConnectionLost
     );
     assert!(readable_lost.to_string().contains("connection lost"));
-    let labelled: anyhow::Result<()> = Err(server_error(bmux_ipc::ErrorCode::Unavailable, "busy"))
+    let labelled: bmux_error::Result<()> = Err(server_error(bmux_ipc::ErrorCode::Unavailable, "busy"))
         .context(AttachOp::ContextSwitch);
     assert_eq!(
         classify_attach_error(&labelled.unwrap_err()),
         AttachIpcFailure::Transient
     );
-    let typed = anyhow::Error::from(bmux_plugin_sdk::TypedServiceClientError::from(
+    let typed = bmux_error::Error::from(bmux_plugin_sdk::TypedServiceClientError::from(
         bmux_plugin_sdk::TypedDispatchClientError::transport_failure(
             "clients-state",
             "current-client",
@@ -163,7 +163,7 @@ fn step_failures_keep_their_class_through_wrapping() {
     );
     // A step failure with no typed error (an invalid action) is reported.
     assert_eq!(
-        classify_attach_error(&anyhow::anyhow!("unknown action 'frobnicate'")),
+        classify_attach_error(&bmux_error::err!("unknown action 'frobnicate'")),
         AttachIpcFailure::Rejected
     );
 }
@@ -174,7 +174,7 @@ fn step_failures_keep_their_class_through_wrapping() {
 fn transient_failures_keep_running_resync_and_escalate_when_repeated() {
     let mut state = view();
     let timeout = || {
-        anyhow::Error::from(ClientError::Timeout(Duration::from_secs(5)))
+        bmux_error::Error::from(ClientError::Timeout(Duration::from_secs(5)))
             .context(AttachOp::ContextSwitch)
     };
     let disposition = absorb_attach_failure(&mut state, AttachOp::ServerEvent, timeout());
@@ -206,7 +206,7 @@ fn lost_input_is_reported_as_lost() {
     let mut state = view();
     let error =
         super::super::super::map_attach_client_error(ClientError::Timeout(Duration::from_secs(5)));
-    let failed: anyhow::Result<()> = Err(error).context(AttachOp::Input);
+    let failed: bmux_error::Result<()> = Err(error).context(AttachOp::Input);
     let _ = absorb_attach_failure(&mut state, AttachOp::Action, failed.unwrap_err());
     assert_eq!(
         state.transient_status.as_deref(),
@@ -220,7 +220,7 @@ fn rejections_are_shown_and_never_end_the_attachment() {
     let disposition = absorb_attach_failure(
         &mut state,
         AttachOp::Action,
-        anyhow::Error::from(server_error(
+        bmux_error::Error::from(server_error(
             bmux_ipc::ErrorCode::InvalidRequest,
             "not allowed",
         )),
@@ -240,7 +240,7 @@ fn gone_lost_and_local_failures_end_the_attachment_their_own_way() {
         absorb_attach_failure(
             &mut state,
             AttachOp::OutputDrain,
-            anyhow::Error::from(server_error(
+            bmux_error::Error::from(server_error(
                 bmux_ipc::ErrorCode::NotFound,
                 "session runtime not found"
             )),
@@ -251,7 +251,7 @@ fn gone_lost_and_local_failures_end_the_attachment_their_own_way() {
         absorb_attach_failure(
             &mut state,
             AttachOp::OutputDrain,
-            anyhow::Error::from(io_error(std::io::ErrorKind::BrokenPipe)),
+            bmux_error::Error::from(io_error(std::io::ErrorKind::BrokenPipe)),
         ),
         AttachFailureDisposition::Exit(AttachExitReason::ConnectionLost)
     ));
@@ -259,7 +259,7 @@ fn gone_lost_and_local_failures_end_the_attachment_their_own_way() {
         absorb_attach_failure(
             &mut state,
             AttachOp::Action,
-            anyhow::Error::from(std::io::Error::other("terminal gone")),
+            bmux_error::Error::from(std::io::Error::other("terminal gone")),
         ),
         AttachFailureDisposition::Fatal(_)
     ));
@@ -309,7 +309,7 @@ fn the_server_going_away_ends_attachments_that_cannot_reconnect() {
 fn the_degraded_banner_shows_while_the_server_is_unresponsive() {
     use super::super::connection_banner::ConnectionBanner;
     let mut state = view();
-    let timeout = || anyhow::Error::from(ClientError::Timeout(Duration::from_secs(5)));
+    let timeout = || bmux_error::Error::from(ClientError::Timeout(Duration::from_secs(5)));
     for _ in 1..AttachLinkHealth::UNRESPONSIVE_AFTER {
         let _ = absorb_attach_failure(&mut state, AttachOp::Resize, timeout());
         assert_eq!(state.link.banner(), None, "slow is not yet unresponsive");
@@ -332,8 +332,8 @@ fn the_degraded_banner_shows_while_the_server_is_unresponsive() {
 
 // ── Link liveness: when timeouts mean the link is lost ─────────────────
 
-fn timeout() -> anyhow::Error {
-    anyhow::Error::from(ClientError::Timeout(Duration::from_secs(5)))
+fn timeout() -> bmux_error::Error {
+    bmux_error::Error::from(ClientError::Timeout(Duration::from_secs(5)))
 }
 
 fn view_over(liveness: LinkLiveness) -> AttachViewState {
@@ -450,7 +450,7 @@ async fn a_remote_link_failing_for_the_stall_window_is_presumed_lost() {
 }
 
 fn rejected_resync(state: &mut AttachViewState) {
-    let error = anyhow::Error::from(server_error(bmux_ipc::ErrorCode::InvalidRequest, "denied"));
+    let error = bmux_error::Error::from(server_error(bmux_ipc::ErrorCode::InvalidRequest, "denied"));
     assert!(matches!(
         absorb_attach_failure(state, AttachOp::Resync, error),
         AttachFailureDisposition::Continue
@@ -508,7 +508,7 @@ fn only_rejections_in_a_row_stall_resyncs() {
     let _ = absorb_attach_failure(
         &mut state,
         AttachOp::Resync,
-        anyhow::Error::from(ClientError::Timeout(Duration::from_secs(5))),
+        bmux_error::Error::from(ClientError::Timeout(Duration::from_secs(5))),
     );
     state.link.resync_failed(Instant::now());
     rejected_resync(&mut state);
@@ -1351,7 +1351,7 @@ fn scripted_reconnect(slots: ServerSlots) -> super::super::reconnect::AttachReco
         let slot = slots.lock().unwrap().pop_front().flatten();
         async move {
             let Some((session, server)) = slot else {
-                anyhow::bail!("connection refused");
+                bmux_error::bail!("connection refused");
             };
             let (client, fake) = FakeAttachServer::connect(session).await;
             *server.lock().unwrap() = Some(fake);
@@ -1609,7 +1609,7 @@ fn scripted_reopen(
             .unwrap()
             .push((resume, switchy_async::time::Instant::now()));
         let session = sessions.lock().unwrap().pop_front();
-        async move { session.ok_or_else(|| anyhow::anyhow!("provider unreachable")) }
+        async move { session.ok_or_else(|| bmux_error::err!("provider unreachable")) }
     })
     .with_policy(fast_reconnect_policy())
 }

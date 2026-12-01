@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_cli_schema::Cli;
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
@@ -97,8 +97,8 @@ impl RetainedKernelContext {
         let token = switchy_uuid::Uuid::new_v4();
         let mut contexts = retained_kernel_contexts()
             .lock()
-            .map_err(|_| anyhow::anyhow!("retained kernel context unavailable"))?;
-        anyhow::ensure!(
+            .map_err(|_| bmux_error::err!("retained kernel context unavailable"))?;
+        bmux_error::ensure!(
             contexts.len() < 4096,
             "retained kernel context capacity exceeded"
         );
@@ -1412,7 +1412,7 @@ impl AuthenticatedServiceInvocation {
             provider.invoke_service_authenticated_sync(&context, self.clone())
         })
         .await
-        .map_err(anyhow::Error::from)
+        .map_err(bmux_error::Error::from)
     }
 
     /// [`Self::dispatch`] for a streaming operation: the provider's event
@@ -1430,7 +1430,7 @@ impl AuthenticatedServiceInvocation {
             provider.invoke_service_streaming_authenticated_sync(&context, self.clone(), events)
         })
         .await
-        .map_err(anyhow::Error::from)
+        .map_err(bmux_error::Error::from)
     }
 
     /// Call one streaming service operation through this server invocation,
@@ -1480,7 +1480,7 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
         let (response, receiver) = std::sync::mpsc::sync_channel(1);
         sender
             .blocking_send(InvokingTransportRequest { request, response })
-            .map_err(|_| anyhow::anyhow!("invoking transport closed"))?;
+            .map_err(|_| bmux_error::err!("invoking transport closed"))?;
         let response = receiver
             .recv()
             .context("invoking transport response closed")??;
@@ -1502,7 +1502,7 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
                 runtime.block_on(context.execute_raw(payload))
             })
             .join()
-            .map_err(|_| anyhow::anyhow!("retained bridge worker panicked"))?;
+            .map_err(|_| bmux_error::err!("retained bridge worker panicked"))?;
         }
         let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1518,7 +1518,7 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
     } else if let Some(connection) = host_kernel_connection_fallback() {
         call_host_kernel_via_client(&connection, payload)
     } else {
-        anyhow::bail!("no host kernel route is available")
+        bmux_error::bail!("no host kernel route is available")
     }
 }
 
@@ -1741,7 +1741,7 @@ fn run_selected_core_command(
                 connection_target.as_deref(),
             )
         }
-        _ => anyhow::bail!(
+        _ => bmux_error::bail!(
             "core command '{}' has no pinned runtime executor; ambient routing refused",
             request.command_path.join(" ")
         ),
@@ -1762,12 +1762,12 @@ pub(super) fn scoped_cli_executor_with_dispatch(
             .state
             .as_ref()
             .map(|state| (**state).clone())
-            .ok_or_else(|| anyhow::anyhow!("selected command snapshot missing"))?
+            .ok_or_else(|| bmux_error::err!("selected command snapshot missing"))?
     } else {
         super::plugin_runtime::selected_command_state()?
     };
     Ok(bmux_plugin_sdk::PluginHostServices::new(move |request| {
-        let protocol = |error: anyhow::Error| bmux_plugin_sdk::PluginError::ServiceProtocol {
+        let protocol = |error: bmux_error::Error| bmux_plugin_sdk::PluginError::ServiceProtocol {
             details: format!("selected CLI bridge failed: {error:#}"),
         };
         if request.capability != CORE_CLI_COMMAND_CAPABILITY
@@ -1850,7 +1850,7 @@ fn run_core_built_in_command(request: &bmux_plugin_sdk::CoreCliCommandRequest) -
 
     let cli = Cli::try_parse_from(argv).context("failed parsing core built-in command")?;
     let command = cli.command.ok_or_else(|| {
-        anyhow::anyhow!("core built-in command path did not resolve to a command")
+        bmux_error::err!("core built-in command path did not resolve to a command")
     })?;
 
     if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
@@ -1948,7 +1948,7 @@ fn parse_json_only_flag(arguments: &[String]) -> Result<bool> {
     match arguments {
         [] => Ok(false),
         [flag] if flag == "--json" => Ok(true),
-        _ => anyhow::bail!("unsupported arguments for bridged core command"),
+        _ => bmux_error::bail!("unsupported arguments for bridged core command"),
     }
 }
 
@@ -1959,7 +1959,7 @@ fn parse_install_terminfo_flags(arguments: &[String]) -> Result<(bool, bool)> {
         match flag.as_str() {
             "--yes" => yes = true,
             "--check" => check_only = true,
-            _ => anyhow::bail!("unsupported arguments for bridged core command"),
+            _ => bmux_error::bail!("unsupported arguments for bridged core command"),
         }
     }
     Ok((yes, check_only))
@@ -2425,7 +2425,7 @@ fn provider_output(
             }
             .into());
         }
-        anyhow::bail!(error.message);
+        return Err(bmux_error::Error::msg(error.message));
     }
     Ok(bmux_server::ServiceInvokeOutput {
         payload: response.payload,
@@ -2760,7 +2760,7 @@ mod tests {
             .recv()
             .await
             .unwrap()
-            .respond(Err(anyhow::anyhow!("connection lost after dispatch")));
+            .respond(Err(bmux_error::err!("connection lost after dispatch")));
         assert!(caller.await.unwrap().is_err());
         assert!(matches!(
             invocation.drain().await,
@@ -2806,7 +2806,7 @@ mod tests {
         let bytes = bmux_plugin_sdk::encode_service_message(&envelope)?;
         let mut output = vec![0; 65536];
         let mut len = 0;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             // SAFETY: the bridge came from this process's host; the request buffer is
             // readable for its length, `output` is writable for `output.len()` bytes and
             // the length out-parameter is a live local, all valid for the call.
@@ -2825,7 +2825,7 @@ mod tests {
             bmux_plugin_sdk::decode_service_message(&output[..len])?;
         match bmux_ipc::decode(&response.payload)? {
             bmux_ipc::Response::Ok(payload) => Ok(payload),
-            bmux_ipc::Response::Err(_) => anyhow::bail!("request denied"),
+            bmux_ipc::Response::Err(_) => bmux_error::bail!("request denied"),
         }
     }
 
@@ -3112,7 +3112,7 @@ mod tests {
                         || Ok(vec![9]),
                     )
                     .await
-                    .map_err(anyhow::Error::from)
+                    .map_err(bmux_error::Error::from)
                 },
             )
             .unwrap();
@@ -3183,10 +3183,10 @@ mod tests {
                             },
                         )
                         .await
-                        .map_err(anyhow::Error::from)?;
+                        .map_err(bmux_error::Error::from)?;
                         match response {
                             bmux_ipc::ResponsePayload::ServiceInvoked { payload } => Ok(payload),
-                            other => Err(anyhow::anyhow!("unexpected {other:?}")),
+                            other => Err(bmux_error::err!("unexpected {other:?}")),
                         }
                     }
                 },

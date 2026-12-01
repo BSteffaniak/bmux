@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use bmux_error::{Context, Result, bail, err};
 use bmux_slots::{
     NewSlotBlock, SLOT_NAME_ENV, SLOTS_BIN_DIR_ENV, Slot, SlotManifest, default_bin_dir,
     default_manifest_path, is_read_only_manifest, remove_slot_block, render_slot_block_toml,
@@ -149,7 +149,7 @@ pub fn cmd_exec(slot_name: &str, argv: &[String]) -> Result<()> {
     let manifest = SlotManifest::load_default().context("load slot manifest")?;
     let _slot = manifest
         .get(slot_name)
-        .map_err(|e| anyhow!("{e}"))
+        .map_err(|e| err!("{e}"))
         .context("resolve slot")?;
 
     // Safety: CLI-style env mutation before exec/spawn; no threads yet.
@@ -164,7 +164,7 @@ pub fn cmd_exec(slot_name: &str, argv: &[String]) -> Result<()> {
 fn exec_replace(argv: &[String]) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-    Err(anyhow!("exec {:?} failed: {err}", argv[0]))
+    Err(err!("exec {:?} failed: {err}", argv[0]))
 }
 
 #[cfg(not(unix))]
@@ -410,7 +410,7 @@ pub enum InstallOutcome {
 /// - Manifest write failures (distinct from read-only refusal, which is
 ///   signaled via [`InstallOutcome::RefusedReadOnly`] rather than an Err).
 pub fn cmd_install<W: Write>(w: &mut W, params: &InstallParams) -> Result<InstallOutcome> {
-    validate_slot_name(&params.name).map_err(|e| anyhow!("{e}"))?;
+    validate_slot_name(&params.name).map_err(|e| err!("{e}"))?;
 
     // Resolve the source binary (to absolute) before storing in manifest.
     let source_binary = if params.binary.is_absolute() {
@@ -458,7 +458,7 @@ pub fn cmd_install<W: Write>(w: &mut W, params: &InstallParams) -> Result<Instal
                 writeln!(w, "overwriting existing slot '{}'", params.name)?;
                 // Drop the old block. Ignore `UnknownSlot` since we already
                 // know it exists; surface any other error.
-                remove_slot_block(&manifest_path, &params.name).map_err(|e| anyhow!("{e}"))?;
+                remove_slot_block(&manifest_path, &params.name).map_err(|e| err!("{e}"))?;
             }
             OverwriteDecision::RefusedDuplicate => {
                 writeln!(
@@ -521,7 +521,7 @@ pub fn cmd_install<W: Write>(w: &mut W, params: &InstallParams) -> Result<Instal
         }
     }
 
-    write_slot_block(&manifest_path, &block).map_err(|e| anyhow!("{e}"))?;
+    write_slot_block(&manifest_path, &block).map_err(|e| err!("{e}"))?;
     writeln!(
         w,
         "installed slot '{}' at {} (manifest: {})",
@@ -553,7 +553,7 @@ fn manifest_has_slot(manifest_path: &Path, name: &str) -> Result<bool> {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
-            return Err(anyhow!(
+            return Err(err!(
                 "failed reading manifest {}: {e}",
                 manifest_path.display()
             ));
@@ -634,7 +634,7 @@ pub fn cmd_uninstall<W: Write>(
     purge: bool,
     bin_dir: Option<&Path>,
 ) -> Result<UninstallOutcome> {
-    validate_slot_name(name).map_err(|e| anyhow!("{e}"))?;
+    validate_slot_name(name).map_err(|e| err!("{e}"))?;
 
     let manifest_path = default_manifest_path();
     if manifest_path.exists() && is_read_only_manifest(&manifest_path) {
@@ -728,7 +728,7 @@ fn emit_install_block<W: Write>(
 // ---------------------------------------------------------------------------
 
 fn load_manifest() -> Result<SlotManifest> {
-    SlotManifest::load_default().map_err(|e| anyhow::anyhow!("failed loading slot manifest: {e}"))
+    SlotManifest::load_default().map_err(|e| bmux_error::err!("failed loading slot manifest: {e}"))
 }
 
 fn resolve_slot_name<'a>(
@@ -737,15 +737,15 @@ fn resolve_slot_name<'a>(
     default_name: Option<&str>,
 ) -> Result<&'a Slot> {
     if let Some(n) = name {
-        return manifest.get(n).map_err(|e| anyhow!("{e}"));
+        return manifest.get(n).map_err(|e| err!("{e}"));
     }
     if let Some(n) = default_name {
-        return manifest.get(n).map_err(|e| anyhow!("{e}"));
+        return manifest.get(n).map_err(|e| err!("{e}"));
     }
     if let Some(d) = manifest.resolved_default() {
         return Ok(d);
     }
-    anyhow::bail!(
+    bmux_error::bail!(
         "no slot specified and no active or default slot is set (manifest has {} slots)",
         manifest.slots.len()
     )

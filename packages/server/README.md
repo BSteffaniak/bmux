@@ -35,7 +35,7 @@ through generic request/service paths.
 use bmux_ipc::IpcEndpoint;
 use bmux_server::BmuxServer;
 
-# async fn example() -> anyhow::Result<()> {
+# async fn example() -> bmux_error::Result<()> {
 let endpoint = IpcEndpoint::unix_socket("/tmp/bmux.sock");
 let server = BmuxServer::new(endpoint);
 

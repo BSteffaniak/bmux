@@ -1,6 +1,6 @@
 //! Typed process orchestration. This module never owns a PTY engine.
 use crate::process_dispatch::ProcessDispatchClient;
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as pane;
 use bmux_plugin::TypedServiceCaller;
 use bmux_recording_plugin_api::recording_process_v4 as process;
@@ -20,7 +20,7 @@ async fn capture_resume(
 ) -> Result<pane::TerminalCaptureResponse> {
     pane::client::capture_resume(client, cursor, CAPTURE_READ_MAX_BYTES)
         .await?
-        .map_err(|error| anyhow::anyhow!("canonical capture read: {error:?}"))
+        .map_err(|error| bmux_error::err!("canonical capture read: {error:?}"))
 }
 async fn reserve_program(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
@@ -103,10 +103,10 @@ where
             let runtime = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            Ok::<T, anyhow::Error>(runtime.block_on(operation()))
+            Ok::<T, bmux_error::Error>(runtime.block_on(operation()))
         })
         .join()
-        .map_err(|_| anyhow::anyhow!("process service dispatch panicked"))?
+        .map_err(|_| bmux_error::err!("process service dispatch panicked"))?
     };
     if switchy_async::runtime::Handle::try_current()
         .is_ok_and(|runtime| runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread)
@@ -378,7 +378,7 @@ impl ProcessService {
             Some(timeout) => pane::client::wait(client, reference, timeout).await?,
             None => pane::client::status(client, reference).await?,
         };
-        result.map_err(|error| anyhow::anyhow!("execution status: {error:?}"))
+        result.map_err(|error| bmux_error::err!("execution status: {error:?}"))
     }
     async fn execution_screen(
         &self,
@@ -390,7 +390,7 @@ impl ProcessService {
         )
         .await?
         .map(|value| value.text)
-        .map_err(|error| anyhow::anyhow!("screen: {error:?}"))
+        .map_err(|error| bmux_error::err!("screen: {error:?}"))
     }
     async fn execution_terminate(
         &self,
@@ -400,7 +400,7 @@ impl ProcessService {
     ) -> Result<()> {
         pane::client::terminate(client, reference, grace)
             .await?
-            .map_err(|error| anyhow::anyhow!("termination: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("termination: {error:?}"))?;
         Ok(())
     }
     fn store(&self) -> Result<ProcessStore> {
@@ -539,7 +539,7 @@ impl ProcessService {
         bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::WaitError,
     > {
         use bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::WaitError;
-        let unavailable = |error: anyhow::Error| WaitError::Authority {
+        let unavailable = |error: bmux_error::Error| WaitError::Authority {
             error: pane::TerminalExecutionError::OperationFailed {
                 reason: error.to_string(),
             },
@@ -578,7 +578,7 @@ impl ProcessService {
         let guard = self
             .mutation
             .lock()
-            .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
         let store = self.store()?;
         let mut value = store.load(id)?;
         let previous = serde_json::to_vec(&value)?;
@@ -602,15 +602,15 @@ impl ProcessService {
     ) -> Result<pane::TerminalReconciliation> {
         let mut authority = pane::client::reconcile(client, execution(value)?)
             .await?
-            .map_err(|error| anyhow::anyhow!("reconcile: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("reconcile: {error:?}"))?;
         if matches!(authority.launch.phase, pane::TerminalLaunchPhase::Reserved) {
             let reservation = self.store()?.reservation(value.run_id)?;
             pane::client::launch(client, reservation)
                 .await?
-                .map_err(|error| anyhow::anyhow!("reserved launch: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("reserved launch: {error:?}"))?;
             authority = pane::client::reconcile(client, execution(value)?)
                 .await?
-                .map_err(|error| anyhow::anyhow!("reconcile: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("reconcile: {error:?}"))?;
         }
         // Canonical recovery authority is meaningful even when no live process
         // exists. Persist it before querying transient status so NotFound cannot
@@ -644,11 +644,11 @@ impl ProcessService {
             let handle = self
                 .manual
                 .read()
-                .map_err(|_| anyhow::anyhow!("manual recording handle poisoned"))?;
+                .map_err(|_| bmux_error::err!("manual recording handle poisoned"))?;
             let runtime = handle
                 .0
                 .lock()
-                .map_err(|_| anyhow::anyhow!("manual recording runtime poisoned"))?;
+                .map_err(|_| bmux_error::err!("manual recording runtime poisoned"))?;
             runtime
                 .active_capture_target()
                 .is_some_and(|(recording, _)| recording == value.recording_id)
@@ -664,7 +664,7 @@ impl ProcessService {
         let guard = self
             .mutation
             .lock()
-            .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
         let store = self.store()?;
         value = store.load(id)?;
         let previous = serde_json::to_vec(&value)?;
@@ -734,7 +734,7 @@ impl ProcessService {
                     store.commit_raw_batch(value.run_id, &batch)?;
                     cursor = batch.continuation;
                 }
-                pane::TerminalCaptureResponse::Gap { value: gap } => anyhow::bail!(
+                pane::TerminalCaptureResponse::Gap { value: gap } => bmux_error::bail!(
                     "canonical capture gap: {}; requested={} oldest={}; cannot fabricate timing/events",
                     gap.reason,
                     gap.requested.offset,
@@ -742,7 +742,7 @@ impl ProcessService {
                 ),
             }
         }
-        anyhow::bail!(
+        bmux_error::bail!(
             "raw recovery bounded batch budget exhausted; retry to continue committed cursor"
         )
     }
@@ -776,7 +776,7 @@ impl ProcessService {
                 },
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("reserve reconciliation: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("reserve reconciliation: {error:?}"))?;
             store.write_reservation(id, &reservation)?;
             existing.execution = Some(process::ExecutionRef {
                 session_id: reservation.execution.session_id,
@@ -926,7 +926,7 @@ impl ProcessService {
             },
         )
         .await?
-        .map_err(|error| anyhow::anyhow!("reserve: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("reserve: {error:?}"))?;
         store.write_reservation(id, &reservation)?;
         value.execution = Some(process::ExecutionRef {
             session_id: reservation.execution.session_id,
@@ -955,10 +955,10 @@ impl ProcessService {
                 let guard = self
                     .mutation
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+                    .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
                 self.store()?.replace(value.revision, &mut value)?;
                 drop(guard);
-                return Err(anyhow::anyhow!(
+                return Err(bmux_error::err!(
                     "native launch outcome uncertain; retained recording {}; recovery required",
                     value.recording_id
                 ));
@@ -978,7 +978,7 @@ impl ProcessService {
         let guard = self
             .mutation
             .lock()
-            .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
         let persisted = self.store()?.replace(value.revision, &mut value);
         drop(guard);
         persisted.context("launch outcome metadata could not commit; retained execution authority requires reconciliation, never implicit termination")?;
@@ -994,16 +994,16 @@ impl ProcessService {
             let guard = self
                 .mutation
                 .lock()
-                .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+                .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
             let handle =
                 Some(Arc::clone(&self.manual)).context("manual recording runtime unavailable")?;
             let handle = handle
                 .read()
-                .map_err(|_| anyhow::anyhow!("recording handle poisoned"))?;
+                .map_err(|_| bmux_error::err!("recording handle poisoned"))?;
             let mut runtime = handle
                 .0
                 .lock()
-                .map_err(|_| anyhow::anyhow!("recording runtime poisoned"))?;
+                .map_err(|_| bmux_error::err!("recording runtime poisoned"))?;
             runtime.enable_process_capture();
             let summary = runtime.start(
                 None,
@@ -1049,7 +1049,7 @@ impl ProcessService {
                 CAPTURE_READ_MAX_BYTES,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("ordered capture: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("ordered capture: {error:?}"))?;
             ensure!(
                 batch.execution == reference
                     && batch.offset == offset
@@ -1173,7 +1173,7 @@ impl ProcessService {
         let guard = self
             .mutation
             .lock()
-            .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+            .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
         let store = self.store()?;
         let mut value = store.load(id)?;
         ensure!(value.revision == expected, "stale process run revision");
@@ -1244,7 +1244,7 @@ pub(crate) async fn refresh_finalized_cleanup(
     );
     let guard = mutation
         .lock()
-        .map_err(|_| anyhow::anyhow!("process authority lock poisoned"))?;
+        .map_err(|_| bmux_error::err!("process authority lock poisoned"))?;
     // Reload after the await so a concurrent refresh cannot overwrite a newer
     // revision. Finalized exit, bytes, timing and capture state are immutable here.
     let mut current = store.load(value.run_id)?;
@@ -1304,11 +1304,11 @@ pub(crate) fn stop_capture(
     let handle = Some(Arc::clone(manual)).context("manual recording runtime unavailable")?;
     let handle = handle
         .read()
-        .map_err(|_| anyhow::anyhow!("recording handle poisoned"))?;
+        .map_err(|_| bmux_error::err!("recording handle poisoned"))?;
     handle
         .0
         .lock()
-        .map_err(|_| anyhow::anyhow!("recording runtime poisoned"))?
+        .map_err(|_| bmux_error::err!("recording runtime poisoned"))?
         .stop(Some(id))?;
     Ok(())
 }
@@ -1322,17 +1322,17 @@ fn capture_writer_ack(
     };
     let handle = handle
         .read()
-        .map_err(|_| anyhow::anyhow!("recording handle poisoned"))?;
+        .map_err(|_| bmux_error::err!("recording handle poisoned"))?;
     let runtime = handle
         .0
         .lock()
-        .map_err(|_| anyhow::anyhow!("recording runtime poisoned"))?;
+        .map_err(|_| bmux_error::err!("recording runtime poisoned"))?;
     Ok(runtime.writer_ack(id))
 }
 
-fn failure(error: anyhow::Error) -> process::ProcessError {
+fn failure(error: impl Into<bmux_error::Error>) -> process::ProcessError {
     process::ProcessError::OperationFailed {
-        reason: error.into_boxed_dyn_error().to_string(),
+        reason: error.into().to_string(),
     }
 }
 
@@ -1343,8 +1343,8 @@ impl bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProc
         Box::pin(async move {
             let mut client = ProcessDispatchClient::new(&self.caller);
             bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::client::capabilities(&mut client)
-                .await.map_err(|error| failure(error.into()))?
-                .map_err(|error| failure(anyhow::anyhow!("presentation negotiation: {error:?}")))
+                .await.map_err(failure)?
+                .map_err(|error| failure(bmux_error::err!("presentation negotiation: {error:?}")))
         })
     }
     fn resize(
@@ -1359,12 +1359,12 @@ impl bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProc
             let directory = self.root.join(value.recording_id.to_string());
             // Persist negotiated representation before the side effect. This is
             // selection metadata, never a second resize order or event journal.
-            crate::durable::write_atomic(&directory.join("capture-format.json"), &serde_json::to_vec(&format).map_err(|error| failure(error.into()))?).map_err(failure)?;
+            crate::durable::write_atomic(&directory.join("capture-format.json"), &serde_json::to_vec(&format).map_err(failure)?).map_err(failure)?;
             let mut client = ProcessDispatchClient::new(&self.caller);
             bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::client::resize(
                 &mut client, execution(&value).map_err(failure)?, format, cols, rows,
-            ).await.map_err(|error| failure(error.into()))?
-                .map_err(|error| failure(anyhow::anyhow!("ordered resize: {error:?}")))
+            ).await.map_err(failure)?
+                .map_err(|error| failure(bmux_error::err!("ordered resize: {error:?}")))
         })
     }
     fn present(&self, run_id: Uuid) -> Reply<'_, pane::TerminalExecutionScreen> {
@@ -1380,10 +1380,10 @@ impl bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProc
                 reference.clone(),
             )
             .await
-            .map_err(|error| failure(error.into()))?
-            .map_err(|error| failure(anyhow::anyhow!("presentation: {error:?}")))?;
+            .map_err(failure)?
+            .map_err(|error| failure(bmux_error::err!("presentation: {error:?}")))?;
             if screen.execution != reference {
-                return Err(failure(anyhow::anyhow!("presentation execution mismatch")));
+                return Err(failure(bmux_error::err!("presentation execution mismatch")));
             }
             Ok(screen)
         })
@@ -1447,18 +1447,18 @@ impl process::RecordingProcessV4Service for ProcessService {
                 max_bytes.min(CAPTURE_READ_MAX_BYTES),
             )
             .await
-            .map_err(|error| failure(error.into()))?
-            .map_err(|error| failure(anyhow::anyhow!("raw capture read: {error:?}")))?;
+            .map_err(failure)?
+            .map_err(|error| failure(bmux_error::err!("raw capture read: {error:?}")))?;
             match response {
                 pane::TerminalCaptureResponse::Batch { value: batch } => {
                     validate_raw_batch(&cursor, &batch).map_err(failure)?;
                     let mut data = batch.data;
                     data.truncate(
                         usize::try_from(value.output_watermark - since)
-                            .map_err(|error| failure(error.into()))?,
+                            .map_err(failure)?,
                     );
                     let next_cursor =
-                        since + u64::try_from(data.len()).map_err(|error| failure(error.into()))?;
+                        since + u64::try_from(data.len()).map_err(failure)?;
                     Ok(process::OutputRead {
                         run_id,
                         since,
@@ -1467,10 +1467,9 @@ impl process::RecordingProcessV4Service for ProcessService {
                         complete: value.output_drained && next_cursor == value.output_watermark,
                     })
                 }
-                pane::TerminalCaptureResponse::Gap { value: gap } => Err(failure(anyhow::anyhow!(
-                    "canonical raw read GAP: {}",
-                    gap.reason
-                ))),
+                pane::TerminalCaptureResponse::Gap { value: gap } => Err(failure(
+                    bmux_error::err!("canonical raw read GAP: {}", gap.reason),
+                )),
             }
         })
     }
@@ -1522,12 +1521,12 @@ impl process::RecordingProcessV4Service for ProcessService {
                 data.clone(),
             )
             .await
-            .map_err(|error| failure(error.into()))?
+            .map_err(failure)?
             .map_err(|error| match error {
                 pane::TerminalRecoveryError::RecoveryRequired { reason } => {
                     process::ProcessError::RecoveryRequired { reason }
                 }
-                error => failure(anyhow::anyhow!("input admission: {error:?}")),
+                error => failure(bmux_error::err!("input admission: {error:?}")),
             })?;
             if matches!(receipt.phase, pane::TerminalInputPhase::Completed) {
                 self.store()
@@ -1543,11 +1542,11 @@ impl process::RecordingProcessV4Service for ProcessService {
                         )?;
                         let handle = handle
                             .read()
-                            .map_err(|_| anyhow::anyhow!("recording handle poisoned"))?;
+                            .map_err(|_| bmux_error::err!("recording handle poisoned"))?;
                         let runtime = handle
                             .0
                             .lock()
-                            .map_err(|_| anyhow::anyhow!("recording runtime poisoned"))?;
+                            .map_err(|_| bmux_error::err!("recording runtime poisoned"))?;
                         ensure!(
                             runtime
                                 .active_capture_target()
@@ -1588,8 +1587,8 @@ impl process::RecordingProcessV4Service for ProcessService {
                 mutation_id,
             )
             .await
-            .map_err(|error| failure(error.into()))?
-            .map_err(|error| failure(anyhow::anyhow!("input receipt: {error:?}")))
+            .map_err(failure)?
+            .map_err(|error| failure(bmux_error::err!("input receipt: {error:?}")))
         })
     }
     fn resolve(
@@ -1605,7 +1604,7 @@ impl process::RecordingProcessV4Service for ProcessService {
             let value = self.load(run_id).map_err(failure)?;
             let intent =
                 serde_json::to_vec(&(expected_revision, &action, input_mutation_id, grace_ms))
-                    .map_err(|error| failure(error.into()))?;
+                    .map_err(failure)?;
             self.store()
                 .map_err(failure)?
                 .admit_resolution(run_id, mutation_id, &intent)
@@ -1621,8 +1620,8 @@ impl process::RecordingProcessV4Service for ProcessService {
                 grace_ms,
             )
             .await
-            .map_err(|error| failure(error.into()))?
-            .map_err(|error| failure(anyhow::anyhow!("resolution: {error:?}")))
+            .map_err(failure)?
+            .map_err(|error| failure(bmux_error::err!("resolution: {error:?}")))
         })
     }
     fn wait(&self, run_id: Uuid, timeout_ms: u32) -> Reply<'_, process::RunStatus> {
@@ -1785,7 +1784,7 @@ async fn collect_raw_source(
                 cursor = batch.continuation;
                 switchy_async::task::yield_now().await;
             }
-            pane::TerminalCaptureResponse::Gap { value: gap } => anyhow::bail!(
+            pane::TerminalCaptureResponse::Gap { value: gap } => bmux_error::bail!(
                 "canonical source verification GAP: {}; cannot finalize incomplete recording",
                 gap.reason
             ),

@@ -1,6 +1,6 @@
 //! `bmux kiosk ...`: SSH kiosk profiles and tokens (local administration).
-use anyhow::Result;
 use bmux_connections_admin::kiosk;
+use bmux_error::Result;
 use bmux_plugin_sdk::PluginCommandError;
 use clap::{Parser, Subcommand};
 use std::sync::Arc;

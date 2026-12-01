@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 
 pub(in super::super) async fn connect(path: &Path) -> Result<switchy_async::net::UnixStream> {
     ensure!(path.is_absolute(), "observer socket path must be absolute");

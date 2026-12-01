@@ -2,7 +2,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use bmux_error::Result;
 
 use crate::{PlaybackSpeed, managed::ManagedRun};
 

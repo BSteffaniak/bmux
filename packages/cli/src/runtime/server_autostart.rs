@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -162,7 +162,7 @@ enum UninstallPlan {
 
 fn plan_install(ownership: Ownership, manager_state: ManagerState) -> Result<InstallPlan> {
     if manager_state == ManagerState::Unknown {
-        anyhow::bail!("native service manager state is unknown");
+        bmux_error::bail!("native service manager state is unknown");
     }
     match ownership {
         Ownership::NotInstalled
@@ -171,18 +171,18 @@ fn plan_install(ownership: Ownership, manager_state: ManagerState) -> Result<Ins
                 ManagerState::Registered | ManagerState::Running
             ) =>
         {
-            anyhow::bail!("native service identity is externally registered")
+            bmux_error::bail!("native service identity is externally registered")
         }
         Ownership::NotInstalled => Ok(InstallPlan::Create),
         Ownership::BmuxManaged => Ok(InstallPlan::Update),
-        Ownership::ExternallyManaged => anyhow::bail!("declaration is externally managed"),
-        Ownership::Conflict => anyhow::bail!("declaration ownership conflicts with bmux"),
+        Ownership::ExternallyManaged => bmux_error::bail!("declaration is externally managed"),
+        Ownership::Conflict => bmux_error::bail!("declaration ownership conflicts with bmux"),
     }
 }
 
 fn plan_uninstall(ownership: Ownership, manager_state: ManagerState) -> Result<UninstallPlan> {
     if manager_state == ManagerState::Unknown {
-        anyhow::bail!("native service manager state is unknown");
+        bmux_error::bail!("native service manager state is unknown");
     }
     match ownership {
         Ownership::NotInstalled
@@ -191,12 +191,12 @@ fn plan_uninstall(ownership: Ownership, manager_state: ManagerState) -> Result<U
                 ManagerState::Registered | ManagerState::Running
             ) =>
         {
-            anyhow::bail!("native service identity is externally registered")
+            bmux_error::bail!("native service identity is externally registered")
         }
         Ownership::NotInstalled => Ok(UninstallPlan::Noop),
         Ownership::BmuxManaged => Ok(UninstallPlan::Remove),
-        Ownership::ExternallyManaged => anyhow::bail!("declaration is externally managed"),
-        Ownership::Conflict => anyhow::bail!("declaration ownership conflicts with bmux"),
+        Ownership::ExternallyManaged => bmux_error::bail!("declaration is externally managed"),
+        Ownership::Conflict => bmux_error::bail!("declaration ownership conflicts with bmux"),
     }
 }
 
@@ -314,7 +314,7 @@ pub(super) async fn run_server_autostart_install(
         && !(inspection.ownership == Ownership::BmuxManaged
             && manager_state == ManagerState::Running)
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "a bmux server is already running outside this managed autostart service; stop it first or use --no-start"
         );
     }
@@ -384,7 +384,7 @@ fn ensure_local_command(connection_context: ConnectionContext<'_>) -> Result<()>
         .target_override
         .is_some_and(|target| target != "local")
     {
-        anyhow::bail!("server autostart is local-only; remove --target or use --target local");
+        bmux_error::bail!("server autostart is local-only; remove --target or use --target local");
     }
     Ok(())
 }
@@ -393,7 +393,7 @@ fn ensure_supported(platform: Platform) -> Result<()> {
     if platform.supported() {
         Ok(())
     } else {
-        anyhow::bail!(
+        bmux_error::bail!(
             "native server autostart is not supported on {}; use 'bmux server autostart print' on a supported target",
             platform.name()
         )
@@ -510,7 +510,7 @@ fn validate_runtime_component(runtime: &str) -> Result<()> {
         || runtime.ends_with('.')
         || runtime.contains("..")
     {
-        anyhow::bail!("runtime name is not safe for a native service identity: {runtime}");
+        bmux_error::bail!("runtime name is not safe for a native service identity: {runtime}");
     }
     Ok(())
 }
@@ -556,7 +556,7 @@ fn find_on_path(name: &Path) -> Option<PathBuf> {
 fn validate_executable(path: PathBuf) -> Result<PathBuf> {
     let path = absolutize(path)?;
     if !path.is_file() {
-        anyhow::bail!(
+        bmux_error::bail!(
             "bmux executable does not exist or is not a file: {}",
             path.display()
         );
@@ -565,7 +565,7 @@ fn validate_executable(path: PathBuf) -> Result<PathBuf> {
     {
         use std::os::unix::fs::PermissionsExt as _;
         if path.metadata()?.permissions().mode() & 0o111 == 0 {
-            anyhow::bail!("bmux executable is not executable: {}", path.display());
+            bmux_error::bail!("bmux executable is not executable: {}", path.display());
         }
     }
     Ok(path)
@@ -576,7 +576,7 @@ fn render_declaration(spec: &ServiceSpec) -> Result<String> {
         Platform::MacOs => Ok(render_launchd_plist(spec)),
         Platform::Linux => Ok(render_systemd_unit(spec)),
         Platform::Windows => Ok(render_windows_task_xml(spec)),
-        Platform::Unsupported => anyhow::bail!("unsupported autostart platform"),
+        Platform::Unsupported => bmux_error::bail!("unsupported autostart platform"),
     }
 }
 
@@ -929,7 +929,7 @@ fn directory_lacks_owner_write(metadata: &std::fs::Metadata) -> bool {
 
 fn ensure_mutable_declaration_path(path: &Path) -> Result<()> {
     if path.starts_with("/nix/store") {
-        anyhow::bail!(
+        bmux_error::bail!(
             "declaration path is in immutable Nix store: {}",
             path.display()
         );
@@ -939,13 +939,13 @@ fn ensure_mutable_declaration_path(path: &Path) -> Result<()> {
         match std::fs::symlink_metadata(ancestor) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
-                    anyhow::bail!(
+                    bmux_error::bail!(
                         "declaration path has externally managed symlink ancestor: {}",
                         ancestor.display()
                     );
                 }
                 if metadata.permissions().readonly() || directory_lacks_owner_write(&metadata) {
-                    anyhow::bail!("declaration directory is read-only: {}", ancestor.display());
+                    bmux_error::bail!("declaration directory is read-only: {}", ancestor.display());
                 }
                 let canonical = ancestor.canonicalize().with_context(|| {
                     format!(
@@ -954,7 +954,7 @@ fn ensure_mutable_declaration_path(path: &Path) -> Result<()> {
                     )
                 })?;
                 if canonical.starts_with("/nix/store") {
-                    anyhow::bail!(
+                    bmux_error::bail!(
                         "declaration directory resolves into immutable Nix store: {}",
                         canonical.display()
                     );
@@ -997,7 +997,7 @@ fn install_with_runner(
     let inspection = inspect_file_for_spec(path, spec)?;
     let (manager_state, _) = manager_status(spec, runner);
     let plan = plan_install(inspection.ownership, manager_state).map_err(|error| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "refusing to install autostart declaration {}: {error}",
             path.display()
         )
@@ -1047,7 +1047,7 @@ fn uninstall_with_runner(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Resu
     let inspection = inspect_file_for_spec(path, spec)?;
     let (manager_state, _) = manager_status(spec, runner);
     let plan = plan_uninstall(inspection.ownership, manager_state).map_err(|error| {
-        anyhow::anyhow!(
+        bmux_error::err!(
             "refusing to uninstall autostart declaration {}: {error}",
             path.display()
         )
@@ -1058,7 +1058,7 @@ fn uninstall_with_runner(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Resu
     manager_uninstall(spec, runner)?;
     let current = inspect_file_for_spec(path, spec)?;
     if current.ownership != Ownership::BmuxManaged {
-        anyhow::bail!(
+        bmux_error::bail!(
             "autostart declaration ownership changed during uninstall: {}",
             path.display()
         );
@@ -1109,7 +1109,7 @@ fn atomic_write_owned(path: &Path, bytes: &[u8], spec: &ServiceSpec) -> Result<(
             current.ownership,
             Ownership::NotInstalled | Ownership::BmuxManaged
         ) {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "autostart declaration ownership changed before update: {}",
                 path.display()
             );
@@ -1200,14 +1200,14 @@ mod native {
         _no_start: bool,
         _runner: &dyn CommandRunner,
     ) -> Result<()> {
-        anyhow::bail!("unsupported autostart platform")
+        bmux_error::bail!("unsupported autostart platform")
     }
 
     pub(super) fn manager_uninstall(
         _spec: &ServiceSpec,
         _runner: &dyn CommandRunner,
     ) -> Result<()> {
-        anyhow::bail!("unsupported autostart platform")
+        bmux_error::bail!("unsupported autostart platform")
     }
 
     pub(super) fn manager_status(
@@ -1230,7 +1230,7 @@ fn manager_install(spec: &ServiceSpec, no_start: bool, runner: &dyn CommandRunne
         Platform::MacOs => manager_install_launchd(spec, no_start, runner),
         Platform::Linux => manager_install_systemd(spec, no_start, runner),
         Platform::Windows => unreachable!("windows install handled separately"),
-        Platform::Unsupported => anyhow::bail!("unsupported autostart platform"),
+        Platform::Unsupported => bmux_error::bail!("unsupported autostart platform"),
     };
     #[cfg(all(not(test), target_os = "windows"))]
     {
@@ -1247,7 +1247,7 @@ fn manager_uninstall(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Result<(
         Platform::MacOs => manager_uninstall_launchd(spec, runner),
         Platform::Linux => manager_uninstall_systemd(spec, runner),
         Platform::Windows => unreachable!("windows uninstall handled separately"),
-        Platform::Unsupported => anyhow::bail!("unsupported autostart platform"),
+        Platform::Unsupported => bmux_error::bail!("unsupported autostart platform"),
     };
     #[cfg(all(not(test), target_os = "windows"))]
     {
@@ -1274,13 +1274,13 @@ fn manager_install_launchd(
     if current.success {
         let result = runner.run(OsStr::new("launchctl"), &os_args(&["bootout", &target]))?;
         if !result.success && !launchd_absent(&result) {
-            anyhow::bail!(
+            bmux_error::bail!(
                 "failed to boot out existing launchd agent: {}",
                 command_error(&result)
             );
         }
     } else if !launchd_absent(&current) {
-        anyhow::bail!(
+        bmux_error::bail!(
             "failed to inspect existing launchd agent: {}",
             command_error(&current)
         );
@@ -1303,7 +1303,7 @@ fn manager_install_launchd(
     _no_start: bool,
     _runner: &dyn CommandRunner,
 ) -> Result<()> {
-    anyhow::bail!("launchd backend is unavailable on this target")
+    bmux_error::bail!("launchd backend is unavailable on this target")
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1312,7 +1312,7 @@ fn manager_uninstall_launchd(spec: &ServiceSpec, runner: &dyn CommandRunner) -> 
     let target = format!("{domain}/{}", spec.service_id);
     let result = runner.run(OsStr::new("launchctl"), &os_args(&["bootout", &target]))?;
     if !result.success && !launchd_absent(&result) {
-        anyhow::bail!(
+        bmux_error::bail!(
             "failed to boot out launchd agent: {}",
             command_error(&result)
         );
@@ -1323,7 +1323,7 @@ fn manager_uninstall_launchd(spec: &ServiceSpec, runner: &dyn CommandRunner) -> 
 #[cfg(all(not(target_os = "macos"), not(test)))]
 #[allow(dead_code)] // Non-native stub keeps pure cross-platform tests callable.
 fn manager_uninstall_launchd(_spec: &ServiceSpec, _runner: &dyn CommandRunner) -> Result<()> {
-    anyhow::bail!("launchd backend is unavailable on this target")
+    bmux_error::bail!("launchd backend is unavailable on this target")
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -1333,7 +1333,7 @@ fn launchd_domain(runner: &dyn CommandRunner) -> Result<String> {
         || result.stdout.is_empty()
         || !result.stdout.chars().all(|ch| ch.is_ascii_digit())
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "failed resolving user id for launchd: {}",
             command_error(&result)
         );
@@ -1386,7 +1386,7 @@ fn manager_install_systemd(
     _no_start: bool,
     _runner: &dyn CommandRunner,
 ) -> Result<()> {
-    anyhow::bail!("systemd backend is unavailable on this target")
+    bmux_error::bail!("systemd backend is unavailable on this target")
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1400,7 +1400,7 @@ fn manager_uninstall_systemd(spec: &ServiceSpec, runner: &dyn CommandRunner) -> 
         && !result.stderr.contains("does not exist")
         && !result.stderr.contains("not loaded")
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "failed to disable systemd user service: {}",
             command_error(&result)
         );
@@ -1411,7 +1411,7 @@ fn manager_uninstall_systemd(spec: &ServiceSpec, runner: &dyn CommandRunner) -> 
 #[cfg(all(not(target_os = "linux"), not(test)))]
 #[allow(dead_code)] // Compiled in tests to exercise non-native backends.
 fn manager_uninstall_systemd(_spec: &ServiceSpec, _runner: &dyn CommandRunner) -> Result<()> {
-    anyhow::bail!("systemd backend is unavailable on this target")
+    bmux_error::bail!("systemd backend is unavailable on this target")
 }
 
 fn manager_status(
@@ -1533,7 +1533,7 @@ fn inspect_windows_task(
                 executable: None,
             });
         }
-        anyhow::bail!("failed querying scheduled task: {}", command_error(&result));
+        bmux_error::bail!("failed querying scheduled task: {}", command_error(&result));
     }
     let owned = result
         .stdout
@@ -1590,7 +1590,7 @@ fn install_windows_task(
         inspection.ownership,
         Ownership::NotInstalled | Ownership::BmuxManaged
     ) {
-        anyhow::bail!(
+        bmux_error::bail!(
             "refusing to overwrite unrecognized scheduled task {}",
             spec.service_id
         );
@@ -1640,7 +1640,7 @@ fn install_windows_task(
     _no_start: bool,
     _runner: &dyn CommandRunner,
 ) -> Result<()> {
-    anyhow::bail!("Windows Task Scheduler backend is unavailable on this target")
+    bmux_error::bail!("Windows Task Scheduler backend is unavailable on this target")
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1649,7 +1649,7 @@ fn uninstall_windows_task(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Res
     match inspection.ownership {
         Ownership::NotInstalled => return Ok(()),
         Ownership::BmuxManaged => {}
-        _ => anyhow::bail!(
+        _ => bmux_error::bail!(
             "refusing to remove unrecognized scheduled task {}",
             spec.service_id
         ),
@@ -1664,7 +1664,7 @@ fn uninstall_windows_task(spec: &ServiceSpec, runner: &dyn CommandRunner) -> Res
 
 #[cfg(all(not(target_os = "windows"), not(test)))]
 fn uninstall_windows_task(_spec: &ServiceSpec, _runner: &dyn CommandRunner) -> Result<()> {
-    anyhow::bail!("Windows Task Scheduler backend is unavailable on this target")
+    bmux_error::bail!("Windows Task Scheduler backend is unavailable on this target")
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1723,7 +1723,7 @@ fn run_checked(
     if result.success {
         Ok(())
     } else {
-        anyhow::bail!("failed to {operation}: {}", command_error(&result))
+        bmux_error::bail!("failed to {operation}: {}", command_error(&result))
     }
 }
 
@@ -1789,7 +1789,7 @@ mod tests {
 
     impl CommandRunner for ErrorRunner {
         fn run(&self, _program: &OsStr, _arguments: &[OsString]) -> Result<CommandResult> {
-            anyhow::bail!(self.message)
+            Err(bmux_error::Error::msg(self.message))
         }
     }
 

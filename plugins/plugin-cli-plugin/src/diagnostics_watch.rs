@@ -1,5 +1,7 @@
 use crate::diagnostics_cli::WatchOptions;
-use anyhow::Result;
+use bmux_error::Result;
+
+use crate::logs_watch::log_watch_error;
 use std::path::Path;
 
 const BMUX_DIAGNOSTICS_TITLE: &str = "bmux diagnostics";
@@ -32,6 +34,7 @@ pub fn run_diagnostics_watch(state_dir: &Path, options: WatchOptions) -> Result<
         exclude: options.exclude,
         exclude_i: options.exclude_i,
         state_file: Some(dir.join("watch-profiles.json")),
-    })?;
+    })
+    .map_err(log_watch_error)?;
     Ok(0)
 }

@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::transport::ExecutionClient as BmuxClient;
-use anyhow::{Context, Result, bail};
 use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_client::{AttachLayoutState, AttachSnapshotState};
+use bmux_error::{Context, Result, bail};
 use regex::Regex;
 use serde::Serialize;
 use switchy_uuid::Uuid;
@@ -197,7 +197,7 @@ impl ScreenInspector {
         let mut layout = client
             .attach_layout(session_id)
             .await
-            .map_err(|e| anyhow::anyhow!("layout failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("layout failed: {e}"))?;
 
         let pane_set_changed = self.apply_layout_state(&layout);
         if pane_set_changed {
@@ -289,7 +289,7 @@ impl ScreenInspector {
         let snapshot = client
             .attach_snapshot(session_id, SNAPSHOT_MAX_BYTES_PER_PANE)
             .await
-            .map_err(|e| anyhow::anyhow!("snapshot failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("snapshot failed: {e}"))?;
 
         let pane_dims = build_pane_dimensions_from_scene(&snapshot.scene);
 
@@ -350,7 +350,7 @@ impl ScreenInspector {
         let batch = client
             .attach_pane_output_batch(session_id, pane_ids, max_bytes_per_pane.max(1))
             .await
-            .map_err(|e| anyhow::anyhow!("pane output batch failed: {e}"))?;
+            .map_err(|e| bmux_error::err!("pane output batch failed: {e}"))?;
 
         self.apply_batch(layout, batch, client, session_id).await
     }

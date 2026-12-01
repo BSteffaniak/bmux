@@ -33,13 +33,13 @@ pub(crate) fn capture(prepared: &PreparedPresentation, demo: Option<Value>) -> O
     )
 }
 
-pub(crate) fn publish(evidence: &Value) -> anyhow::Result<()> {
+pub(crate) fn publish(evidence: &Value) -> bmux_error::Result<()> {
     let Some(path) = std::env::var_os("BMUX_PRESENTER_FRAME_EVIDENCE") else {
         return Ok(());
     };
     let path = PathBuf::from(path);
-    anyhow::ensure!(path.is_absolute(), "evidence path must be absolute");
-    anyhow::ensure!(
+    bmux_error::ensure!(path.is_absolute(), "evidence path must be absolute");
+    bmux_error::ensure!(
         evidence["width"].as_u64().unwrap_or(0) * evidence["height"].as_u64().unwrap_or(0)
             <= 262_144,
         "evidence viewport exceeds budget"
@@ -56,7 +56,7 @@ pub(crate) fn publish(evidence: &Value) -> anyhow::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let result = (|| -> anyhow::Result<()> {
+    let result = (|| -> bmux_error::Result<()> {
         let mut file = options.open(&temp)?;
         file.write_all(&serde_json::to_vec(evidence)?)?;
         file.sync_all()?;

@@ -140,7 +140,7 @@ fn cut_window(
     last_seconds: Option<u64>,
     start_epoch_ms: Option<u64>,
     end_epoch_ms: Option<u64>,
-) -> anyhow::Result<CutWindow> {
+) -> bmux_error::Result<CutWindow> {
     match (last_seconds, start_epoch_ms, end_epoch_ms) {
         (seconds, None, None) => Ok(CutWindow::LastSeconds(seconds)),
         (None, Some(start_epoch_ms), end_epoch_ms) => Ok(CutWindow::Range {
@@ -148,9 +148,11 @@ fn cut_window(
             end_epoch_ms,
         }),
         (Some(_), _, _) => {
-            anyhow::bail!("recording cut takes either last seconds or a start/end range, not both")
+            bmux_error::bail!(
+                "recording cut takes either last seconds or a start/end range, not both"
+            )
         }
-        (None, None, Some(_)) => anyhow::bail!("recording cut end requires a start"),
+        (None, None, Some(_)) => bmux_error::bail!("recording cut end requires a start"),
     }
 }
 
@@ -815,13 +817,13 @@ impl RecordingOwner {
             -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>
         + Send
         + 'static,
-    ) -> anyhow::Result<T> {
+    ) -> bmux_error::Result<T> {
         let process = self
             .process
             .read()
-            .map_err(|_| anyhow::anyhow!("process owner poisoned"))?
+            .map_err(|_| bmux_error::err!("process owner poisoned"))?
             .clone()
-            .ok_or_else(|| anyhow::anyhow!("process service not bound"))?;
+            .ok_or_else(|| bmux_error::err!("process service not bound"))?;
         process_runtime::dispatch_on(&process, context, operation)
     }
     // Keep the explicit operation table together; splitting it obscures the
@@ -1039,7 +1041,7 @@ impl RecordingOwner {
         start_epoch_ms: Option<u64>,
         end_epoch_ms: Option<u64>,
         without_input: bool,
-    ) -> anyhow::Result<RecordingSummary> {
+    ) -> bmux_error::Result<RecordingSummary> {
         self.publish_recording_cut_started(
             last_seconds,
             name.clone(),
@@ -1055,29 +1057,29 @@ impl RecordingOwner {
 
     fn handle_cut(
         &self,
-        window: anyhow::Result<CutWindow>,
+        window: bmux_error::Result<CutWindow>,
         name: Option<String>,
         without_input: bool,
-    ) -> anyhow::Result<RecordingSummary> {
+    ) -> bmux_error::Result<RecordingSummary> {
         let window = window?;
         let config = self.config_handle();
         let cfg = config
             .read()
-            .map_err(|_| anyhow::anyhow!("recording plugin config lock is poisoned"))?;
+            .map_err(|_| bmux_error::err!("recording plugin config lock is poisoned"))?;
         let output_root = cfg.recordings_dir.clone();
         drop(cfg);
 
         let plan = {
             let handle = self.rolling_handle();
             let guard = handle.read().map_err(|_| {
-                anyhow::anyhow!("recording rolling runtime handle lock is poisoned")
+                bmux_error::err!("recording rolling runtime handle lock is poisoned")
             })?;
             let mut rolling = guard
                 .0
                 .lock()
-                .map_err(|_| anyhow::anyhow!("recording rolling runtime lock is poisoned"))?;
+                .map_err(|_| bmux_error::err!("recording rolling runtime lock is poisoned"))?;
             let runtime = rolling.as_mut().ok_or_else(|| {
-                anyhow::anyhow!("recording cut requires rolling recording mode to be enabled")
+                bmux_error::err!("recording cut requires rolling recording mode to be enabled")
             })?;
             runtime.prepare_cut(output_root, window, name, without_input)?
         };
@@ -1085,7 +1087,7 @@ impl RecordingOwner {
         let _cut_guard = self
             .cut_filesystem_lock()
             .lock()
-            .map_err(|_| anyhow::anyhow!("recording cut filesystem lock is poisoned"))?;
+            .map_err(|_| bmux_error::err!("recording cut filesystem lock is poisoned"))?;
         execute_recording_cut(plan)
     }
     fn handle_delete(&self, recording_id: switchy_uuid::Uuid) -> Option<switchy_uuid::Uuid> {

@@ -32,7 +32,7 @@ bmux_session_state         = { workspace = true }
 bmux_snapshot_runtime      = { workspace = true }
 
 # External dependencies
-anyhow = { workspace = true, features = ["std"] }
+bmux_error = { workspace = true }
 bmux_codec = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }

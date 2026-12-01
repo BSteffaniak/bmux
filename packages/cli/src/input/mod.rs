@@ -2,8 +2,8 @@ mod decoder;
 mod parse;
 mod terminal_adapter;
 
-use anyhow::{Result, bail};
 use bmux_config::{MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
+use bmux_error::{Result, bail};
 pub use bmux_keybind::RuntimeAction;
 #[cfg(any(test, feature = "bundled-plugin-playbook"))]
 use bmux_keybind::action_to_name;

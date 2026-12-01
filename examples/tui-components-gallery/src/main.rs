@@ -1,6 +1,6 @@
 use std::io::{Stdout, stdout};
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
 use bmux_tui::event::Event;
 use bmux_tui::geometry::Rect;
@@ -105,7 +105,7 @@ async fn main() -> Result<()> {
                 cleanup_error,
                 ..
             }) => match cleanup_error {
-                Some(cleanup) => Err(anyhow::anyhow!(
+                Some(cleanup) => Err(bmux_error::err!(
                     "{error}; pointer restoration also failed: {cleanup}"
                 )),
                 None => Err(error.into()),
@@ -116,9 +116,9 @@ async fn main() -> Result<()> {
     let restoration = guard
         .leave()
         .map(|_stdout: Stdout| ())
-        .map_err(anyhow::Error::from);
+        .map_err(bmux_error::Error::from);
     match (result, restoration) {
-        (Err(error), Err(cleanup)) => Err(anyhow::anyhow!(
+        (Err(error), Err(cleanup)) => Err(bmux_error::err!(
             "{error}; terminal restoration also failed: {cleanup}"
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),

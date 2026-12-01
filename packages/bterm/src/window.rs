@@ -1,7 +1,7 @@
 //! Single-inflight synchronous presentation handoff. The worker can acknowledge
 //! only an actual, timely main-thread output, never admission into a queue.
 
-use anyhow::{Result, anyhow, bail};
+use bmux_error::{Result, bail, err};
 use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
 use bterm_native_platform::PlatformProxy;
 use std::sync::{Arc, Mutex, mpsc};
@@ -189,7 +189,7 @@ pub struct NativeOutputReceiver {
 #[must_use]
 pub fn output_channel(wake: PlatformProxy) -> (NativeOutput, NativeOutputReceiver) {
     output_channel_with_wake(Arc::new(move || {
-        wake.wake().map_err(|error| anyhow!(error))
+        wake.wake().map_err(bmux_error::Error::new)
     }))
 }
 
@@ -258,17 +258,17 @@ impl NativeOutput {
         };
         self.sender
             .try_send(pending)
-            .map_err(|_| anyhow!("native output queue is unavailable"))?;
+            .map_err(|_| err!("native output queue is unavailable"))?;
         if let Err(error) = (self.wake)() {
             if cancel(&transaction) {
-                return Err(anyhow!(error));
+                return Err(error);
             }
             // An existing redraw may have completed output before wake failed.
             // As with timeout, completed authority is decided by its receipt.
             return response
                 .recv()
-                .map_err(|_| anyhow!("native presentation receipt lost"))?
-                .map_err(|error| anyhow!(error));
+                .map_err(|_| err!("native presentation receipt lost"))?
+                .map_err(bmux_error::Error::msg);
         }
         loop {
             if let Err(error) = self.check(deadline) {
@@ -280,11 +280,11 @@ impl NativeOutput {
                 // never report failure after advancing displayed authority.
                 return response
                     .recv()
-                    .map_err(|_| anyhow!("native presentation receipt lost"))?
-                    .map_err(|error| anyhow!(error));
+                    .map_err(|_| err!("native presentation receipt lost"))?
+                    .map_err(bmux_error::Error::msg);
             }
             match response.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => return result.map_err(|error| anyhow!(error)),
+                Ok(result) => return result.map_err(bmux_error::Error::msg),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("native presentation was not acknowledged")
                 }
@@ -313,7 +313,7 @@ impl NativeOutput {
                 transaction: Arc::clone(&transaction),
                 deadline,
             })
-            .map_err(|_| anyhow!("native clipboard request queue is unavailable"))?;
+            .map_err(|_| err!("native clipboard request queue is unavailable"))?;
         if let Err(error) = self.wake() {
             if cancel(&transaction) {
                 return Err(error);
@@ -322,8 +322,8 @@ impl NativeOutput {
             // event; a subsequent wake failure cannot replace its actual result.
             return response
                 .recv()
-                .map_err(|_| anyhow!("native clipboard receipt lost"))?
-                .map_err(|error| anyhow!(error));
+                .map_err(|_| err!("native clipboard receipt lost"))?
+                .map_err(bmux_error::Error::msg);
         }
         loop {
             if let Err(error) = self.check(deadline) {
@@ -332,11 +332,11 @@ impl NativeOutput {
                 }
                 return response
                     .recv()
-                    .map_err(|_| anyhow!("native clipboard receipt lost"))?
-                    .map_err(|error| anyhow!(error));
+                    .map_err(|_| err!("native clipboard receipt lost"))?
+                    .map_err(bmux_error::Error::msg);
             }
             match response.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => return result.map_err(|error| anyhow!(error)),
+                Ok(result) => return result.map_err(bmux_error::Error::msg),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("native clipboard request rejected")
                 }
@@ -356,7 +356,7 @@ impl NativeOutput {
         if self
             .lifecycle
             .lock()
-            .map_err(|_| anyhow!("native output lifecycle failed"))?
+            .map_err(|_| err!("native output lifecycle failed"))?
             .closed
         {
             bail!("native window detached");

@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_config::{ConfigPaths, ScrollbackMode};
+use bmux_error::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -183,7 +183,7 @@ pub fn set_runtime_mode(
     let path = paths.scrollback_mode_state_file();
     cached_state()
         .lock()
-        .map_err(|_| anyhow::anyhow!("scrollback mode state cache poisoned"))?
+        .map_err(|_| bmux_error::err!("scrollback mode state cache poisoned"))?
         .runtime_overrides
         .insert((path, session_id, pane_id), mode);
     Ok(())
@@ -201,7 +201,7 @@ pub fn set_cached_mode_debounced(
     let generation = {
         let mut cache = cached_state()
             .lock()
-            .map_err(|_| anyhow::anyhow!("scrollback mode state cache poisoned"))?;
+            .map_err(|_| bmux_error::err!("scrollback mode state cache poisoned"))?;
         if cache.loaded_path.as_ref() != Some(&path) {
             cache.state = ScrollbackModeStateFile::load(&paths);
             cache.loaded_path = Some(path);

@@ -226,7 +226,7 @@ impl Server {
         }
     }
 
-    async fn open(&self, rows: u16, cols: u16) -> anyhow::Result<Pane> {
+    async fn open(&self, rows: u16, cols: u16) -> bmux_error::Result<Pane> {
         let session_id = SessionId(crate::ids::new_uuid());
         let prepared =
             lock(&self.manager).prepare_fresh_program_runtime(session_id, None, None, (rows, cols));
@@ -243,14 +243,14 @@ impl Server {
             .runtimes
             .get(&session_id)
             .and_then(|runtime| runtime.panes.keys().next().copied())
-            .ok_or_else(|| anyhow::anyhow!("the opened session has no pane"))?;
+            .ok_or_else(|| bmux_error::err!("the opened session has no pane"))?;
         Ok(Pane {
             session: session_id,
             pane,
         })
     }
 
-    async fn split(&self, pane: Pane, vertical: bool) -> anyhow::Result<(Pane, Restarted)> {
+    async fn split(&self, pane: Pane, vertical: bool) -> bmux_error::Result<(Pane, Restarted)> {
         let direction = if vertical {
             PaneSplitDirection::Vertical
         } else {
@@ -271,18 +271,18 @@ impl Server {
         Ok((new, self.started(new, created).await))
     }
 
-    async fn close(&self, pane: Pane) -> anyhow::Result<Closed> {
+    async fn close(&self, pane: Pane) -> bmux_error::Result<Closed> {
         let (execution, removed) = {
             let mut manager = lock(&self.manager);
             let runtime = manager
                 .runtimes
                 .get(&pane.session)
-                .ok_or_else(|| anyhow::anyhow!("no session {:?}", pane.session))?;
+                .ok_or_else(|| bmux_error::err!("no session {:?}", pane.session))?;
             let execution = Arc::clone(
                 &runtime
                     .panes
                     .get(&pane.pane)
-                    .ok_or_else(|| anyhow::anyhow!("no pane {:?}", pane.pane))?
+                    .ok_or_else(|| bmux_error::err!("no pane {:?}", pane.pane))?
                     .execution,
             );
             // Its session's last pane closes with the session; another closes alone, its
@@ -312,7 +312,7 @@ impl Server {
         })
     }
 
-    async fn restart(&self, pane: Pane) -> anyhow::Result<Restarted> {
+    async fn restart(&self, pane: Pane) -> bmux_error::Result<Restarted> {
         let restarted =
             lock(&self.manager).restart_pane(pane.session, Some(PaneSelector::ById(pane.pane)))?;
         Ok(self.started(pane, restarted).await)
@@ -401,10 +401,10 @@ impl Panes {
     /// # Errors
     ///
     /// * If the split is refused, or the server died first
-    pub async fn split(&self, pane: Pane, vertical: bool) -> anyhow::Result<(Pane, Restarted)> {
+    pub async fn split(&self, pane: Pane, vertical: bool) -> bmux_error::Result<(Pane, Restarted)> {
         self.on_server(move |server| Box::pin(async move { server.split(pane, vertical).await }))
             .await
-            .ok_or_else(|| anyhow::anyhow!("the server died"))?
+            .ok_or_else(|| bmux_error::err!("the server died"))?
     }
 
     /// The serials of the session leaders whose left-running jobs the runtime released (with
@@ -455,10 +455,10 @@ impl Panes {
     /// # Errors
     ///
     /// * If the pane cannot be prepared, started or committed, or the server died first
-    pub async fn open(&self, rows: u16, cols: u16) -> anyhow::Result<Pane> {
+    pub async fn open(&self, rows: u16, cols: u16) -> bmux_error::Result<Pane> {
         self.on_server(move |server| Box::pin(async move { server.open(rows, cols).await }))
             .await
-            .ok_or_else(|| anyhow::anyhow!("the server died"))?
+            .ok_or_else(|| bmux_error::err!("the server died"))?
     }
 
     /// The panes open.
@@ -943,10 +943,10 @@ impl Panes {
     /// # Errors
     ///
     /// * If there is no such pane, or the server died first
-    pub async fn close(&self, pane: Pane) -> anyhow::Result<Closed> {
+    pub async fn close(&self, pane: Pane) -> bmux_error::Result<Closed> {
         self.on_server(move |server| Box::pin(async move { server.close(pane).await }))
             .await
-            .ok_or_else(|| anyhow::anyhow!("the server died"))?
+            .ok_or_else(|| bmux_error::err!("the server died"))?
     }
 
     /// Restart `pane`: its program is shut down in the background and a fresh shell starts in
@@ -955,7 +955,7 @@ impl Panes {
     /// # Errors
     ///
     /// * If there is no such pane
-    pub async fn restart(&self, pane: Pane) -> anyhow::Result<Restarted> {
+    pub async fn restart(&self, pane: Pane) -> bmux_error::Result<Restarted> {
         self.on_server(move |server| Box::pin(async move { server.restart(pane).await }))
             .await
             .unwrap_or(Ok(Restarted::Gone))
@@ -1055,21 +1055,21 @@ impl bmux_session_state::SessionManagerReader for Sessions {
 }
 
 impl bmux_session_state::SessionManagerWriter for Sessions {
-    fn create_session(&self, name: Option<String>) -> anyhow::Result<SessionId> {
+    fn create_session(&self, name: Option<String>) -> bmux_error::Result<SessionId> {
         let session =
             bmux_session_models::Session::with_id(SessionId(crate::ids::new_uuid()), name);
         let id = session.id;
         lock(&self.0).insert(id, session);
         Ok(id)
     }
-    fn insert_session(&self, session: bmux_session_models::Session) -> anyhow::Result<()> {
+    fn insert_session(&self, session: bmux_session_models::Session) -> bmux_error::Result<()> {
         lock(&self.0).insert(session.id, session);
         Ok(())
     }
-    fn rename_session(&self, _session_id: SessionId, _name: String) -> anyhow::Result<()> {
+    fn rename_session(&self, _session_id: SessionId, _name: String) -> bmux_error::Result<()> {
         Ok(())
     }
-    fn remove_session(&self, session_id: SessionId) -> anyhow::Result<()> {
+    fn remove_session(&self, session_id: SessionId) -> bmux_error::Result<()> {
         lock(&self.0).remove(&session_id);
         Ok(())
     }

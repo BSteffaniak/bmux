@@ -1,7 +1,7 @@
 //! Remote roles live in the permissions plugin; connections sets them through
 //! its typed BPDL commands.
 use crate::trust::Role;
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
 use switchy_uuid::Uuid;
 
@@ -41,7 +41,7 @@ impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> RoleGrants for PermissionsGr
                 to_api(role),
             ),
         )
-        .map_err(|error| anyhow::anyhow!("permissions plugin unavailable: {error}"))?;
+        .map_err(|error| bmux_error::err!("permissions plugin unavailable: {error}"))?;
         ensure!(ack.ok, "the permissions plugin refused the role");
         Ok(())
     }
@@ -54,7 +54,7 @@ impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> RoleGrants for PermissionsGr
                 principal,
             ),
         )
-        .map_err(|error| anyhow::anyhow!("permissions plugin unavailable: {error}"))?;
+        .map_err(|error| bmux_error::err!("permissions plugin unavailable: {error}"))?;
         ensure!(ack.ok, "the permissions plugin refused to clear the role");
         Ok(())
     }
@@ -68,14 +68,14 @@ impl<C: bmux_plugin::ServiceCaller + Sync + ?Sized> RoleGrants for PermissionsGr
             ),
         )
         .map(|role| role.map(from_api))
-        .map_err(|error| anyhow::anyhow!("permissions plugin unavailable: {error}"))
+        .map_err(|error| bmux_error::err!("permissions plugin unavailable: {error}"))
     }
 }
 
 #[cfg(test)]
 pub mod memory {
     use super::{Role, RoleGrants};
-    use anyhow::{Result, bail};
+    use bmux_error::{Result, bail};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
     use switchy_uuid::Uuid;

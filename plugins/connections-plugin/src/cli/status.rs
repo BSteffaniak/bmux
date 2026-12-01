@@ -8,13 +8,13 @@ use super::host::{ago, connect, print_devices, role_name, short, state_name};
 use super::{CLIENT_PROFILE, flag, option, positional};
 use crate::host::{explain_source, offline_trust};
 use crate::service::{audit_event, device};
-use anyhow::{Result, ensure};
 use bmux_client::BmuxClient;
 use bmux_connections_plugin_api::hosting_types::{
     AuditEvent, AuditEventKind, Device, HostingStatus, LiveConnection,
 };
 use bmux_connections_plugin_api::saved_host_types::SavedHost;
 use bmux_connections_plugin_api::{hosting_admin_state, hosting_state};
+use bmux_error::{Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use serde_json::{Value, json};
 
@@ -315,7 +315,7 @@ pub async fn log(context: &NativeCommandContext) -> Result<i32> {
         text.parse::<u32>()
             .ok()
             .filter(|limit| (1..=MAX_LOG_LIMIT).contains(limit))
-            .ok_or_else(|| anyhow::anyhow!("--limit takes 1..={MAX_LOG_LIMIT}"))
+            .ok_or_else(|| bmux_error::err!("--limit takes 1..={MAX_LOG_LIMIT}"))
     })?;
     let paths = super::paths(context);
     let events = if let Some(mut client) = running_server(&paths).await {

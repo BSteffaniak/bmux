@@ -1,5 +1,5 @@
-use anyhow::Result;
 use bmux_client::BmuxClient;
+use bmux_error::Result;
 use switchy_async::sync::oneshot;
 
 pub use crate::runtime::attach::frontend_bindings::{FrontendBindingRegistrar, FrontendBindings};

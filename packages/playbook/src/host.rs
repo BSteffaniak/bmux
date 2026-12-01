@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Instant;
 
-use anyhow::Result;
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::Result;
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
 use bmux_terminal::event::Event;
@@ -190,7 +190,7 @@ impl RealAttachRuntime {
                     .await?,
             );
         }
-        target.ok_or_else(|| anyhow::anyhow!("real attachment chord delivered no events"))
+        target.ok_or_else(|| bmux_error::err!("real attachment chord delivered no events"))
     }
     pub(crate) fn ensure_input_resolved(&self) -> Result<()> {
         self.0.ensure_input_resolved()

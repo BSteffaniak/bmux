@@ -1,5 +1,5 @@
 //! Plugin-owned isolated server bootstrap and durable locator routing.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
 use bmux_plugin_sdk::NativeCommandContext;
@@ -76,7 +76,7 @@ fn create_dedicated_root(base: &Path) -> Result<PathBuf> {
             Err(error) => return Err(error.into()),
         }
     }
-    anyhow::bail!("exclusive dedicated runtime allocation exhausted; target not launched")
+    bmux_error::bail!("exclusive dedicated runtime allocation exhausted; target not launched")
 }
 
 fn validate_runtime_socket(root: &Path) -> Result<()> {
@@ -303,7 +303,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     let identity_executable = executable.clone();
     let identity_config = config_file.clone();
     let (executable_sha256, config_sha256) = switchy_async::task::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>((
+        Ok::<_, bmux_error::Error>((
             file_hash(&identity_executable)?,
             file_hash(&identity_config)?,
         ))
@@ -329,7 +329,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     tracing::info!("recording.bootstrap.server_start_complete");
     if !output.status.success() {
         let cleanup = stop_owned(&root);
-        anyhow::bail!(
+        bmux_error::bail!(
             "dedicated server failed: {}; cleanup: {cleanup:?}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -481,7 +481,7 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
             let identity_executable = identity.executable.clone();
             let identity_config = root.join("config/bmux.toml");
             let (executable_hash, config_hash) = switchy_async::task::spawn_blocking(move || {
-                Ok::<_, anyhow::Error>((
+                Ok::<_, bmux_error::Error>((
                     file_hash(&identity_executable)?,
                     file_hash(&identity_config)?,
                 ))
@@ -517,7 +517,7 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
                 {
                     Ok(client) => break client,
                     Err(error) if Instant::now() >= deadline => {
-                        return Err(anyhow::anyhow!(
+                        return Err(bmux_error::err!(
                             "owned daemon reconnect unavailable: {error}; retained root {}; no execution relaunch",
                             root.display()
                         ));

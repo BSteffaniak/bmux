@@ -40,7 +40,7 @@ impl ScriptedHost {
 impl ReconnectHost for ScriptedHost {
     fn next_input(
         &mut self,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<ReconnectInput>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = bmux_error::Result<ReconnectInput>> + Send + '_>> {
         let started = self.started;
         Box::pin(async move {
             let Some((at, _)) = self.inputs.front() else {
@@ -51,7 +51,7 @@ impl ReconnectHost for ScriptedHost {
         })
     }
 
-    fn show(&mut self, banner: &ConnectionBanner) -> anyhow::Result<()> {
+    fn show(&mut self, banner: &ConnectionBanner) -> bmux_error::Result<()> {
         self.shown.push((self.started.elapsed(), banner.clone()));
         Ok(())
     }
@@ -72,7 +72,7 @@ fn failing_then_ok(
 ) -> impl FnMut(AttachReconnectAttempt) -> std::future::Ready<Result<u32, ReattachFailure>> {
     move |attempt| {
         std::future::ready(if attempt.number <= failures {
-            Err(ReattachFailure::Retry(anyhow::anyhow!(
+            Err(ReattachFailure::Retry(bmux_error::err!(
                 "connection refused"
             )))
         } else {
@@ -261,7 +261,7 @@ async fn one_gone_answer_is_not_proof_the_session_is_gone() {
         // starts the count again.
         std::future::ready(match attempt.number {
             1 | 3 => Err(ReattachFailure::Gone),
-            2 => Err(ReattachFailure::Retry(anyhow::anyhow!(
+            2 => Err(ReattachFailure::Retry(bmux_error::err!(
                 "connection refused"
             ))),
             number => Ok(number),
@@ -301,7 +301,7 @@ async fn a_failure_retrying_cannot_fix_gives_up_at_once() {
     let mut host = ScriptedHost::new([]);
     let end = reconnect_in_place(&mut host, &policy(None), false, 0, |_| {
         std::future::ready(Err::<(), _>(ReattachFailure::Retry(
-            anyhow::anyhow!("auth rejected").context(ReconnectGiveUp),
+            bmux_error::err!("auth rejected").context(ReconnectGiveUp),
         )))
     })
     .await

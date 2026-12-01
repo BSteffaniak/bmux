@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::{
     ManagedIdleStatus, RuntimeReadiness, client,
 };
@@ -44,14 +44,14 @@ impl ManagedIdlePolicy {
         };
         let marker = marker
             .into_string()
-            .map_err(|_| anyhow::anyhow!("managed target launch marker is not UTF-8"))?;
+            .map_err(|_| bmux_error::err!("managed target launch marker is not UTF-8"))?;
         ensure!(
             !marker.is_empty() && marker.len() <= MAX_MARKER_BYTES,
             "managed target launch marker is empty or oversized"
         );
         // Do not echo malformed identity text into errors or logs.
         let marker: serde_json::Value = serde_json::from_str(&marker)
-            .map_err(|_| anyhow::anyhow!("managed target launch marker is not valid JSON"))?;
+            .map_err(|_| bmux_error::err!("managed target launch marker is not valid JSON"))?;
         ensure!(
             marker.as_object().is_some_and(|object| !object.is_empty()),
             "managed target launch marker must be a nonempty identity object"
@@ -61,7 +61,7 @@ impl ManagedIdlePolicy {
             Some(grace) => {
                 let grace = grace
                     .into_string()
-                    .map_err(|_| anyhow::anyhow!("managed idle grace is not UTF-8"))?;
+                    .map_err(|_| bmux_error::err!("managed idle grace is not UTF-8"))?;
                 ensure!(
                     !grace.is_empty() && grace.bytes().all(|byte| byte.is_ascii_digit()),
                     "managed idle grace must be an unsigned integer number of seconds"
@@ -87,7 +87,7 @@ impl ManagedIdlePolicy {
             "activated managed identity is oversized"
         );
         let observed: serde_json::Value = serde_json::from_str(observed)
-            .map_err(|_| anyhow::anyhow!("activated managed identity is malformed"))?;
+            .map_err(|_| bmux_error::err!("activated managed identity is malformed"))?;
         ensure!(
             self.marker == observed,
             "activated execution plugin managed identity differs from launch selection"
@@ -171,7 +171,7 @@ where
     })
     .await
     .context("configure managed companion idle policy")?
-    .map_err(anyhow::Error::msg)?;
+    .map_err(bmux_error::Error::msg)?;
     // Configuration is not the atomic retirement operation. It must never be
     // accepted as shutdown authority, even if a provider unexpectedly fences.
     ensure!(
@@ -204,7 +204,7 @@ where
                     return match result {
                         Err(error) => Err(error)
                             .context("managed idle inspection repeatedly failed; runtime retained"),
-                        Ok(Err(error)) => Err(anyhow::anyhow!(error))
+                        Ok(Err(error)) => Err(bmux_error::Error::msg(error))
                             .context("managed idle fence repeatedly refused; runtime retained"),
                         Ok(Ok(_)) => unreachable!("successful inspection handled above"),
                     };
@@ -234,7 +234,7 @@ where
 {
     let caller = caller.clone();
     switchy_async::task::spawn_blocking(move || {
-        operation(&mut ServiceCallerDispatchClient::new(&caller)).map_err(anyhow::Error::from)
+        operation(&mut ServiceCallerDispatchClient::new(&caller)).map_err(bmux_error::Error::from)
     })
     .await
     .context("managed idle service task failed")?

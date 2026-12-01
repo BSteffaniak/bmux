@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use serde::Serialize;
 
 use crate::configuration::ResolvedConfiguration;
@@ -94,7 +94,8 @@ pub async fn run(
     )
     .await
     .context("managed-connect idle observation timed out")??;
-    let idle = idle.map_err(|_| anyhow::anyhow!("managed-connect idle observation unavailable"))?;
+    let idle =
+        idle.map_err(|_| bmux_error::err!("managed-connect idle observation unavailable"))?;
     ensure!(
         idle.instance == readiness.instance,
         "managed-connect runtime instance changed"

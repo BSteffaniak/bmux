@@ -1,6 +1,6 @@
 //! Complete raw-event replay using BMUX's canonical streaming terminal parser.
 //! Every recorded output event contributes a frame; this is not sampled polling.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_recording_protocol::{
     DisplayTrackEnvelope, DisplayTrackEvent, RecordingEventEnvelope, RecordingEventKind,
     RecordingPayload, write_frame,
@@ -145,7 +145,7 @@ fn replay_ordered(directory: &Path, recording_id: Uuid, cols: u16, rows: u16) ->
                 );
                 stream
                     .resize(cols, rows)
-                    .map_err(|error| anyhow::anyhow!("replay resize: {error:?}"))?;
+                    .map_err(|error| bmux_error::err!("replay resize: {error:?}"))?;
                 frame(
                     &mut output,
                     &DisplayTrackEnvelope {
@@ -211,7 +211,7 @@ fn open_replay_stream(
         rows,
         bmux_terminal_grid::GridLimits { scrollback_rows: 0 },
     )
-    .map_err(|error| anyhow::anyhow!("replay grid: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("replay grid: {error:?}"))?;
     Ok((output, stream))
 }
 
@@ -274,7 +274,7 @@ fn read_replay_event(
 }
 
 fn frame(writer: &mut Vec<u8>, value: &DisplayTrackEnvelope) -> Result<()> {
-    write_frame(writer, value).map_err(|error| anyhow::anyhow!("display encoding: {error}"))
+    write_frame(writer, value).map_err(|error| bmux_error::err!("display encoding: {error}"))
 }
 
 #[cfg(test)]

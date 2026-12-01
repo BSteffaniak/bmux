@@ -1,6 +1,6 @@
 //! Caller-local native playback; scheduling, input admission and image presentation
 //! are exclusively delegated to bmux_tui_runtime.
-use anyhow::{Context, Result, ensure};
+use bmux_error::{Context, Result, ensure};
 use bmux_keyboard::KeyCode;
 use bmux_presenter::component::SpeakerNotesComponent;
 use bmux_presenter::custom::CustomRegistry;
@@ -781,7 +781,7 @@ impl Player {
             let size = self.audience_size;
             let result = match browser.lock() {
                 Ok(mut browser) => browser.publish(self, size.width, size.height),
-                Err(_) => Err(anyhow::anyhow!("browser publication lock poisoned")),
+                Err(_) => Err(bmux_error::err!("browser publication lock poisoned")),
             };
             match result {
                 Ok(()) => {
@@ -881,7 +881,7 @@ pub(crate) enum Message {
 }
 impl Program for Player {
     type Message = Message;
-    type Error = anyhow::Error;
+    type Error = bmux_error::Error;
     fn presentation_committed(
         &mut self,
         _report: bmux_tui_runtime::PresentReport,
@@ -1163,7 +1163,7 @@ impl Program for Player {
                             if let (Some(demos), Some(slide)) =
                                 (&mut self.live_demos, &previous_slide)
                             {
-                                demos.leave(slide.as_str()).map_err(anyhow::Error::msg)?;
+                                demos.leave(slide.as_str()).map_err(bmux_error::Error::msg)?;
                             }
                             self.local_view.viewer.reset_scroll();
                             self.local_view.focused_block = None;
@@ -1734,10 +1734,10 @@ pub(crate) fn audience_surfaces(
                 if demo.open {
                     demo.view(true)
                 } else {
-                    registry.build(block).map_err(anyhow::Error::msg)?
+                    registry.build(block).map_err(bmux_error::Error::msg)?
                 }
             } else {
-                registry.build(block).map_err(anyhow::Error::msg)?
+                registry.build(block).map_err(bmux_error::Error::msg)?
             };
             let size = player
                 .live_demos
@@ -1784,7 +1784,7 @@ pub(crate) fn audience_surfaces(
                 .filter(|demo| demo.open)
                 .map(|demo| demo.audience_playbook(generation, revision))
                 .transpose()
-                .map_err(anyhow::Error::msg)?;
+                .map_err(bmux_error::Error::msg)?;
             Ok(bmux_presenter::audience::AudienceSurface {
                 block_id,
                 playbook,
@@ -1920,7 +1920,7 @@ pub(crate) async fn run_headless(
     };
     let result = loop {
         let changed = switchy_async::select! {
-            signal = switchy_async::signal::ctrl_c() => { break signal.map_err(anyhow::Error::from); }
+            signal = switchy_async::signal::ctrl_c() => { break signal.map_err(bmux_error::Error::from); }
             request = browser.viewport_request() => {
                 if let Some(request) = request {
                     if browser.viewport_is_current(&request) {
@@ -2078,7 +2078,7 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
             let images = output
                 .presenter
                 .cleanup_images()
-                .map_err(anyhow::Error::from);
+                .map_err(bmux_error::Error::from);
             let restored = guard.restore();
             let cleanup = shutdown_local_demos(&mut output.program).await;
             restored?;
@@ -2121,10 +2121,10 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
             images?;
             cleanup?;
             if let Some(cleanup_error) = cleanup_error {
-                return Err(anyhow::anyhow!(error)
+                return Err(bmux_error::Error::new(error)
                     .context(format!("pointer restoration failed: {cleanup_error}")));
             }
-            Err(anyhow::anyhow!(error))
+            Err(bmux_error::Error::new(error))
         }
     }
 }
@@ -2136,8 +2136,8 @@ async fn shutdown_local_demos(player: &mut Player) -> Result<()> {
     // One deadline for all demos, not twenty seconds per failed controller.
     // The service remains authoritative for unresolved resources after UI exit.
     match switchy_async::time::timeout(Duration::from_secs(30), demos.shutdown()).await {
-        Ok(result) => result.map_err(anyhow::Error::msg),
-        Err(_) => Err(anyhow::anyhow!(
+        Ok(result) => result.map_err(bmux_error::Error::msg),
+        Err(_) => Err(bmux_error::err!(
             "Presenter closed; playbook cleanup is NOT acknowledged. Owned runner must reconcile; do not restart until settled."
         )),
     }
@@ -2200,7 +2200,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-fn bounded_publication_error(error: &anyhow::Error) -> String {
+fn bounded_publication_error(error: &bmux_error::Error) -> String {
     let detail = format!("{error:#}")
         .chars()
         .filter(|character| !character.is_control())
@@ -2888,7 +2888,7 @@ mod tests {
 
     #[test]
     fn publication_diagnostic_is_bounded_and_preserves_error_chain() {
-        let error = anyhow::anyhow!("invalid metadata\u{1b}\n{}", "x".repeat(2048))
+        let error = bmux_error::err!("invalid metadata\u{1b}\n{}", "x".repeat(2048))
             .context("browser frame validation");
         let diagnostic = bounded_publication_error(&error);
         assert!(diagnostic.contains("browser frame validation: invalid metadata"));

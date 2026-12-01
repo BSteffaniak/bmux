@@ -1,5 +1,5 @@
 //! Audience-only host observation. Host transport, not browsers, owns navigation.
-use anyhow::Result;
+use bmux_error::Result;
 use std::time::Duration;
 
 fn audience_player(prepared: crate::viewer::RemoteUpdate) -> crate::player::Player {

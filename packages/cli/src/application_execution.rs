@@ -7,8 +7,8 @@
 //! disable ordinary host configuration discovery, and never clean up this borrowed
 //! root. Explicit application roots/external endpoints require a separate conflict
 //! check by the consumer. The BMUX artifact below is NOT a Bterm executable.
-use anyhow::{Context, Result, bail, ensure};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

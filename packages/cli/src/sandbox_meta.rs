@@ -1,5 +1,5 @@
-use anyhow::{Context, Result, anyhow};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result, err};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -241,7 +241,7 @@ fn with_index_lock<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
                 thread::sleep(Duration::from_millis(INDEX_LOCK_RETRY_MS));
             }
             Err(error) => {
-                return Err(anyhow!(
+                return Err(err!(
                     "failed acquiring sandbox index lock {}: {error}",
                     lock_path.display()
                 ));
@@ -249,7 +249,7 @@ fn with_index_lock<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
         }
     }
 
-    Err(anyhow!(
+    Err(err!(
         "timed out acquiring sandbox index lock {}",
         lock_path.display()
     ))

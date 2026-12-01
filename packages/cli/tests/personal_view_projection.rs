@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
@@ -196,7 +196,7 @@ fn host(paths: &ConfigPaths) -> Result<(NativeAttachHandle, NativeAttachHost, Fr
             .collect();
         *sink
             .lock()
-            .map_err(|_| anyhow::anyhow!("frame capture poisoned"))? = rows;
+            .map_err(|_| bmux_error::err!("frame capture poisoned"))? = rows;
         Ok(())
     })?;
     host.set_config_paths(paths.clone());
@@ -241,7 +241,7 @@ async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<(Uuid, Uuid)
         std::collections::BTreeMap::new(),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("create tab {name}: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("create tab {name}: {error:?}"))?;
     let session = ack.session_id.context("created tab has no session")?;
     Ok((ack.id, session))
 }
@@ -265,10 +265,10 @@ impl WireAttachment {
             true,
         )
         .await?
-        .map_err(|error| anyhow::anyhow!("attach grant: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("attach grant: {error:?}"))?;
         attach::client::attach_open(&mut client, grant.session_id, grant.token)
             .await?
-            .map_err(|error| anyhow::anyhow!("attach open: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("attach open: {error:?}"))?;
         client.enable_event_push().await?;
         Ok(Self {
             client,
@@ -287,7 +287,7 @@ impl WireAttachment {
                     self.projections.push(serde_json::from_slice(&payload)?);
                 }
                 Ok(Some(_)) => {}
-                Ok(None) => anyhow::bail!("attachment connection closed"),
+                Ok(None) => bmux_error::bail!("attachment connection closed"),
                 Err(_) => return Ok(()),
             }
         }
@@ -376,7 +376,7 @@ async fn exercise() -> Result<()> {
             // Principal one relabels alpha and moves beta first.
             let view = views::client::default_view(&mut editor)
                 .await?
-                .map_err(|error| anyhow::anyhow!("default view: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("default view: {error:?}"))?;
             let id_of = |context: Uuid| {
                 view.workspaces
                     .iter()
@@ -394,7 +394,7 @@ async fn exercise() -> Result<()> {
                 Some("Apple".into()),
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("set label: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("set label: {error:?}"))?;
             commands::client::move_tab(
                 &mut editor,
                 Uuid::new_v4(),
@@ -404,7 +404,7 @@ async fn exercise() -> Result<()> {
                 Some(id_of(alpha)?),
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("move tab: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("move tab: {error:?}"))?;
             // Only principal one's attachment shows it.
             wait_bar(&frame_a, "a", &["beta", "Apple"], &["alpha"]).await?;
             let settle = Instant::now() + Duration::from_secs(2);
@@ -421,7 +421,7 @@ async fn exercise() -> Result<()> {
             // Restore one's order, then check projections at the wire.
             let current = views::client::default_view(&mut editor)
                 .await?
-                .map_err(|error| anyhow::anyhow!("default view: {error:?}"))?;
+                .map_err(|error| bmux_error::err!("default view: {error:?}"))?;
             commands::client::move_tab(
                 &mut editor,
                 Uuid::new_v4(),
@@ -431,7 +431,7 @@ async fn exercise() -> Result<()> {
                 None,
             )
             .await?
-            .map_err(|error| anyhow::anyhow!("move tab: {error:?}"))?;
+            .map_err(|error| bmux_error::err!("move tab: {error:?}"))?;
             wait_bar(&frame_a, "a", &["Apple", "beta"], &["alpha"]).await?;
             wire_checks(&paths, one, two, alpha, beta).await
         }
@@ -441,7 +441,7 @@ async fn exercise() -> Result<()> {
         result?;
         close_a?;
         close_b?;
-        Ok::<(), anyhow::Error>(())
+        Ok::<(), bmux_error::Error>(())
     };
     let target = alpha_session.to_string();
     let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(400), async {
@@ -490,7 +490,7 @@ async fn wire_checks(
     // keeps alpha. Both see one arrangement.
     let binding = attachment::client::current_binding(&mut second.client)
         .await?
-        .map_err(|error| anyhow::anyhow!("current binding: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("current binding: {error:?}"))?;
     ensure!(binding.view_id == view.view_id, "bound to the default view");
     let selected = attachment::client::select_member(
         &mut second.client,
@@ -498,7 +498,7 @@ async fn wire_checks(
         binding.revision,
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("select member: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("select member: {error:?}"))?;
     ensure!(
         selected.revision > binding.revision,
         "selection advanced the binding"
@@ -512,7 +512,7 @@ async fn wire_checks(
     // An edit by one attachment reaches both, each with its own active tab.
     let current = views::client::get_view(&mut first.client, view.view_id)
         .await?
-        .map_err(|error| anyhow::anyhow!("get view: {error:?}"))?;
+        .map_err(|error| bmux_error::err!("get view: {error:?}"))?;
     commands::client::set_label(
         &mut first.client,
         Uuid::new_v4(),
@@ -522,7 +522,7 @@ async fn wire_checks(
         Some("Banana".into()),
     )
     .await?
-    .map_err(|error| anyhow::anyhow!("set label: {error:?}"))?;
+    .map_err(|error| bmux_error::err!("set label: {error:?}"))?;
     first
         .wait("first", |projection| {
             shown(projection) == pairs(&[("Apple", true), ("Banana", false)])

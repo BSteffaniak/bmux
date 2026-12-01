@@ -3,7 +3,7 @@
 //! from text.
 
 use ab_glyph::{Font as _, FontArc, FontVec, PxScale, ScaleFont as _, point};
-use anyhow::{Context as _, Result};
+use bmux_error::{Context as _, Result};
 use bmux_terminal_grid::{Color, GridSnapshot, Style};
 
 const FONT_PX: f32 = 18.0;
@@ -296,7 +296,7 @@ pub fn render_png(snapshot: &GridSnapshot) -> Result<Vec<u8>> {
         4,
         &canvas.rgba,
     )
-    .map_err(|error| anyhow::anyhow!("encoding the screenshot failed: {error}"))
+    .map_err(|error| bmux_error::err!("encoding the screenshot failed: {error}"))
 }
 
 #[cfg(test)]

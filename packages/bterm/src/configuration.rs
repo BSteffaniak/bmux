@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, ensure};
 use bmux_config::{BmuxConfig, ConfigFamily, ConfigScopeTarget, ConfigSource};
+use bmux_error::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -376,7 +376,7 @@ impl ConfigInputs {
         )?;
         let native: NativeConfiguration =
             resolved.application.clone().try_into().map_err(|_| {
-                anyhow::anyhow!("invalid [bterm] configuration (source values redacted)")
+                bmux_error::err!("invalid [bterm] configuration (source values redacted)")
             })?;
         native.typography.validate()?;
         native.zoom.validate()?;

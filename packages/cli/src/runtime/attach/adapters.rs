@@ -1,5 +1,5 @@
 use super::input::{TerminalGeometry, TerminalInputEvent};
-use anyhow::Result;
+use bmux_error::Result;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};

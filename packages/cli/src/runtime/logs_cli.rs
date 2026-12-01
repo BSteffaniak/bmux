@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use tracing::Level;
 
 use super::{EFFECTIVE_LOG_LEVEL, active_log_file_path};

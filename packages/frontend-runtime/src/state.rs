@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result};
 use bmux_attach_layout_protocol::AttachScene;
 use bmux_attach_pipeline::PaneRenderBuffer;
 use bmux_attach_pipeline::render::apply_pane_frame;
@@ -13,6 +12,7 @@ use bmux_client::{
     AttachContinuityValidator, AttachProviderChange, AttachProviderDelta, AttachProviderSnapshot,
     AttachResumeState, AttachStreamCursor,
 };
+use bmux_error::{Context, Result};
 use switchy_uuid::Uuid;
 
 /// Validated execution view. Presentation/interaction authority is separate.
@@ -40,7 +40,7 @@ impl AttachState {
     /// Apply an ordered delta. A parser failure fences the state until repair.
     /// Continuity failures are rejected before any parser bytes are applied.
     pub fn apply_delta(&mut self, delta: &AttachProviderDelta) -> Result<()> {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !self.poisoned,
             "attach parser state requires a repair snapshot"
         );
@@ -115,7 +115,7 @@ fn apply_stream_frame(
     sync_update_active: bool,
 ) -> Result<()> {
     apply_pane_frame(buffer, frame)
-        .map_err(|error| anyhow::anyhow!("attach provider frame does not apply: {error}"))?;
+        .map_err(|error| bmux_error::err!("attach provider frame does not apply: {error}"))?;
     buffer.set_sync_update(sync_update_active, std::time::Instant::now());
     Ok(())
 }
@@ -131,7 +131,7 @@ pub fn render_buffer(scene: &AttachScene, surface_id: Uuid) -> Result<PaneRender
     buffer
         .terminal_grid
         .resize(surface.content_rect.w.max(1), surface.content_rect.h.max(1))
-        .map_err(|error| anyhow::anyhow!("attach provider surface grid is invalid: {error}"))?;
+        .map_err(|error| bmux_error::err!("attach provider surface grid is invalid: {error}"))?;
     Ok(buffer)
 }
 

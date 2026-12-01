@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use tracing::warn;
 
 use super::types::PluginConfig;
@@ -77,13 +77,13 @@ impl SandboxServer {
     ) -> Result<Self> {
         let (paths, root_dir) = if let Some(root) = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT") {
             let root = PathBuf::from(root).join("sandbox");
-            anyhow::ensure!(root.is_absolute(), "managed sandbox root must be absolute");
+            bmux_error::ensure!(root.is_absolute(), "managed sandbox root must be absolute");
             create_private_directory(&root)
                 .context("managed sandbox root already exists or cannot be created")?;
             let runtime = std::env::var_os("BMUX_PLAYBOOK_MANAGED_RUNTIME_DIR")
                 .map(PathBuf::from)
                 .context("managed runtime path missing")?;
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 runtime.is_absolute(),
                 "managed runtime path must be absolute"
             );
@@ -146,7 +146,7 @@ impl SandboxServer {
             sandbox.paths().runtime_dir.join("server-meta.json"),
         )?)?;
         if let ServerHandle::Foreground { child, .. } = &sandbox.handle {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 sandbox.identity["pid"].as_u64() == Some(u64::from(child.id())),
                 "sandbox metadata does not match owned foreground child"
             );
@@ -161,7 +161,7 @@ impl SandboxServer {
     pub async fn connect(&self, label: &str) -> Result<BmuxClient> {
         BmuxClient::connect_with_paths(self.paths(), label)
             .await
-            .map_err(|e| anyhow::anyhow!("failed connecting to sandbox server: {e}"))
+            .map_err(|e| bmux_error::err!("failed connecting to sandbox server: {e}"))
     }
 
     /// Return the `ConfigPaths` for this sandbox.
@@ -245,7 +245,7 @@ impl SandboxServer {
         let paths = self.paths().clone();
         let identity: serde_json::Value =
             serde_json::from_slice(&std::fs::read(paths.runtime_dir.join("server-meta.json"))?)?;
-        anyhow::ensure!(identity == self.identity, "sandbox server identity changed");
+        bmux_error::ensure!(identity == self.identity, "sandbox server identity changed");
         let mut client =
             BmuxClient::connect_with_paths(&paths, "bmux-playbook-sandbox-stop").await?;
         let cleanup = async {
@@ -259,10 +259,11 @@ impl SandboxServer {
                     true,
                 )
                 .await?;
-                result.map_err(|error| anyhow::anyhow!("sandbox session retirement: {error:?}"))?;
+                result
+                    .map_err(|error| bmux_error::err!("sandbox session retirement: {error:?}"))?;
             }
             client.stop_server().await?;
-            Ok::<(), anyhow::Error>(())
+            Ok::<(), bmux_error::Error>(())
         };
         // Bounds only a hung server: retirement and shutdown finish on their
         // own, however slowly a loaded machine runs them, and the server
@@ -284,11 +285,11 @@ impl SandboxServer {
                     .and_then(|r| r["error"].as_str())
                     .unwrap_or("no matching shutdown error recorded");
                 match status {
-                    Some(status) => anyhow::bail!(
+                    Some(status) => bmux_error::bail!(
                         "sandbox child {} exited with {status}: {reason}",
                         child.id()
                     ),
-                    None => anyhow::bail!(
+                    None => bmux_error::bail!(
                         "sandbox child {} still running after {timeout:?}: {reason}",
                         child.id()
                     ),
@@ -304,7 +305,7 @@ impl SandboxServer {
             if fence.try_lock().is_ok() {
                 break;
             }
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 Instant::now() < deadline,
                 "sandbox lifetime fence remains held"
             );
@@ -313,7 +314,7 @@ impl SandboxServer {
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             paths.runtime_dir.join("shutdown-result.json"),
         )?)?;
-        anyhow::ensure!(
+        bmux_error::ensure!(
             receipt["pid"] == identity["pid"]
                 && receipt["started_at_epoch_ms"] == identity["started_at_epoch_ms"]
                 && receipt.get("error") == Some(&serde_json::Value::Null),
@@ -321,7 +322,7 @@ impl SandboxServer {
         );
         match std::fs::read_dir(paths.state_dir.join("pane-executions-v4")) {
             Ok(mut entries) => {
-                anyhow::ensure!(entries.next().is_none(), "sandbox recovery records remain")
+                bmux_error::ensure!(entries.next().is_none(), "sandbox recovery records remain")
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -542,14 +543,14 @@ pub(crate) fn write_sandbox_config_with_options(
         && explicit_plugin_directives
         && toml_contains_table(&toml, "plugins")
     {
-        anyhow::bail!(
+        bmux_error::bail!(
             "@sandbox-config cannot be combined with @plugin directives when the copied config already contains a [plugins] table"
         );
     }
 
     let mut effective_plugins = plugin_config.clone();
     if recording_requested {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             !plugin_config
                 .disable
                 .iter()
@@ -583,7 +584,7 @@ pub(crate) fn write_sandbox_config_with_options(
     // playbook also supplies explicit @plugin directives.
     if should_write_generated_plugin_config {
         for required in REQUIRED_SANDBOX_PLUGINS {
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !plugin_config.disable.iter().any(|id| id == required),
                 "playbook typed services require plugin '{required}', but it was explicitly disabled; sandbox configuration was not overridden"
             );
@@ -605,7 +606,7 @@ pub(crate) fn write_sandbox_config_with_options(
     }
 
     if let Some(profile) = input_profile {
-        anyhow::ensure!(
+        bmux_error::ensure!(
             sandbox_config_file.is_none(),
             "input-profile cannot be combined with custom sandbox-config"
         );
@@ -651,7 +652,7 @@ fn enable_requested_recording(source: &str) -> Result<String> {
         .clone()
         .try_into()
         .context("invalid copied sandbox plugin configuration")?;
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !parsed.disabled.iter().any(|id| id == "bmux.recording"),
         "requested recording conflicts with explicitly disabled plugin 'bmux.recording' in sandbox-config"
     );
@@ -815,7 +816,7 @@ async fn start_foreground(
     let managed = super::managed::ManagedRun::from_env()?;
     let ready = switchy_async::select! {
         ready = wait_for_server_ready(paths, timeout, handle.child_mut()) => ready,
-        () = super::managed::cancellation(managed.as_ref()) => Err(anyhow::anyhow!("managed startup cancelled")),
+        () = super::managed::cancellation(managed.as_ref()) => Err(bmux_error::err!("managed startup cancelled")),
     };
     match ready {
         Ok(()) => Ok(handle),
@@ -859,7 +860,7 @@ async fn start_daemon(
 
     if !output.status.success() {
         let excerpt = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("sandbox daemon start failed: {excerpt}");
+        bmux_error::bail!("sandbox daemon start failed: {excerpt}");
     }
 
     wait_for_server_ready(paths, timeout, None).await?;
@@ -888,13 +889,13 @@ pub(crate) async fn wait_for_server_ready(
                 if let Some(ref mut child) = child
                     && let Some(status) = child.try_wait()?
                 {
-                    anyhow::bail!("sandbox server exited before ready (status: {status})");
+                    bmux_error::bail!("sandbox server exited before ready (status: {status})");
                 }
                 switchy_async::time::sleep(poll_delay).await;
                 poll_delay = (poll_delay * 2).min(Duration::from_millis(250));
             }
             Err(error) => {
-                return Err(anyhow::anyhow!(
+                return Err(bmux_error::err!(
                     "sandbox server not ready within {}s: {error}",
                     timeout.as_secs()
                 ));

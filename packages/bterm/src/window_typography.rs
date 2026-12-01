@@ -2,7 +2,7 @@
 //! Target state is not committed presentation or interaction authority.
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use bmux_error::Result;
 use bterm_native_platform::input::InputEvent;
 use bterm_native_renderer::text::RendererTypography;
 
@@ -188,7 +188,7 @@ impl WindowTypography {
                 Ok(result) => self.record_save(result, target, now),
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.saving = Some((receiver, target)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.record_save(
-                    Err(anyhow::anyhow!("zoom preference worker disconnected")),
+                    Err(bmux_error::err!("zoom preference worker disconnected")),
                     target,
                     now,
                 ),
@@ -321,7 +321,7 @@ mod tests {
         assert!(
             window
                 .reconfigure(candidate, now, 2.0, |_| {
-                    anyhow::bail!("injected raster preparation failure")
+                    bmux_error::bail!("injected raster preparation failure")
                 })
                 .is_err()
         );
@@ -349,13 +349,13 @@ mod tests {
         let mut window = WindowTypography::new(native(), None).unwrap();
         let now = Instant::now();
         for _ in 0..3 {
-            window.record_save(Err(anyhow::anyhow!("contended lock")), 1.5, now);
+            window.record_save(Err(bmux_error::err!("contended lock")), 1.5, now);
             assert_eq!(window.pending.take().unwrap().1, 1.5);
         }
-        window.record_save(Err(anyhow::anyhow!("contended lock")), 1.5, now);
+        window.record_save(Err(bmux_error::err!("contended lock")), 1.5, now);
         assert!(window.pending.is_none());
         window.pending = Some((now, 2.0));
-        window.record_save(Err(anyhow::anyhow!("old failed save")), 1.5, now);
+        window.record_save(Err(bmux_error::err!("old failed save")), 1.5, now);
         assert_eq!(window.pending.unwrap().1, 2.0);
         window.record_save(Ok(()), 1.5, now);
         assert_eq!(window.retries, 0);

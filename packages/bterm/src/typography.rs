@@ -1,6 +1,6 @@
 //! Native font policy, independent of window zoom and device pixel density.
 
-use anyhow::{Result, ensure};
+use bmux_error::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Logical typography before any window (or future surface-local) scale.

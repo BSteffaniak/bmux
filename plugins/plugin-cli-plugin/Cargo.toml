@@ -11,7 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-anyhow = { workspace = true, features = ["std"] }
+bmux_error = { workspace = true }
 bmux_config = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema = { workspace = true }

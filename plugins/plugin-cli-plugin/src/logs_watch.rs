@@ -1,6 +1,6 @@
 use crate::diagnostics_cli::WatchOptions;
-use anyhow::{Context, Result};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use moosicbox_log_watch::{
     LogFilterCaseMode as InternalLogFilterCaseMode, LogFilterKind as InternalLogFilterKind,
 };
@@ -17,6 +17,13 @@ pub use moosicbox_log_watch::{
 const BMUX_LOG_FILE_PREFIX: &str = "bmux.log";
 const BMUX_WATCH_TITLE: &str = "bmux logs watch";
 
+/// The log watcher reports boxable errors; keep their whole chain.
+pub fn log_watch_error(
+    error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> bmux_error::Error {
+    bmux_error::Error::from_boxed(error.into())
+}
+
 pub fn run_logs_watch(state_dir: &std::path::Path, options: WatchOptions) -> Result<u8> {
     moosicbox_log_watch::run_watch(moosicbox_log_watch::WatchRunConfig {
         title: BMUX_WATCH_TITLE.to_string(),
@@ -32,12 +39,14 @@ pub fn run_logs_watch(state_dir: &std::path::Path, options: WatchOptions) -> Res
         exclude: options.exclude,
         exclude_i: options.exclude_i,
         state_file: Some(logs_watch_state_file_path(state_dir)),
-    })?;
+    })
+    .map_err(log_watch_error)?;
     Ok(0)
 }
 
 pub fn run_logs_profiles_list(state_dir: &std::path::Path, as_json: bool) -> Result<u8> {
-    let summaries = moosicbox_log_watch::profiles_list(&logs_watch_state_file_path(state_dir))?;
+    let summaries = moosicbox_log_watch::profiles_list(&logs_watch_state_file_path(state_dir))
+        .map_err(log_watch_error)?;
 
     if as_json {
         let payload = summaries
@@ -74,7 +83,8 @@ pub fn run_logs_profiles_show(
     as_json: bool,
 ) -> Result<u8> {
     let details =
-        moosicbox_log_watch::profile_show(&logs_watch_state_file_path(state_dir), profile)?;
+        moosicbox_log_watch::profile_show(&logs_watch_state_file_path(state_dir), profile)
+            .map_err(log_watch_error)?;
     if as_json {
         println!(
             "{}",
@@ -130,13 +140,15 @@ pub fn run_logs_profiles_show(
 }
 
 pub fn run_logs_profiles_delete(state_dir: &std::path::Path, profile: &str) -> Result<u8> {
-    moosicbox_log_watch::profile_delete(&logs_watch_state_file_path(state_dir), profile)?;
+    moosicbox_log_watch::profile_delete(&logs_watch_state_file_path(state_dir), profile)
+        .map_err(log_watch_error)?;
     println!("deleted profile '{profile}'");
     Ok(0)
 }
 
 pub fn run_logs_profiles_rename(state_dir: &std::path::Path, from: &str, to: &str) -> Result<u8> {
-    moosicbox_log_watch::profile_rename(&logs_watch_state_file_path(state_dir), from, to)?;
+    moosicbox_log_watch::profile_rename(&logs_watch_state_file_path(state_dir), from, to)
+        .map_err(log_watch_error)?;
     println!("renamed profile '{from}' -> '{to}'");
     Ok(0)
 }

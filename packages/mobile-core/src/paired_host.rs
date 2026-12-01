@@ -147,7 +147,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn store_error(error: &anyhow::Error) -> MobileCoreError {
+fn store_error(error: &bmux_error::Error) -> MobileCoreError {
     MobileCoreError::HostStore(format!("{error:#}"))
 }
 

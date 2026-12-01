@@ -20,7 +20,7 @@
 //! A private sibling staging directory is synced and renamed only after every
 //! artifact succeeds. No success is returned for partial or truncated input.
 
-use anyhow::{Context, Result, bail, ensure};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_recording_protocol::{
     RECORDING_FORMAT_VERSION, RecordingEventEnvelope, RecordingEventKind, RecordingPayload,
     RecordingSummary,
@@ -682,7 +682,8 @@ mod tests {
         };
         let mut segment = File::create(dir.path.join("events_0.bin"))?;
         for event in events {
-            write_frame(&mut segment, event).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            write_frame(&mut segment, event)
+                .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
         }
         summary.total_segment_bytes = segment.metadata()?.len();
         fs::write(
@@ -706,7 +707,7 @@ mod tests {
                 0 => {
                     let mut file = File::create(source.path.join("events_0.bin"))?;
                     write_frame(&mut file, &events[0])
-                        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                        .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
                 }
                 1 => summary.event_count += 1,
                 _ => summary.total_segment_bytes += 1,
@@ -895,7 +896,8 @@ mod tests {
             event: DisplayTrackEvent::Resize { cols: 80, rows: 24 },
         };
         let mut frame = Vec::new();
-        write_frame(&mut frame, &display).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        write_frame(&mut frame, &display)
+            .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
         let options = ProcessArtifactOptions {
             gif_fps: Some(10),
             ..ProcessArtifactOptions::default()

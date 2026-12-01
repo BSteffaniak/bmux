@@ -1,6 +1,6 @@
 //! Presenter-owned lifecycle over the shared neutral browser publisher.
-use anyhow::{Context, Result};
 use bmux_config::PresenterWebMode;
+use bmux_error::{Context, Result};
 use bmux_tui::geometry::Rect;
 
 pub(crate) struct Browser {
@@ -82,7 +82,7 @@ pub(crate) fn mode(
             "off" => Ok(PresenterWebMode::Off),
             "mirror" => Ok(PresenterWebMode::Mirror),
             "only" => Ok(PresenterWebMode::Only),
-            _ => anyhow::bail!("BMUX_PRESENTER_WEB_MODE must be off, mirror or only"),
+            _ => bmux_error::bail!("BMUX_PRESENTER_WEB_MODE must be off, mirror or only"),
         },
         Err(std::env::VarError::NotPresent) => Ok(configured),
         Err(error) => Err(error.into()),
@@ -123,7 +123,7 @@ impl Browser {
         let fixed = match std::env::var("BMUX_PRESENTER_WEB_DELIVERY").as_deref() {
             Ok("frame") => true,
             Ok("document") | Err(std::env::VarError::NotPresent) => false,
-            _ => anyhow::bail!("BMUX_PRESENTER_WEB_DELIVERY must be document or frame"),
+            _ => bmux_error::bail!("BMUX_PRESENTER_WEB_DELIVERY must be document or frame"),
         };
         let only = mode == PresenterWebMode::Only;
         let assets = bmux_config::web::assets(options.assets, config.presenter.web.assets);
@@ -214,14 +214,14 @@ impl Browser {
                     .events
                     .last()
                     .map_or("unknown", |event| event.code);
-                anyhow::bail!("browser HTTP host unavailable: {reason}; last output retained");
+                bmux_error::bail!("browser HTTP host unavailable: {reason}; last output retained");
             }
         }
         if width == 0 || height == 0 || usize::from(width) * usize::from(height) > 262_144 {
             if let Some(control) = &self.control {
                 control.set_presentation_status(Some("browser presentation rejected"));
             }
-            anyhow::bail!("audience viewport exceeds cell budget");
+            bmux_error::bail!("audience viewport exceeds cell budget");
         }
         let revision = self
             .revision
@@ -321,7 +321,7 @@ impl Browser {
             self.scene = staged;
         }
         self.scene
-            .present_prepared(prepared, |_, _| Ok::<_, anyhow::Error>(()))?;
+            .present_prepared(prepared, |_, _| Ok::<_, bmux_error::Error>(()))?;
         crate::player::commit_browser_view(player);
         self.area = area;
         Ok(())
@@ -449,7 +449,7 @@ fn audience_document(
             assets: projection.assets.clone(),
             surfaces: visible_audience_surfaces(player, &projection.deck, generation, revision)?,
         };
-        document.validate().map_err(anyhow::Error::msg)?;
+        document.validate().map_err(bmux_error::Error::msg)?;
         return Ok((document, projection.resources.clone()));
     }
     let assets = player
@@ -458,7 +458,7 @@ fn audience_document(
         .iter()
         .map(|(id, payload)| {
             let bmux_tui::image::ImagePayload::Png { bytes, .. } = payload else {
-                anyhow::bail!("semantic asset must be prepared PNG");
+                bmux_error::bail!("semantic asset must be prepared PNG");
             };
             Ok(bmux_presenter_runtime::Asset {
                 id: id.clone(),
@@ -493,9 +493,9 @@ fn audience_document(
         while bytes.len() < asset.bytes {
             let response = host.asset(&participant, &asset.id, bytes.len(), 64 * 1024)?;
             let bmux_presenter_runtime::Response::Asset { bytes: chunk, .. } = response else {
-                anyhow::bail!("invalid projected asset response");
+                bmux_error::bail!("invalid projected asset response");
             };
-            anyhow::ensure!(
+            bmux_error::ensure!(
                 !chunk.is_empty() && bytes.len() + chunk.len() <= asset.bytes,
                 "invalid projected asset size"
             );
@@ -527,7 +527,7 @@ fn audience_document(
         assets: mapping,
         surfaces,
     };
-    document.validate().map_err(anyhow::Error::msg)?;
+    document.validate().map_err(bmux_error::Error::msg)?;
     *cache = Some(AudienceProjection {
         source: player.deck.clone(),
         state: player.state.clone(),

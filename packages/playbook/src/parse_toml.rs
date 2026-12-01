@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use bmux_error::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::parse_dsl::decode_c_escapes;
@@ -362,7 +362,7 @@ fn parse_render_row_segment_refs_toml(
 
 fn parse_render_trace_ops_toml(ops: &[String]) -> Result<Vec<PlaybookRenderTraceOp>> {
     ops.iter()
-        .map(|entry| PlaybookRenderTraceOp::parse_compact(entry).map_err(anyhow::Error::msg))
+        .map(|entry| PlaybookRenderTraceOp::parse_compact(entry).map_err(bmux_error::Error::msg))
         .collect()
 }
 

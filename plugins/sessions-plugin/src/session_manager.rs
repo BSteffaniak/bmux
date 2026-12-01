@@ -15,7 +15,7 @@
 //! tokio channels, recording runtimes) to relocate without a
 //! dependency explosion.
 
-use anyhow::Result;
+use bmux_error::Result;
 use bmux_session_models::{Session, SessionId, SessionInfo};
 use std::collections::BTreeMap;
 
@@ -58,7 +58,7 @@ impl SessionManager {
     pub fn insert_session(&mut self, session: Session) -> Result<()> {
         let id = session.id;
         if self.sessions.contains_key(&id) {
-            return Err(anyhow::anyhow!("Session already exists: {id}"));
+            return Err(bmux_error::err!("Session already exists: {id}"));
         }
         self.sessions.insert(id, session);
         Ok(())
@@ -77,7 +77,7 @@ impl SessionManager {
     /// Returns an error when no session has the given id.
     pub fn rename_session(&mut self, session_id: SessionId, name: String) -> Result<()> {
         let Some(session) = self.sessions.get_mut(&session_id) else {
-            return Err(anyhow::anyhow!("Session not found: {session_id}"));
+            return Err(bmux_error::err!("Session not found: {session_id}"));
         };
         session.name = Some(name);
         Ok(())
@@ -103,7 +103,7 @@ impl SessionManager {
         if self.sessions.remove(session_id).is_some() {
             Ok(())
         } else {
-            Err(anyhow::anyhow!("Session not found: {session_id}"))
+            Err(bmux_error::err!("Session not found: {session_id}"))
         }
     }
 }

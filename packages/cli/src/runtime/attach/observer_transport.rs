@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use bmux_error::{Context, Result};
 use bmux_web_renderer::{BrowserFrame, SurfaceProvenance};
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use switchy_async::sync::watch;
@@ -32,14 +32,14 @@ pub const STREAM_MAGIC: &[u8; 5] = b"BMAO\x02";
 const MAX_FPS: u8 = 60;
 
 fn negotiate(request: [u8; 8]) -> Result<u8> {
-    anyhow::ensure!(&request[..4] == b"BMAQ", "invalid observer request");
-    anyhow::ensure!(
+    bmux_error::ensure!(&request[..4] == b"BMAQ", "invalid observer request");
+    bmux_error::ensure!(
         request[4] <= 2 && request[5] >= 2,
         "unsupported observer version"
     );
-    anyhow::ensure!(request[4] <= request[5], "invalid observer version range");
-    anyhow::ensure!((1..=MAX_FPS).contains(&request[6]), "invalid observer FPS");
-    anyhow::ensure!(request[7] == 0, "unsupported observer flags");
+    bmux_error::ensure!(request[4] <= request[5], "invalid observer version range");
+    bmux_error::ensure!((1..=MAX_FPS).contains(&request[6]), "invalid observer FPS");
+    bmux_error::ensure!(request[7] == 0, "unsupported observer flags");
     Ok(request[6])
 }
 /// Bounded full repair, including inline image resources.
@@ -89,7 +89,7 @@ pub fn project_frame(snapshot: &AttachSnapshot) -> Result<BrowserFrame> {
             .map(|kind| match *kind {
                 "selection" => Ok(bmux_web_renderer::MetadataKind::Selection),
                 "semantics" => Ok(bmux_web_renderer::MetadataKind::Semantics),
-                _ => Err(anyhow::anyhow!("unknown native metadata availability")),
+                _ => Err(bmux_error::err!("unknown native metadata availability")),
             })
             .collect::<Result<Vec<_>>>()?,
     )?;
@@ -110,9 +110,9 @@ fn encoded_channel(
     let (sender, receiver) = watch::channel(None);
     let mut revision = 0;
     publisher.set_delivery(move |snapshot| {
-        anyhow::ensure!(snapshot.epoch == epoch, "observer epoch changed");
-        anyhow::ensure!(snapshot.attached_id == target, "observer target changed");
-        anyhow::ensure!(snapshot.revision > revision, "stale observer revision");
+        bmux_error::ensure!(snapshot.epoch == epoch, "observer epoch changed");
+        bmux_error::ensure!(snapshot.attached_id == target, "observer target changed");
+        bmux_error::ensure!(snapshot.revision > revision, "stale observer revision");
         let frame = project_frame(snapshot)?;
         sender.send_replace(Some(Arc::new(frame)));
         revision = snapshot.revision;
@@ -122,7 +122,7 @@ fn encoded_channel(
 }
 
 async fn write_packet<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> Result<()> {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_FRAME_BYTES,
         "observer frame exceeds transport bound"
     );
@@ -144,7 +144,7 @@ fn encode_update(frame: &BrowserFrame, baseline: Option<&BrowserFrame>) -> Resul
         }
         _ => bmux_web_renderer::encode_binary(frame)?,
     };
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !bytes.is_empty() && bytes.len() <= MAX_FRAME_BYTES,
         "observer frame exceeds transport bound"
     );
@@ -198,7 +198,7 @@ where
     W: AsyncRead + AsyncWrite + Unpin,
     S: std::future::Future<Output = ()>,
 {
-    anyhow::ensure!(
+    bmux_error::ensure!(
         !session_id.is_nil(),
         "observer requires an explicit session UUID"
     );
