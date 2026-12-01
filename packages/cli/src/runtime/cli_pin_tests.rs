@@ -34,12 +34,12 @@ impl Harness {
     }
 
     fn run(&self, args: &[String]) -> String {
-        let argv = std::iter::once("bmux")
+        let command_line = std::iter::once("bmux")
             .chain(args.iter().map(String::as_str))
             .map(OsString::from)
             .collect::<Vec<_>>();
         let outcome = parse_runtime_cli_with_registry(
-            &argv,
+            &command_line,
             &self.config,
             &self.registry,
             None,
@@ -97,7 +97,7 @@ fn listed_commands(help: &str) -> Vec<String> {
         .filter_map(|line| {
             let name = line.strip_prefix("  ")?;
             (!name.starts_with(' ')).then(|| {
-                name.split(|ch: char| ch == ' ' || ch == ',')
+                name.split([' ', ','])
                     .next()
                     .unwrap_or_default()
                     .to_string()
