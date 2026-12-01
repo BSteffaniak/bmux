@@ -4,6 +4,10 @@
 //! minus 124 bytes, matching the Windows DIBV5 input budget. Oversized data
 //! fails rather than truncating. These bounds restrict acceptance vs Arboard.
 //!
+//! `NSPasteboard` is not safe to use from several threads at once: its type
+//! cache is shared process-wide state, and concurrent reads corrupt it. Every
+//! operation on the general pasteboard therefore holds [`PASTEBOARD`].
+//!
 //! Every operation has its own autorelease pool; the pasteboard server retains
 //! published data after the pool drains. PNG preserves straight RGBA; `AppKit`
 //! handles TIFF conversion, avoiding an additional Rust TIFF codec dependency.
@@ -62,6 +66,18 @@ unsafe extern "C" {
     fn objc_autoreleasePoolPush() -> Id;
     fn objc_autoreleasePoolPop(pool: Id);
     fn objc_msgSend();
+}
+
+/// Serializes this process's use of the general pasteboard (see module docs).
+static PASTEBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Runs `operation` while this process holds the general pasteboard. A panic in
+/// an earlier holder leaves no pasteboard state behind, so poisoning is ignored.
+fn exclusive<T>(operation: impl FnOnce() -> T) -> T {
+    let _held = PASTEBOARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    operation()
 }
 
 fn failed(message: impl Into<String>) -> ClipboardError {
@@ -266,7 +282,7 @@ fn clear(pasteboard: Id) -> Result<(), ClipboardError> {
 }
 
 pub(super) fn copy_text(text: &str) -> Result<(), ClipboardError> {
-    copy_text_on(text, pasteboard)
+    exclusive(|| copy_text_on(text, pasteboard))
 }
 
 fn copy_text_on(
@@ -297,7 +313,7 @@ fn decode_text(bytes: &[u8]) -> Result<String, ClipboardError> {
 }
 
 pub(super) fn read_text() -> Result<Option<String>, ClipboardError> {
-    read_text_on(pasteboard)
+    exclusive(|| read_text_on(pasteboard))
 }
 
 fn read_text_on(
@@ -514,7 +530,7 @@ fn bitmap_representation(input: Id, file_type: usize) -> Result<Id, ClipboardErr
 }
 
 pub(super) fn copy_image(image: &NativeImage) -> Result<(), ClipboardError> {
-    copy_image_on(image, pasteboard)
+    exclusive(|| copy_image_on(image, pasteboard))
 }
 
 fn copy_image_on(
@@ -543,7 +559,7 @@ fn copy_image_on(
 }
 
 pub(super) fn read_image() -> Result<Option<NativeImage>, ClipboardError> {
-    read_image_on(pasteboard)
+    exclusive(|| read_image_on(pasteboard))
 }
 
 fn read_image_on(
