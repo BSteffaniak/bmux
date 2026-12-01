@@ -473,6 +473,11 @@ pub(crate) fn apply_sandbox_env(
     // In Clean mode, PATH/USER/SHELL must be explicitly inherited because
     // env_clear() removed them. In Inherit mode they're already present.
     if env_mode == super::types::SandboxEnvMode::Clean {
+        // Where executable digests are remembered: proofs, not configuration, so a
+        // sandbox reuses the caller's rather than hashing its executable again.
+        if let Some(cache) = std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE") {
+            cmd.env("BMUX_EXECUTABLE_DIGEST_CACHE", cache);
+        }
         if !env.contains_key("PATH")
             && let Ok(path) = std::env::var("PATH")
         {

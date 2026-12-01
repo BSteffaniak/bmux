@@ -138,6 +138,26 @@ struct RuntimeIdentity {
     executable_sha256: String,
     config_sha256: String,
 }
+/// The executable's SHA-256, remembered across processes while the file is
+/// unchanged: every recording start, restart and stop names the same build.
+fn executable_hash(path: &Path) -> Result<String> {
+    let started = Instant::now();
+    let digest = bmux_plugin::executable_sha256(path).map_err(|error| bmux_error::err!("{error}"))?;
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        "recording.identity.executable_hash_complete"
+    );
+    Ok(digest)
+}
+
+/// Pass the caller's executable digest cache to a runtime started with a cleared
+/// environment. It selects where proofs are remembered, not what is trusted.
+fn keep_digest_cache(command: &mut Command) {
+    if let Some(value) = std::env::var_os(bmux_plugin::EXECUTABLE_DIGEST_CACHE_ENV) {
+        command.env(bmux_plugin::EXECUTABLE_DIGEST_CACHE_ENV, value);
+    }
+}
+
 fn file_hash(path: &Path) -> Result<String> {
     use std::fmt::Write;
     use std::io::Read;
@@ -197,6 +217,7 @@ fn start_owned(root: &Path, executable: &Path) -> Result<std::process::Output> {
         .context("creating dedicated server launch diagnostics")?;
     let mut command = Command::new(executable);
     command.env_clear();
+    keep_digest_cache(&mut command);
     // Preserve OS loader context and the same endpoint namespace as the caller.
     // These select paths/loader behavior, not authorization identity.
     for name in ["SystemRoot", "WINDIR", "USER", "USERNAME", "USERDOMAIN"] {
@@ -304,7 +325,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     let identity_config = config_file.clone();
     let (executable_sha256, config_sha256) = switchy_async::task::spawn_blocking(move || {
         Ok::<_, bmux_error::Error>((
-            file_hash(&identity_executable)?,
+            executable_hash(&identity_executable)?,
             file_hash(&identity_config)?,
         ))
     })
@@ -483,7 +504,7 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
             let identity_config = root.join("config/bmux.toml");
             let (executable_hash, config_hash) = switchy_async::task::spawn_blocking(move || {
                 Ok::<_, bmux_error::Error>((
-                    file_hash(&identity_executable)?,
+                    executable_hash(&identity_executable)?,
                     file_hash(&identity_config)?,
                 ))
             })
@@ -677,12 +698,13 @@ fn stop_owned(root: &Path) -> Result<()> {
     ensure!(
         identity.schema_version == 4
             && identity.executable == executable
-            && identity.executable_sha256 == file_hash(&executable)?
+            && identity.executable_sha256 == executable_hash(&executable)?
             && identity.config_sha256 == file_hash(&root.join("config/bmux.toml"))?,
         "owned cleanup executable/config identity mismatch"
     );
     let mut command = Command::new(&executable);
     command.env_clear();
+    keep_digest_cache(&mut command);
     configure_isolated_slot(&mut command, root, &executable)?;
     command.env(
         "PATH",

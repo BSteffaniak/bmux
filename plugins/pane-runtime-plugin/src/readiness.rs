@@ -1,9 +1,7 @@
 //! Activation-time readiness and conservative execution admission fencing.
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::RuntimeReadiness;
 use bmux_plugin_sdk::NativeLifecycleContext;
-use std::fmt::Write as _;
 use std::sync::OnceLock;
-use switchy_digest::Sha256;
 use switchy_thread::sync::Mutex;
 
 /// One activation's readiness: published once by `activate`, owned by that
@@ -56,37 +54,11 @@ impl ExecutableIdentity {
                     .map_err(|_| "executable identity lock poisoned")?
                     .take()
                     .ok_or("activation executable handle unavailable")?;
-                sha256_reader(file)
+                crate::platform::files::mapped_executable_sha256(file)
                     .map_err(|error| format!("activation executable identity failed: {error}"))
             })
             .clone()
     }
-}
-
-fn sha256_reader(mut input: impl std::io::Read) -> std::io::Result<String> {
-    let mut hash = Sha256::new();
-    // Debug hosts can exceed a gigabyte. Keep memory independent of artifact
-    // size while amortizing read/syscall overhead; allocate off the stack so
-    // activation does not consume a Tokio worker's stack with a large array.
-    let mut buffer = vec![0_u8; 1024 * 1024];
-    loop {
-        let count = match input.read(&mut buffer) {
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    Ok(hash
-        .finalize()
-        .iter()
-        .fold(String::with_capacity(64), |mut output, byte| {
-            write!(&mut output, "{byte:02x}").expect("writing to a string cannot fail");
-            output
-        }))
 }
 
 pub(crate) fn running_executable_sha256() -> Option<String> {
@@ -315,49 +287,6 @@ mod tests {
         assert_eq!(identity.get().unwrap(), expected);
     }
 
-    #[test]
-    fn streamed_sha256_handles_boundaries_interrupts_and_failures() {
-        use std::io::Read as _;
-        struct InterruptedOnce(bool);
-        impl std::io::Read for InterruptedOnce {
-            fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-                if !self.0 {
-                    self.0 = true;
-                    return Err(std::io::ErrorKind::Interrupted.into());
-                }
-                self.0 = false;
-                b"abc".as_slice().read(output)
-            }
-        }
-        struct Failed;
-        impl std::io::Read for Failed {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::ErrorKind::PermissionDenied.into())
-            }
-        }
-        let bytes = vec![b'x'; 1024 * 1024 + 17];
-        let expected = switchy_digest::sha256(&bytes).iter().fold(
-            String::with_capacity(64),
-            |mut output, byte| {
-                write!(&mut output, "{byte:02x}").unwrap();
-                output
-            },
-        );
-        assert_eq!(sha256_reader(bytes.as_slice()).unwrap(), expected);
-        assert_eq!(
-            sha256_reader(&b""[..]).unwrap(),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        // Limit this repeatable reader to one payload after the initial EINTR.
-        assert_eq!(
-            sha256_reader(InterruptedOnce(false).take(3)).unwrap(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(
-            sha256_reader(Failed).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
-    }
     #[test]
     fn exact_fence_is_repeatable_and_never_fences_healthy_or_unknown_authority() {
         let mut state = RuntimeReadiness {

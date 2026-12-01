@@ -29,6 +29,12 @@ pub(crate) fn file_identity(path: &Path) -> Option<super::FileIdentity> {
 /// Windows executables are identified by a digest their launcher attests.
 pub(crate) const EXECUTABLE_MAPPED: bool = false;
 
+/// There is no mapped executable image to hash.
+#[allow(clippy::needless_pass_by_value)] // the same signature as on Unix, which consumes the file
+pub(crate) fn mapped_executable_sha256(_file: File) -> Result<String, String> {
+    Err("no mapped executable image".into())
+}
+
 /// Windows has no mapped executable image to pin.
 pub(crate) fn open_mapped_executable() -> std::io::Result<File> {
     Err(std::io::Error::new(

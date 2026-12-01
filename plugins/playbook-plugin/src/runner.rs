@@ -470,7 +470,16 @@ impl Run {
     fn command_with_source(&self, source: &Path) -> ProcessCommand {
         let mut cmd = ProcessCommand::new(&self.spec.executable);
         cmd.env_clear();
-        for key in ["PATH", "USER", "SHELL", "LANG", "TERM", "TMPDIR"] {
+        // The digest cache holds proofs, not configuration (see bmux_plugin).
+        for key in [
+            "PATH",
+            "USER",
+            "SHELL",
+            "LANG",
+            "TERM",
+            "TMPDIR",
+            "BMUX_EXECUTABLE_DIGEST_CACHE",
+        ] {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }

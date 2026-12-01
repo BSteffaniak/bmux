@@ -29,6 +29,12 @@ pub(crate) fn file_identity(path: &Path) -> Option<super::FileIdentity> {
 /// a digest its launcher attests.
 pub(crate) const EXECUTABLE_MAPPED: bool = cfg!(target_os = "linux");
 
+/// The SHA-256 of the pinned mapped executable `file`, remembered across processes
+/// while the file is unchanged, so each build is read once rather than by every server.
+pub(crate) fn mapped_executable_sha256(file: File) -> Result<String, String> {
+    bmux_plugin::opened_executable_sha256(&mut file.into_inner())
+}
+
 /// This process's mapped executable image, pinned for hashing (Linux).
 pub(crate) fn open_mapped_executable() -> std::io::Result<File> {
     if EXECUTABLE_MAPPED {
