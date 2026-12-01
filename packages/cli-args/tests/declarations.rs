@@ -167,3 +167,27 @@ fn builder_commands_parse_without_declarations() {
     assert_eq!(matches.value("count"), Some("3"));
     assert!(!matches.is_explicit("count"));
 }
+
+#[test]
+fn declaration_clashes_name_duplicate_flags_names_and_references() {
+    let tree = Command::new("tool")
+        .arg(Arg::new("target").long_named("target").global(true))
+        .arg(Arg::new("verbose").short_named('v'))
+        .subcommand(
+            Command::new("run")
+                .arg(Arg::new("host").short_named('h'))
+                .arg(Arg::new("remote").long_named("target"))
+                .arg(Arg::new("quiet").long_named("quiet").conflicts_with("loud")),
+        )
+        .subcommand(Command::new("show").alias("run"));
+    assert_eq!(
+        tree.declaration_clashes(),
+        [
+            "tool: subcommand name 'run' is declared twice",
+            "tool run: 'quiet' names unknown argument 'loud'",
+            "tool run: --target is declared by both 'remote' and 'target'",
+            "tool run: -h is declared by both 'host' and 'help'",
+        ]
+    );
+    assert!(Cli::command().declaration_clashes().is_empty());
+}

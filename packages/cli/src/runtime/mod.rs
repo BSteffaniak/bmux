@@ -29,6 +29,14 @@ mod cli_parse;
 mod cli_pin_tests;
 #[cfg(test)]
 mod cli_styled_output_tests;
+#[cfg(all(
+    test,
+    feature = "bundled-plugins",
+    feature = "web",
+    feature = "device-seal",
+    not(feature = "bench")
+))]
+mod cli_tree_tests;
 mod config_cli;
 mod device_seal_broker;
 mod diagnostics_layer;

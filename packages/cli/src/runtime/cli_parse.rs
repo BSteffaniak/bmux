@@ -341,26 +341,7 @@ pub(super) fn parse_runtime_cli_with_registry(
     let resolve_us = resolve_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_command_tree", 0);
     let augment_started = Instant::now();
-    // Declarations number arguments and subcommands from one counter. A global
-    // declared after the subcommand field must remain after local options,
-    // independent of how many commands are static in this build.
-    let command = stable_trailing_globals(Cli::command());
-    #[cfg(feature = "bench")]
-    let command = command.subcommand(
-        bmux_cli_args::Command::new("bench")
-            .about("Portable terminal benchmarks (also available as bmux-bench)")
-            .disable_help_flag(true)
-            .arg(
-                bmux_cli_args::Arg::new("arguments")
-                    .num_args(0, usize::MAX)
-                    .trailing_var_arg(true)
-                    .allow_hyphen_values(true),
-            ),
-    );
-    super::startup_future_marker("parse.after_command_tree", 0);
-    let command = command_registry
-        .augment_command(command)
-        .context("failed augmenting CLI with plugin commands")?;
+    let command = command_tree(&command_registry)?;
     let augment_us = augment_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_matches", 0);
     let matches_started = Instant::now();
@@ -453,6 +434,33 @@ pub(super) fn parse_runtime_cli_with_registry(
         config_overrides,
         command_state,
     })
+}
+
+/// The whole command tree bmux parses: the declared commands, then the
+/// enabled plugins' commands.
+pub(super) fn command_tree(
+    command_registry: &PluginCommandRegistry,
+) -> Result<bmux_cli_args::Command> {
+    // Declarations number arguments and subcommands from one counter. A global
+    // declared after the subcommand field must remain after local options,
+    // independent of how many commands are static in this build.
+    let command = stable_trailing_globals(Cli::command());
+    #[cfg(feature = "bench")]
+    let command = command.subcommand(
+        bmux_cli_args::Command::new("bench")
+            .about("Portable terminal benchmarks (also available as bmux-bench)")
+            .disable_help_flag(true)
+            .arg(
+                bmux_cli_args::Arg::new("arguments")
+                    .num_args(0, usize::MAX)
+                    .trailing_var_arg(true)
+                    .allow_hyphen_values(true),
+            ),
+    );
+    super::startup_future_marker("parse.after_command_tree", 0);
+    command_registry
+        .augment_command(command)
+        .context("failed augmenting CLI with plugin commands")
 }
 
 fn stable_trailing_globals(root: bmux_cli_args::Command) -> bmux_cli_args::Command {

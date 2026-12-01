@@ -20,6 +20,7 @@ mod style;
 mod suggest;
 mod typed;
 mod usage;
+mod validate;
 
 pub use command::{Action, Arg, Command, PossibleValue, Rejection, Str, ValueCheck, ValueParse};
 pub use error::{Error, ErrorKind};
