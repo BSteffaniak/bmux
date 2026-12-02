@@ -6931,207 +6931,14 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         } else {
             None
         };
+        let background_repaint_deadline = view_state.background_repaint_pacer.deferred_deadline();
         switchy_async::select! {
-            // Armed only while a throttled window resize burst has an unapplied trailing size.
-            () = async {
-                match resize_flush_deadline {
-                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if let Some(pending) = resize_pacer.flush_if_due(SystemAttachClock.now()) {
-                    let terminal_event = AttachTerminalEvent::from_terminal(
-                        Event::Resize(pending.cols, pending.rows),
-                        pending.received_at,
-                        pending.geometry,
-                    );
-                    perf_window.record_wake(AttachWakeSource::Terminal);
-                    display_capture.record_resize(pending.cols, pending.rows);
-                    if let Some(control) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
-                        handle_attach_loop_event(
-                            AttachLoopEvent::Terminal(terminal_event),
-                            &mut client,
-                            &mut attach_input_processor,
-                            follow_target_id,
-                            Some(self_client_id),
-                            global,
-                            &attach_help_lines,
-                            &mut view_state,
-                            &mut display_capture,
-                            kernel_client_factory.as_ref(),
-                        )
-                        .await
-                    ) {
-                        match control {
-                            AttachLoopControl::Continue => {}
-                            AttachLoopControl::Break(reason) => {
-                                exit_reason = reason;
-                                break 'attach_loop;
-                            }
-                        }
-                    }
-                }
-            }
-            // Armed only while a throttled pane-border drag has an unapplied pending delta.
-            () = async {
-                match mouse_resize_flush_deadline {
-                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                let now = SystemAttachClock.now();
-                let effects = flush_pending_attach_mouse_resize_drag(&mut view_state, now);
-                if !effects.is_empty() {
-                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
-                        execute_attach_ui_effects(
-                            &mut client,
-                            &mut view_state,
-                            effects,
-                            kernel_client_factory.as_ref(),
-                            now,
-                        )
-                        .await
-                    );
-                }
-            }
-            _ = producer_barrier_tick.tick() => {
-                let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
-                    sync_input_producer_barriers(
-                        &mut client,
-                        terminal,
-                        &mut producer_fences,
-                        &mut attach_input_processor,
-                        keyboard_enhanced,
-                    )
-                    .await
-                );
-            }
-            // Armed only while a resync is pending: bring the view level with
-            // the server after a failure (see `ipc_policy`).
-            () = async {
-                match resync_due {
-                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if view_state.input_suspended {
-                    view_state.link.cancel_resync();
-                } else {
-                    match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Resync,
-                        resync_attach_view(&mut client, &mut view_state).await
-                    ) {
-                        Some(()) => view_state.link.resync_succeeded(),
-                        None => view_state.link.resync_failed(Instant::now()),
-                    }
-                }
-            }
-            _ = publication_tick.tick(), if view_state.committed_source.is_some() => {
-                let snapshot = super::committed_source::latest(&view_state);
-                if let Some(source) = view_state.committed_source.as_mut() {
-                    source.poll(&mut client, snapshot.as_deref()).await;
-                }
-            }
-            // Armed only while a status message shows: take it down when it
-            // expires, not on whatever event comes next.
-            () = async {
-                match status_expires {
-                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {}
-            // This timer is armed only for deferred damage, never idle polling.
-            () = async {
-                match capture_deadline {
-                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {}
-            () = async {
-                match output_caught_up.as_ref() {
-                    Some(caught_up) if output_backlogged => caught_up.notified().await,
-                    _ => std::future::pending().await,
-                }
-            } => {}
-            // Armed only while a pane's synchronized update is open.
-            () = async {
-                match sync_deadline {
-                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                let now = Instant::now();
-                let expired: Vec<Uuid> = view_state
-                    .pane_buffers
-                    .iter_mut()
-                    .filter_map(|(pane_id, buffer)| buffer.expire_sync_update(now).then_some(*pane_id))
-                    .collect();
-                for pane_id in expired {
-                    view_state
-                        .dirty
-                        .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
-                }
-            }
-            // Alerts plugins posted: shown on this terminal, bursts limited.
-            () = alert_wake.notified() => {
-                let posted = attach_alerts
-                    .write()
-                    .map(|mut alerts| alerts.take())
-                    .unwrap_or_default();
-                let admitted = alert_gate.admit(posted, Instant::now());
-                if !admitted.is_empty()
-                    && let Err(error) = terminal.alert(&admitted)
-                {
-                    switchy_log::warn!(%error, "attach alert failed");
-                }
-            }
-            // Server-pushed events (layout changes, session events, pane output)
-            event = client.event_receiver().recv() => {
-                let Some(server_event) = event else {
-                    // The event stream closes only with the connection.
-                    exit_reason = AttachExitReason::ConnectionLost;
-                    break;
-                };
-                perf_window.record_wake(AttachWakeSource::Server);
-
-                if let Some(handling) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::ServerEvent,
-                    handle_attach_stream_server_event(
-                        server_event,
-                        &mut client,
-                        &mut attach_input_processor,
-                        follow_target_id,
-                        self_client_id,
-                        global,
-                        &attach_help_lines,
-                        &mut view_state,
-                        &mut display_capture,
-                        kernel_client_factory.as_ref(),
-                        &attach_config,
-                        &mut perf_emitter,
-                        &mut pane_output_pending,
-                    )
-                    .await
-                ) {
-                if handling.image_fetch_requested {
-                    #[cfg(any(
-                        feature = "image-sixel",
-                        feature = "image-kitty",
-                        feature = "image-iterm2"
-                    ))]
-                    {
-                        image_fetch_pending = true;
-                    }
-                }
-                match handling.control {
-                    AttachLoopControl::Continue => {}
-                    AttachLoopControl::Break(reason) => {
-                        exit_reason = reason;
-                        break;
-                    }
-                }
-                }
-            }
+            biased;
 
             // Terminal input (keyboard, mouse, resize) via async EventStream.
+            // Prioritized first under `biased;` so typing, cursor movement, and
+            // pane navigation are always forwarded immediately ahead of any
+            // background-pane output flood.
             terminal_result = async {
                 if let Some(event) = deferred_host_event.take() {
                     Ok(Some(event))
@@ -7150,6 +6957,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     };
                     break 'attach_loop;
                 };
+                if !matches!(
+                    result,
+                    AttachHostEvent::Native(
+                        NativeAttachEvent::RetryPresentation { .. }
+                            | NativeAttachEvent::Suspend { .. }
+                            | NativeAttachEvent::Close
+                    )
+                ) {
+                    view_state
+                        .background_repaint_pacer
+                        .note_local_input(SystemAttachClock.now());
+                }
                 // A modal connection banner takes the keys: there is nothing
                 // to send them to (see `connection_banner`).
                 if let Some(banner) = view_state
@@ -7387,6 +7206,169 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                 }
             }
+            }
+            // Armed only while a throttled window resize burst has an unapplied trailing size.
+            () = async {
+                match resize_flush_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(pending) = resize_pacer.flush_if_due(SystemAttachClock.now()) {
+                    let terminal_event = AttachTerminalEvent::from_terminal(
+                        Event::Resize(pending.cols, pending.rows),
+                        pending.received_at,
+                        pending.geometry,
+                    );
+                    perf_window.record_wake(AttachWakeSource::Terminal);
+                    display_capture.record_resize(pending.cols, pending.rows);
+                    if let Some(control) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                        handle_attach_loop_event(
+                            AttachLoopEvent::Terminal(terminal_event),
+                            &mut client,
+                            &mut attach_input_processor,
+                            follow_target_id,
+                            Some(self_client_id),
+                            global,
+                            &attach_help_lines,
+                            &mut view_state,
+                            &mut display_capture,
+                            kernel_client_factory.as_ref(),
+                        )
+                        .await
+                    ) {
+                        match control {
+                            AttachLoopControl::Continue => {}
+                            AttachLoopControl::Break(reason) => {
+                                exit_reason = reason;
+                                break 'attach_loop;
+                            }
+                        }
+                    }
+                }
+            }
+            // Armed only while a throttled pane-border drag has an unapplied pending delta.
+            () = async {
+                match mouse_resize_flush_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = SystemAttachClock.now();
+                let effects = flush_pending_attach_mouse_resize_drag(&mut view_state, now);
+                if !effects.is_empty() {
+                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                        execute_attach_ui_effects(
+                            &mut client,
+                            &mut view_state,
+                            effects,
+                            kernel_client_factory.as_ref(),
+                            now,
+                        )
+                        .await
+                    );
+                }
+            }
+            // Armed only while a background-only pane repaint was deferred
+            // during a sustained output flood: flushes the latest background
+            // pane state once the pacing window elapses (never idle polling).
+            () = async {
+                match background_repaint_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                view_state.background_repaint_pacer.clear_deferred_deadline();
+            }
+            _ = producer_barrier_tick.tick() => {
+                let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
+                    sync_input_producer_barriers(
+                        &mut client,
+                        terminal,
+                        &mut producer_fences,
+                        &mut attach_input_processor,
+                        keyboard_enhanced,
+                    )
+                    .await
+                );
+            }
+            // Armed only while a resync is pending: bring the view level with
+            // the server after a failure (see `ipc_policy`).
+            () = async {
+                match resync_due {
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if view_state.input_suspended {
+                    view_state.link.cancel_resync();
+                } else {
+                    match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Resync,
+                        resync_attach_view(&mut client, &mut view_state).await
+                    ) {
+                        Some(()) => view_state.link.resync_succeeded(),
+                        None => view_state.link.resync_failed(Instant::now()),
+                    }
+                }
+            }
+            _ = publication_tick.tick(), if view_state.committed_source.is_some() => {
+                let snapshot = super::committed_source::latest(&view_state);
+                if let Some(source) = view_state.committed_source.as_mut() {
+                    source.poll(&mut client, snapshot.as_deref()).await;
+                }
+            }
+            // Armed only while a status message shows: take it down when it
+            // expires, not on whatever event comes next.
+            () = async {
+                match status_expires {
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+            // This timer is armed only for deferred damage, never idle polling.
+            () = async {
+                match capture_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+            () = async {
+                match output_caught_up.as_ref() {
+                    Some(caught_up) if output_backlogged => caught_up.notified().await,
+                    _ => std::future::pending().await,
+                }
+            } => {}
+            // Armed only while a pane's synchronized update is open.
+            () = async {
+                match sync_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = Instant::now();
+                let expired: Vec<Uuid> = view_state
+                    .pane_buffers
+                    .iter_mut()
+                    .filter_map(|(pane_id, buffer)| buffer.expire_sync_update(now).then_some(*pane_id))
+                    .collect();
+                for pane_id in expired {
+                    view_state
+                        .dirty
+                        .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+                }
+            }
+            // Alerts plugins posted: shown on this terminal, bursts limited.
+            () = alert_wake.notified() => {
+                let posted = attach_alerts
+                    .write()
+                    .map(|mut alerts| alerts.take())
+                    .unwrap_or_default();
+                let admitted = alert_gate.admit(posted, Instant::now());
+                if !admitted.is_empty()
+                    && let Err(error) = terminal.alert(&admitted)
+                {
+                    switchy_log::warn!(%error, "attach alert failed");
+                }
             }
 
             history = async {
@@ -7630,6 +7612,57 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
+            // Server-pushed events (layout changes, session events, pane output).
+            // Polled last under `biased;` so a background-pane output flood never
+            // preempts local terminal input, UI interactions, or bounded timers.
+            // Every loop iteration also drains ready server events via `try_recv()`
+            // below, so server events cannot starve.
+            event = client.event_receiver().recv() => {
+                let Some(server_event) = event else {
+                    // The event stream closes only with the connection.
+                    exit_reason = AttachExitReason::ConnectionLost;
+                    break;
+                };
+                perf_window.record_wake(AttachWakeSource::Server);
+
+                if let Some(handling) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::ServerEvent,
+                    handle_attach_stream_server_event(
+                        server_event,
+                        &mut client,
+                        &mut attach_input_processor,
+                        follow_target_id,
+                        self_client_id,
+                        global,
+                        &attach_help_lines,
+                        &mut view_state,
+                        &mut display_capture,
+                        kernel_client_factory.as_ref(),
+                        &attach_config,
+                        &mut perf_emitter,
+                        &mut pane_output_pending,
+                    )
+                    .await
+                ) {
+                if handling.image_fetch_requested {
+                    #[cfg(any(
+                        feature = "image-sixel",
+                        feature = "image-kitty",
+                        feature = "image-iterm2"
+                    ))]
+                    {
+                        image_fetch_pending = true;
+                    }
+                }
+                match handling.control {
+                    AttachLoopControl::Continue => {}
+                    AttachLoopControl::Break(reason) => {
+                        exit_reason = reason;
+                        break;
+                    }
+                }
+                }
+            }
+
         }
 
         let mut burst_requested_exit = false;
@@ -7696,9 +7729,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // producer. In particular, unrelated server damage must not delay
         // resize recovery with repeated expensive rejected presentations.
         if terminal.viewport_update_pending() || resize_pacer.has_pending() {
-            // A deferred-capture deadline may already be due. Disarm it while
-            // waiting for geometry so it cannot turn this gate into a busy loop.
+            // A deferred-capture or background-repaint deadline may already be
+            // due. Disarm both while waiting for geometry so neither can turn
+            // this gate into a busy loop.
             observer_capture_pending = false;
+            view_state.background_repaint_pacer.clear_deferred_deadline();
             continue;
         }
 
@@ -7985,6 +8020,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 None,
             )?;
             view_state.transient_status_presented(Instant::now());
+            view_state
+                .background_repaint_pacer
+                .record_render(Instant::now(), false);
             unrendered_paint = None;
             terminal.present_pointer_shape(view_state.pointer_shape)?;
             flush_visual_projection_updates(&mut client, &mut view_state).await;
@@ -8184,50 +8222,83 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         // Fetch image deltas only when the server notified us that image
         // state changed (feature-gated).
-        #[cfg(any(
-            feature = "image-sixel",
-            feature = "image-kitty",
-            feature = "image-iterm2"
-        ))]
-        if image_fetch_pending
-            && (view_state.presentation_only
-                || view_state.observer.is_some()
-                || view_state.host_image_caps.any_supported())
-        {
-            image_fetch_pending = false;
-            let dirty_panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
-                view_state.pane_buffers.keys().copied().collect()
-            } else {
-                view_state.dirty.pane_dirty_ids.iter().copied().collect()
-            };
-            let sequences: Vec<u64> = dirty_panes
-                .iter()
-                .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
-                .collect();
-            if let Ok(deltas) = client
-                .attach_pane_images(view_state.attached_id, dirty_panes, sequences)
-                .await
+        let image_updated = {
+            #[cfg(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            ))]
             {
-                for delta in deltas {
-                    if !delta.added.is_empty() || !delta.removed.is_empty() {
-                        view_state
-                            .image_sequences
-                            .insert(delta.pane_id, delta.sequence);
-                        // Apply delta incrementally: remove deleted images,
-                        // then append newly added ones.
-                        let images = view_state.pane_images.entry(delta.pane_id).or_default();
-                        if !delta.removed.is_empty() {
-                            images.retain(|img| !delta.removed.contains(&img.id));
+                let mut updated = false;
+                if image_fetch_pending
+                    && (view_state.presentation_only
+                        || view_state.observer.is_some()
+                        || view_state.host_image_caps.any_supported())
+                {
+                    image_fetch_pending = false;
+                    let dirty_panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
+                        view_state.pane_buffers.keys().copied().collect()
+                    } else {
+                        view_state.dirty.pane_dirty_ids.iter().copied().collect()
+                    };
+                    let sequences: Vec<u64> = dirty_panes
+                        .iter()
+                        .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
+                        .collect();
+                    if let Ok(deltas) = client
+                        .attach_pane_images(view_state.attached_id, dirty_panes, sequences)
+                        .await
+                    {
+                        for delta in deltas {
+                            if !delta.added.is_empty() || !delta.removed.is_empty() {
+                                view_state
+                                    .image_sequences
+                                    .insert(delta.pane_id, delta.sequence);
+                                // Apply delta incrementally: remove deleted images,
+                                // then append newly added ones.
+                                let images =
+                                    view_state.pane_images.entry(delta.pane_id).or_default();
+                                if !delta.removed.is_empty() {
+                                    images.retain(|img| !delta.removed.contains(&img.id));
+                                }
+                                images.extend(delta.added);
+                                frame_needs_render = true;
+                                updated = true;
+                            }
                         }
-                        images.extend(delta.added);
-                        frame_needs_render = true;
                     }
                 }
+                updated
             }
-        }
+            #[cfg(not(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            )))]
+            {
+                false
+            }
+        };
 
-        render_deferred = frame_needs_render && terminal.output_backlogged();
-        if !frame_needs_render || render_deferred {
+        // Coalesce consecutive background-only pane output repaints during
+        // sustained output floods while always rendering focused-pane updates,
+        // navigation, overlays, and user-driven changes immediately.
+        let background_only_render = frame_needs_render
+            && !dirty_layout_frame
+            && !pointer_shape_changed
+            && !image_updated
+            && view_state
+                .dirty
+                .is_background_pane_output_only(Some(layout_state.focused_pane_id));
+        let background_render_deferred = background_only_render
+            && view_state
+                .background_repaint_pacer
+                .should_defer_background_only(Instant::now());
+
+        render_deferred = frame_needs_render
+            && !background_render_deferred
+            && terminal.output_backlogged();
+        if !frame_needs_render || background_render_deferred || render_deferred {
             maybe_emit_attach_perf_window(
                 &mut perf_emitter,
                 &mut client,
@@ -8238,6 +8309,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             continue;
         }
 
+        let rendered_background_output = view_state
+            .dirty
+            .has_background_pane_output(Some(layout_state.focused_pane_id));
         let dirty_reasons =
             AttachDirtyReasons::from_view_state(&view_state, dirty_layout_frame, false);
         perf_window.record_dirty_reasons(dirty_reasons);
@@ -8261,7 +8335,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             render_geometry,
             None,
         )?;
-        view_state.transient_status_presented(Instant::now());
+        let presented_at = Instant::now();
+        view_state.transient_status_presented(presented_at);
+        view_state
+            .background_repaint_pacer
+            .record_render(presented_at, rendered_background_output);
         unrendered_paint = None;
         terminal.present_pointer_shape(view_state.pointer_shape)?;
         flush_visual_projection_updates(&mut client, &mut view_state).await;
@@ -9538,6 +9616,7 @@ fn resume_view_after_reconnect(
     view_state.last_attach_view_revision = None;
     // Registered again (or found unsupported) on the new connection.
     view_state.output_push = super::state::OutputPush::default();
+    view_state.background_repaint_pacer.reset();
     // Reconnected the same way: the same liveness policy.
     view_state.link = super::state::AttachLinkHealth::new(view_state.link.liveness);
     view_state.link.request_resync();
@@ -30476,6 +30555,106 @@ server_timeout = 2345
         assert!(!damage.is_full_frame());
         assert!(damage.content_surface_damaged(pane_id));
         assert!(!damage.content_surface_damaged(other_pane_id));
+    }
+
+    #[test]
+    fn background_flood_pacing_keeps_focused_pane_immediate_and_flushes_unfocused_pane() {
+        let focused = Uuid::from_u128(1);
+        let unfocused = Uuid::from_u128(2);
+        let mut view_state = AttachViewState::new(AttachOpenInfo {
+            context_id: None,
+            session_id: Uuid::from_u128(99),
+            can_write: true,
+        });
+        view_state.dirty.clear_frame_damage();
+        view_state.dirty.layout_needs_refresh = false;
+
+        let t0 = Instant::now();
+
+        // First unfocused output renders immediately.
+        view_state
+            .dirty
+            .mark_pane_dirty(unfocused, AttachDirtySource::PaneOutput);
+        assert!(
+            view_state
+                .dirty
+                .is_background_pane_output_only(Some(focused))
+        );
+        assert!(
+            !view_state
+                .background_repaint_pacer
+                .should_defer_background_only(t0)
+        );
+        view_state.background_repaint_pacer.record_render(t0, true);
+        view_state.dirty.clear_frame_damage();
+
+        // Sustained flood on the unfocused pane during active typing is deferred.
+        view_state
+            .background_repaint_pacer
+            .note_local_input(t0 + Duration::from_millis(2));
+        view_state
+            .dirty
+            .mark_pane_dirty(unfocused, AttachDirtySource::PaneOutput);
+        assert!(
+            view_state
+                .dirty
+                .is_background_pane_output_only(Some(focused))
+        );
+        assert!(
+            view_state
+                .background_repaint_pacer
+                .should_defer_background_only(t0 + Duration::from_millis(5))
+        );
+        assert!(
+            view_state
+                .background_repaint_pacer
+                .deferred_deadline()
+                .is_some()
+        );
+
+        // Focused-pane echo arrives immediately after: must NOT be deferred even
+        // though the unfocused pane is still dirty and inside its pacing window.
+        view_state
+            .dirty
+            .mark_pane_dirty(focused, AttachDirtySource::PaneOutput);
+        assert!(
+            !view_state
+                .dirty
+                .is_background_pane_output_only(Some(focused))
+        );
+        assert!(view_state.dirty.has_background_pane_output(Some(focused)));
+
+        // Rendering the focused-pane frame clears the deferred deadline and
+        // updates the background render timestamp.
+        let t_echo = t0 + Duration::from_millis(8);
+        view_state
+            .background_repaint_pacer
+            .record_render(t_echo, true);
+        view_state.dirty.clear_frame_damage();
+        assert_eq!(
+            view_state.background_repaint_pacer.deferred_deadline(),
+            None
+        );
+
+        // Another unfocused flood burst is deferred, then flushes once its
+        // bounded deadline elapses.
+        view_state
+            .dirty
+            .mark_pane_dirty(unfocused, AttachDirtySource::PaneOutput);
+        assert!(
+            view_state
+                .background_repaint_pacer
+                .should_defer_background_only(t_echo + Duration::from_millis(10))
+        );
+        let flush_at = view_state
+            .background_repaint_pacer
+            .deferred_deadline()
+            .expect("deferred background repaint must arm a flush deadline");
+        assert!(
+            !view_state
+                .background_repaint_pacer
+                .should_defer_background_only(flush_at)
+        );
     }
 }
 

@@ -531,6 +531,49 @@ impl AttachDirtyFlags {
             || !self.pane_dirty_ids.is_empty()
     }
 
+    /// Whether the only pending render work is live `PaneOutput` for unfocused
+    /// panes (no focused-pane damage, no layout/overlay/extension/full-frame/
+    /// precise damage, and no user-driven dirty source such as selection or
+    /// scrollback).
+    #[must_use]
+    pub fn is_background_pane_output_only(&self, focused_pane_id: Option<Uuid>) -> bool {
+        let Some(focused_pane_id) = focused_pane_id else {
+            return false;
+        };
+        if self.full_pane_redraw
+            || self.layout_needs_refresh
+            || self.retained_surfaces_need_reconcile
+            || self.extension_needs_redraw
+            || self.overlay_needs_redraw
+            || !self.precise_frame_damage.is_empty()
+            || self.pane_dirty_ids.is_empty()
+            || self.pane_dirty_ids.contains(&focused_pane_id)
+        {
+            return false;
+        }
+        !self.dirty_events.is_empty()
+            && self.dirty_events.iter().all(|event| {
+                event.kind == AttachDirtyKind::Pane
+                    && event.source == AttachDirtySource::PaneOutput
+                    && event.pane_id != Some(focused_pane_id)
+            })
+    }
+
+    /// Whether any unfocused pane currently has pending `PaneOutput` dirtiness.
+    #[must_use]
+    pub fn has_background_pane_output(&self, focused_pane_id: Option<Uuid>) -> bool {
+        let Some(focused_pane_id) = focused_pane_id else {
+            return false;
+        };
+        self.dirty_events.iter().any(|event| {
+            event.kind == AttachDirtyKind::Pane
+                && event.source == AttachDirtySource::PaneOutput
+                && event
+                    .pane_id
+                    .is_some_and(|pane_id| pane_id != focused_pane_id)
+        })
+    }
+
     pub fn clear_frame_damage(&mut self) {
         self.full_pane_redraw = false;
         self.retained_surfaces_need_reconcile = false;
@@ -591,6 +634,110 @@ impl PresentedGeometry {
     }
 }
 
+/// Minimum interval between consecutive background-only pane repaints when no
+/// recent local input is active (~30 fps).
+pub const BACKGROUND_REPAINT_IDLE_INTERVAL: Duration = Duration::from_millis(33);
+
+/// Minimum interval between consecutive background-only pane repaints while
+/// local user input is active (~20 fps), keeping typing, cursor movement, and
+/// pane navigation responsive during background pane output floods.
+pub const BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Duration after a local terminal input event during which local input is
+/// treated as active for background-pane repaint pacing.
+pub const BACKGROUND_REPAINT_ACTIVE_INPUT_WINDOW: Duration = Duration::from_millis(150);
+
+/// Lightweight pacing for unfocused-pane output floods.
+///
+/// Focused-pane updates, layout/focus changes, overlays, and user-driven
+/// actions always bypass this pacer and render immediately. Only consecutive
+/// background-only `PaneOutput` repaints are coalesced, with a bounded flush
+/// deadline so deferred background output always paints promptly once a burst
+/// subsides.
+#[derive(Debug, Clone, Default)]
+pub struct BackgroundRepaintPacer {
+    /// Last time local user input was received by the attach loop.
+    last_local_input_at: Option<Instant>,
+    /// Last time a rendered frame included background-pane `PaneOutput`.
+    /// `None` until the first background-pane repaint, so isolated updates
+    /// after startup or reconnect render immediately.
+    last_background_render_at: Option<Instant>,
+    /// Bounded deadline at which a deferred background-only repaint must flush.
+    deferred_deadline: Option<Instant>,
+}
+
+impl BackgroundRepaintPacer {
+    /// Record that local terminal/native user input was received at `now`.
+    pub const fn note_local_input(&mut self, now: Instant) {
+        self.last_local_input_at = Some(now);
+    }
+
+    /// The deadline at which a deferred background-only repaint should flush,
+    /// if one is currently deferred.
+    #[must_use]
+    pub const fn deferred_deadline(&self) -> Option<Instant> {
+        self.deferred_deadline
+    }
+
+    /// Disarm any pending deferred-repaint deadline (e.g. when its timer fires
+    /// or a viewport update takes precedence).
+    pub const fn clear_deferred_deadline(&mut self) {
+        self.deferred_deadline = None;
+    }
+
+    /// Effective minimum interval between background-only repaints at `now`.
+    #[must_use]
+    pub fn interval_at(&self, now: Instant) -> Duration {
+        let active_input = self.last_local_input_at.is_some_and(|at| {
+            now.saturating_duration_since(at) < BACKGROUND_REPAINT_ACTIVE_INPUT_WINDOW
+        });
+        if active_input {
+            BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL
+        } else {
+            BACKGROUND_REPAINT_IDLE_INTERVAL
+        }
+    }
+
+    /// Decide whether a background-only repaint at `now` should be deferred.
+    ///
+    /// Returns `true` when deferred (and arms [`Self::deferred_deadline`] to a
+    /// timestamp strictly after `now`), or `false` when the frame should render
+    /// immediately.
+    pub fn should_defer_background_only(&mut self, now: Instant) -> bool {
+        let Some(last_render) = self.last_background_render_at else {
+            self.deferred_deadline = None;
+            return false;
+        };
+        let target = last_render + self.interval_at(now);
+        if now < target {
+            self.deferred_deadline = Some(target);
+            true
+        } else {
+            self.deferred_deadline = None;
+            false
+        }
+    }
+
+    /// Record that a frame was rendered at `now`.
+    ///
+    /// `included_background_output` should be `true` when the rendered frame
+    /// painted background-pane `PaneOutput` (either background-only or
+    /// piggybacked on a focused/urgent frame).
+    pub const fn record_render(&mut self, now: Instant, included_background_output: bool) {
+        self.deferred_deadline = None;
+        if included_background_output {
+            self.last_background_render_at = Some(now);
+        }
+    }
+
+    /// Clear pacing state (e.g. after reconnect).
+    pub const fn reset(&mut self) {
+        self.last_local_input_at = None;
+        self.last_background_render_at = None;
+        self.deferred_deadline = None;
+    }
+}
+
 /// Pane output the server pushes instead of this client reading it.
 #[derive(Default)]
 pub struct OutputPush {
@@ -608,6 +755,8 @@ pub struct AttachViewState {
     pub link: AttachLinkHealth,
     /// Pane frames pushed by the server.
     pub(super) output_push: OutputPush,
+    /// Lightweight repaint pacer for unfocused-pane output floods.
+    pub(super) background_repaint_pacer: BackgroundRepaintPacer,
     /// The server said this client's input producer barriers changed.
     pub(super) producer_barriers_changed: bool,
     /// Whether each pane may set the clipboard (OSC 52), as answered under the `ask` policy;
@@ -1180,6 +1329,7 @@ impl AttachViewState {
         Self {
             link: AttachLinkHealth::default(),
             output_push: OutputPush::default(),
+            background_repaint_pacer: BackgroundRepaintPacer::default(),
             producer_barriers_changed: false,
             clipboard_permissions: std::collections::BTreeMap::new(),
             replay_log: super::replay_log::ReplayLog::from_env(),
@@ -1925,5 +2075,157 @@ mod tests {
                 .foreground,
             fallback.foreground
         );
+    }
+
+    #[test]
+    fn dirty_flags_classify_background_pane_output_only_accurately() {
+        let focused = Uuid::from_u128(10);
+        let background = Uuid::from_u128(20);
+        let mut dirty = AttachDirtyFlags::default();
+        dirty.clear_frame_damage();
+        dirty.layout_needs_refresh = false;
+
+        // Clean state is not background-only.
+        assert!(!dirty.is_background_pane_output_only(Some(focused)));
+        assert!(!dirty.has_background_pane_output(Some(focused)));
+
+        // Unfocused live PaneOutput only -> background-only.
+        dirty.mark_pane_dirty(background, AttachDirtySource::PaneOutput);
+        assert!(dirty.is_background_pane_output_only(Some(focused)));
+        assert!(dirty.has_background_pane_output(Some(focused)));
+        assert!(!dirty.is_background_pane_output_only(None));
+
+        // Adding focused pane output immediately disables background-only pacing.
+        dirty.mark_pane_dirty(focused, AttachDirtySource::PaneOutput);
+        assert!(!dirty.is_background_pane_output_only(Some(focused)));
+        assert!(dirty.has_background_pane_output(Some(focused)));
+
+        // Non-PaneOutput dirty source on an unfocused pane (e.g. Selection, Scrollback)
+        // must render immediately.
+        dirty.clear_frame_damage();
+        dirty.mark_pane_dirty(background, AttachDirtySource::Selection);
+        assert!(!dirty.is_background_pane_output_only(Some(focused)));
+        assert!(!dirty.has_background_pane_output(Some(focused)));
+
+        // Overlay, layout refresh, full frame, extension, or precise damage must
+        // bypass background-only pacing.
+        for mutate in [
+            |d: &mut AttachDirtyFlags| d.mark_overlay_dirty(AttachDirtySource::PromptOverlay),
+            |d: &mut AttachDirtyFlags| {
+                d.mark_full_frame(AttachDirtySource::AlternateScreenTransition);
+            },
+            |d: &mut AttachDirtyFlags| d.mark_layout_refresh(AttachDirtySource::LayoutChanged),
+            |d: &mut AttachDirtyFlags| d.mark_extension_dirty(AttachDirtySource::SceneChanged),
+            |d: &mut AttachDirtyFlags| {
+                d.mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+            },
+            |d: &mut AttachDirtyFlags| {
+                d.mark_surface_changed(Uuid::from_u128(99), AttachDirtySource::SceneChanged);
+            },
+        ] {
+            dirty.clear_frame_damage();
+            dirty.layout_needs_refresh = false;
+            dirty.mark_pane_dirty(background, AttachDirtySource::PaneOutput);
+            assert!(dirty.is_background_pane_output_only(Some(focused)));
+            mutate(&mut dirty);
+            assert!(!dirty.is_background_pane_output_only(Some(focused)));
+        }
+    }
+
+    #[test]
+    fn background_repaint_pacer_coalesces_floods_and_flushes_promptly() {
+        let mut pacer = BackgroundRepaintPacer::default();
+        let t0 = Instant::now();
+
+        // First background-only update renders immediately without artificial delay.
+        assert!(!pacer.should_defer_background_only(t0));
+        assert_eq!(pacer.deferred_deadline(), None);
+        pacer.record_render(t0, true);
+
+        // Subsequent flood frames within the idle interval (~33ms) are deferred
+        // with a bounded flush deadline strictly in the future.
+        let t1 = t0 + Duration::from_millis(5);
+        assert!(pacer.should_defer_background_only(t1));
+        assert_eq!(
+            pacer.deferred_deadline(),
+            Some(t0 + BACKGROUND_REPAINT_IDLE_INTERVAL)
+        );
+
+        let t2 = t0 + Duration::from_millis(20);
+        assert!(pacer.should_defer_background_only(t2));
+        assert_eq!(
+            pacer.deferred_deadline(),
+            Some(t0 + BACKGROUND_REPAINT_IDLE_INTERVAL)
+        );
+
+        // Once the idle interval elapses, the deferred background frame flushes.
+        let t3 = t0 + BACKGROUND_REPAINT_IDLE_INTERVAL;
+        assert!(!pacer.should_defer_background_only(t3));
+        assert_eq!(pacer.deferred_deadline(), None);
+        pacer.record_render(t3, true);
+    }
+
+    #[test]
+    fn background_repaint_pacer_widens_interval_during_active_local_input() {
+        let mut pacer = BackgroundRepaintPacer::default();
+        let t0 = Instant::now();
+
+        pacer.record_render(t0, true);
+        pacer.note_local_input(t0 + Duration::from_millis(10));
+
+        // At +35ms (past the 33ms idle interval, but within the 50ms active-input
+        // interval and 150ms active-input window), background-only output is still
+        // coalesced to keep typing and navigation responsive.
+        let t_during_typing = t0 + Duration::from_millis(35);
+        assert_eq!(
+            pacer.interval_at(t_during_typing),
+            BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL
+        );
+        assert!(pacer.should_defer_background_only(t_during_typing));
+        assert_eq!(
+            pacer.deferred_deadline(),
+            Some(t0 + BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL)
+        );
+
+        // At +50ms, the bounded deadline elapses and background output flushes.
+        let t_flush = t0 + BACKGROUND_REPAINT_ACTIVE_INPUT_INTERVAL;
+        assert!(!pacer.should_defer_background_only(t_flush));
+        pacer.record_render(t_flush, true);
+
+        // Once the active-input window expires, pacing returns to the idle ~30fps interval.
+        let t_after_input = t0 + Duration::from_millis(10) + BACKGROUND_REPAINT_ACTIVE_INPUT_WINDOW;
+        assert_eq!(
+            pacer.interval_at(t_after_input),
+            BACKGROUND_REPAINT_IDLE_INTERVAL
+        );
+    }
+
+    #[test]
+    fn background_repaint_pacer_focused_render_clears_deferred_deadline_and_reset_clears_all() {
+        let mut pacer = BackgroundRepaintPacer::default();
+        let t0 = Instant::now();
+
+        // Initial non-background render (e.g. hydration) does not delay the first
+        // background update.
+        pacer.record_render(t0, false);
+        assert!(!pacer.should_defer_background_only(t0 + Duration::from_millis(1)));
+
+        // After a background render and a deferred flood frame, a focused-pane
+        // render that piggybacks background dirtiness clears the deadline and
+        // advances the background render timestamp.
+        let t1 = t0 + Duration::from_millis(2);
+        pacer.record_render(t1, true);
+        assert!(pacer.should_defer_background_only(t1 + Duration::from_millis(5)));
+        assert!(pacer.deferred_deadline().is_some());
+
+        let t2 = t1 + Duration::from_millis(8);
+        pacer.record_render(t2, true);
+        assert_eq!(pacer.deferred_deadline(), None);
+        assert!(pacer.should_defer_background_only(t2 + Duration::from_millis(10)));
+
+        // Reset (e.g. reconnect) clears all pacing state.
+        pacer.reset();
+        assert_eq!(pacer.deferred_deadline(), None);
+        assert!(!pacer.should_defer_background_only(t2 + Duration::from_millis(11)));
     }
 }
