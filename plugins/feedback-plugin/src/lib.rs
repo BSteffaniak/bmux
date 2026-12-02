@@ -78,6 +78,9 @@ const EMBEDDED_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1
 pub struct FeedbackPlugin {
     /// The server instance's drafts and submission queue.
     server: Mutex<Option<Arc<server::Server>>>,
+    /// The frontend activation's prompt and action ports (an attachment's
+    /// kept instance, which runs `give`).
+    frontend: bmux_plugin::activation_ports::ActivationPorts,
 }
 
 impl FeedbackPlugin {
@@ -93,6 +96,11 @@ impl FeedbackPlugin {
     /// connection; other instances only run commands.
     fn serve(&self, cx: &Activation) -> author::Result<()> {
         let scope = &cx.lifecycle().scope;
+        if scope.role == ComponentRole::Frontend
+            && let Err(error) = self.frontend.activate(cx.lifecycle())
+        {
+            switchy_log::debug!(error = %error.message, "feedback frontend has no prompt ports");
+        }
         if scope.role != ComponentRole::Backend || scope.cli_command.is_some() {
             return Ok(());
         }
@@ -105,7 +113,13 @@ impl FeedbackPlugin {
     }
 
     /// `give`: open a draft now, then ask for the feedback without blocking the attach loop.
-    fn give(context: &NativeCommandContext) -> author::Result<i32> {
+    fn give(&self, context: &NativeCommandContext) -> author::Result<i32> {
+        let ports = self.frontend.ports().map_err(|error| {
+            PluginCommandError::unavailable(format!(
+                "feedback needs an attachment's prompt host: {}",
+                error.message
+            ))
+        })?;
         let opened_epoch_ms = server::epoch_millis();
         let facets = facets::collect(context);
         let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
@@ -122,7 +136,7 @@ impl FeedbackPlugin {
         })?;
         // The prompt answers after this command returns, when its host route is gone, so the
         // answer is sent as a command of its own.
-        handle.spawn(ask(draft));
+        handle.spawn(ask(ports, draft));
         Ok(EXIT_OK)
     }
 
@@ -159,7 +173,7 @@ impl FeedbackPlugin {
 }
 
 /// Ask for the feedback of `draft`, then submit or discard it.
-async fn ask(draft: u64) {
+async fn ask((prompt, actions): bmux_plugin::activation_ports::Ports, draft: u64) {
     let request = PromptRequest::text_input("Feedback for Bcode")
         .message("What should Bcode know about what is on screen?")
         .submit_label("Send")
@@ -168,7 +182,7 @@ async fn ask(draft: u64) {
         .policy(PromptPolicy::Enqueue)
         .input_required(true)
         .input_validation(PromptValidation::NonEmpty);
-    let action = match bmux_plugin::prompt::request(request).await {
+    let action = match prompt.request(request).await {
         Ok(PromptResponse::Submitted(PromptValue::Text(text))) => submit_action(draft, &text),
         Ok(_) => format!("plugin:bmux.feedback:discard --draft {draft}"),
         Err(error) => {
@@ -176,7 +190,7 @@ async fn ask(draft: u64) {
             format!("plugin:bmux.feedback:discard --draft {draft}")
         }
     };
-    if let Err(error) = bmux_plugin::action_dispatch::dispatch(action) {
+    if let Err(error) = actions.dispatch(action) {
         switchy_log::warn!(%error, "bmux.feedback: could not finish the feedback draft");
     }
 }
@@ -249,8 +263,8 @@ impl Plugin for FeedbackPlugin {
         d.provide::<dyn feedback_commands::v1::FeedbackCommands>();
         d.native_command(
             "give",
-            |_: &Self, _cx: &Call, context: NativeCommandContext| {
-                std::future::ready(Self::give(&context))
+            |plugin: &Self, _cx: &Call, context: NativeCommandContext| {
+                std::future::ready(plugin.give(&context))
             },
         );
         for command in ["submit", "discard"] {
@@ -272,8 +286,15 @@ impl Plugin for FeedbackPlugin {
 
     fn deactivate(
         &self,
-        _cx: &mut Deactivation,
+        cx: &mut Deactivation,
     ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let frontend = if cx.lifecycle().scope.role == ComponentRole::Frontend {
+            self.frontend
+                .close(cx.lifecycle())
+                .and_then(|()| self.frontend.drained(cx.lifecycle()))
+        } else {
+            Ok(())
+        };
         let served = self
             .server
             .lock()
@@ -286,7 +307,7 @@ impl Plugin for FeedbackPlugin {
                 bcode_session_bridge_embedded::shutdown(EMBEDDED_STOP_WAIT).await;
             }
             drop(served);
-            Ok(())
+            frontend
         }
     }
 }

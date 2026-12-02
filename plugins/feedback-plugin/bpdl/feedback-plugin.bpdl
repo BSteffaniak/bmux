@@ -59,6 +59,7 @@ component {
 cli-command give "Give feedback about what is on screen to Bcode" {
     path feedback give;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
