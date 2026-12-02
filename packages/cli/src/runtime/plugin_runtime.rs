@@ -479,27 +479,54 @@ fn load_plugin_with_definitions(
     state: &RuntimeCommandState,
     cli_command: Option<&str>,
 ) -> bmux_plugin_sdk::Result<ProductionPlugin> {
-    let paths = &state.paths;
-    let approvals = kernel_policy::load_native_approvals(paths)?;
+    let approvals = kernel_policy::load_native_approvals(&state.paths)?;
     ProductionPlugin::load(
         plugin,
         host,
         available_capabilities,
         config,
-        selected::ExecutionOwner {
-            cli_command,
-            runtime_owner: state
-                .runtime_owner
-                .as_ref()
-                .and_then(crate::runtime_owner::WeakRuntimeOwner::upgrade),
-            runtime: *EXECUTION_SCOPE,
-            host_state: Arc::clone(&HOST_STATE),
-            loader: &EXECUTION_LOADER,
-            definitions,
-            approval_store: approvals.as_ref(),
-            runtime_dir: &paths.runtime_dir,
-        },
+        execution_owner(state, definitions, approvals.as_ref(), cli_command),
     )
+}
+
+/// Load `plugin`'s `role` component for an instance a host keeps: created for
+/// no single command, so it serves every command its owner routes to it.
+fn load_kept_component(
+    plugin: &bmux_plugin::RegisteredPlugin,
+    state: &RuntimeCommandState,
+    definitions: &BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
+    role: bmux_plugin_sdk::definition::ComponentRole,
+) -> bmux_plugin_sdk::Result<ProductionPlugin> {
+    let approvals = kernel_policy::load_native_approvals(&state.paths)?;
+    ProductionPlugin::load_component(
+        plugin,
+        &plugin_host_metadata(),
+        &state.available_capability_providers,
+        &state.config,
+        execution_owner(state, definitions, approvals.as_ref(), None),
+        role,
+    )
+}
+
+fn execution_owner<'a>(
+    state: &'a RuntimeCommandState,
+    definitions: &'a BTreeMap<String, bmux_plugin_sdk::definition::PluginDefinition>,
+    approval_store: Option<&'a bmux_config::artifact_approval::ArtifactApprovalStore>,
+    cli_command: Option<&'a str>,
+) -> selected::ExecutionOwner<'a> {
+    selected::ExecutionOwner {
+        cli_command,
+        runtime_owner: state
+            .runtime_owner
+            .as_ref()
+            .and_then(crate::runtime_owner::WeakRuntimeOwner::upgrade),
+        runtime: *EXECUTION_SCOPE,
+        host_state: Arc::clone(&HOST_STATE),
+        loader: &EXECUTION_LOADER,
+        definitions,
+        approval_store,
+        runtime_dir: &state.paths.runtime_dir,
+    }
 }
 
 // Keep discovery, source precedence and its timing receipt in one auditable pass.
@@ -2692,7 +2719,7 @@ pub(super) fn run_plugin_command_with_service_authority(
 /// Who owns the instance a command runs on, when not a fresh command-local one.
 pub(super) enum CommandOwner<'a> {
     Server(ServerCommandAuthority<'a>),
-    /// A host's owned frontends (e.g. one attachment's), activated with that
+    /// A host's owned instances (e.g. one attachment's), activated with that
     /// host's activation binder for the host's lifetime.
     Frontends(&'a OwnedFrontends),
 }
@@ -3007,8 +3034,9 @@ struct CommandInstance {
     load_us: u128,
 }
 
-/// Select the instance for one command. A host-owned frontend keeps one
-/// activation for its owner's lifetime; only its owner retires it.
+/// Select the instance for one command. A host-owned instance (a frontend,
+/// or a plugin for a `host_instance` command) keeps one activation for its
+/// owner's lifetime; only its owner retires it.
 fn command_instance(
     plugin: &bmux_plugin::RegisteredPlugin,
     state: &RuntimeCommandState,

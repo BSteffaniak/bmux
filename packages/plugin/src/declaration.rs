@@ -385,6 +385,7 @@ mod tests {
                     expose_in_cli: true,
                     accepts_repeat: false,
                     forward_help: false,
+                    host_instance: false,
                     access: None,
                 },
                 PluginCommand {
@@ -398,6 +399,7 @@ mod tests {
                     expose_in_cli: true,
                     accepts_repeat: false,
                     forward_help: false,
+                    host_instance: false,
                     access: None,
                 },
             ],
@@ -447,6 +449,7 @@ mod tests {
                 expose_in_cli: true,
                 accepts_repeat: false,
                 forward_help: false,
+                host_instance: false,
                 access: None,
             }],
             event_subscriptions: Vec::new(),

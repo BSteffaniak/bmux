@@ -114,9 +114,12 @@ component {
     execution native-fast;
 }
 
+// The picker outlives the command that opens it, so it runs on the
+// attachment's kept instance and is joined by that activation.
 cli-command pick-theme "Open the runtime theme picker" {
     path theme pick;
     execution caller-process;
+    host-instance;
     hidden;
 }
 

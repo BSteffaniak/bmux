@@ -497,6 +497,7 @@ fn cli_command(command: &CliCommand) -> bmux_toml::Value {
     entry.insert("expose_in_cli".into(), (!command.hidden).into());
     flag(&mut entry, "accepts_repeat", command.accepts_repeat);
     flag(&mut entry, "forward_help", command.forward_help);
+    flag(&mut entry, "host_instance", command.host_instance);
     put(
         &mut entry,
         "access",
@@ -1113,6 +1114,7 @@ mod tests {
         cli-command server-files \"Serve files\" {
             path server files;
             execution caller-process;
+            host-instance;
             hidden;
         }
         cli-help \"file\" { summary \"File commands\"; order 2; }
@@ -1171,6 +1173,8 @@ mod tests {
         assert_eq!(commands[0]["access"].as_str(), Some("input"));
         assert_eq!(commands[0]["accepts_repeat"].as_bool(), Some(true));
         assert_eq!(commands[0]["expose_in_cli"].as_bool(), Some(true));
+        assert!(commands[0].get("host_instance").is_none());
+        assert_eq!(commands[1]["host_instance"].as_bool(), Some(true));
         let arguments = commands[0]["arguments"].as_array().unwrap();
         assert_eq!(arguments[0]["long"].as_str(), Some("mode"));
         assert_eq!(arguments[0]["short"].as_str(), Some("m"));

@@ -364,3 +364,94 @@ fn owner_offers_its_event_bus_and_state_registry_to_frontends() {
             .unwrap();
     });
 }
+
+/// Records the component it was created as; commands succeed.
+struct RoleProbe;
+impl PluginInstance for RoleProbe {
+    fn command(
+        &self,
+        _: PluginCallContext,
+        _: bmux_plugin_sdk::NativeCommandContext,
+    ) -> PluginFuture<'_, CommandOutcome> {
+        Box::pin(async { CommandOutcome::from(PluginResult::Ok(0)) })
+    }
+}
+
+#[test]
+fn host_instance_commands_keep_the_frontend_of_a_dual_role_plugin() {
+    with_runtime(|owner, paths| {
+        let plugin_id = format!("example.dual-{}", switchy_uuid::Uuid::new_v4());
+        let manifest = format!(
+            "id='{plugin_id}'\nname='Dual probe'\nversion='1.0.0'\n\
+             component_roles=['backend','frontend']\n\
+             [[commands]]\nname='pick'\nsummary='pick'\nexecution='caller_process'\nhost_instance=true\n\
+             [[commands]]\nname='show'\nsummary='show'\nexecution='caller_process'\n"
+        );
+        let created: Arc<Mutex<Vec<ComponentRole>>> = Arc::default();
+        let factory_created = created.clone();
+        let definition = PluginDefinition::new(
+            PluginMetadata {
+                plugin_id: plugin_id.clone(),
+                version: "1.0.0".into(),
+                roles: vec![ComponentRole::Backend, ComponentRole::Frontend],
+                required_capabilities: Vec::new(),
+                contracts: Vec::new(),
+                manifest_toml: Some(manifest),
+            },
+            move |scope: bmux_plugin_sdk::definition::PluginCreateContext| {
+                factory_created.lock().unwrap().push(scope.role);
+                Ok(Arc::new(RoleProbe) as Arc<dyn PluginInstance>)
+            },
+        );
+        let embedded = register_bundled_definition(&plugin_id, definition).unwrap();
+        let mut registry = bmux_plugin::PluginRegistry::new();
+        registry.register_bundled_manifest(&embedded).unwrap();
+        let state = build_runtime_command_state(
+            BmuxConfig::default(),
+            paths,
+            Arc::new(registry),
+            Some(&owner),
+        )
+        .unwrap();
+        let frontends = Arc::new(OwnedFrontends::new(Arc::new(
+            |_: &ActivationScope, _: &ActivationCapabilities| Ok(()),
+        )));
+        let worker_frontends = frontends.clone();
+        let worker_state = state.clone();
+        let worker_id = plugin_id.clone();
+        owner.handle().block_on(async move {
+            switchy_async::task::spawn_blocking(move || {
+                let _selected = SelectedCommandStateGuard::enter(&worker_state);
+                let plugin = worker_state.registry.get(&worker_id).unwrap();
+                let mut context = command_context(&worker_state, plugin);
+                // Commands without the declaration keep a fresh instance.
+                assert!(
+                    worker_frontends
+                        .instance(plugin, &worker_state, &context)
+                        .unwrap()
+                        .is_none()
+                );
+                context.command = "pick".into();
+                for _ in 0..2 {
+                    worker_frontends
+                        .instance(plugin, &worker_state, &context)
+                        .unwrap()
+                        .expect("a host-instance command runs on the kept instance");
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(frontends.contains(&plugin_id));
+        assert_eq!(
+            *created.lock().unwrap(),
+            vec![ComponentRole::Frontend],
+            "one instance, created as the plugin's frontend component"
+        );
+        owner
+            .handle()
+            .block_on(frontends.deactivate_all(&state))
+            .unwrap();
+        assert!(!frontends.contains(&plugin_id));
+    });
+}

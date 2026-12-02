@@ -1,22 +1,36 @@
-//! Host-owned frontend instances.
+//! Host-owned plugin instances.
 //!
-//! A host program (for example one attachment) declares what it offers its
-//! frontends' activations through one trusted `ActivationBinder`. Each
-//! frontend-only plugin the host runs gets exactly one instance, activated
-//! once with that binder and kept for the host's lifetime, so work it starts
-//! from a command (an open prompt awaiting the user) outlives that command.
-//! The owner deactivates every instance when it ends; whatever the binder
-//! minted from those activations is revoked with them.
+//! A host program (for example one attachment) declares what it offers the
+//! instances it keeps through one trusted `ActivationBinder`. A plugin gets
+//! exactly one kept instance per host, activated once with that binder and
+//! kept for the host's lifetime, so work it starts from a command (an open
+//! prompt or picker awaiting the user) outlives that command and is still
+//! joined by that activation. The owner deactivates every instance when it
+//! ends; whatever the binder minted from those activations is revoked with
+//! them.
 //!
-//! Dynamic and process-packaged frontends cannot receive in-process activation
-//! values, so they are refused explicitly instead of silently running with a
-//! command-local lifetime and no capabilities.
+//! The host keeps an instance of every frontend-only plugin it runs, and of
+//! any plugin for a command that declares `host_instance` (a dual-role
+//! plugin's command whose work outlives it). Other commands keep their
+//! fresh command-local instance: many caller-process commands are written
+//! for one (a client created only for that command, an activation that
+//! starts per-process work or publishes into whatever registry it is handed).
+//! A kept instance is the plugin's frontend component when it declares one,
+//! so it is never mistaken for the plugin's server-side backend.
+//!
+//! Activation-binder capabilities are live in-process values. A dynamic
+//! library is still kept, with the owner's event bus but without them: a
+//! component that needs one fails its activation explicitly ("not supplied
+//! by host"), and one that does not (a dual-role plugin packaged as a
+//! dylib) works with the host's lifetime. Process-packaged plugins cannot be
+//! host-owned and are refused explicitly.
 #[cfg(test)]
 #[path = "owned_frontends_tests.rs"]
 mod tests;
 use super::{ProductionPlugin, RuntimeCommandState};
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::definition::ComponentRole;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -55,12 +69,12 @@ impl OwnedFrontends {
         self
     }
 
-    /// The owner's activated instance of `plugin`, created on first use.
-    /// Returns `None` when `plugin` is not a frontend-only component, which
-    /// keeps its ordinary execution path.
+    /// The owner's activated instance of `plugin` for `context`'s command,
+    /// created on first use. Returns `None` when the host does not keep
+    /// `plugin` for that command, which keeps its ordinary execution path.
     ///
     /// # Errors
-    /// Loading, binding (including refusal of dynamic frontends) and
+    /// Loading, binding (including refusal of process-packaged plugins) and
     /// activation failures; a failed instance is never cached.
     pub(super) fn instance(
         &self,
@@ -68,12 +82,9 @@ impl OwnedFrontends {
         state: &RuntimeCommandState,
         context: &NativeCommandContext,
     ) -> Result<Option<ProductionPlugin>> {
-        if !matches!(
-            super::deployed_component_role(&plugin.manifest),
-            Ok(bmux_plugin_sdk::definition::ComponentRole::Frontend)
-        ) {
+        let Some(role) = kept_role(plugin, &context.command) else {
             return Ok(None);
-        }
+        };
         let id = plugin.declaration.id.as_str();
         // Commands from one owner are issued serially; holding the lock across
         // creation keeps one activation per plugin without a second owner.
@@ -85,30 +96,24 @@ impl OwnedFrontends {
             return Ok(Some(existing.clone()));
         }
         let definitions = super::standalone_provider_definitions(state)?;
-        let loaded = super::load_plugin_with_definitions(
-            plugin,
-            &super::plugin_host_metadata(),
-            &state.available_capability_providers,
-            &state.config,
-            &definitions,
-            state,
-            None,
-        )
-        .with_context(|| format!("failed loading frontend plugin '{id}'"))?;
-        loaded
-            .bind_activation_binder(self.binder.clone())
-            .with_context(|| {
-                format!(
-                    "frontend plugin '{id}' cannot receive this host's activation capabilities \
-                     (only bundled in-process frontends can)"
-                )
-            })?;
+        let loaded = super::load_kept_component(plugin, state, &definitions, role)
+            .with_context(|| format!("failed loading host-owned plugin '{id}'"))?;
+        // In-process values cannot cross the native ABI; a dynamic library
+        // activates without them (see the module documentation).
+        if !loaded.is_dynamic() {
+            loaded
+                .bind_activation_binder(self.binder.clone())
+                .with_context(|| {
+                    format!(
+                        "plugin '{id}' cannot receive this host's activation capabilities \
+                         (a process-packaged plugin cannot be host-owned)"
+                    )
+                })?;
+        }
         if let Some(handles) = &self.host_handles {
             loaded
                 .bind_host_handles(&handles.events, &handles.states)
-                .with_context(|| {
-                    format!("frontend plugin '{id}' cannot receive this host's handles")
-                })?;
+                .with_context(|| format!("plugin '{id}' cannot receive this host's handles"))?;
         }
         if let Err(error) = loaded.activate_owned(context) {
             // Settle the failed activation's cleanup on this blocking worker so
@@ -116,10 +121,10 @@ impl OwnedFrontends {
             let lifecycle = super::command_lifecycle_context(state, &loaded.declaration);
             if let Err(cleanup) = super::settle_command_cleanup(loaded.deactivate_async(&lifecycle))
             {
-                switchy_log::warn!(plugin_id = %id, %cleanup, "failed frontend activation cleanup");
+                switchy_log::warn!(plugin_id = %id, %cleanup, "failed host-owned activation cleanup");
             }
             return Err(bmux_error::Error::from(error))
-                .with_context(|| format!("frontend plugin '{id}' activation failed"));
+                .with_context(|| format!("host-owned plugin '{id}' activation failed"));
         }
         instances.insert(id.to_string(), loaded.clone());
         drop(instances);
@@ -141,11 +146,11 @@ impl OwnedFrontends {
         for (id, instance) in instances {
             let lifecycle = super::command_lifecycle_context(state, &instance.declaration);
             if let Err(error) = instance.deactivate_async(&lifecycle).await {
-                switchy_log::warn!(plugin_id = %id, %error, "owned frontend deactivation failed");
+                switchy_log::warn!(plugin_id = %id, %error, "host-owned instance deactivation failed");
                 // Revoke what deactivation could not settle.
                 let _ = instance.cancel_background_tasks();
                 first_error.get_or_insert_with(|| {
-                    bmux_error::err!("frontend plugin '{id}' deactivation failed: {error}")
+                    bmux_error::err!("host-owned plugin '{id}' deactivation failed: {error}")
                 });
             }
         }
@@ -158,6 +163,25 @@ impl OwnedFrontends {
             .lock()
             .is_ok_and(|instances| instances.contains_key(plugin_id))
     }
+}
+
+/// The component a host keeps of `plugin` for `command`, or `None` when the
+/// command runs on a fresh command-local instance.
+fn kept_role(plugin: &bmux_plugin::RegisteredPlugin, command: &str) -> Option<ComponentRole> {
+    let roles = &plugin.manifest.component_roles;
+    let kept = roles.as_slice() == [ComponentRole::Frontend]
+        || plugin
+            .declaration
+            .commands
+            .iter()
+            .any(|declared| declared.name == command && declared.host_instance);
+    kept.then(|| {
+        if roles.contains(&ComponentRole::Frontend) {
+            ComponentRole::Frontend
+        } else {
+            ComponentRole::Backend
+        }
+    })
 }
 
 impl Drop for OwnedFrontends {

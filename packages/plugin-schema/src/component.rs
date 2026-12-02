@@ -142,6 +142,9 @@ impl CliExecution {
 /// with an untyped (argv) handler. Typed commands use plugin-level
 /// `command` declarations instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Mirrors the manifest's `PluginCommand` flags one to one; each is an
+// independent command setting, not a state.
+#[allow(clippy::struct_excessive_bools)]
 pub struct CliCommand {
     pub name: String,
     pub summary: String,
@@ -159,6 +162,8 @@ pub struct CliCommand {
     pub accepts_repeat: bool,
     /// `forward-help;`
     pub forward_help: bool,
+    /// `host-instance;` — run on the invoking host's kept instance.
+    pub host_instance: bool,
     /// `hidden;` — reachable through `bmux plugin run` only.
     pub hidden: bool,
     pub arguments: Vec<CliArgument>,

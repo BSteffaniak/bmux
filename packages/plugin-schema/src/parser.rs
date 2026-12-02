@@ -1278,6 +1278,7 @@ impl Parser<'_> {
             execution: None,
             accepts_repeat: false,
             forward_help: false,
+            host_instance: false,
             hidden: false,
             arguments: Vec::new(),
             docs,
@@ -1334,6 +1335,7 @@ impl Parser<'_> {
             }
             "accepts-repeat" if !command.accepts_repeat => command.accepts_repeat = true,
             "forward-help" if !command.forward_help => command.forward_help = true,
+            "host-instance" if !command.host_instance => command.host_instance = true,
             "hidden" if !command.hidden => command.hidden = true,
             other => {
                 return Err(parse_error(
