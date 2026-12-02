@@ -342,7 +342,7 @@ async fn prepare_images(
         let promise = match &placement.payload {
             ImagePayload::Png { bytes, .. } => {
                 let parts = Array::new();
-                parts.push(&Uint8Array::from(bytes.as_slice()));
+                parts.push(&Uint8Array::from(&bytes[..]));
                 let options = BlobPropertyBag::new();
                 options.set_type("image/png");
                 let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
@@ -357,8 +357,10 @@ async fn prepare_images(
                 let rgba = match format {
                     ImagePixelFormat::Rgba8 => bytes.clone(),
                     ImagePixelFormat::Rgb8 => bytes
-                        .chunks_exact(3)
-                        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .flat_map(|&[red, green, blue]| [red, green, blue, 255])
                         .collect(),
                 };
                 let image =
