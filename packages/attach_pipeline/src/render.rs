@@ -2667,6 +2667,7 @@ pub fn render_attach_scene(
         damage_policy,
         render_extensions,
         &render_context,
+        &[],
         None,
         None,
     )
@@ -2716,6 +2717,7 @@ pub fn render_attach_scene_with_terminal_graphics_cache(
         damage_policy,
         render_extensions,
         &render_context,
+        &[],
         None,
         None,
     )
@@ -2897,6 +2899,62 @@ pub fn render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders(
     opaque_occluders: &[ExtensionRect],
     render_trace: Option<&mut AttachRenderTrace>,
 ) -> Result<(Option<AttachCursorState>, AttachSceneRenderStats)> {
+    render_attach_scene_with_scroll_exclusions(
+        canvas,
+        scene,
+        panes,
+        pane_buffers,
+        terminal_graphics_cache,
+        frame_damage,
+        top_inset,
+        bottom_inset,
+        scrollback_views,
+        zoomed,
+        terminal_size,
+        runtime_appearance,
+        damage_policy,
+        render_extensions,
+        terminal_capabilities,
+        opaque_occluders,
+        &[],
+        render_trace,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::fn_params_excessive_bools
+)]
+/// Render a composed attach scene with per-pane scroll exclusions.
+///
+/// Excludes graphics under higher opaque surfaces and disables host hardware scroll passthrough
+/// only for panes whose content intersects any rect in `scroll_exclusions`.
+///
+/// # Errors
+///
+/// Returns an error when queueing frame bytes fails.
+pub fn render_attach_scene_with_scroll_exclusions(
+    canvas: &mut Canvas<'_, '_, '_>,
+    scene: &AttachScene,
+    panes: &[PaneSummary],
+    pane_buffers: &mut BTreeMap<Uuid, PaneRenderBuffer>,
+    terminal_graphics_cache: &mut TerminalGraphicsCache,
+    frame_damage: &FrameDamage,
+    top_inset: u16,
+    bottom_inset: u16,
+    scrollback_views: &PaneScrollbackViews,
+    zoomed: bool,
+    terminal_size: (u16, u16),
+    runtime_appearance: &RuntimeAppearance,
+    damage_policy: DamageCoalescingPolicy,
+    render_extensions: &[std::sync::Arc<dyn AttachRenderExtension>],
+    terminal_capabilities: TerminalRenderCapabilities,
+    opaque_occluders: &[ExtensionRect],
+    scroll_exclusions: &[DamageRect],
+    render_trace: Option<&mut AttachRenderTrace>,
+) -> Result<(Option<AttachCursorState>, AttachSceneRenderStats)> {
     let mut stats = AttachSceneRenderStats::default();
     let render_context = RenderExtensionContext {
         capabilities: terminal_capabilities,
@@ -2919,6 +2977,7 @@ pub fn render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders(
         damage_policy,
         render_extensions,
         &render_context,
+        scroll_exclusions,
         Some(&mut stats),
         render_trace,
     )?;
@@ -3554,6 +3613,7 @@ fn build_render_frame_output_plan<'a>(
     damage_policy: DamageCoalescingPolicy,
     render_extensions: &[std::sync::Arc<dyn AttachRenderExtension>],
     render_context: &RenderExtensionContext,
+    scroll_exclusions: &[DamageRect],
 ) -> RenderFrameOutputPlan<'a> {
     let (cols, rows) = terminal_size;
     let focused_surface_id = match scene.focus {
@@ -3606,7 +3666,9 @@ fn build_render_frame_output_plan<'a>(
                         DamageRect::new(later.rect.x, later.rect.y, later.rect.w, later.rect.h),
                         content,
                     )
-            });
+            }) || scroll_exclusions
+                .iter()
+                .any(|exclusion| damage_rects_intersect(*exclusion, content));
             if covered {
                 plan.host_scroll = HostScroll::Off;
             }
@@ -4405,6 +4467,7 @@ fn render_attach_scene_inner(
     damage_policy: DamageCoalescingPolicy,
     render_extensions: &[std::sync::Arc<dyn AttachRenderExtension>],
     render_context: &RenderExtensionContext,
+    scroll_exclusions: &[DamageRect],
     mut render_stats: Option<&mut AttachSceneRenderStats>,
     mut render_trace: Option<&mut AttachRenderTrace>,
 ) -> Result<Option<AttachCursorState>> {
@@ -4442,6 +4505,7 @@ fn render_attach_scene_inner(
         damage_policy,
         render_extensions,
         render_context,
+        scroll_exclusions,
     );
     record_render_frame_output_plan_stats(&frame_output_plan, &mut render_stats);
 

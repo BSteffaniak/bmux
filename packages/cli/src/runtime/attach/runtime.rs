@@ -86,8 +86,8 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use switchy_uuid::Uuid;
 use switchy_log::{debug, trace, warn};
+use switchy_uuid::Uuid;
 
 pub type AttachTerminalEventFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Event>>> + Send + 'a>>;
@@ -1991,9 +1991,8 @@ use super::render::{
     AttachRenderTrace, AttachRenderTraceOp, AttachSceneRenderStats, ExtensionRenderStats,
     collect_visual_projection_updates, frame_damage_overlay_rects, frame_damage_overlay_render_ops,
     plugin_scene_items_to_render_items, queue_render_items_for_surface,
-    render_attach_scene_with_stats_and_trace_with_capabilities,
-    render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders,
-    visible_scene_pane_ids,
+    render_attach_scene_with_scroll_exclusions,
+    render_attach_scene_with_stats_and_trace_with_capabilities, visible_scene_pane_ids,
 };
 use super::scrollback_modes::{cached_mode, set_cached_mode_debounced, set_runtime_mode};
 use super::state::{
@@ -12622,9 +12621,10 @@ fn render_attach_frame_inner(
         max_area_percent: damage_config.max_area_percent,
         scroll_passthrough: false,
     };
-    // Rows may be moved on the host only when nothing was or will be drawn over pane content.
-    let content_was_covered =
-        view_state.retained_compositor.covers_content() || view_state.graphics_on_host();
+    // Rows may be moved on the host only for panes whose content was not and will not be covered
+    // by overlays or host graphics.
+    let mut scroll_exclusions = view_state.retained_compositor.content_covering_rects();
+    scroll_exclusions.extend(view_state.host_graphic_rects(&layout_state.scene));
     let appearance_resolver = AttachAppearanceResolver {
         fallback: runtime_appearance,
         view_state,
@@ -12683,9 +12683,8 @@ fn render_attach_frame_inner(
     );
     let frame_plan =
         RenderFramePlan::from_damage(retained_plan, &frame_damage, damage_config.visualize);
-    damage_policy.scroll_passthrough = !content_was_covered
-        && !view_state.retained_compositor.covers_content()
-        && !view_state.graphics_on_host();
+    scroll_exclusions.extend(view_state.retained_compositor.content_covering_rects());
+    damage_policy.scroll_passthrough = true;
     let retained_repaint_by_id = frame_plan.retained.repaint_by_id();
 
     // Reconciliation describes encoded output, not yet-presented resources.
@@ -12753,26 +12752,26 @@ fn render_attach_frame_inner(
                     &extensions,
                 ));
             let terminal_render_capabilities = terminal_render_capabilities(view_state);
-            let (cursor_state, stats) =
-                render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders(
-                    canvas,
-                    &layout_state.scene,
-                    &layout_state.panes,
-                    &mut view_state.pane_buffers,
-                    &mut pending_graphics_cache,
-                    &frame_damage,
-                    top_inset,
-                    bottom_inset,
-                    &view_state.pane_scrollback,
-                    layout_state.zoomed,
-                    terminal_size,
-                    &active_runtime_appearance,
-                    damage_policy,
-                    &extensions,
-                    terminal_render_capabilities,
-                    &view_state.opaque_overlay_rects,
-                    render_trace.as_deref_mut(),
-                )?;
+            let (cursor_state, stats) = render_attach_scene_with_scroll_exclusions(
+                canvas,
+                &layout_state.scene,
+                &layout_state.panes,
+                &mut view_state.pane_buffers,
+                &mut pending_graphics_cache,
+                &frame_damage,
+                top_inset,
+                bottom_inset,
+                &view_state.pane_scrollback,
+                layout_state.zoomed,
+                terminal_size,
+                &active_runtime_appearance,
+                damage_policy,
+                &extensions,
+                terminal_render_capabilities,
+                &view_state.opaque_overlay_rects,
+                &scroll_exclusions,
+                render_trace.as_deref_mut(),
+            )?;
             scene_render_stats = stats;
             cursor_state
         } else {

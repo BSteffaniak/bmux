@@ -17,8 +17,8 @@
 //! in `BMUX_BENCH_CORPUS` (comma-separated paths, at the same size).
 
 use crate::render::{
-    AttachSceneRenderStats, DamageCoalescingPolicy, FrameDamage, apply_pane_frame,
-    render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders,
+    AttachSceneRenderStats, DamageCoalescingPolicy, DamageRect, FrameDamage, apply_pane_frame,
+    render_attach_scene_with_scroll_exclusions,
 };
 use crate::types::{PaneRenderBuffer, PaneScrollbackViews};
 use bmux_attach_layout_protocol::{
@@ -230,6 +230,9 @@ struct Replay {
     extensions: Option<Extensions>,
     /// A decoration that changes every frame, relayed to the renderer before it renders.
     animation: Option<Animation>,
+    /// Per-frame overlay/graphic rects that disable host hardware scroll only for intersecting
+    /// panes.
+    scroll_exclusions: Vec<DamageRect>,
     probe: Probe,
 }
 
@@ -558,6 +561,7 @@ impl Replay {
             scrollback: PaneScrollbackViews::new(),
             extensions: None,
             animation: None,
+            scroll_exclusions: Vec::new(),
             probe: Probe::new(),
         }
     }
@@ -778,35 +782,36 @@ impl Replay {
         let extensions = Extensions::sampled(&mut self.extensions, &self.scene, capabilities);
         let (scene, policy, size, buffers) =
             (&self.scene, self.policy, self.size, &mut self.buffers);
-        let (graphics, scrollback, appearance, images) = (
+        let (graphics, scrollback, appearance, images, scroll_exclusions) = (
             &mut self.graphics,
             &self.scrollback,
             &self.appearance,
             &self.images,
+            &self.scroll_exclusions,
         );
         let presented = self
             .presenter
             .present(&spec, |canvas| {
-                let rendered =
-                    render_attach_scene_with_stats_and_trace_with_capabilities_and_occluders(
-                        canvas,
-                        scene,
-                        &[],
-                        buffers,
-                        graphics,
-                        &damage,
-                        0,
-                        0,
-                        scrollback,
-                        false,
-                        size,
-                        appearance,
-                        policy,
-                        extensions,
-                        capabilities,
-                        &[],
-                        None,
-                    );
+                let rendered = render_attach_scene_with_scroll_exclusions(
+                    canvas,
+                    scene,
+                    &[],
+                    buffers,
+                    graphics,
+                    &damage,
+                    0,
+                    0,
+                    scrollback,
+                    false,
+                    size,
+                    appearance,
+                    policy,
+                    extensions,
+                    capabilities,
+                    &[],
+                    scroll_exclusions,
+                    None,
+                );
                 if !images.is_empty() {
                     canvas.declare_images();
                     for image in images {
@@ -1171,6 +1176,157 @@ fn a_presenter_shows_the_pane_after_every_frame() {
         Replay::new(size, true, 97),
         &scattered_edits(size, 200),
     );
+}
+
+/// Side-by-side (`DECSLRM`) two-pane layout: when an inline graphic or overlay covers only one
+/// pane, the unaffected pane keeps hardware scroll passthrough while the presented screen matches
+/// a non-passthrough baseline on every frame.
+#[test]
+fn per_pane_scroll_passthrough_isolates_covered_side_by_side_pane() {
+    let side_size = (61, 16);
+    let pane_width = split_pane_width(side_size.0, 2);
+    let side_frames = corpus::generated((pane_width, side_size.1), 24)
+        .into_iter()
+        .find(|corpus| corpus.name == "plain-stream")
+        .expect("plain-stream corpus")
+        .frames;
+
+    let run_side_by_side = |exclusions: Vec<DamageRect>| -> u64 {
+        let mut replay = Replay::split(side_size, 2, 97);
+        replay.margins = true;
+        replay.scroll_exclusions = exclusions;
+        let mut baseline = Replay::split(side_size, 2, 97);
+        baseline.policy.scroll_passthrough = false;
+        let mut scrolled = 0;
+        let (mut output, mut baseline_output) = (Vec::new(), Vec::new());
+        for (index, frame) in side_frames.iter().enumerate() {
+            output.clear();
+            baseline_output.clear();
+            let rendered = replay.frame(frame, &mut output);
+            baseline.frame(frame, &mut baseline_output);
+            scrolled += rendered.stats.pane_rows_scrolled;
+            assert_eq!(
+                replay.presenter.shown_cells(),
+                baseline.presenter.shown_cells(),
+                "side-by-side frame {index}: presenter screen differs from non-passthrough baseline"
+            );
+        }
+        scrolled
+    };
+
+    let scrolled_both = run_side_by_side(Vec::new());
+    let left_graphic = DamageRect::new(2, 2, 10, 4);
+    let scrolled_right_only = run_side_by_side(vec![left_graphic]);
+    let right_graphic = DamageRect::new(pane_width + 3, 2, 10, 4);
+    let scrolled_neither = run_side_by_side(vec![left_graphic, right_graphic]);
+
+    assert!(
+        scrolled_both > 0,
+        "uncovered split panes should use hardware scroll passthrough"
+    );
+    assert!(
+        scrolled_right_only > 0 && scrolled_right_only < scrolled_both,
+        "covering only left pane should keep hardware scroll on right pane \
+         (right_only={scrolled_right_only}, both={scrolled_both})"
+    );
+    assert_eq!(
+        scrolled_neither, 0,
+        "covering both panes should disable hardware scroll on both"
+    );
+}
+
+/// Stacked full-width (`DECSTBM`) two-pane layout: when an inline graphic or overlay covers only
+/// the top pane, the bottom pane keeps hardware scroll passthrough while the raw host terminal
+/// byte stream matches both panes cell-for-cell on every frame.
+#[test]
+fn per_pane_scroll_passthrough_isolates_covered_stacked_pane() {
+    let stack_size = (60, 17);
+    let pane_height = 8_u16;
+    let stack_frames = corpus::generated((stack_size.0, pane_height), 24)
+        .into_iter()
+        .find(|corpus| corpus.name == "plain-stream")
+        .expect("plain-stream corpus")
+        .frames;
+
+    let run_stacked = |exclusions: Vec<DamageRect>| -> u64 {
+        let mut replay = Replay::new(stack_size, true, 97);
+        replay.scene.surfaces.clear();
+        replay.buffers.clear();
+        replay.fed.clear();
+        for index in 0..2_u16 {
+            let pane_id = Uuid::from_u128(2 + u128::from(index));
+            let rect = AttachRect {
+                x: 0,
+                y: index * (pane_height + 1),
+                w: stack_size.0,
+                h: pane_height,
+            };
+            let mut surface = scene(pane_id, stack_size).surfaces.remove(0);
+            surface.rect = rect;
+            surface.content_rect = rect;
+            surface.cursor_owner = index == 0;
+            replay.scene.surfaces.push(surface);
+            let mut buffer = PaneRenderBuffer::default();
+            buffer
+                .terminal_grid
+                .resize(stack_size.0, pane_height)
+                .expect("grid size");
+            replay.buffers.insert(pane_id, buffer);
+            replay.fed.push(pane_id);
+        }
+        replay.pane_id = replay.fed[0];
+        replay.scroll_exclusions = exclusions;
+        let mut host = bmux_terminal_grid::TerminalGridStream::new(
+            stack_size.0,
+            stack_size.1,
+            bmux_terminal_grid::GridLimits::default(),
+        )
+        .expect("host terminal");
+        let mut scrolled = 0;
+        let mut output = Vec::new();
+        for (index, frame) in stack_frames.iter().enumerate() {
+            output.clear();
+            let rendered = replay.frame(frame, &mut output);
+            host.process(&output);
+            scrolled += rendered.stats.pane_rows_scrolled;
+            if rendered.stats.pane_rows_sync_deferred > 0 {
+                continue;
+            }
+            for surface in &replay.scene.surfaces {
+                let pane_id = surface.pane_id.expect("pane id");
+                let grid = replay.buffers[&pane_id].terminal_grid.grid();
+                let content = surface.content_rect;
+                for row in 0..usize::from(content.h) {
+                    for col in 0..usize::from(content.w) {
+                        assert_eq!(
+                            shown(
+                                host.grid(),
+                                usize::from(content.y) + row,
+                                usize::from(content.x) + col
+                            ),
+                            shown(grid, row, col),
+                            "stacked frame {index} pane {pane_id}: host differs at row {row} col {col}"
+                        );
+                    }
+                }
+            }
+        }
+        scrolled
+    };
+
+    let stacked_both = run_stacked(Vec::new());
+    let top_graphic = DamageRect::new(4, 1, 12, 4);
+    let stacked_bottom_only = run_stacked(vec![top_graphic]);
+    let bottom_graphic = DamageRect::new(4, pane_height + 2, 12, 4);
+    let stacked_neither = run_stacked(vec![top_graphic, bottom_graphic]);
+
+    assert!(stacked_both > 0);
+    assert!(
+        stacked_bottom_only > 0 && stacked_bottom_only < stacked_both,
+        "covering only top pane should keep hardware scroll on bottom pane \
+         (bottom_only={stacked_bottom_only}, both={stacked_both})"
+    );
+    assert_eq!(stacked_neither, 0);
 }
 
 /// Decorated panes show their borders and titles on the host after every frame, while the

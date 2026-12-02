@@ -12,7 +12,7 @@ pub use bmux_attach_pipeline::{
     PaneRenderBuffer, PaneScrollbackView, PaneScrollbackViews, ScrollbackPin,
 };
 use bmux_attach_pipeline::{
-    FrameDamage, RetainedCompositor, RetainedFocusState, RetainedPointerRouter,
+    DamageRect, FrameDamage, RetainedCompositor, RetainedFocusState, RetainedPointerRouter,
     TerminalGraphicsCache,
 };
 use bmux_attach_view_protocol::AttachLocalPresentationSnapshot;
@@ -681,7 +681,9 @@ pub struct AttachViewState {
     pub pane_scrollback: PaneScrollbackViews,
     pub(super) decoded_history: std::collections::BTreeMap<
         Uuid,
-        std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>,
+        std::sync::Arc<
+            switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>,
+        >,
     >,
     pub(super) scroll_started: std::collections::BTreeMap<Uuid, (Instant, Instant)>,
     pub(super) scroll_boundary: std::collections::BTreeMap<Uuid, super::scrollback_fetch::Boundary>,
@@ -1339,6 +1341,10 @@ impl AttachViewState {
     /// Whether graphics are, or were last frame, on the host terminal: pane rows must then not
     /// be moved there, since moving them would move or orphan the graphics.
     #[must_use]
+    #[allow(
+        dead_code,
+        reason = "preserved alongside per-rect host_graphic_rects for callers needing a global check"
+    )]
     #[cfg_attr(
         not(any(
             feature = "image-sixel",
@@ -1370,6 +1376,90 @@ impl AttachViewState {
         }
     }
 
+    /// Screen rects occupied by graphics that are, or were last frame, on the host terminal.
+    ///
+    /// Includes committed placements in the presenter's image scene, cached extension graphic
+    /// overlays, and inline pane images about to be presented for visible surfaces in `scene`.
+    /// Moving rows inside any of these rects on the host terminal would move or orphan the
+    /// graphics; panes whose content does not intersect any returned rect may still use hardware
+    /// scroll regions.
+    #[must_use]
+    #[cfg_attr(
+        not(any(
+            feature = "image-sixel",
+            feature = "image-kitty",
+            feature = "image-iterm2"
+        )),
+        expect(
+            clippy::unused_self,
+            clippy::missing_const_for_fn,
+            reason = "graphics exist only with an image protocol"
+        )
+    )]
+    pub fn host_graphic_rects(&self, scene: &AttachScene) -> Vec<DamageRect> {
+        #[cfg(any(
+            feature = "image-sixel",
+            feature = "image-kitty",
+            feature = "image-iterm2"
+        ))]
+        {
+            let mut rects = Vec::new();
+            for placement in self.terminal_presenter.image_scene().placements() {
+                let rect = placement.clip.intersection(placement.destination);
+                if rect.width > 0 && rect.height > 0 {
+                    rects.push(DamageRect::new(rect.x, rect.y, rect.width, rect.height));
+                }
+            }
+            for entry in self.terminal_graphics_cache.values() {
+                let rect = entry.placement.cell_rect;
+                if rect.w > 0 && rect.h > 0 {
+                    rects.push(DamageRect::new(rect.x, rect.y, rect.w, rect.h));
+                }
+            }
+            for surface in &scene.surfaces {
+                let Some(pane) = surface.pane_id else {
+                    continue;
+                };
+                if !surface.visible {
+                    continue;
+                }
+                let content = bmux_tui::geometry::Rect::new(
+                    surface.content_rect.x,
+                    surface.content_rect.y,
+                    surface.content_rect.w,
+                    surface.content_rect.h,
+                );
+                for image in self.presented_images(pane) {
+                    let destination = bmux_tui::geometry::Rect::new(
+                        content.x.saturating_add(image.position_col),
+                        content.y.saturating_add(image.position_row),
+                        image.cell_cols,
+                        image.cell_rows,
+                    );
+                    let clipped = destination.intersection(content);
+                    if clipped.width > 0 && clipped.height > 0 {
+                        rects.push(DamageRect::new(
+                            clipped.x,
+                            clipped.y,
+                            clipped.width,
+                            clipped.height,
+                        ));
+                    }
+                }
+            }
+            rects
+        }
+        #[cfg(not(any(
+            feature = "image-sixel",
+            feature = "image-kitty",
+            feature = "image-iterm2"
+        )))]
+        {
+            let _ = scene;
+            Vec::new()
+        }
+    }
+
     /// Whether the *focused* pane is in scrollback.
     ///
     /// This derives the UI-level "scroll mode" from the focused pane rather
@@ -1386,7 +1476,8 @@ impl AttachViewState {
     pub(super) fn history_cache_for(
         &mut self,
         pane: Uuid,
-    ) -> std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>> {
+    ) -> std::sync::Arc<switchy_async::sync::Mutex<crate::pane_runtime_client::CapturedHistoryCache>>
+    {
         const RESIDENT_ALLOWANCE: usize = 96 * 1024 * 1024;
         let mut charges = self
             .decoded_history

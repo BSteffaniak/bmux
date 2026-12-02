@@ -1609,6 +1609,42 @@ impl RetainedCompositor {
             .collect()
     }
 
+    /// Clipped painted surfaces that are not pane content and sit above pane content they
+    /// overlap, opaque or not. Moving rows inside any of these rects on the host terminal
+    /// would move what is drawn over them.
+    #[must_use]
+    pub fn content_covering_rects(&self) -> Vec<DamageRect> {
+        let content = self
+            .surfaces
+            .values()
+            .filter(|surface| matches!(surface.payload, RetainedSurfacePayload::Content { .. }))
+            .collect::<Vec<_>>();
+        self.ordered_surfaces()
+            .into_iter()
+            .filter(|surface| !matches!(surface.payload, RetainedSurfacePayload::Content { .. }))
+            .filter_map(|surface| {
+                let rect = surface.paint_rect()?;
+                content
+                    .iter()
+                    .any(|source| {
+                        surface.z_key() > source.z_key()
+                            && intersect_rects(rect, source.content_rect.unwrap_or(source.rect))
+                                .is_some()
+                    })
+                    .then_some(rect)
+            })
+            .collect()
+    }
+
+    /// Whether any painted surface that is not pane content sits above pane content it
+    /// overlaps, opaque or not, and intersects `rect`.
+    #[must_use]
+    pub fn covers_rect(&self, rect: DamageRect) -> bool {
+        self.content_covering_rects()
+            .into_iter()
+            .any(|cover| intersect_rects(cover, rect).is_some())
+    }
+
     /// Whether any painted surface that is not pane content sits above pane content it
     /// overlaps, opaque or not. While one does, pane rows must not be moved on the host terminal,
     /// since moving them would move what is drawn over them.
@@ -3573,6 +3609,53 @@ mod tests {
         let underlay =
             RetainedSurface::builder(Uuid::from_u128(5), DamageRect::new(0, 0, 80, 24)).build();
         assert!(!compositor(vec![underlay]).covers_content());
+    }
+
+    #[test]
+    fn covers_rect_isolates_uncovered_panes() {
+        let left_content = DamageRect::new(1, 1, 38, 21);
+        let right_content = DamageRect::new(41, 1, 38, 21);
+        let left_pane = RetainedSurface::with_payload(
+            Uuid::from_u128(1),
+            DamageRect::new(0, 0, 40, 23),
+            10,
+            0,
+            RetainedOpacity::Opaque,
+            RetainedSurfacePayload::Content {
+                content_id: Uuid::from_u128(1),
+            },
+        )
+        .with_content_rect(left_content);
+        let right_pane = RetainedSurface::with_payload(
+            Uuid::from_u128(2),
+            DamageRect::new(40, 0, 40, 23),
+            10,
+            0,
+            RetainedOpacity::Opaque,
+            RetainedSurfacePayload::Content {
+                content_id: Uuid::from_u128(2),
+            },
+        )
+        .with_content_rect(right_content);
+        let popup_left = RetainedSurface::builder(Uuid::from_u128(3), DamageRect::new(5, 4, 20, 8))
+            .layer(100)
+            .build();
+        let status = RetainedSurface::builder(Uuid::from_u128(4), DamageRect::new(0, 23, 80, 1))
+            .layer(100)
+            .build();
+        let mut compositor = RetainedCompositor::new();
+        compositor.replace_surfaces(
+            vec![left_pane, right_pane, popup_left, status],
+            DamageRect::new(0, 0, 80, 24),
+            DamageCoalescingPolicy::default(),
+        );
+        assert!(compositor.covers_content());
+        assert_eq!(
+            compositor.content_covering_rects(),
+            vec![DamageRect::new(5, 4, 20, 8)]
+        );
+        assert!(compositor.covers_rect(left_content));
+        assert!(!compositor.covers_rect(right_content));
     }
 
     #[test]
