@@ -225,7 +225,7 @@ fn maybe_log_presence_stats(
     if !cache.projections.is_multiple_of(PRESENCE_STATS_LOG_EVERY) {
         return;
     }
-    tracing::debug!(
+    switchy_log::debug!(
         request_id = %request.id,
         adapter = %request.adapter,
         surface_id = %surface.surface_id(),
@@ -341,7 +341,7 @@ impl AttachVisualAdapter for PresenceBitsetAdapter {
 /// registry. Nothing is registered process-wide.
 pub fn register_into(registry: &VisualAdapterRegistry) {
     registry.register(Arc::new(PresenceBitsetAdapter));
-    tracing::debug!(
+    switchy_log::debug!(
         adapter = PRESENCE_BITSET_ADAPTER_ID,
         "registered visual adapter"
     );

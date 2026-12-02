@@ -89,7 +89,7 @@ impl DriverThread {
                         retained_pins: self.pins.strong_count(),
                         unfinished: bmux_plugin_runtime::unfinished_instances(),
                     };
-                    tracing::error!(%error, "primary runtime shutdown bound exceeded");
+                    switchy_log::error!(%error, "primary runtime shutdown bound exceeded");
                     // Dropping the join handle detaches the driver thread, which
                     // keeps owning the runtime until process exit.
                     return Err(error);
@@ -97,7 +97,7 @@ impl DriverThread {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     let retained = self.pins.strong_count();
                     let waited = started.elapsed().as_secs();
-                    tracing::warn!(
+                    switchy_log::warn!(
                         retained_pins = retained,
                         waited_secs = waited,
                         bound_secs = bound.as_secs(),

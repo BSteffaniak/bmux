@@ -872,7 +872,7 @@ impl ClusterAttachSession {
                     INPUT_RETRY_DELAYS.len()
                 )));
             };
-            tracing::warn!(
+            switchy_log::warn!(
                 stream = batch.stream_id.as_str(),
                 bytes = batch.data.len(),
                 retry_in_ms = delay.as_millis(),

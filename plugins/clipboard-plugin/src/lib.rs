@@ -55,7 +55,7 @@ impl Plugin for ClipboardPlugin {
 impl ClipboardPlugin {
     /// Refuse a cancelled invocation before any clipboard effect, and enter
     /// the operation's tracing span.
-    fn begin(cx: &Call, interface_id: &str, operation: &str) -> author::Result<tracing::Span> {
+    fn begin(cx: &Call, interface_id: &str, operation: &str) -> author::Result<switchy_log::Span> {
         if cx
             .cancellation()
             .is_some_and(bmux_plugin_sdk::ServiceCancellation::is_cancelled)
@@ -64,7 +64,7 @@ impl ClipboardPlugin {
                 "clipboard invocation cancelled",
             ));
         }
-        Ok(tracing::debug_span!(
+        Ok(switchy_log::debug_span!(
             "clipboard_plugin_service",
             bmux.component = "clipboard.remote_sync",
             bmux.operation = %operation,
@@ -91,7 +91,7 @@ impl clipboard_write::v1::ClipboardWrite for ClipboardPlugin {
     async fn copy_text(&self, cx: &Call, text: String) -> author::Result<()> {
         let span = Self::begin(cx, "clipboard-write/v1", "copy_text")?;
         let _guard = span.enter();
-        tracing::debug!("clipboard copy_text invoked");
+        switchy_log::debug!("clipboard copy_text invoked");
         bmux_clipboard::copy_text(&text).map_err(map_clipboard_error)
     }
 
@@ -99,7 +99,7 @@ impl clipboard_write::v1::ClipboardWrite for ClipboardPlugin {
     async fn copy_image_png(&self, cx: &Call, bytes: Vec<u8>) -> author::Result<()> {
         let span = Self::begin(cx, "clipboard-write/v1", "copy_image_png")?;
         let _guard = span.enter();
-        tracing::debug!(bytes_len = bytes.len(), "clipboard copy_image_png invoked");
+        switchy_log::debug!(bytes_len = bytes.len(), "clipboard copy_image_png invoked");
         bmux_clipboard::copy_png_image(&bytes).map_err(map_clipboard_error)
     }
 }
@@ -113,7 +113,7 @@ impl clipboard_read::v1::ClipboardRead for ClipboardPlugin {
     ) -> author::Result<ClipboardPayload> {
         let span = Self::begin(cx, "clipboard-read/v1", "read_payload")?;
         let _guard = span.enter();
-        tracing::debug!(prefer_image, "clipboard read_payload invoked");
+        switchy_log::debug!(prefer_image, "clipboard read_payload invoked");
         let payload = bmux_clipboard::read_payload(prefer_image).map_err(map_clipboard_error)?;
         Ok(payload_from_os(payload))
     }
@@ -130,7 +130,7 @@ impl clipboard_remote_sync_v1::v1::ClipboardRemoteSync for ClipboardPlugin {
     ) -> author::Result<MaterializedV1> {
         let span = Self::begin(cx, "clipboard-remote-sync/v1", "materialize_payload")?;
         let _guard = span.enter();
-        tracing::debug!(mime = %mime, bytes_len = bytes.len(), "clipboard materialize_payload v1 invoked");
+        switchy_log::debug!(mime = %mime, bytes_len = bytes.len(), "clipboard materialize_payload v1 invoked");
         let materialized = self.materialize(&PayloadV2 {
             mime,
             bytes,
@@ -159,7 +159,7 @@ impl clipboard_remote_sync_v2::v2::ClipboardRemoteSync for ClipboardPlugin {
     ) -> author::Result<Materialized> {
         let span = Self::begin(cx, "clipboard-remote-sync/v2", "materialize_payload")?;
         let _guard = span.enter();
-        tracing::debug!(mime = %mime, bytes_len = bytes.len(), source = %source, attempts = %attempts, "clipboard materialize_payload v2 invoked");
+        switchy_log::debug!(mime = %mime, bytes_len = bytes.len(), source = %source, attempts = %attempts, "clipboard materialize_payload v2 invoked");
         self.materialize(&PayloadV2 {
             mime,
             bytes,
@@ -204,7 +204,7 @@ fn materialize_payload(payload: &PayloadV2, state_dir: &str) -> Result<Materiali
                 .clone()
                 .unwrap_or_else(|| String::from_utf8_lossy(&payload.bytes).into_owned());
             bmux_clipboard::copy_text(&text).map_err(|error| error.to_string())?;
-            tracing::info!(
+            switchy_log::info!(
                 bytes_len = text.len(),
                 source = payload.source.as_str(),
                 attempts = payload.attempts.as_str(),
@@ -229,11 +229,11 @@ fn materialize_payload(payload: &PayloadV2, state_dir: &str) -> Result<Materiali
             let (clipboard_written, warning) = match bmux_clipboard::copy_png_image(&payload.bytes)
             {
                 Ok(()) => {
-                    tracing::info!(path = %path.display(), bytes_len = payload.bytes.len(), source = payload.source.as_str(), attempts = payload.attempts.as_str(), clipboard_written = true, "clipboard image materialized and copied");
+                    switchy_log::info!(path = %path.display(), bytes_len = payload.bytes.len(), source = payload.source.as_str(), attempts = payload.attempts.as_str(), clipboard_written = true, "clipboard image materialized and copied");
                     (true, None)
                 }
                 Err(error) => {
-                    tracing::warn!(path = %path.display(), error = %error, source = payload.source.as_str(), attempts = payload.attempts.as_str(), clipboard_written = false, "clipboard image materialized but OS clipboard write failed");
+                    switchy_log::warn!(path = %path.display(), error = %error, source = payload.source.as_str(), attempts = payload.attempts.as_str(), clipboard_written = false, "clipboard image materialized but OS clipboard write failed");
                     (false, Some(error.to_string()))
                 }
             };

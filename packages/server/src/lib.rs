@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use switchy_uuid::Uuid;
-use tracing::{Instrument as _, debug, info, warn};
+use switchy_log::{Instrument as _, debug, info, warn};
 
 use bmux_performance_state::{
     PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsHandle,
@@ -2267,7 +2267,7 @@ impl BmuxServer {
                 let encoded = match serde_json::to_vec(payload.as_ref()) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        tracing::warn!(
+                        switchy_log::warn!(
                             kind = %kind_string,
                             error = %error,
                             "failed encoding plugin bus event payload; dropping",
@@ -2280,7 +2280,7 @@ impl BmuxServer {
                     payload: encoded,
                 };
                 if let Err(error) = emit_event(&state, event) {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind_string,
                         error = %error,
                         "failed emitting forwarded plugin bus event",
@@ -2338,7 +2338,7 @@ impl BmuxServer {
                 let encoded = match serde_json::to_vec(current.as_ref()) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        tracing::warn!(
+                        switchy_log::warn!(
                             kind = %replay_kind_string,
                             error = %error,
                             "failed encoding retained plugin bus state for client replay",
@@ -2367,7 +2367,7 @@ impl BmuxServer {
                 let encoded = match serde_json::to_vec(snapshot.as_ref()) {
                     Ok(bytes) => bytes,
                     Err(error) => {
-                        tracing::warn!(
+                        switchy_log::warn!(
                             kind = %kind_string,
                             error = %error,
                             "failed encoding plugin bus state payload; dropping",
@@ -2380,7 +2380,7 @@ impl BmuxServer {
                     payload: encoded,
                 };
                 if let Err(error) = emit_event(&state_ref, event) {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind_string,
                         error = %error,
                         "failed emitting forwarded plugin bus state event",
@@ -2441,7 +2441,7 @@ impl BmuxServer {
                 let (initial, mut rx) = match subscription {
                     Ok(subscribed) => subscribed,
                     Err(error) => {
-                        tracing::warn!(
+                        switchy_log::warn!(
                             kind = %kind_string,
                             error = %error,
                             "plugin bus kind is not a serialized state channel; not forwarding",
@@ -4217,7 +4217,7 @@ fn forward_json_state(state: &Arc<ServerState>, kind: &str, value: &serde_json::
         payload,
     };
     if let Err(error) = emit_event(state, event) {
-        tracing::warn!(%kind, %error, "failed emitting forwarded plugin bus state event");
+        switchy_log::warn!(%kind, %error, "failed emitting forwarded plugin bus state event");
     }
 }
 
@@ -4581,7 +4581,7 @@ async fn dispatch_request(
             // log at default levels. Enable queries with
             // `RUST_LOG=bmux_server::invoke_service=trace`.
             let span = match kind {
-                bmux_ipc::InvokeServiceKind::Command => tracing::info_span!(
+                bmux_ipc::InvokeServiceKind::Command => switchy_log::info_span!(
                     target: "bmux_server::invoke_service",
                     "invoke_service",
                     capability = %capability,
@@ -4590,7 +4590,7 @@ async fn dispatch_request(
                     kind = "command",
                     client_id = ?client_id,
                 ),
-                bmux_ipc::InvokeServiceKind::Query => tracing::trace_span!(
+                bmux_ipc::InvokeServiceKind::Query => switchy_log::trace_span!(
                     target: "bmux_server::invoke_service",
                     "invoke_service",
                     capability = %capability,
@@ -4616,7 +4616,7 @@ async fn dispatch_request(
                 // number of mutating calls?" without dragging in the
                 // query noise.
                 if matches!(kind, bmux_ipc::InvokeServiceKind::Command) {
-                    tracing::info!(
+                    switchy_log::info!(
                         target: "bmux_server::invoke_service",
                         capability = %capability,
                         interface = %interface_id,
@@ -4724,7 +4724,7 @@ async fn dispatch_request(
                     } else {
                         "degraded"
                     };
-                    tracing::warn!(
+                    switchy_log::warn!(
                         target: "bmux_server::invoke_service",
                         capability = %capability,
                         interface = %interface_id,
@@ -4747,7 +4747,7 @@ async fn dispatch_request(
                         Response::Err(err) if err.code == ErrorCode::NotFound => "err:not_found",
                         Response::Err(_) => "err:internal",
                     };
-                    tracing::info!(
+                    switchy_log::info!(
                         target: "bmux_server::invoke_service",
                         capability = %capability,
                         interface = %interface_id,

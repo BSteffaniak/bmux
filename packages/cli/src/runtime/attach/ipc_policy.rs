@@ -199,11 +199,11 @@ pub fn absorb_attach_failure(
     }
     match failure {
         AttachIpcFailure::Gone => {
-            tracing::info!(op = op.label(), error = %format!("{error:#}"), "attach.failure.gone");
+            switchy_log::info!(op = op.label(), error = %format!("{error:#}"), "attach.failure.gone");
             AttachFailureDisposition::Exit(AttachExitReason::StreamClosed)
         }
         AttachIpcFailure::ConnectionLost => {
-            tracing::warn!(op = op.label(), error = %format!("{error:#}"), "attach.failure.connection_lost");
+            switchy_log::warn!(op = op.label(), error = %format!("{error:#}"), "attach.failure.connection_lost");
             AttachFailureDisposition::Exit(AttachExitReason::ConnectionLost)
         }
         AttachIpcFailure::Local => AttachFailureDisposition::Fatal(error),
@@ -213,7 +213,7 @@ pub fn absorb_attach_failure(
             let in_a_row = view_state.link.note_transient(now);
             if view_state.link.presumed_lost(now) {
                 // A network path that died silently: reconnect in place.
-                tracing::warn!(op = op.label(), in_a_row, liveness = ?view_state.link.liveness, error = %format!("{error:#}"), "attach.failure.presumed_lost");
+                switchy_log::warn!(op = op.label(), in_a_row, liveness = ?view_state.link.liveness, error = %format!("{error:#}"), "attach.failure.presumed_lost");
                 return AttachFailureDisposition::Exit(AttachExitReason::ConnectionLost);
             }
             view_state.link.request_resync();
@@ -227,7 +227,7 @@ pub fn absorb_attach_failure(
             } else {
                 format!("server slow: {op} timed out; {consequence}")
             };
-            tracing::warn!(op = op.label(), in_a_row, error = %format!("{error:#}"), "attach.failure.transient");
+            switchy_log::warn!(op = op.label(), in_a_row, error = %format!("{error:#}"), "attach.failure.transient");
             view_state.set_transient_status(message, Instant::now(), ATTACH_FAILURE_STATUS_TTL);
             AttachFailureDisposition::Continue
         }
@@ -242,7 +242,7 @@ pub fn absorb_attach_failure(
             } else {
                 ""
             };
-            tracing::warn!(op = op.label(), ?failure, error = %format!("{error:#}"), "attach.failure.reported");
+            switchy_log::warn!(op = op.label(), ?failure, error = %format!("{error:#}"), "attach.failure.reported");
             view_state.set_transient_status(
                 format!("{op} failed: {}{suffix}", failure_text(&error)),
                 Instant::now(),

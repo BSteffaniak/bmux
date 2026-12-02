@@ -15,7 +15,7 @@ switchy_async = { workspace = true, features = ["io", "macros", "net", "process"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true, features = ["std"] }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]

@@ -235,7 +235,7 @@ pub(super) fn publish_scene(
         sink.0.wake(recipient).map_err(|error| format!("{error:?}"))
     });
     if let Err(error) = result {
-        tracing::warn!(%recipient, %error, "private decoration scene delivery failed; the scene remains queryable");
+        switchy_log::warn!(%recipient, %error, "private decoration scene delivery failed; the scene remains queryable");
     }
 }
 

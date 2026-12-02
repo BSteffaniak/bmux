@@ -15,7 +15,7 @@ use bmux_snapshot_runtime::{
     SnapshotOrchestratorError, SnapshotOrchestratorResult, SnapshotStatusReport,
     StatefulPluginRegistry,
 };
-use tracing::warn;
+use switchy_log::warn;
 
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 

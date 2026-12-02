@@ -17,7 +17,7 @@ bmux_ipc                  = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
-tracing                   = { workspace = true }
+switchy_log               = { workspace = true }
 
 [package.metadata.cargo-machete]
 # The generated BPDL providers reference the IPC crate; cargo-machete

@@ -29,7 +29,7 @@ pub(in crate::runtime) fn register_plugin_provider(provider: Arc<dyn AttachProvi
             }
         }
         Err(AttachProviderRegistrationError::DuplicateId { .. }) => {}
-        Err(error) => tracing::warn!(%error, "plugin attach provider rejected"),
+        Err(error) => switchy_log::warn!(%error, "plugin attach provider rejected"),
     }
 }
 

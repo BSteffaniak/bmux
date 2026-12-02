@@ -21,7 +21,7 @@ bmux_recording_protocol      = { workspace = true }
 bmux_recording_runtime       = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true, features = ["std"] }
-tracing                      = { workspace = true, features = ["std"] }
+switchy_log                  = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["native", "serde"] }
 
 [package.metadata.cargo-machete]

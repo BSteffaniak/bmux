@@ -382,7 +382,7 @@ impl PlugRtHost {
         drop(self.runtime.spawn_blocking(move || {
             let _ticket = ticket;
             if job.run() == RT_PANICKED {
-                tracing::warn!(plugin = %label, job = %name, "plugin blocking job panicked");
+                switchy_log::warn!(plugin = %label, job = %name, "plugin blocking job panicked");
             }
         }));
         if !out.is_null() {
@@ -435,7 +435,7 @@ impl Future for HostTask {
         });
         let elapsed = started.elapsed();
         if elapsed >= SLOW_POLL {
-            tracing::warn!(
+            switchy_log::warn!(
                 plugin = %this.host.label,
                 task = %this.name,
                 micros = elapsed.as_micros(),
@@ -446,11 +446,11 @@ impl Future for HostTask {
             RT_PENDING => Poll::Pending,
             RT_READY => Poll::Ready(()),
             RT_PANICKED => {
-                tracing::warn!(plugin = %this.host.label, task = %this.name, "plugin task panicked");
+                switchy_log::warn!(plugin = %this.host.label, task = %this.name, "plugin task panicked");
                 Poll::Ready(())
             }
             other => {
-                tracing::warn!(plugin = %this.host.label, task = %this.name, status = other, "invalid plugin task poll status");
+                switchy_log::warn!(plugin = %this.host.label, task = %this.name, status = other, "invalid plugin task poll status");
                 Poll::Ready(())
             }
         }
@@ -580,7 +580,7 @@ fn event_status(result: Result<(), EventPortError>) -> RtStatus {
         Err(EventPortError::Closed) => RT_CLOSED,
         Err(EventPortError::Unsupported) => RT_UNSUPPORTED,
         Err(EventPortError::Rejected(reason)) => {
-            tracing::debug!(%reason, "plugin event port operation rejected");
+            switchy_log::debug!(%reason, "plugin event port operation rejected");
             RT_INVALID
         }
     }

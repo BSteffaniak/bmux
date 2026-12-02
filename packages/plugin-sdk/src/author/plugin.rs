@@ -832,7 +832,7 @@ struct Unbound;
 
 impl EventEmitter for Unbound {
     fn emit(&self, kind: &PluginEventKind, _: EventDelivery, _: Vec<u8>) -> Result<()> {
-        tracing::debug!(
+        switchy_log::debug!(
             kind = kind.as_str(),
             "event dropped: no host event bus is bound"
         );

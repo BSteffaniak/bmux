@@ -39,21 +39,21 @@ pub(super) async fn fetch_server_status(
             match switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await {
                 Ok(Ok(status)) => Ok(Some(status)),
                 Ok(Err(error)) => {
-                    tracing::debug!(%error, "server status request failed");
+                    switchy_log::debug!(%error, "server status request failed");
                     Ok(None)
                 }
                 Err(error) => {
-                    tracing::debug!(%error, "server status request timed out");
+                    switchy_log::debug!(%error, "server status request timed out");
                     Ok(None)
                 }
             }
         }
         Ok(Err(error)) => {
-            tracing::debug!(%error, "server status connection failed");
+            switchy_log::debug!(%error, "server status connection failed");
             Ok(None)
         }
         Err(error) => {
-            tracing::debug!(%error, "server status connection timed out");
+            switchy_log::debug!(%error, "server status connection timed out");
             Ok(None)
         }
     }

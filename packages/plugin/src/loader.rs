@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use std::{io::ErrorKind, os::unix::process::ExitStatusExt};
 #[cfg(windows)]
 use std::{io::ErrorKind, os::windows::process::ExitStatusExt};
-use tracing::{debug, warn};
+use switchy_log::{debug, warn};
 
 const KERNEL_STATUS_OK: i32 = 0;
 const KERNEL_STATUS_BUFFER_TOO_SMALL: i32 = 4;

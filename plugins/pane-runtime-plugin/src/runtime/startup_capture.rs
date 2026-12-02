@@ -44,7 +44,7 @@ impl Drop for CaptureOwner {
                     .await
                     .unwrap_or_else(|error| Err(error.to_string()))
                 {
-                    tracing::error!(%error, "cancelled startup capture cleanup failed");
+                    switchy_log::error!(%error, "cancelled startup capture cleanup failed");
                 }
             });
         }
@@ -144,7 +144,7 @@ pub(super) fn start_captured(
                 if done {
                     #[cfg(test)]
                     eprintln!("startup raw capture boundary: eof={} error={:?}", chunk.as_ref().is_ok_and(Vec::is_empty), chunk.as_ref().err());
-                    tracing::debug!(eof = chunk.as_ref().is_ok_and(Vec::is_empty), error = ?chunk.as_ref().err(), "startup raw capture reached terminal read boundary");
+                    switchy_log::debug!(eof = chunk.as_ref().is_ok_and(Vec::is_empty), error = ?chunk.as_ref().err(), "startup raw capture reached terminal read boundary");
                 }
                 if sender.send(chunk.map(|bytes| StartupChunk { bytes, ticket: None })).is_err() || done {
                     break;
@@ -287,7 +287,7 @@ pub(super) async fn acknowledge_cleanup(
         .map_err(|error| format!("startup capture join failed: {error}"))
         .and_then(std::convert::identity);
     if let Err(error) = host.shutdown_progress().advance("startup capture settled") {
-        tracing::warn!(%error, "shutdown progress publication failed");
+        switchy_log::warn!(%error, "shutdown progress publication failed");
     }
     let result = match (previous.unwrap_or(Ok(())), capture_result) {
         (Ok(()), capture) => capture,

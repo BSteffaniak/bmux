@@ -52,7 +52,7 @@ pub(crate) fn register(sid: i32, master_fd: Option<i32>) -> Option<Registration>
             return Some(Registration(slot));
         }
     }
-    tracing::warn!(sid, "pane crash-guard table is full");
+    switchy_log::warn!(sid, "pane crash-guard table is full");
     None
 }
 
@@ -73,7 +73,7 @@ fn install() {
             if unsafe { libc::sigaction(libc::SIGABRT, &raw const action, std::ptr::null_mut()) }
                 != 0
             {
-                tracing::warn!(
+                switchy_log::warn!(
                     error = %std::io::Error::last_os_error(),
                     "pane crash guard could not hook SIGABRT"
                 );
@@ -81,7 +81,7 @@ fn install() {
         }
         // SAFETY: registering a plain function pointer.
         if unsafe { libc::atexit(on_exit) } != 0 {
-            tracing::warn!("pane crash guard could not register an exit hook");
+            switchy_log::warn!("pane crash guard could not register an exit hook");
         }
     });
 }

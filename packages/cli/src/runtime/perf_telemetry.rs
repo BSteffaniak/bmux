@@ -278,7 +278,7 @@ impl PerfEventEmitter {
             self.unlogged_emit_failures = self.unlogged_emit_failures.saturating_add(1);
             return;
         }
-        tracing::warn!(
+        switchy_log::warn!(
             event_name,
             suppressed = self.unlogged_emit_failures,
             error = %format!("{error:#}"),

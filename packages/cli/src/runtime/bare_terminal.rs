@@ -68,7 +68,7 @@ impl Listener {
         loop {
             let mut stream = self.listener.accept().await?;
             if let Err(error) = serve_attachment(&mut stream, shell, &mut execution).await {
-                tracing::debug!(%error, "local terminal disconnected");
+                switchy_log::debug!(%error, "local terminal disconnected");
             }
         }
     }

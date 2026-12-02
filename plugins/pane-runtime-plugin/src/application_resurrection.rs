@@ -133,7 +133,7 @@ impl Launch {
             self.key.clone(),
             self.endpoint.clone(),
         )) {
-            tracing::warn!(%error, "failed closing resurrection endpoint");
+            switchy_log::warn!(%error, "failed closing resurrection endpoint");
         }
     }
 }

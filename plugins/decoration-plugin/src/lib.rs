@@ -518,7 +518,7 @@ fn handle_attach_input_event(state: &mut State, event: AttachInputEvent) -> Atta
                 record_script_perf(state, "input", outcome.duration);
             }
             Err(error) => {
-                tracing::warn!(target: "decoration.script", error = %error, "decoration script input invocation failed");
+                switchy_log::warn!(target: "decoration.script", error = %error, "decoration script input invocation failed");
             }
         }
     }
@@ -539,7 +539,7 @@ fn handle_attach_input_event(state: &mut State, event: AttachInputEvent) -> Atta
                 record_component_script_perf(component, "input", outcome.duration, frame_budget);
             }
             Err(error) => {
-                tracing::warn!(
+                switchy_log::warn!(
                     target: "decoration.script",
                     component_id = %component.id,
                     error = %error,
@@ -883,7 +883,7 @@ fn merge_script_paint_commands(
         let outcome = match backend.invoke(&message) {
             Ok(o) => o,
             Err(e) => {
-                tracing::warn!(
+                switchy_log::warn!(
                     target: "decoration.script",
                     error = %e,
                     "decoration script event invocation failed",
@@ -911,7 +911,7 @@ fn merge_script_paint_commands(
     let outcome = match backend.invoke(&render) {
         Ok(outcome) => outcome,
         Err(error) => {
-            tracing::warn!(
+            switchy_log::warn!(
                 target: "decoration.script",
                 error = %error,
                 "decoration script render invocation failed",
@@ -922,7 +922,7 @@ fn merge_script_paint_commands(
     record_script_perf(state, "render", outcome.duration);
     for (pane_id, commands) in outcome.surfaces {
         let Ok(pane_id) = pane_id.parse::<Uuid>() else {
-            tracing::warn!(target: "decoration.script", pane_id, "script returned unknown pane id");
+            switchy_log::warn!(target: "decoration.script", pane_id, "script returned unknown pane id");
             continue;
         };
         commands_merged += commands.len();
@@ -933,7 +933,7 @@ fn merge_script_paint_commands(
     }
 
     if is_first_frame {
-        tracing::debug!(
+        switchy_log::debug!(
             geometry_count = geometry_count,
             invoked = invoked,
             commands_merged = commands_merged,
@@ -942,7 +942,7 @@ fn merge_script_paint_commands(
     }
     if !state.script_first_invoke_logged && invoked > 0 {
         state.script_first_invoke_logged = true;
-        tracing::debug!(
+        switchy_log::debug!(
             geometry_count = geometry_count,
             invoked = invoked,
             commands_merged = commands_merged,
@@ -1023,7 +1023,7 @@ fn merge_component_paint_commands_for_id(
             let outcome = match backend.invoke(&message) {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         target: "decoration.script",
                         component_id,
                         error = %error,
@@ -1067,7 +1067,7 @@ fn merge_component_paint_commands_for_id(
     let outcome = match backend.invoke(&render) {
         Ok(outcome) => outcome,
         Err(error) => {
-            tracing::warn!(
+            switchy_log::warn!(
                 target: "decoration.script",
                 component_id,
                 error = %error,
@@ -1079,7 +1079,7 @@ fn merge_component_paint_commands_for_id(
     record_component_script_perf(component, "render", outcome.duration, frame_budget);
     for (pane_id, mut commands) in outcome.surfaces {
         let Ok(pane_id) = pane_id.parse::<Uuid>() else {
-            tracing::warn!(target: "decoration.script", pane_id, component_id, "component returned unknown pane id");
+            switchy_log::warn!(target: "decoration.script", pane_id, component_id, "component returned unknown pane id");
             continue;
         };
         normalize_component_command_z(&mut commands, order_index);
@@ -1128,7 +1128,7 @@ fn record_component_script_perf(
     if let Some(tracker) = component.script_perf.as_ref()
         && let Some(msg) = tracker.record(duration)
     {
-        tracing::warn!(target: "decoration.script", component_id = %component.id, "{msg}");
+        switchy_log::warn!(target: "decoration.script", component_id = %component.id, "{msg}");
     }
 }
 
@@ -1189,7 +1189,7 @@ fn ordered_enabled_component_ids(state: &State) -> Vec<String> {
             .into_iter()
             .filter(|id| !ordered.iter().any(|ordered_id| ordered_id == id))
             .collect::<Vec<_>>();
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             unresolved = ?unresolved,
             "component layering cycle detected; appending unresolved components in id order",
@@ -1319,7 +1319,7 @@ fn record_script_perf(state: &State, invoke_kind: &str, duration: Duration) {
     if let Some(tracker) = state.script_perf.as_ref()
         && let Some(msg) = tracker.record(duration)
     {
-        tracing::warn!(target: "decoration.script", "{msg}");
+        switchy_log::warn!(target: "decoration.script", "{msg}");
     }
 }
 
@@ -1339,7 +1339,7 @@ fn record_script_invoke_health(
     if let Some(frame_budget) = frame_budget
         && duration > frame_budget
     {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             invoke_kind,
             component_id = component_id.unwrap_or("<top-level>"),
@@ -1363,7 +1363,7 @@ fn record_script_invoke_health(
         None
     };
     if let Some(level) = level {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             invoke_kind,
             component_id = component_id.unwrap_or("<top-level>"),
@@ -2073,14 +2073,14 @@ fn spawn_host_subscriber(label: &'static str, task: impl Future<Output = ()> + S
     // Without an activation task handle the subscriber still runs on the
     // host's runtime through plug-rt; plugins never build a runtime.
     if !bmux_plugin_sdk::rt::runtime_available() {
-        tracing::warn!(
+        switchy_log::warn!(
             label,
             "decoration event subscriber needs the host runtime; not started"
         );
         return;
     }
     drop(bmux_plugin_sdk::rt::spawn_named(label, task));
-    tracing::trace!(label, "decoration event subscriber scheduled");
+    switchy_log::trace!(label, "decoration event subscriber scheduled");
 }
 
 #[cfg(test)]
@@ -2115,7 +2115,7 @@ fn spawn_script_state_subscription(
         .as_ref()
         .map(|bus| bus.subscribe_state_json(&event_kind))
     else {
-        tracing::debug!(
+        switchy_log::debug!(
             kind,
             "script state subscription skipped; channel unavailable"
         );
@@ -2163,7 +2163,7 @@ fn spawn_script_state_subscription(
 fn spawn_script_broadcast_subscription(shared: SharedState, kind: &str, generation: u64) {
     let event_kind = plugin_event_kind_from_string(kind.to_string());
     let Some(Ok(mut rx)) = shared.events().map(|bus| bus.subscribe_json(&event_kind)) else {
-        tracing::debug!(
+        switchy_log::debug!(
             kind,
             "script event subscription skipped; channel unavailable"
         );
@@ -2861,7 +2861,7 @@ fn resolve_decoration_script(
                     source,
                 }),
                 Err(err) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         target: "decoration.script",
                         path = ?candidate,
                         error = %err,
@@ -2886,7 +2886,7 @@ fn resolve_decoration_script(
             }
         }
         if let Some((path, err)) = last_error {
-            tracing::warn!(
+            switchy_log::warn!(
                 target: "decoration.script",
                 path = ?path,
                 error = %err,
@@ -2904,7 +2904,7 @@ fn resolve_decoration_script(
             });
         }
     }
-    tracing::warn!(
+    switchy_log::warn!(
         target: "decoration.script",
         script = %trimmed,
         "decoration script not found (neither filesystem path nor bundled name)",
@@ -2952,7 +2952,7 @@ fn activate_instance(
     let _ = send_engine_command_blocking(state, |reply| {
         DecorationEngineCommand::PublishInitialScene { reply }
     });
-    tracing::debug!(
+    switchy_log::debug!(
         theme_loaded = summary_theme_loaded,
         script_loaded = summary_script_loaded,
         "decoration plugin activate complete",
@@ -3493,7 +3493,7 @@ fn compile_script_component_instance(
     let script_path = script.path.clone();
     let backend = crate::scripting::make_backend(host_access);
     if !backend.is_functional() {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             component_id,
             script = ?script.path,
@@ -3507,7 +3507,7 @@ fn compile_script_component_instance(
         };
     }
     if let Err(error) = backend.compile(&script.path, &script.source) {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             component_id,
             script = ?script.path,
@@ -3561,7 +3561,7 @@ fn install_script_backend(
         && state.script_source_hash == Some(source_hash)
         && host_access.service_grants.is_empty()
     {
-        tracing::debug!(
+        switchy_log::debug!(
             script = ?script.path,
             "decoration script unchanged; preserving existing backend",
         );
@@ -3569,7 +3569,7 @@ fn install_script_backend(
     }
     let backend = crate::scripting::make_backend(host_access);
     if !backend.is_functional() {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             script = ?script.path,
             "decoration scripting is not compiled into this build — script will be ignored",
@@ -3577,7 +3577,7 @@ fn install_script_backend(
         return;
     }
     if let Err(err) = backend.compile(&script.path, &script.source) {
-        tracing::warn!(
+        switchy_log::warn!(
             target: "decoration.script",
             script = ?script.path,
             error = %err,
@@ -3596,7 +3596,7 @@ fn install_script_backend(
     ));
     state.script_events.clear();
     state.script_event_subscriptions.clear();
-    tracing::debug!(
+    switchy_log::debug!(
         script = ?script.path,
         backend = state
             .script_backend
@@ -3679,17 +3679,17 @@ fn spawn_pane_runtime_focus_state_subscriber(state: SharedState) {
     );
     let (initial, mut rx) = match subscribe_result {
         Ok(pair) => {
-            tracing::debug!("focus-state subscribe OK");
+            switchy_log::debug!("focus-state subscribe OK");
             pair
         }
         Err(err) => {
-            tracing::warn!(%err, "focus-state subscribe FAILED");
+            switchy_log::warn!(%err, "focus-state subscribe FAILED");
             return;
         }
     };
     // Apply the initial snapshot immediately so scripts see the correct focus
     // before their first render message.
-    tracing::debug!(
+    switchy_log::debug!(
         entries = initial.entries.len(),
         revision = initial.revision,
         "focus-state initial applied"
@@ -3702,7 +3702,7 @@ fn spawn_pane_runtime_focus_state_subscriber(state: SharedState) {
     let task = async move {
         while rx.changed().await.is_ok() {
             let snapshot = rx.borrow().clone();
-            tracing::trace!(
+            switchy_log::trace!(
                 entries = snapshot.entries.len(),
                 revision = snapshot.revision,
                 "focus-state update"
@@ -3714,7 +3714,7 @@ fn spawn_pane_runtime_focus_state_subscriber(state: SharedState) {
                 break;
             }
         }
-        tracing::debug!("focus-state subscriber loop exited");
+        switchy_log::debug!("focus-state subscriber loop exited");
     };
     if let Some(async_handle) = host_async_handle {
         async_handle.spawn_with_name("decoration.focus_state_subscriber", task);
@@ -3764,7 +3764,7 @@ fn apply_focus_state_map(
     }
     let activity_focused_after = state.activity.values().filter(|a| a.focused).count();
     let activity_total = state.activity.len();
-    tracing::trace!(
+    switchy_log::trace!(
         snapshot_focused = snapshot_focused_count,
         changed,
         activity_total,
@@ -3795,11 +3795,11 @@ fn spawn_attach_layout_subscriber(state: SharedState) {
     );
     let (initial, mut rx) = match subscribe_result {
         Ok(pair) => {
-            tracing::debug!("attach-layout subscribe OK");
+            switchy_log::debug!("attach-layout subscribe OK");
             pair
         }
         Err(err) => {
-            tracing::warn!(%err, "attach-layout subscribe FAILED");
+            switchy_log::warn!(%err, "attach-layout subscribe FAILED");
             return;
         }
     };
@@ -3811,7 +3811,7 @@ fn spawn_attach_layout_subscriber(state: SharedState) {
     let task = async move {
         while rx.changed().await.is_ok() {
             let snapshot = rx.borrow().clone();
-            tracing::trace!(
+            switchy_log::trace!(
                 surfaces = snapshot.surfaces.len(),
                 revision = snapshot.revision,
                 "attach-layout update"
@@ -3823,7 +3823,7 @@ fn spawn_attach_layout_subscriber(state: SharedState) {
                 break;
             }
         }
-        tracing::debug!("attach-layout subscriber loop exited");
+        switchy_log::debug!("attach-layout subscriber loop exited");
     };
     if let Some(async_handle) = host_async_handle {
         async_handle.spawn_with_name("decoration.attach_layout_subscriber", task);
@@ -3962,7 +3962,7 @@ fn spawn_visual_projection_subscriber(state: SharedState) {
         decode_visual_projection_batch,
     );
     let Ok((initial, mut rx)) = bus.subscribe_state::<VisualProjectionBatch>(&event_kind) else {
-        tracing::warn!(
+        switchy_log::warn!(
             kind = DECORATION_VISUAL_PROJECTION_KIND,
             "visual projection subscribe failed"
         );

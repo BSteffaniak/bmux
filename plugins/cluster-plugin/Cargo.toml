@@ -43,7 +43,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 toml = { workspace = true }
-tracing = { workspace = true, features = ["std"] }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]

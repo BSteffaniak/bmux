@@ -1194,7 +1194,7 @@ impl TabBarPresentation {
                     break;
                 };
                 if let Err(error) = apply_presentation_update(&owner, update) {
-                    tracing::warn!(%error, "tab-bar publication failed");
+                    switchy_log::warn!(%error, "tab-bar publication failed");
                 }
             }
         });

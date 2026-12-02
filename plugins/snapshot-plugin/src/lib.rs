@@ -44,7 +44,7 @@ use bmux_snapshot_runtime::{
     SnapshotDirtyFlagHandle, SnapshotOrchestratorError, SnapshotOrchestratorHandle,
     StatefulPluginRegistry,
 };
-use tracing::{debug, warn};
+use switchy_log::{debug, warn};
 
 /// Default debounce window when config doesn't supply one.
 const DEFAULT_DEBOUNCE_MS: u64 = 1_000;
@@ -303,7 +303,7 @@ impl SnapshotPlugin {
             let discovery = catalog
                 .discovery()
                 .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-            tracing::warn!(%discovery, "managed snapshot layout ownership and discovery");
+            switchy_log::warn!(%discovery, "managed snapshot layout ownership and discovery");
         }
         // Build the concrete orchestrator.
         let orchestrator = BmuxSnapshotOrchestrator::new(

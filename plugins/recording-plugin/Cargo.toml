@@ -39,7 +39,7 @@ serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 switchy_digest = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true, features = ["std"] }
+switchy_log = { workspace = true }
 ttf-parser = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 

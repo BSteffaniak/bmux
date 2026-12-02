@@ -341,7 +341,7 @@ impl ExternalPresentation {
             && let Err(error) =
                 events.publish_state(&status_items_list::STATE_KIND, store.item_snapshot())
         {
-            tracing::debug!(%error, "tab-bar status item snapshot not published");
+            switchy_log::debug!(%error, "tab-bar status item snapshot not published");
         }
         if store.notification_revision != notification_revision
             && let Err(error) = events.publish_state(
@@ -349,7 +349,7 @@ impl ExternalPresentation {
                 store.notification_snapshot(),
             )
         {
-            tracing::debug!(%error, "tab-bar notification snapshot not published");
+            switchy_log::debug!(%error, "tab-bar notification snapshot not published");
         }
         Ok(result)
     }

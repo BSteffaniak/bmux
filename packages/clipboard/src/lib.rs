@@ -521,7 +521,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
         prefer_image,
         attempts: Vec::new(),
     };
-    tracing::debug!(
+    switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         prefer_image,
         "clipboard payload read started"
@@ -548,7 +548,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
                     outcome: ClipboardReadAttemptOutcome::Unavailable,
                     error: None,
                 });
-                tracing::debug!(
+                switchy_log::debug!(
                     bmux.component = "clipboard.remote_sync",
                     backend = "native",
                     operation = "get_image",
@@ -563,7 +563,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
                     outcome: ClipboardReadAttemptOutcome::Failed,
                     error: Some(error.to_string()),
                 });
-                tracing::debug!(
+                switchy_log::debug!(
                     bmux.component = "clipboard.remote_sync",
                     backend = "native",
                     operation = "get_image",
@@ -594,7 +594,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
                     outcome: ClipboardReadAttemptOutcome::Unavailable,
                     error: None,
                 });
-                tracing::debug!(
+                switchy_log::debug!(
                     bmux.component = "clipboard.remote_sync",
                     backend = "native",
                     operation = "get_text_file_reference",
@@ -609,7 +609,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
                     outcome: ClipboardReadAttemptOutcome::Failed,
                     error: Some(error.to_string()),
                 });
-                tracing::debug!(
+                switchy_log::debug!(
                     bmux.component = "clipboard.remote_sync",
                     backend = "native",
                     operation = "get_text_file_reference",
@@ -642,7 +642,7 @@ pub fn read_payload_detailed(prefer_image: bool) -> Result<ClipboardReadResult, 
                 outcome: ClipboardReadAttemptOutcome::Failed,
                 error: Some(error.to_string()),
             });
-            tracing::debug!(
+            switchy_log::debug!(
                 bmux.component = "clipboard.remote_sync",
                 backend = "native_or_command",
                 operation = "get_text",
@@ -661,7 +661,7 @@ fn clipboard_read_result(
     source: ClipboardPayloadSource,
     report: ClipboardReadReport,
 ) -> ClipboardReadResult {
-    tracing::debug!(
+    switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         selected_source = source.as_str(),
         selected_mime = payload.mime(),
@@ -691,7 +691,7 @@ pub fn read_text() -> Result<String, ClipboardError> {
             message: "clipboard has no text format".to_string(),
         }),
         Err(error) => {
-            tracing::debug!(error = %error, "native text read failed; trying command backend");
+            switchy_log::debug!(error = %error, "native text read failed; trying command backend");
             read_text_fallback(error)
         }
     }
@@ -767,7 +767,7 @@ fn run_read_command(
     displays: &ClipboardDisplays,
 ) -> Result<String, ClipboardError> {
     let ClipboardCommand { program, args } = command;
-    tracing::debug!(
+    switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         stage = "command_text",
         program,
@@ -861,13 +861,13 @@ fn encode_native_image_png(image: &native::NativeImage) -> Result<Vec<u8>, Clipb
 }
 
 fn read_image_file_reference_payload() -> Result<Option<ClipboardPayload>, ClipboardError> {
-    tracing::debug!(
+    switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         stage = "file_reference",
         "clipboard image file-reference fallback attempted"
     );
     if let Some(path) = read_native_image_path_text()? {
-        tracing::debug!(
+        switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference",
             path = %path.display(),
@@ -889,7 +889,7 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
     let trimmed = text.trim();
     if let Some(path) = trimmed.strip_prefix("file://") {
         let path = PathBuf::from(percent_decode_file_url_path(path));
-        tracing::debug!(
+        switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_text",
             path = %path.display(),
@@ -899,7 +899,7 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
     }
     let path = PathBuf::from(trimmed);
     if path.is_absolute() && path.is_file() {
-        tracing::debug!(
+        switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_text",
             path = %path.display(),
@@ -911,7 +911,7 @@ fn image_path_from_text(text: &str) -> Option<PathBuf> {
 }
 
 fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, ClipboardError> {
-    tracing::debug!(
+    switchy_log::debug!(
         bmux.component = "clipboard.remote_sync",
         stage = "file_reference_read",
         path = %path.display(),
@@ -922,7 +922,7 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
         message: error.to_string(),
     })?;
     if is_png(&bytes) {
-        tracing::debug!(
+        switchy_log::debug!(
             bmux.component = "clipboard.remote_sync",
             stage = "file_reference_read",
             path = %path.display(),
@@ -934,7 +934,7 @@ fn read_image_file_payload(path: &Path) -> Result<Option<ClipboardPayload>, Clip
     match bmux_raster::transcode_png_staged(&bytes, u32::MAX, u32::MAX, CLIPBOARD_DECODE_LIMIT) {
         Ok(output) => Ok(Some(ClipboardPayload::ImagePng(output))),
         Err(bmux_raster::TranscodeError::Decode(_)) => {
-            tracing::debug!(
+            switchy_log::debug!(
                 bmux.component = "clipboard.remote_sync",
                 stage = "file_reference_read",
                 path = %path.display(),

@@ -133,7 +133,7 @@ clap = { workspace = true, features = [
     "string",
     "usage",
 ] }
-moosicbox_log_runtime = { workspace = true, features = ["file", "layer-ext"] }
+moosicbox_log_runtime = { workspace = true, features = ["switchy-log"] }
 moosicbox_log_watch = { workspace = true, features = [
     "tui",
     "persistence-json",
@@ -145,14 +145,7 @@ switchy_digest = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }
 toml = { workspace = true }
 toml_edit = { workspace = true }
-tracing = { workspace = true, features = ["attributes", "std"] }
-tracing-log = { workspace = true, features = ["log-tracer", "std"] }
-tracing-subscriber = { workspace = true, features = [
-    "ansi",
-    "env-filter",
-    "fmt",
-    "std",
-] }
+switchy_log = { workspace = true, features = ["fmt"] }
 switchy_uuid = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -177,6 +170,7 @@ docs-test = ["bundled-plugins"]
 bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
 device-seal = [
     "dep:sshenv_vault",
+    "moosicbox_log_runtime/log-bridge",
     "bmux_cli_schema/device-seal",
     "bmux_server/device-seal",
     "bmux_pane_runtime_plugin?/device-seal",
@@ -184,7 +178,11 @@ device-seal = [
 
 # Local browser presentation (`bmux attach --web`): links the web host and its
 # HTTP/TLS stack. Without it the flags stay parseable but are refused.
-web = ["dep:bmux_web_host", "bmux_cli_schema/web"]
+web = ["bmux_cli_schema/web", "dep:bmux_web_host", "moosicbox_log_runtime/log-bridge"]
+
+# Features that link third-party crates logging through `log` or `tracing` (iroh,
+# the web host, image codecs, plugin dependencies) bridge those records into BMUX's
+# log sinks (moosicbox_log_runtime's log-bridge / tracing-bridge).
 
 # Default features
 default = [
@@ -324,6 +322,8 @@ bundled-plugins = [
     "bundled-plugin-feedback",
     "bundled-plugin-feedback-embedded-bcode",
     "bundled-visual-adapters",
+    "moosicbox_log_runtime/log-bridge",
+    "moosicbox_log_runtime/tracing-bridge",
 ]
 
 # Individual plugin features for selective bundling
@@ -412,6 +412,7 @@ image-kitty = [
     "bmux_pane_runtime_plugin/image-registry",
 ]
 image-protocols = [
+    "moosicbox_log_runtime/log-bridge",
     "image-sixel",
     "image-kitty",
     "image-iterm2",

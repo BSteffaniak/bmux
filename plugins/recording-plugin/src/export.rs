@@ -267,7 +267,7 @@ fn export_recording_for_recording_dir(
         )?,
     }
 
-    tracing::info!(
+    switchy_log::info!(
         recording_id = %recording_id,
         format = ?format,
         view_client = %selected_client,
@@ -1378,7 +1378,7 @@ fn export_recording_gif(
             ResvgFrameRenderer::new(max_rows, max_cols, cell_w, cell_h, &render_options)
                 .map_err(|error| {
                     profiler.note_resvg_fallback();
-                    tracing::warn!(
+                    switchy_log::warn!(
                         "recording export: resvg renderer init failed, falling back to bitmap: {error:#}"
                     );
                     error
@@ -1545,7 +1545,7 @@ fn export_recording_gif(
         let (snapshot, cursor_source) = snapshot_cursor_state.map_or_else(
             || {
                 if !warned_cursor_snapshot_fallback {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         "recording export: display track missing initial cursor snapshot; using structured grid cursor fallback until snapshots appear"
                     );
                     warned_cursor_snapshot_fallback = true;
@@ -1594,7 +1594,7 @@ fn export_recording_gif(
                     Ok(pixels) => pixels,
                     Err(error) => {
                         profiler.note_resvg_fallback();
-                        tracing::warn!(
+                        switchy_log::warn!(
                             "recording export: resvg frame render failed, falling back to bitmap: {error:#}"
                         );
                         resvg_renderer = None;
@@ -1973,7 +1973,7 @@ impl ExportProfiler {
         let considered = self.frames_considered.max(1);
         let avg_render_ms = self.render.as_secs_f64() * 1000.0 / f64::from(considered);
         let avg_encode_ms = self.encode.as_secs_f64() * 1000.0 / f64::from(considered);
-        tracing::info!(
+        switchy_log::info!(
             "recording export profile: elapsed={} init={} apply={} render={} encode={} frames_considered={} frames_emitted={} frames_skipped={} processed_frame_events={} emitted_frames={} resvg_fallbacks={} avg_render_ms={avg_render_ms:.3} avg_encode_ms={avg_encode_ms:.3}",
             format_duration_compact(elapsed),
             format_duration_compact(self.renderer_init),
@@ -3438,7 +3438,7 @@ fn apply_profile_palette(
         if let Some(rgb) = parse_rgb_color(raw) {
             palette.default_fg = rgb;
         } else {
-            tracing::warn!(
+            switchy_log::warn!(
                 "recording export: ignoring invalid terminal profile foreground color '{raw}'"
             );
         }
@@ -3447,7 +3447,7 @@ fn apply_profile_palette(
         if let Some(rgb) = parse_rgb_color(raw) {
             palette.default_bg = rgb;
         } else {
-            tracing::warn!(
+            switchy_log::warn!(
                 "recording export: ignoring invalid terminal profile background color '{raw}'"
             );
         }
@@ -3456,7 +3456,7 @@ fn apply_profile_palette(
         if let Some(rgb) = parse_rgb_color(&entry.color) {
             palette.colors[usize::from(entry.index)] = rgb;
         } else {
-            tracing::warn!(
+            switchy_log::warn!(
                 "recording export: ignoring invalid terminal profile palette entry {}='{}'",
                 entry.index,
                 entry.color

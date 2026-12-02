@@ -539,7 +539,7 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
             true
         }
         Ok(Err(error)) => {
-            tracing::debug!(%error, "stop endpoint unavailable; no signal fallback permitted");
+            switchy_log::debug!(%error, "stop endpoint unavailable; no signal fallback permitted");
             false
         }
         Err(_) => return Err(bmux_error::Error::msg(STOP_TIMEOUT_MESSAGE)),

@@ -104,7 +104,7 @@ impl Observations {
         let next = (local.to_owned(), remote.to_owned());
         if self.transition.as_ref() != Some(&next) {
             self.transition = Some(next);
-            tracing::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = self.instance(), refresh = self.context.saturating_add(1), local, remote, "publisher state transition");
+            switchy_log::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = self.instance(), refresh = self.context.saturating_add(1), local, remote, "publisher state transition");
             self.event(0, "controller", "transition", None, None);
         }
     }
@@ -113,7 +113,7 @@ impl Observations {
         self.observer_exit = reason;
         self.observer_seen = Some(Instant::now());
         self.event(0, "observer", state, reason, None);
-        tracing::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = self.instance(), state, reason, "publisher observer transition");
+        switchy_log::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = self.instance(), state, reason, "publisher observer transition");
         if state == "running" {
             self.current.remove("observer");
         } else if let Some(reason) = reason {
@@ -375,7 +375,7 @@ impl Attempt {
             Some(reason),
             self.revision,
         );
-        tracing::warn!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, reason, "relay requested frame repair");
+        switchy_log::warn!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, reason, "relay requested frame repair");
     }
     pub(crate) fn repair(&self) {
         let mut state = self
@@ -413,13 +413,13 @@ impl Attempt {
                     .insert(self.operation, (Instant::now(), failure.clone()));
             }
             state.last = Some((Instant::now(), failure));
-            tracing::warn!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, operation = self.operation, refresh = self.context.saturating_add(1), revision = self.revision, reason, "publisher attempt failed");
+            switchy_log::warn!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, operation = self.operation, refresh = self.context.saturating_add(1), revision = self.revision, reason, "publisher attempt failed");
         } else if state.context == self.context {
             // Only evidence from this operation resolves its own failure stage.
             if (self.operation != "frame" || state.pending_revision == self.revision)
                 && state.current.remove(self.operation).is_some()
             {
-                tracing::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, operation = self.operation, "publisher stage recovered");
+                switchy_log::info!(target: "bmux.broadcast.diagnostics", process_instance = process_instance(), controller_instance = state.instance(), attempt_id = self.id, operation = self.operation, "publisher stage recovered");
             }
             if self.operation == "frame" {
                 state.acks = state.acks.saturating_add(1);

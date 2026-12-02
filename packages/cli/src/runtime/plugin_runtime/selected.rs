@@ -1141,7 +1141,7 @@ impl ProductionPlugin {
         let Backend::Scoped(execution) = &self.backend else {
             return authority.with_legacy_process_context(|| self.invoke_service_sync(context));
         };
-        tracing::debug!(
+        switchy_log::debug!(
             provider = self.declaration.id.as_str(),
             interface = context.request.service.interface_id.as_str(),
             operation = context.request.operation.as_str(),

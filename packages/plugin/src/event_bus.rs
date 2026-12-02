@@ -1421,7 +1421,7 @@ pub fn activation_event_bus(
     match take_activation_event_bus(&context.capabilities) {
         Ok(bus) => Some(bus),
         Err(error) => {
-            tracing::warn!(
+            switchy_log::warn!(
                 plugin_id = %context.plugin_id,
                 error = %error.message,
                 "activation has no host event bus; this plugin's events are disabled"

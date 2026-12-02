@@ -472,7 +472,7 @@ impl Scope {
             }
         })
         .await;
-        tracing::warn!(
+        switchy_log::warn!(
             report = %report,
             "plugin scope teardown deadline exceeded; owners abandoned (code is never unloaded)"
         );

@@ -45,7 +45,7 @@ impl Drop for StartupOwnership {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Err(error) = file.unlock() {
-            tracing::warn!(%error, "failed releasing runtime lifetime claim");
+            switchy_log::warn!(%error, "failed releasing runtime lifetime claim");
         }
     }
 }

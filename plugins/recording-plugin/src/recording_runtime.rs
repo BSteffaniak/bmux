@@ -573,7 +573,7 @@ impl RecordingRuntime {
             let stale_path = active.path.clone();
             let stale_id = active.id;
             if let Err(error) = self.stop(Some(stale_id)) {
-                tracing::warn!(
+                switchy_log::warn!(
                     "failed clearing stale rolling recording state for {}: {error:#}",
                     stale_id
                 );
@@ -1578,7 +1578,7 @@ pub fn prune_old_recordings(root_dir: &Path, retention_days: u64) -> Result<usiz
             && ended_ms < cutoff_ms
         {
             if let Err(e) = std::fs::remove_dir_all(entry.path()) {
-                tracing::warn!("failed to prune recording {}: {e}", entry.path().display());
+                switchy_log::warn!("failed to prune recording {}: {e}", entry.path().display());
             } else {
                 deleted += 1;
             }

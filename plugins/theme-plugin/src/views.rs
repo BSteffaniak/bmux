@@ -328,7 +328,7 @@ impl View {
             Ok(())
         });
         if let Err(error) = result {
-            tracing::warn!(%error, "private appearance delivery failed; authoritative state remains queryable");
+            switchy_log::warn!(%error, "private appearance delivery failed; authoritative state remains queryable");
         }
     }
 
@@ -343,7 +343,7 @@ impl View {
             && let Err(error) =
                 sink.clear_retained_to(owner, super::RUNTIME_APPEARANCE_STATE_KIND.as_str())
         {
-            tracing::warn!(%error, "private appearance cleanup failed");
+            switchy_log::warn!(%error, "private appearance cleanup failed");
         }
     }
 
@@ -441,7 +441,7 @@ impl View {
         });
         if let Some(token) = expired {
             if let Err(error) = self.state.cancel_preview(&self.context, token) {
-                tracing::warn!(%error, "view preview expiry requires recovery");
+                switchy_log::warn!(%error, "view preview expiry requires recovery");
             } else {
                 self.publish();
             }

@@ -131,7 +131,7 @@ impl SnapshotStaging {
                 };
                 let expired = switchy_async::task::spawn_blocking(move || staging.expire()).await;
                 if let Ok(Err(error)) = expired {
-                    tracing::error!(%error, "owned snapshot staging expiry failed");
+                    switchy_log::error!(%error, "owned snapshot staging expiry failed");
                 }
             }
         });

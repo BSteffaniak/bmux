@@ -3287,7 +3287,7 @@ fn execute_after_content_extension_output_plan(
             false,
         )
     {
-        tracing::warn!(
+        switchy_log::warn!(
             extension = snapshot.extension.name(),
             surface_id = %snapshot.surface_id,
             error = %err,

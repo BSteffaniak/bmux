@@ -18,6 +18,8 @@ forbid = [
     "log_enabled",
     "log::max_level",
     "tracing::enabled",
+    "switchy_log::enabled",
+    "switchy_log::max_level",
     "level_enabled",
     "core_foundation_sys",
     "security_framework_sys",
@@ -1148,6 +1150,12 @@ name = "switchy_http_models"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "switchy_log"
+version = "*"
+verdict = "restricted"
+reason = "Logging: events go to the process's subscriber (none in a run) and nothing comes back into a run, except whether a level is enabled (`switchy_log::enabled!`, `level_enabled`, `switchy_log::max_level`), process-wide state a run's logic must not branch on: forbidden in scanned crates. Call sites cache their interest in atomics, which only say whether to log."
 
 [[audit]]
 name = "switchy_mdns"

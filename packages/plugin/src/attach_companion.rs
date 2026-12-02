@@ -88,7 +88,7 @@ pub struct StartedAttachCompanion {
 impl Drop for StartedAttachCompanion {
     fn drop(&mut self) {
         if let Err(error) = self.companion.stop() {
-            tracing::warn!(companion_id = self.companion.id(), %error, "failed stopping attach companion");
+            switchy_log::warn!(companion_id = self.companion.id(), %error, "failed stopping attach companion");
         }
     }
 }

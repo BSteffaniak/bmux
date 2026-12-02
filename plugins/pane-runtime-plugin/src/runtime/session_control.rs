@@ -179,7 +179,7 @@ pub(crate) fn recover(records: &Path) {
             }
             Ok(crate::platform::RecordRecovery::Owned) => {}
             Err(error) => {
-                tracing::warn!(
+                switchy_log::warn!(
                     record = %path.display(),
                     %error,
                     "could not sweep a pane session left by a previous server; keeping its record"

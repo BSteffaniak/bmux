@@ -264,10 +264,10 @@ impl ExecutionCapture {
         } else {
             match control.occupied() {
                 Ok(false) => {
-                    tracing::debug!("terminal session empty after leader exit; retiring");
+                    switchy_log::debug!("terminal session empty after leader exit; retiring");
                 }
                 Ok(true) => {
-                    tracing::debug!("terminal session members left running after leader exit");
+                    switchy_log::debug!("terminal session members left running after leader exit");
                     return;
                 }
                 Err(error) => {
@@ -297,7 +297,7 @@ impl ExecutionCapture {
         if self.terminal_owner_retired.load(Ordering::SeqCst) || !control.leader_exited() {
             return;
         }
-        tracing::debug!("terminal released by left-running members; retiring session");
+        switchy_log::debug!("terminal released by left-running members; retiring session");
         self.terminal_session_ended.store(true, Ordering::SeqCst);
         // They keep running once the pane lets them go: closing a Windows job
         // would otherwise end them.
@@ -379,7 +379,7 @@ impl ExecutionCapture {
                     self.group_kill_issued.store(true, Ordering::SeqCst);
                     self.target_stop_issued.store(true, Ordering::SeqCst);
                     if let Err(error) = host.shutdown_progress().advance("terminal session swept") {
-                        tracing::warn!(%error, "shutdown progress publication failed");
+                        switchy_log::warn!(%error, "shutdown progress publication failed");
                     }
                     if control.leader_exited() {
                         // The leader was already reaped; the sweep just ended
@@ -446,7 +446,7 @@ impl ExecutionCapture {
         if let Ok(mut first) = self.cleanup_error.lock()
             && first.is_none()
         {
-            tracing::warn!(%error, "execution cleanup failed");
+            switchy_log::warn!(%error, "execution cleanup failed");
             *first = Some(error.clone());
         }
         self.cleanup_failed.store(true, Ordering::SeqCst);
@@ -523,7 +523,7 @@ pub(crate) fn status(
             .2
             .clone()
             .or_else(|| pane.execution.capture_failure());
-        tracing::debug!(
+        switchy_log::debug!(
             exit_code = ?outcome.0,
             signal = ?outcome.1,
             exited = pane.exited.load(Ordering::SeqCst),

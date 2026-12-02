@@ -21,7 +21,7 @@ bmux_session_models       = { workspace = true, features = ["serde"] }
 bmux_sessions_plugin_api  = { workspace = true }
 bmux_snapshot_runtime     = { workspace = true }
 serde_json                = { workspace = true }
-tracing                   = { workspace = true, features = ["attributes"] }
+switchy_log               = { workspace = true }
 switchy_uuid              = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]

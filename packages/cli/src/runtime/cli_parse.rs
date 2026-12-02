@@ -6,7 +6,7 @@ use bmux_plugin_sdk::perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_p
 use clap::{CommandFactory, FromArgMatches};
 use std::sync::Arc;
 use std::time::Instant;
-use tracing::Level;
+use switchy_log::Level;
 
 use super::plugin_runtime::{RuntimeCommandState, build_runtime_command_state};
 use super::{
@@ -708,7 +708,7 @@ pub(super) fn parse_log_level(raw: &str) -> Option<LogLevel> {
     }
 }
 
-pub(super) const fn tracing_level(level: LogLevel) -> Level {
+pub(super) const fn event_level(level: LogLevel) -> Level {
     match level {
         LogLevel::Error => Level::ERROR,
         LogLevel::Warn => Level::WARN,

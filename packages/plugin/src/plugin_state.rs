@@ -364,7 +364,7 @@ pub fn activation_state_registry(
     context: &bmux_plugin_sdk::NativeLifecycleContext,
 ) -> Arc<PluginStateRegistry> {
     take_activation_state_registry(&context.capabilities).unwrap_or_else(|error| {
-        tracing::warn!(
+        switchy_log::warn!(
             plugin_id = %context.plugin_id,
             error = %error.message,
             "activation has no host state registry; using an empty private one"

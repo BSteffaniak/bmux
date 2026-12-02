@@ -16,7 +16,7 @@ bmux_keybind              = { workspace = true }
 bmux_plugin               = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
-tracing                   = { workspace = true }
+switchy_log               = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }

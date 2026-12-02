@@ -172,12 +172,12 @@ async fn ask(draft: u64) {
         Ok(PromptResponse::Submitted(PromptValue::Text(text))) => submit_action(draft, &text),
         Ok(_) => format!("plugin:bmux.feedback:discard --draft {draft}"),
         Err(error) => {
-            tracing::warn!(%error, "bmux.feedback: the feedback prompt did not open");
+            switchy_log::warn!(%error, "bmux.feedback: the feedback prompt did not open");
             format!("plugin:bmux.feedback:discard --draft {draft}")
         }
     };
     if let Err(error) = bmux_plugin::action_dispatch::dispatch(action) {
-        tracing::warn!(%error, "bmux.feedback: could not finish the feedback draft");
+        switchy_log::warn!(%error, "bmux.feedback: could not finish the feedback draft");
     }
 }
 

@@ -211,14 +211,14 @@ impl RealAttachRuntime {
         if let Some(track) = track.as_mut() {
             for bytes in self.0.drain_output() {
                 if let Err(error) = track.record_frame_bytes(&bytes) {
-                    tracing::warn!(%error, "failed recording real-attach playbook output");
+                    switchy_log::warn!(%error, "failed recording real-attach playbook output");
                 }
             }
         }
     }
     pub(crate) async fn detach(self) {
         if let Err(error) = self.0.detach().await {
-            tracing::warn!(%error, "failed detaching real-attach playbook runtime");
+            switchy_log::warn!(%error, "failed detaching real-attach playbook runtime");
         }
     }
 }

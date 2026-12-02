@@ -194,7 +194,7 @@ impl DecorationEngine {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        tracing::debug!("decoration engine loop exited");
+        switchy_log::debug!("decoration engine loop exited");
     }
 
     fn next_recv_timeout(&self) -> Option<Duration> {
@@ -453,7 +453,7 @@ impl DecorationEngine {
     ) {
         let queue_wait = enqueued_at.elapsed();
         if queue_wait >= INPUT_QUEUE_WAIT_WARN {
-            tracing::warn!(
+            switchy_log::warn!(
                 hook_id = %event.hook_id,
                 event_kind = %event.event_kind,
                 phase = %event.phase,
@@ -465,7 +465,7 @@ impl DecorationEngine {
         let result = handle_attach_input_event(&mut self.state, event);
         let execution = started_at.elapsed();
         if execution >= INPUT_EXECUTION_WARN {
-            tracing::warn!(
+            switchy_log::warn!(
                 execution_ms = execution.as_millis(),
                 "decoration input script handling exceeded latency budget"
             );
@@ -589,7 +589,7 @@ pub(crate) fn ensure_decoration_engine(shared: &SharedState) {
         .name("decoration.engine".to_string())
         .spawn(move || engine.run());
     if spawn_result.is_err() {
-        tracing::error!("decoration engine worker failed to spawn");
+        switchy_log::error!("decoration engine worker failed to spawn");
         return;
     }
     let _ = shared.set_command_tx(tx);

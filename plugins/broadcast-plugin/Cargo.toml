@@ -50,7 +50,7 @@ tokio = { workspace = true, features = [
     "io-util",
     "process",
 ] }
-tracing = { workspace = true }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 webpki-roots = { workspace = true }
 

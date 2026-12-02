@@ -36,7 +36,7 @@ impl CommittedSource {
             Ok(_) => Some(Self { id, sent: None }),
             Err(error) => {
                 // Missing or unauthorized broadcast must not affect local attach.
-                tracing::debug!(%error, "committed view publication unavailable");
+                switchy_log::debug!(%error, "committed view publication unavailable");
                 None
             }
         }
@@ -51,7 +51,7 @@ impl CommittedSource {
             Ok(state) => state,
             Err(error) => {
                 self.sent = None;
-                tracing::debug!(%error, "committed view publication lease unavailable");
+                switchy_log::debug!(%error, "committed view publication lease unavailable");
                 return;
             }
         };
@@ -67,7 +67,7 @@ impl CommittedSource {
         let frame = match encode_snapshot(snapshot) {
             Ok(frame) => frame,
             Err(error) => {
-                tracing::debug!(%error, "committed view exceeds publication representation");
+                switchy_log::debug!(%error, "committed view exceeds publication representation");
                 return;
             }
         };
@@ -76,7 +76,7 @@ impl CommittedSource {
             Ok(false) => self.sent = None,
             Err(error) => {
                 self.sent = None;
-                tracing::debug!(%error, "committed view publication rejected");
+                switchy_log::debug!(%error, "committed view publication rejected");
             }
         }
     }
@@ -87,7 +87,7 @@ impl CommittedSource {
 
     pub(super) async fn unregister(&self, connection: &mut StreamingBmuxClient) {
         if let Err(error) = client::unregister(connection, self.id.clone()).await {
-            tracing::debug!(%error, "unregistering committed view publication");
+            switchy_log::debug!(%error, "unregistering committed view publication");
         }
     }
 }

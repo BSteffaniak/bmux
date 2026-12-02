@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
-use tracing::{debug, warn};
+use switchy_log::{debug, warn};
 
 use bmux_playbook::engine::terminal_event_from_stroke;
 pub use bmux_playbook::engine::{
@@ -734,9 +734,9 @@ fn spawn_diagnosed_attach(
             *status = Some(diagnostic);
         }
         match &result {
-            Ok(outcome) => tracing::info!(?outcome, "playbook real attachment exited"),
+            Ok(outcome) => switchy_log::info!(?outcome, "playbook real attachment exited"),
             Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "playbook real attachment failed");
+                switchy_log::error!(error = %format!("{error:#}"), "playbook real attachment failed");
             }
         }
         result

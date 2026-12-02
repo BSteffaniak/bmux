@@ -345,7 +345,7 @@ impl Drop for Host {
         if let Ok(entries) = self.entries.lock() {
             for entry in entries.values() {
                 if let Err(error) = stop_and_drain(entry) {
-                    tracing::warn!(%error, "failed draining resurrection writer during shutdown");
+                    switchy_log::warn!(%error, "failed draining resurrection writer during shutdown");
                 }
             }
         }
@@ -375,7 +375,7 @@ fn listen(
                     let connection = Arc::clone(&entry);
                     std::thread::spawn(move || {
                         if let Err(error) = serve(&connection, stream) {
-                            tracing::debug!(%error, "resurrection connection rejected");
+                            switchy_log::debug!(%error, "resurrection connection rejected");
                         }
                         connection.connections.fetch_sub(1, Ordering::SeqCst);
                     });
@@ -660,7 +660,7 @@ fn serve(entry: &Entry, stream: UnixStream) -> Result<(), String> {
         let result = scopes::handle(entry, peer, boundary);
         if let Err(error) = &result {
             let state = entry.state.lock().map_err(|error| error.to_string())?;
-            tracing::warn!(code = error.code, detail = %error.detail, %operation, peer_pid = peer,
+            switchy_log::warn!(code = error.code, detail = %error.detail, %operation, peer_pid = peer,
                 shell_pid, owner_pid = ?state.pid, invocation = %state.execution.committed.invocation,
                 "shell callback rejected");
         }

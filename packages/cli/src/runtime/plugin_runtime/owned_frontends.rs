@@ -116,7 +116,7 @@ impl OwnedFrontends {
             let lifecycle = super::command_lifecycle_context(state, &loaded.declaration);
             if let Err(cleanup) = super::settle_command_cleanup(loaded.deactivate_async(&lifecycle))
             {
-                tracing::warn!(plugin_id = %id, %cleanup, "failed frontend activation cleanup");
+                switchy_log::warn!(plugin_id = %id, %cleanup, "failed frontend activation cleanup");
             }
             return Err(bmux_error::Error::from(error))
                 .with_context(|| format!("frontend plugin '{id}' activation failed"));
@@ -141,7 +141,7 @@ impl OwnedFrontends {
         for (id, instance) in instances {
             let lifecycle = super::command_lifecycle_context(state, &instance.declaration);
             if let Err(error) = instance.deactivate_async(&lifecycle).await {
-                tracing::warn!(plugin_id = %id, %error, "owned frontend deactivation failed");
+                switchy_log::warn!(plugin_id = %id, %error, "owned frontend deactivation failed");
                 // Revoke what deactivation could not settle.
                 let _ = instance.cancel_background_tasks();
                 first_error.get_or_insert_with(|| {

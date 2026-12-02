@@ -118,18 +118,18 @@ async fn run_participants(
             let progress = progress.clone();
             tasks.spawn(async move {
                 let start = Instant::now();
-                tracing::info!(participant = participant.id(), ?phase, "shutdown participant started");
+                switchy_log::info!(participant = participant.id(), ?phase, "shutdown participant started");
                 let mut shutdown = participant.shutdown();
                 let mut interval = switchy_async::time::interval(std::time::Duration::from_secs(5));
                 interval.tick().await;
                 let result = loop {
                     switchy_async::select! {
                         result = &mut shutdown => break result,
-                        _ = interval.tick() => tracing::warn!(participant = participant.id(), ?phase, elapsed_ms = start.elapsed().as_millis(), "shutdown participant still pending; ownership retained"),
+                        _ = interval.tick() => switchy_log::warn!(participant = participant.id(), ?phase, elapsed_ms = start.elapsed().as_millis(), "shutdown participant still pending; ownership retained"),
                     }
                 };
-                tracing::info!(participant = participant.id(), ?phase, elapsed_ms = start.elapsed().as_millis(), error = ?result.as_ref().err(), "shutdown participant completed");
-                if let Err(error) = progress.advance(&format!("participant {} settled", participant.id())) { tracing::warn!(%error, "shutdown progress publication failed"); }
+                switchy_log::info!(participant = participant.id(), ?phase, elapsed_ms = start.elapsed().as_millis(), error = ?result.as_ref().err(), "shutdown participant completed");
+                if let Err(error) = progress.advance(&format!("participant {} settled", participant.id())) { switchy_log::warn!(%error, "shutdown progress publication failed"); }
                 result.map_err(|error| format!("{}: {error}", participant.id()))
             });
         }

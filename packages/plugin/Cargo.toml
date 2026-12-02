@@ -31,7 +31,7 @@ switchy_digest          = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
 thiserror               = { workspace = true }
 toml                    = { workspace = true, features = ["parse"] }
-tracing                 = { workspace = true, features = ["std"] }
+switchy_log             = { workspace = true }
 switchy_uuid            = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]

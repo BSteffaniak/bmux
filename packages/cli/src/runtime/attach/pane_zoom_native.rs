@@ -508,7 +508,7 @@ pub(super) fn prepare_frame(
     let Err(error) = prepare(view, surfaces) else {
         return None;
     };
-    tracing::warn!(%error, "local zoom preparation rejected");
+    switchy_log::warn!(%error, "local zoom preparation rejected");
     // Reject the complete candidate instead of presenting an unzoomed fallback.
     Some(
         bmux_attach_pipeline::projection::ProjectionFailure::Unsupported {

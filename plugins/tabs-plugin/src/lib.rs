@@ -1929,7 +1929,7 @@ impl TabsPlugin {
     ) {
         let total_started = Instant::now();
         if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            tracing::error!(%error, "tabs durable storage unavailable during service registration");
+            switchy_log::error!(%error, "tabs durable storage unavailable during service registration");
             return;
         }
         // Provider handles share the same `LastSelectedByClient` map
@@ -2051,7 +2051,7 @@ fn handle_context_event(
             for failure in with_shared_attachment_env(shared, |env| {
                 shared.attachments.reconcile_deleted(env, *context_id)
             }) {
-                tracing::warn!(%failure, "reconciling attachments after a tab closed");
+                switchy_log::warn!(%failure, "reconciling attachments after a tab closed");
             }
             // Confirmed deletion prunes every owner's personal views.
             if let Err(error) = personal_views::prune_deleted_context(
@@ -3452,7 +3452,7 @@ fn spawn_attachment_refresher(
 fn refresh_attachments(shared: &TabsSharedState) {
     let failures = with_shared_attachment_env(shared, |env| shared.attachments.refresh(env));
     for failure in failures {
-        tracing::warn!(%failure, "personal view projection not delivered");
+        switchy_log::warn!(%failure, "personal view projection not delivered");
     }
 }
 
@@ -3535,7 +3535,7 @@ fn save_attention(caller: &(impl ServiceCaller + Sync), bytes: Vec<u8>) -> bool 
                 .map_err(|error| error.to_string())
         });
     if let Err(error) = &saved {
-        tracing::warn!(%error, "tabs attention not saved; retrying");
+        switchy_log::warn!(%error, "tabs attention not saved; retrying");
     }
     saved.is_ok()
 }
@@ -3607,11 +3607,11 @@ fn attention_to_load(
         return None;
     }
     load_attention(caller)
-        .inspect_err(|error| tracing::warn!(%error, "tabs attention not loaded yet; retrying"))
+        .inspect_err(|error| switchy_log::warn!(%error, "tabs attention not loaded yet; retrying"))
         .ok()
         .inspect(|loaded| {
             if let attention::Loaded::Corrupt(error) = loaded {
-                tracing::warn!(%error, "tabs attention unreadable; starting fresh");
+                switchy_log::warn!(%error, "tabs attention unreadable; starting fresh");
             }
         })
 }
@@ -3624,7 +3624,7 @@ fn publish_tab_status(shared: &TabsSharedState, board: &Mutex<status::StatusBoar
         Ok(tabs) => tabs,
         Err(error) => {
             // Taking a failed listing for no tabs would forget them all.
-            tracing::debug!(%error, "tabs status skipped: tabs not listed");
+            switchy_log::debug!(%error, "tabs status skipped: tabs not listed");
             return;
         }
     };
@@ -3981,7 +3981,7 @@ async fn prompt_and_rename_tab(id: Uuid, initial: String) {
     let response = match prompt::request(request).await {
         Ok(response) => response,
         Err(error) => {
-            tracing::warn!(%error, "bmux.tabs: failed opening rename prompt");
+            switchy_log::warn!(%error, "bmux.tabs: failed opening rename prompt");
             return;
         }
     };
@@ -3989,7 +3989,7 @@ async fn prompt_and_rename_tab(id: Uuid, initial: String) {
         return;
     };
     if let Err(error) = bmux_plugin::action_dispatch::dispatch(rename_tab_by_id_action(id, &name)) {
-        tracing::warn!(%error, "bmux.tabs: rename-tab dispatch failed");
+        switchy_log::warn!(%error, "bmux.tabs: rename-tab dispatch failed");
     }
 }
 

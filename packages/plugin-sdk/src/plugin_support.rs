@@ -203,7 +203,7 @@ impl HostAsyncHandle {
             async move {
                 let result = future.await;
                 if let Err(error) = &result {
-                    tracing::error!(task = %task_name, %error, "plugin background task failed");
+                    switchy_log::error!(task = %task_name, %error, "plugin background task failed");
                 }
                 result
             }

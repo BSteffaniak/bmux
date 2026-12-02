@@ -287,7 +287,7 @@ fn parse_widths(
     settings: &mut Settings,
 ) -> Result<(), PluginCommandError> {
     if table.contains_key("minimum_width") {
-        tracing::warn!(
+        switchy_log::warn!(
             "bmux.sidebar minimum_width was removed and is ignored: the sidebar narrows to \
                  collapsed_width, where it becomes a status strip"
         );
@@ -904,7 +904,7 @@ impl CompanionState {
         {
             self.width_mode = WidthMode::Expanded;
             if let Err(error) = publish_layout(self) {
-                tracing::warn!(%error, "sidebar restore publication failed");
+                switchy_log::warn!(%error, "sidebar restore publication failed");
             }
         }
         if self.allocation == Some(rect) {
@@ -1712,7 +1712,7 @@ impl CompanionState {
                     self.group_overrides.clear();
                     self.rows_changed();
                     if let Err(error) = self.remember_groups() {
-                        tracing::warn!(%error, "clearing sidebar group overrides");
+                        switchy_log::warn!(%error, "clearing sidebar group overrides");
                     }
                 }
             }
@@ -2065,7 +2065,7 @@ fn register_input_callbacks(
             if let Some(companion) = guard.as_mut().filter(|companion| companion.visible())
                 && let Err(error) = companion.publish_allocation(rect, publish_companion)
             {
-                tracing::warn!(%error, "sidebar resize publication failed");
+                switchy_log::warn!(%error, "sidebar resize publication failed");
             }
         }),
     );
@@ -2219,7 +2219,7 @@ fn apply_visibility(
         companion.revision = companion.revision.saturating_add(1).max(1);
         companion.presentation_pending.set(true);
         if let Err(error) = publish_layout(companion).and_then(|()| publish_companion(companion)) {
-            tracing::warn!(%error, "sidebar visibility publication failed");
+            switchy_log::warn!(%error, "sidebar visibility publication failed");
         }
     }
     AttachInputResult {
@@ -2335,7 +2335,7 @@ fn publish_surfaces(
     if surfaces.iter().all(|surface| surface.metadata.is_none()) {
         return Err(format!("publishing sidebar surface: {error:?}"));
     }
-    tracing::warn!(
+    switchy_log::warn!(
         ?error,
         "sidebar surface rejected; publishing it without text selection"
     );
@@ -3051,7 +3051,7 @@ fn apply_and_publish(
     if companion.apply_changes(changes)
         && let Err(error) = publish_companion(companion)
     {
-        tracing::warn!(%error, "sidebar publication failed");
+        switchy_log::warn!(%error, "sidebar publication failed");
     }
     true
 }
@@ -3463,7 +3463,7 @@ fn republish_width(companion: &mut CompanionState, layout: bool) -> bool {
         publish_companion(companion)
     };
     if let Err(error) = &published {
-        tracing::warn!(%error, "sidebar resize publication failed");
+        switchy_log::warn!(%error, "sidebar resize publication failed");
     }
     published.is_ok()
 }

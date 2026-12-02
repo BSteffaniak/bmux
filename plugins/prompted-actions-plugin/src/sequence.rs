@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::{PromptResponse, PromptValue};
-use tracing::{debug, warn};
+use switchy_log::{debug, warn};
 
 use crate::config::{ActionDef, build_form_request, template_values};
 

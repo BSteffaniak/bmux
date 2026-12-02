@@ -613,7 +613,7 @@ fn load_cluster_gateway_runtime_state(
             )
         })?;
     if persisted.version > CLUSTER_GATEWAY_STATE_SCHEMA_VERSION {
-        tracing::warn!(
+        switchy_log::warn!(
             event = "cluster_gateway_state_version_newer_than_runtime",
             file_version = persisted.version,
             supported_version = CLUSTER_GATEWAY_STATE_SCHEMA_VERSION,
@@ -1066,7 +1066,7 @@ async fn run_cluster_gateway_routed_command(
 
     let candidates = ordered_gateway_candidates_for_cluster(runtime, &cluster_name, &definition)?;
 
-    tracing::info!(
+    switchy_log::info!(
         event = "cluster_gateway_selection_start",
         cluster = %cluster_name,
         mode = ?definition.gateway_mode,
@@ -1099,7 +1099,7 @@ async fn run_cluster_gateway_routed_command(
     };
 
     if !attempted && definition.gateway_mode == ClusterGatewayMode::Auto {
-        tracing::warn!(
+        switchy_log::warn!(
             event = "cluster_gateway_cooldown_override",
             cluster = %cluster_name,
             "all gateway candidates were in cooldown; retrying immediately"
@@ -1434,7 +1434,7 @@ async fn run_gateway_candidate_batch(
             request.respect_cooldown,
             request.execution_mode,
         ) {
-            tracing::debug!(
+            switchy_log::debug!(
                 event = "cluster_gateway_candidate_skipped",
                 cluster = %request.cluster_name,
                 candidate = %candidate,
@@ -1484,7 +1484,7 @@ async fn run_gateway_candidate_batch(
                         },
                     );
                 }
-                tracing::info!(
+                switchy_log::info!(
                     event = "cluster_gateway_selected",
                     cluster = %request.cluster_name,
                     candidate = %candidate,
@@ -1519,7 +1519,7 @@ async fn run_gateway_candidate_batch(
                         },
                     );
                 }
-                tracing::warn!(
+                switchy_log::warn!(
                     event = "cluster_gateway_candidate_failed",
                     cluster = %request.cluster_name,
                     candidate = %candidate,
@@ -1918,7 +1918,7 @@ fn ensure_gateway_runtime_state_loaded(runtime: &GatewayRuntime) {
     let loaded = match load_cluster_gateway_runtime_state(&runtime.paths()) {
         Ok(loaded) => loaded,
         Err(error) => {
-            tracing::warn!(
+            switchy_log::warn!(
                 event = "cluster_gateway_state_load_failed",
                 error = %error,
                 "failed loading persisted cluster gateway runtime state"
@@ -1942,7 +1942,7 @@ fn persist_gateway_runtime_state_snapshot(
     state_map: &BTreeMap<String, ClusterGatewayRuntimeState>,
 ) {
     if let Err(error) = save_cluster_gateway_runtime_state(&runtime.paths(), state_map) {
-        tracing::warn!(
+        switchy_log::warn!(
             event = "cluster_gateway_state_save_failed",
             error = %error,
             "failed persisting cluster gateway runtime state"
@@ -3788,7 +3788,7 @@ fn emit_gateway_probe_observation(
             _ => {}
         }
     }
-    tracing::info!(
+    switchy_log::info!(
         event = "cluster_gateway_selection_observation",
         cluster = %cluster_name,
         command = %command_name,
@@ -3853,7 +3853,7 @@ fn emit_gateway_batch_failure_summary(
             _ => failed_other = failed_other.saturating_add(1),
         }
     }
-    tracing::warn!(
+    switchy_log::warn!(
         event = "cluster_gateway_selection_failed",
         cluster = %cluster_name,
         command = %command_name,

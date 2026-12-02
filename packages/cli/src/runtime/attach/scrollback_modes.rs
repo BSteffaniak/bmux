@@ -57,11 +57,11 @@ impl ScrollbackModeStateFile {
         match serde_json::from_slice::<Self>(&bytes) {
             Ok(state) if state.version == SCROLLBACK_MODE_STATE_VERSION => state,
             Ok(_) => {
-                tracing::warn!(path = %path.display(), "ignoring unsupported scrollback mode state version");
+                switchy_log::warn!(path = %path.display(), "ignoring unsupported scrollback mode state version");
                 Self::default()
             }
             Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "ignoring invalid scrollback mode state");
+                switchy_log::warn!(path = %path.display(), %error, "ignoring invalid scrollback mode state");
                 Self::default()
             }
         }
@@ -220,7 +220,7 @@ pub fn set_cached_mode_debounced(
         if let Some(state) = state
             && let Err(error) = state.save_atomic(&paths)
         {
-            tracing::warn!(%error, "failed persisting debounced scrollback mode state");
+            switchy_log::warn!(%error, "failed persisting debounced scrollback mode state");
         }
     });
     Ok(())

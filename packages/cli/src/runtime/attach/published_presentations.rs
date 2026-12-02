@@ -57,7 +57,7 @@ impl PublishedPresentations {
         for owner in plugin_ids {
             let kind = PluginEventKind::from(presentation_event_kind(owner));
             if let Err(error) = resources.events.register_json_state_channel(kind.clone()) {
-                tracing::warn!(%owner, %error, "cannot follow published presentation");
+                switchy_log::warn!(%owner, %error, "cannot follow published presentation");
                 continue;
             }
             let Ok((_, mut updates)) = resources.events.subscribe_state::<serde_json::Value>(&kind)
@@ -77,11 +77,11 @@ impl PublishedPresentations {
                         Ok(presentation) => {
                             if let Err(error) = apply(&owner, presentation, &registries, &endpoints)
                             {
-                                tracing::warn!(%owner, %error, "rejected published presentation");
+                                switchy_log::warn!(%owner, %error, "rejected published presentation");
                             }
                         }
                         Err(error) => {
-                            tracing::warn!(%owner, %error, "malformed published presentation");
+                            switchy_log::warn!(%owner, %error, "malformed published presentation");
                         }
                     }
                 }

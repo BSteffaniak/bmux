@@ -197,11 +197,11 @@ where
     )
     .await
     .map_err(|error| {
-        tracing::warn!(%endpoint, %local_node_id, %expected_remote_node_id, %error, "remote peer challenge failed");
+        switchy_log::warn!(%endpoint, %local_node_id, %expected_remote_node_id, %error, "remote peer challenge failed");
         PeerAuthenticationFailure::Unreachable(format!("remote peer challenge failed: {error}"))
     })?;
     if challenge.verifier_node_id != expected_remote_node_id {
-        tracing::warn!(
+        switchy_log::warn!(
             %endpoint,
             %local_node_id,
             %expected_remote_node_id,
@@ -213,7 +213,7 @@ where
         ));
     }
     crate::membership::create_peer_auth_proof(caller, challenge).map_err(|error| {
-        tracing::warn!(%endpoint, %local_node_id, %expected_remote_node_id, %error, "local peer proof failed");
+        switchy_log::warn!(%endpoint, %local_node_id, %expected_remote_node_id, %error, "local peer proof failed");
         PeerAuthenticationFailure::Local(format!("local peer proof failed: {error}"))
     })
 }

@@ -400,7 +400,7 @@ impl HostPorts {
 /// The ABI carries only a status code, so record why a host callback failed
 /// on the host side; otherwise a failed native host call leaves no trace.
 fn log_callback_failure(error: &bmux_plugin_sdk::PluginError) {
-    tracing::warn!(target: "bmux_plugin::native_ports", %error, "native host callback failed");
+    switchy_log::warn!(target: "bmux_plugin::native_ports", %error, "native host callback failed");
 }
 fn lookup(handle: u64) -> Result<Arc<HostPorts>> {
     registry()
@@ -672,7 +672,7 @@ unsafe extern "C" fn host_begin(
                 // The selected dispatcher guarantees this typed rejection was
                 // before effects. Never infer it from text or a later token.
                 // Only the status crosses the ABI; keep the host's reason.
-                tracing::debug!(%error, "native host invocation rejected before dispatch");
+                switchy_log::debug!(%error, "native host invocation rejected before dispatch");
                 withdraw_child(&port, id)?;
                 unsafe {
                     child.write(0);
@@ -684,8 +684,8 @@ unsafe extern "C" fn host_begin(
                 withdraw_child(&port, id)?;
                 // The native caller only sees a status code; keep the cause.
                 match other {
-                    Err(error) => tracing::warn!(%error, "native host invocation failed"),
-                    Ok(bytes) => tracing::warn!(
+                    Err(error) => switchy_log::warn!(%error, "native host invocation failed"),
+                    Ok(bytes) => switchy_log::warn!(
                         len = bytes.len(),
                         "native host invocation exceeded its response budget"
                     ),
@@ -1169,7 +1169,7 @@ impl bmux_plugin_runtime::rt::services::PortServices for AsyncHostRoute {
             }
             .await;
             if let Err(error) = &outcome {
-                tracing::debug!(%error, "asynchronous native host call failed");
+                switchy_log::debug!(%error, "asynchronous native host call failed");
             }
             abi::async_host::encode_outcome(&outcome)
         })
@@ -1210,7 +1210,7 @@ impl bmux_plugin_runtime::rt::services::PortServices for AsyncHostRoute {
             }
             .await;
             if let Err(error) = &outcome {
-                tracing::debug!(%error, "streaming native host call failed");
+                switchy_log::debug!(%error, "streaming native host call failed");
             }
             abi::async_host::encode_outcome(&outcome)
         }))

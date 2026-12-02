@@ -13,7 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_raster = { workspace = true, features = ["formats"] }
 thiserror   = { workspace = true }
-tracing     = { workspace = true }
+switchy_log = { workspace = true }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
 libc                  = { workspace = true }

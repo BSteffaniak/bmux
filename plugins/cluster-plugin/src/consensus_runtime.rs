@@ -1084,7 +1084,7 @@ impl ConsensusNode {
                 records.into_iter().collect(),
             )
             .map_err(|error| ConsensusWriteError::Membership(format!("{error:?}")))?;
-            tracing::info!(node_id = %self.inner.node_id, "consensus learner admission started");
+            switchy_log::info!(node_id = %self.inner.node_id, "consensus learner admission started");
             self.membership_step(learners, admission_term).await?;
         }
         // Promotion: the engine commits the joint configuration, then the
@@ -1098,9 +1098,9 @@ impl ConsensusNode {
                 .collect(),
         )
         .map_err(|error| ConsensusWriteError::Membership(format!("{error:?}")))?;
-        tracing::info!(node_id = %self.inner.node_id, voter_count = voters.len(), "consensus voter-set commit started");
+        switchy_log::info!(node_id = %self.inner.node_id, voter_count = voters.len(), "consensus voter-set commit started");
         let result = self.membership_step(target, admission_term).await;
-        tracing::info!(node_id = %self.inner.node_id, succeeded = result.is_ok(), "consensus voter-set commit finished");
+        switchy_log::info!(node_id = %self.inner.node_id, succeeded = result.is_ok(), "consensus voter-set commit finished");
         result
     }
 
@@ -1592,7 +1592,7 @@ impl ConsensusNode {
             let closed = tokio::task::spawn_blocking(move || staging.close()).await;
             if let Ok(Err(error)) = closed {
                 // Staging is disposable: the next start discards leftovers.
-                tracing::warn!(%error, "owned snapshot staging cleanup was incomplete");
+                switchy_log::warn!(%error, "owned snapshot staging cleanup was incomplete");
             }
         }
         driver.shutdown().await;

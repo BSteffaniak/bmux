@@ -140,7 +140,7 @@ pub async fn mark_opened(host: &PluginHostServices, draft: u64, opened_epoch_ms:
         )
         .await;
     if let Err(error) = marked {
-        tracing::debug!(?error, "bmux.feedback: feedback moment not marked");
+        switchy_log::debug!(?error, "bmux.feedback: feedback moment not marked");
     }
 }
 
@@ -178,16 +178,16 @@ pub async fn run(
                     }
                 }
                 Some(BridgeEvent::ToolsLost { reason }) => {
-                    tracing::info!(%reason, "bmux.feedback: registering the recording tools again");
+                    switchy_log::info!(%reason, "bmux.feedback: registering the recording tools again");
                     if let Some(open) = &connection
                         && let Err(error) = tools::register(&open.client, &settings).await
                     {
-                        tracing::warn!(%error, "bmux.feedback: recording tools unavailable");
+                        switchy_log::warn!(%error, "bmux.feedback: recording tools unavailable");
                     }
                 }
                 Some(_) => {}
                 None => {
-                    tracing::info!("bmux.feedback: the Bcode connection closed");
+                    switchy_log::info!("bmux.feedback: the Bcode connection closed");
                     connection = None;
                 }
             },
@@ -215,7 +215,7 @@ async fn submit(
             Ok(open) => *connection = Some(open),
             Err(error) => {
                 // The text is not lost: it stays in the log.
-                tracing::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
+                switchy_log::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
                 notify(host, "Feedback not sent", &error, Severity::Warning).await;
                 return;
             }
@@ -237,7 +237,7 @@ async fn submit(
         Ok(submission) => {
             let notice = Notice::of(&submission, &open.runtime);
             if notice.severity != Severity::Success {
-                tracing::info!(
+                switchy_log::info!(
                     id = %submission.item.id,
                     title = %notice.title,
                     body = %notice.body,
@@ -247,7 +247,7 @@ async fn submit(
             notify(host, &notice.title, &notice.body, notice.severity).await;
         }
         Err(error) => {
-            tracing::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
+            switchy_log::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
             notify(
                 host,
                 "Feedback not sent",
@@ -332,7 +332,7 @@ async fn connect(settings: &Settings) -> Result<Connection, String> {
         .await
         .map_err(|error| error.to_string())?;
     let runtime = attached.runtime().label().to_owned();
-    tracing::info!(
+    switchy_log::info!(
         runtime = %runtime,
         reason = %attached.reason(),
         "bmux.feedback: connected to Bcode"
@@ -381,7 +381,7 @@ async fn notify(host: &PluginHostServices, title: &str, body: &str, severity: Se
         .notify(title.to_owned(), Some(body.to_owned()), severity, None)
         .await;
     if let Err(error) = notified {
-        tracing::debug!(?error, "bmux.feedback: notification not shown");
+        switchy_log::debug!(?error, "bmux.feedback: notification not shown");
     }
 }
 

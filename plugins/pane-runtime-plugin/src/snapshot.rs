@@ -14,7 +14,7 @@ use bmux_plugin_sdk::{
 use bmux_session_models::{ClientId, SessionId};
 use bmux_snapshot_runtime::StatefulPluginRegistry;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
+use switchy_log::warn;
 use switchy_uuid::Uuid;
 
 use crate::padding::PanePaddingSpec;

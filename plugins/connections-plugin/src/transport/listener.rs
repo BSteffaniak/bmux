@@ -448,7 +448,7 @@ async fn accept(
             match delegation::receive(&connection, &context.host_key).await {
                 Ok((device, answer)) => (device, Some(answer)),
                 Err(error) => {
-                    tracing::debug!(error = %format!("{error:#}"), "connections.session.delegation_refused");
+                    switchy_log::debug!(error = %format!("{error:#}"), "connections.session.delegation_refused");
                     connection.close(close::NOT_PAIRED.into(), b"invalid session delegation");
                     return Ok(());
                 }

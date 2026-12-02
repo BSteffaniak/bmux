@@ -23,7 +23,7 @@ serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
 switchy_uuid                = { workspace = true }
 sysinfo                     = { workspace = true }
-tracing                     = { workspace = true }
+switchy_log                 = { workspace = true }
 
 [dev-dependencies]
 switchy_async = { workspace = true, features = [

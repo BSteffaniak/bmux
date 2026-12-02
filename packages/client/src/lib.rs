@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use switchy_uuid::Uuid;
 use thiserror::Error;
-use tracing::{debug, trace, warn};
+use switchy_log::{debug, trace, warn};
 
 /// Result type for client operations.
 pub type Result<T> = std::result::Result<T, ClientError>;

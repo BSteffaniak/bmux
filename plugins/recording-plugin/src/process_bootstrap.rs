@@ -164,7 +164,7 @@ fn file_hash(path: &Path) -> Result<String> {
     let started = Instant::now();
     let mut file = std::fs::File::open(path)?;
     let before = file.metadata()?;
-    tracing::info!(bytes = before.len(), "recording.identity.hash_start");
+    switchy_log::info!(bytes = before.len(), "recording.identity.hash_start");
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
@@ -180,7 +180,7 @@ fn file_hash(path: &Path) -> Result<String> {
         "identity file changed while hashing"
     );
     let digest = hasher.finalize();
-    tracing::info!(
+    switchy_log::info!(
         bytes = after.len(),
         elapsed_ms = started.elapsed().as_millis(),
         "recording.identity.hash_complete"
@@ -341,14 +341,14 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
         &root.join("runtime-identity.json"),
         &serde_json::to_vec(&identity)?,
     )?;
-    tracing::info!("recording.bootstrap.server_start");
+    switchy_log::info!("recording.bootstrap.server_start");
     let start_root = root.clone();
     let start_executable = executable.clone();
     let output =
         switchy_async::task::spawn_blocking(move || start_owned(&start_root, &start_executable))
             .await
             .context("server bootstrap worker failed")??;
-    tracing::info!("recording.bootstrap.server_start_complete");
+    switchy_log::info!("recording.bootstrap.server_start_complete");
     if !output.status.success() {
         let cleanup = stop_owned(&root);
         bmux_error::bail!(

@@ -631,10 +631,12 @@ async fn exercise() -> Result<()> {
 
 #[test]
 fn views_labels_and_follow_stay_personal_through_real_attachments() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("warn")
-        .with_test_writer()
-        .try_init();
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new("warn"),
+        vec![Box::new(switchy_log::fmt::FmtLayer::new(
+            switchy_log::fmt::TestWriter,
+        ))],
+    ));
     // Native plugin configuration is process-global; keep this test alone in
     // its own integration binary.
     switchy_async::runtime::Builder::new_multi_thread()

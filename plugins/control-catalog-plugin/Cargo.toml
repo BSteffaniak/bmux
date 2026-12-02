@@ -21,7 +21,7 @@ bmux_plugin_schema_macros       = { workspace = true }
 bmux_plugin_sdk                 = { workspace = true }
 bmux_session_state              = { workspace = true }
 bmux_sessions_plugin_api        = { workspace = true }
-tracing                         = { workspace = true }
+switchy_log                     = { workspace = true }
 
 [dev-dependencies]
 

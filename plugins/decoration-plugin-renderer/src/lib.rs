@@ -407,7 +407,7 @@ fn observe_visual_request(
         if request_started.elapsed() > VISUAL_REQUEST_BUDGET {
             let skipped = frame.surface_count().saturating_sub(index);
             record_visual_budget_skip(cache, request, skipped);
-            tracing::warn!(
+            switchy_log::warn!(
                 request_id = %request.id,
                 adapter = %request.adapter,
                 budget_ms = VISUAL_REQUEST_BUDGET.as_millis(),
@@ -464,7 +464,7 @@ fn observe_visual_surface(
     };
     let projection_elapsed = projection_started.elapsed();
     if projection_elapsed > SLOW_VISUAL_PROJECTION {
-        tracing::debug!(
+        switchy_log::debug!(
             request_id = %request.id,
             adapter = %request.adapter,
             surface_id = %surface.surface_id(),
@@ -547,7 +547,7 @@ fn handle_visual_projection_result(
                 projection_elapsed,
                 VisualProjectionTelemetry::Oversized,
             );
-            tracing::warn!(
+            switchy_log::warn!(
                 request_id = %request.id,
                 adapter = %request.adapter,
                 max_bytes = request.max_bytes,
@@ -564,7 +564,7 @@ fn handle_visual_projection_result(
                 projection_elapsed,
                 VisualProjectionTelemetry::Error,
             );
-            tracing::warn!(
+            switchy_log::warn!(
                 request_id = %request.id,
                 adapter = %request.adapter,
                 %error,
@@ -684,7 +684,7 @@ fn maybe_log_visual_stats(
             .unwrap_or(u64::MAX)
     };
     let surface_id = surface_id.map_or_else(|| "request".to_string(), |id| id.to_string());
-    tracing::debug!(
+    switchy_log::debug!(
         request_id = %request.id,
         adapter = %request.adapter,
         surface_id = %surface_id,
@@ -1878,7 +1878,7 @@ fn create_renderer(
             guard.replace_if_newer(&initial);
             guard.set_scene_receiver(rx);
         }
-        Err(error) => tracing::warn!(%error, "decoration scene subscription failed"),
+        Err(error) => switchy_log::warn!(%error, "decoration scene subscription failed"),
     }
     DecorationRenderExtension {
         name: "bmux.decoration.renderer".to_string(),

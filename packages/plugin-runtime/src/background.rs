@@ -399,7 +399,7 @@ impl BackgroundTasks {
         } else {
             let pending = self.pending_names();
             self.abort();
-            tracing::warn!(
+            switchy_log::warn!(
                 ?pending,
                 "background tasks missed the teardown deadline; aborted and abandoned"
             );
@@ -416,7 +416,7 @@ impl BackgroundTasks {
                 .is_ok();
         if !blocking_settled {
             let stragglers = self.blocking_names();
-            tracing::warn!(
+            switchy_log::warn!(
                 ?stragglers,
                 "blocking plugin jobs still running after the teardown deadline; abandoned"
             );
@@ -451,7 +451,7 @@ impl BackgroundTasks {
             return Vec::new();
         }
         let stragglers = self.pending_names();
-        tracing::warn!(
+        switchy_log::warn!(
             ?stragglers,
             "plugin work still running when its instance was released; abandoned"
         );
@@ -531,7 +531,7 @@ impl BackgroundTasks {
                     if let Some(progress) = &progress
                         && let Err(error) = progress.advance("background task settled")
                     {
-                        tracing::warn!(%error, "shutdown progress publication failed");
+                        switchy_log::warn!(%error, "shutdown progress publication failed");
                     }
                 }
             }

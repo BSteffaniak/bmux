@@ -238,7 +238,7 @@ impl StatusBoard {
         let bytes = match self.attention.to_bytes() {
             Ok(bytes) => bytes,
             Err(error) => {
-                tracing::warn!(%error, "tabs attention not encoded");
+                switchy_log::warn!(%error, "tabs attention not encoded");
                 return None;
             }
         };

@@ -334,7 +334,7 @@ pub async fn stop_server(dir: &Path) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) if attempt < 20 => {
                 attempt += 1;
-                tracing::debug!(%error, "retrying drive session removal");
+                switchy_log::debug!(%error, "retrying drive session removal");
                 switchy_async::time::sleep(Duration::from_millis(50)).await;
             }
             Err(error) => {

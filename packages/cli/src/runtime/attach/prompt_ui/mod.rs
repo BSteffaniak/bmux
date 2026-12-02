@@ -104,12 +104,12 @@ impl ScopedPrompt {
                 let _ = (*prompt).respond(response);
             }
             Ok(None) => {}
-            Err(_) => tracing::error!("scoped prompt state poisoned; response disconnected"),
+            Err(_) => switchy_log::error!("scoped prompt state poisoned; response disconnected"),
         }
     }
     fn emit(&self, event: crate::runtime::prompt::PromptEvent) {
         let Ok(mut state) = self.0.lock() else {
-            tracing::error!("scoped prompt state poisoned; event rejected");
+            switchy_log::error!("scoped prompt state poisoned; event rejected");
             return;
         };
         if state

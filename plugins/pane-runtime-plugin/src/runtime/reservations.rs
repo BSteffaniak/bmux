@@ -41,7 +41,7 @@ pub(crate) fn activate_at(host: &crate::runtime::PaneRuntimeHost, domain: &Path)
     if let Ok(store) = &opened
         && let Err(error) = store.retire_orphans()
     {
-        tracing::warn!(
+        switchy_log::warn!(
             ?error,
             "could not retire executions orphaned by a previous server"
         );

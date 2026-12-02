@@ -281,7 +281,7 @@ impl ConnectionManager {
                     };
                 }
                 Err(error) if unsupported_protocol(&error) => {
-                    tracing::info!(host = %route.host_key.fmt_short(), "connections.dial.legacy_host");
+                    switchy_log::info!(host = %route.host_key.fmt_short(), "connections.dial.legacy_host");
                     self.legacy_hosts.mark(route.host_key, Instant::now());
                 }
                 Err(error) => return Err(error),

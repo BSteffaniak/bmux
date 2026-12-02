@@ -108,7 +108,7 @@ pub async fn answer(
     };
     let outcome = outcome.unwrap_or_else(|failed| failed);
     if let Err(error) = client.tool_result(&call.invocation_id, outcome).await {
-        tracing::warn!(%error, tool = %call.tool_name, "bmux.feedback: tool answer not delivered");
+        switchy_log::warn!(%error, tool = %call.tool_name, "bmux.feedback: tool answer not delivered");
     }
 }
 
@@ -266,7 +266,7 @@ async fn capture(
         .await;
     // The item keeps its own copy; bmux's cut is no longer needed.
     if let Err(error) = commands.delete(cut.id).await {
-        tracing::debug!(?error, "bmux.feedback: captured cut not removed");
+        switchy_log::debug!(?error, "bmux.feedback: captured cut not removed");
     }
     attached.map_err(|error| failure("attach_failed", error.to_string()))?;
     Ok(ToolOutcome::Completed {

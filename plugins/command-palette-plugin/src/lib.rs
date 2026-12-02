@@ -26,7 +26,7 @@ use bmux_plugin_sdk::{
     PromptFormField, PromptFormSection, PromptFormValue, PromptOption, PromptRequest,
     PromptResponse, PromptSearchMatchMode, PromptValidation, PromptValue, RegisteredPluginInfo,
 };
-use tracing::{debug, warn};
+use switchy_log::{debug, warn};
 
 #[derive(Default)]
 pub struct CommandPalettePlugin {

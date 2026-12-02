@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_async::task::JoinHandle;
-use tracing::warn;
+use switchy_log::warn;
 
 /// Default timeout while waiting for the sandbox server to become ready.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);

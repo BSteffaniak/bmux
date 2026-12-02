@@ -87,7 +87,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_uuid::Uuid;
-use tracing::{debug, trace, warn};
+use switchy_log::{debug, trace, warn};
 
 pub type AttachTerminalEventFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Option<Event>>> + Send + 'a>>;
@@ -2375,7 +2375,7 @@ impl DisplayCaptureFanout {
 
     fn open_target(&mut self, target: &RecordingCaptureTarget, client_id: Uuid) {
         if self.unavailable {
-            tracing::info!(
+            switchy_log::info!(
                 recording_id = %target.recording_id,
                 "display capture is unavailable over a connector-backed connection; the recording keeps server-side events only"
             );
@@ -2394,7 +2394,7 @@ impl DisplayCaptureFanout {
                 self.writers.insert(target.recording_id, writer);
             }
             Err(error) => {
-                tracing::warn!(
+                switchy_log::warn!(
                     "failed starting display capture for recording {}: {error}",
                     target.recording_id
                 );
@@ -2611,7 +2611,7 @@ fn apply_pane_frames(
         let switched = match super::render::apply_pane_frame(buffer, &frame.encoded) {
             Ok(switched) => switched,
             Err(error) => {
-                tracing::debug!(%pane_id, %error, "pane frame did not apply; starting over");
+                switchy_log::debug!(%pane_id, %error, "pane frame did not apply; starting over");
                 applied.failed.push(pane_id);
                 continue;
             }
@@ -3565,7 +3565,7 @@ async fn publish_attach_layout_snapshot(
     )
     .await
     {
-        tracing::debug!(%error, "optional caller-scoped decoration layout unavailable");
+        switchy_log::debug!(%error, "optional caller-scoped decoration layout unavailable");
     }
 }
 
@@ -4072,7 +4072,7 @@ async fn maybe_emit_attach_perf_window(
             ATTACH_OVERRENDER_WINDOW_RATIO_PERCENT,
         )
     {
-        tracing::warn!(
+        switchy_log::warn!(
             session_id = %session_id,
             render_frames = window.render_frames,
             overrender_flagged_frames = window.overrender_flagged_frames,
@@ -4088,7 +4088,7 @@ async fn maybe_emit_attach_perf_window(
         );
     }
 
-    tracing::info!(
+    switchy_log::info!(
         session_id = %session_id,
         window_elapsed_ms = duration_millis_u64(elapsed),
         drain_rounds = window.drain_rounds,
@@ -4457,7 +4457,7 @@ pub fn connector_attach_reconnect(
     super::reconnect::AttachReconnect::new(move |attempt| {
         let (origin, prepare) = (origin.clone(), prepare.clone());
         async move {
-            tracing::info!(
+            switchy_log::info!(
                 target = origin.target(),
                 attempt = attempt.number,
                 outage_ms = duration_millis_u64(attempt.outage),
@@ -5657,7 +5657,7 @@ impl<T: AttachHost + ?Sized> Drop for AttachRestoreGuard<'_, T> {
             // Cancellation has no return channel. TerminalIo also retains any
             // ambiguous pointer-stack state, so this cannot blindly replay it.
             if let Err(error) = self.terminal.restore_after_attach_ui() {
-                tracing::error!(%error, "attach cancellation terminal restoration failed");
+                switchy_log::error!(%error, "attach cancellation terminal restoration failed");
             }
         }
     }
@@ -5941,7 +5941,7 @@ async fn reattach_attachment(
     let (self_client_id, info) = match admit_attachment(&mut client, admission, target).await {
         Ok(admitted) => admitted,
         Err(AdmissionError::TargetGone(error)) => {
-            tracing::info!(error = %format!("{error:#}"), "attach.reconnect.target_gone");
+            switchy_log::info!(error = %format!("{error:#}"), "attach.reconnect.target_gone");
             return Err(ReattachFailure::Gone);
         }
         Err(AdmissionError::Failed(error)) => return Err(ReattachFailure::Retry(error)),
@@ -6094,7 +6094,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         bmux_error::bail!("attach accepts either a session target or --follow, not both");
     }
 
-    tracing::info!(
+    switchy_log::info!(
         target = target.unwrap_or(""),
         follow = follow.unwrap_or(""),
         global,
@@ -6155,7 +6155,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         global,
         observation_only: terminal.observation_only(),
     };
-    tracing::info!("attach.runtime.whoami_start");
+    switchy_log::info!("attach.runtime.whoami_start");
     let target_selector = target.map(parse_session_selector);
     let (self_client_id, attach_info) = admit_attachment(
         &mut client,
@@ -6166,7 +6166,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     .map_err(AdmissionError::into_error)?;
     let mut self_client_id = self_client_id;
     crate::runtime::set_logging_client_id(self_client_id.to_string());
-    tracing::info!(client_id = %self_client_id, "attach.client_log.initialized");
+    switchy_log::info!(client_id = %self_client_id, "attach.client_log.initialized");
 
     terminal.attachment_committed();
     let local_transport = client.is_local_transport();
@@ -6174,7 +6174,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         match recording_state::client::capture_targets(&mut client).await {
             Ok(targets) => targets.into_iter().map(Into::into).collect(),
             Err(error) => {
-                tracing::warn!("failed querying recording capture targets on attach: {error}");
+                switchy_log::warn!("failed querying recording capture targets on attach: {error}");
                 Vec::new()
             }
         }
@@ -6197,7 +6197,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
     match typed_active_runtime_appearance_attach(&mut client).await {
         Ok(appearance) => {
-            tracing::info!(
+            switchy_log::info!(
                 background = %appearance.background,
                 foreground = %appearance.foreground,
                 border_active = %appearance.border.active,
@@ -6208,7 +6208,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let _ = presentation_events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
         }
         Err(error) if optional_appearance_absent(&error) => {
-            tracing::debug!(%error, "theme plugin active-appearance query unavailable on attach startup");
+            switchy_log::debug!(%error, "theme plugin active-appearance query unavailable on attach startup");
             let _ = presentation_events
                 .publish_state(&RUNTIME_APPEARANCE_STATE_KIND, runtime_appearance.clone());
         }
@@ -6228,7 +6228,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     presentation_events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
             }
             Err(error) => {
-                tracing::debug!(%error, cwd = %cwd.display(), "cwd-scoped runtime appearance unavailable on attach startup");
+                switchy_log::debug!(%error, cwd = %cwd.display(), "cwd-scoped runtime appearance unavailable on attach startup");
             }
         }
     }
@@ -6375,7 +6375,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         match companion.start_with_resources(&presentation_resources) {
             Ok(started) => started_companions.push(started),
             Err(error) => {
-                tracing::warn!(companion_id = id, %error, "failed starting attach companion");
+                switchy_log::warn!(companion_id = id, %error, "failed starting attach companion");
             }
         }
     }
@@ -6478,7 +6478,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     ))]
     {
         view_state.host_image_caps = terminal.detect_image_capabilities();
-        tracing::info!(
+        switchy_log::info!(
             target: "attach.image",
             kitty_graphics = view_state.host_image_caps.kitty_graphics,
             sixel = view_state.host_image_caps.sixel,
@@ -6688,7 +6688,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if !admitted.is_empty()
                     && let Err(error) = terminal.alert(&admitted)
                 {
-                    tracing::warn!(%error, "attach alert failed");
+                    switchy_log::warn!(%error, "attach alert failed");
                 }
             }
             // Server-pushed events (layout changes, session events, pane output)
@@ -6832,7 +6832,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         let accepted = if native_identity_is_current(&view_state, terminal, target.identity) {
                             match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
                                 Ok(accepted) => accepted,
-                                Err(error) => { tracing::warn!(%error, "local pane zoom request rejected"); false }
+                                Err(error) => { switchy_log::warn!(%error, "local pane zoom request rejected"); false }
                             }
                         } else { false };
                         settlement.settle(accepted);
@@ -6842,7 +6842,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         let accepted = if native_identity_is_current(&view_state, terminal, target.identity) {
                             match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
                                 Ok(accepted) => accepted,
-                                Err(error) => { tracing::warn!(%error, "local pane zoom request rejected"); false }
+                                Err(error) => { switchy_log::warn!(%error, "local pane zoom request rejected"); false }
                             }
                         } else { false };
                         if !accepted { super::pane_zoom_native::settle_dequeue(&view_state); }
@@ -7108,7 +7108,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
             surface_revision_result = surface_revision_rx.changed() => {
                 if surface_revision_result.is_err() {
-                    tracing::warn!("plugin surface revision channel closed");
+                    switchy_log::warn!("plugin surface revision channel closed");
                     continue;
                 }
                 view_state
@@ -7118,7 +7118,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
             layout_revision_result = layout_revision_rx.changed() => {
                 if layout_revision_result.is_err() {
-                    tracing::warn!("plugin layout revision channel closed");
+                    switchy_log::warn!("plugin layout revision channel closed");
                     continue;
                 }
                 let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Resize,
@@ -7519,7 +7519,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
             let render_ms = duration_millis_u64(render_started_at.elapsed());
             if render_ms >= attach_config.logs.client.slow_frame_ms {
-                tracing::warn!(
+                switchy_log::warn!(
                     frame_index = rendered_frame_count.saturating_add(1),
                     render_ms,
                     threshold_ms = attach_config.logs.client.slow_frame_ms,
@@ -7796,7 +7796,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         let render_ms = duration_millis_u64(render_started_at.elapsed());
         if render_ms >= attach_config.logs.client.slow_frame_ms {
-            tracing::warn!(
+            switchy_log::warn!(
                 frame_index = rendered_frame_count.saturating_add(1),
                 render_ms,
                 threshold_ms = attach_config.logs.client.slow_frame_ms,
@@ -7849,7 +7849,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         session_id: view_state.attached_id,
         context_id: view_state.attached_context_id,
     };
-    tracing::warn!(session_id = %view_state.attached_id, "attach.reconnect.start");
+    switchy_log::warn!(session_id = %view_state.attached_id, "attach.reconnect.start");
     let server_stopping = view_state.link.server_stopping;
     let layouts = view_state.presentation_layouts.clone();
     // A presentation-only host shows the banner in a frame over the last view.
@@ -7972,7 +7972,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .await;
     }
 
-    tracing::info!(
+    switchy_log::info!(
         exit_reason = exit_reason.label(),
         attach_runtime_ms = duration_millis_u64(attach_started_at.elapsed()),
         rendered_frames = rendered_frame_count,
@@ -8057,7 +8057,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         )
         .await
     {
-        tracing::debug!(%error, "closing caller-scoped decoration view");
+        switchy_log::debug!(%error, "closing caller-scoped decoration view");
     }
     attach_result
 }
@@ -8082,7 +8082,7 @@ async fn relay_scene_delta(
     ) {
         Ok(delta) => delta,
         Err(error) => {
-            tracing::warn!(%error, "decoding a pushed decoration scene delta");
+            switchy_log::warn!(%error, "decoding a pushed decoration scene delta");
             return;
         }
     };
@@ -8092,7 +8092,7 @@ async fn relay_scene_delta(
     ) {
         Ok(changed) => changed,
         Err(gap) => {
-            tracing::debug!(%gap, "reading the whole decoration scene again");
+            switchy_log::debug!(%gap, "reading the whole decoration scene again");
             match bmux_decoration_plugin_api::decoration_view_v1::client::scene(client).await {
                 Ok(scene) => {
                     bmux_decoration_plugin_renderer::publish_relayed_scene_on(
@@ -8102,7 +8102,7 @@ async fn relay_scene_delta(
                     true
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "reading the decoration scene after a gap");
+                    switchy_log::warn!(%error, "reading the decoration scene after a gap");
                     false
                 }
             }
@@ -8150,14 +8150,14 @@ async fn handle_attach_stream_server_event(
     } = server_event
     {
         if target_client_id == self_client_id {
-            tracing::info!(
+            switchy_log::info!(
                 %request_id,
                 payload_len = payload.len(),
                 "device_seal_broker.request_received"
             );
             let (ok, response_payload, error) =
                 super::device_seal::handle_device_seal_broker_request(&payload);
-            tracing::info!(
+            switchy_log::info!(
                 %request_id,
                 ok,
                 response_payload_len = response_payload.len(),
@@ -8168,7 +8168,7 @@ async fn handle_attach_stream_server_event(
                 .respond_device_seal_broker(request_id, ok, response_payload, error)
                 .await?;
         } else {
-            tracing::debug!(
+            switchy_log::debug!(
                 %request_id,
                 %target_client_id,
                 %self_client_id,
@@ -8194,7 +8194,7 @@ async fn handle_attach_stream_server_event(
                     );
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded performance event payload",
@@ -8292,7 +8292,7 @@ async fn handle_attach_stream_server_event(
                     );
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded recording event payload",
@@ -8305,7 +8305,7 @@ async fn handle_attach_stream_server_event(
             if let Some(frames) = crate::pane_runtime_client::decode_pushed_frames(payload) {
                 view_state.output_push.received.extend(frames);
             } else {
-                tracing::warn!(kind = %kind, "decoding pushed pane frames");
+                switchy_log::warn!(kind = %kind, "decoding pushed pane frames");
             }
         } else if kind.as_str() == pane_events::EVENT_KIND.as_str() {
             match serde_json::from_slice::<pane_events::PaneEvent>(payload) {
@@ -8315,7 +8315,7 @@ async fn handle_attach_stream_server_event(
                     image_fetch_requested |= outcome.image_fetch_requested;
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded pane-runtime event payload",
@@ -8343,7 +8343,7 @@ async fn handle_attach_stream_server_event(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded sessions event payload",
@@ -8365,7 +8365,7 @@ async fn handle_attach_stream_server_event(
                     .await?;
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded clients event payload",
@@ -8388,7 +8388,7 @@ async fn handle_attach_stream_server_event(
                         .await;
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded control-catalog event payload",
@@ -8414,7 +8414,7 @@ async fn handle_attach_stream_server_event(
                     .context(AttachOp::ContextSwitch)?;
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded contexts-events payload",
@@ -8437,7 +8437,7 @@ async fn handle_attach_stream_server_event(
                 ) if client_id == self_client_id => suspend_attach_input_target(view_state),
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded contexts-selection-events payload",
@@ -8467,7 +8467,7 @@ async fn handle_attach_stream_server_event(
                         .publish_state(&bmux_tabs_plugin_api::tabs_list::STATE_KIND, snapshot);
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded tabs-list payload",
@@ -8477,7 +8477,7 @@ async fn handle_attach_stream_server_event(
         } else if kind.as_str() == RUNTIME_APPEARANCE_STATE_KIND.as_str() {
             match serde_json::from_slice::<RuntimeAppearance>(payload) {
                 Ok(appearance) => {
-                    tracing::info!(
+                    switchy_log::info!(
                         background = %appearance.background,
                         foreground = %appearance.foreground,
                         border_active = %appearance.border.active,
@@ -8492,7 +8492,7 @@ async fn handle_attach_stream_server_event(
                         .mark_full_frame(AttachDirtySource::AppearanceChanged);
                 }
                 Err(error) => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded runtime appearance payload",
@@ -8503,7 +8503,7 @@ async fn handle_attach_stream_server_event(
             &bmux_plugin::PluginEventKind::from_owned(kind.clone()),
             payload,
         ) {
-            tracing::debug!(
+            switchy_log::debug!(
                 kind = %kind,
                 error = %error,
                 "forwarded plugin-bus payload did not match a local typed channel",
@@ -8616,7 +8616,7 @@ async fn flush_visual_projection_updates(
         let payload = match encode_visual_projection_batch(&updates) {
             Ok(payload) => payload,
             Err(error) => {
-                tracing::warn!(%event_kind, %error, "visual projection batch encode failed");
+                switchy_log::warn!(%event_kind, %error, "visual projection batch encode failed");
                 continue;
             }
         };
@@ -8624,7 +8624,7 @@ async fn flush_visual_projection_updates(
             .emit_on_plugin_bus(event_kind.as_str(), payload)
             .await
         {
-            tracing::debug!(
+            switchy_log::debug!(
                 event_kind = %event_kind,
                 update_count = updates.len(),
                 %error,
@@ -12346,7 +12346,7 @@ fn finish_presented_scroll_tracking(view: &mut AttachViewState) {
         if view.pending_scroll.contains_key(pane) {
             return true;
         }
-        tracing::debug!(target: "attach.scrollback", pane_id = %pane,
+        switchy_log::debug!(target: "attach.scrollback", pane_id = %pane,
             oldest_input_to_frame_us = now.saturating_duration_since(*first).as_micros(),
             latest_input_to_frame_us = now.saturating_duration_since(*latest).as_micros(),
             "scrollback.frame_committed");
@@ -12391,7 +12391,7 @@ fn recover_presenter_rejection(view: &mut AttachViewState, error: &bmux_error::E
     let Some(rejection) = error.downcast_ref::<super::presenter::PresenterRejected>() else {
         return false;
     };
-    tracing::warn!(reason = %rejection.0, "attach frame was not presented");
+    switchy_log::warn!(reason = %rejection.0, "attach frame was not presented");
     if let Some(observer) = &mut view.observer {
         observer.report_rejection(Some(&error.to_string()));
     }
@@ -13098,7 +13098,7 @@ fn render_attach_frame_inner(
     }
 
     if terminal_write_ms >= slow_terminal_write_ms {
-        tracing::warn!(
+        switchy_log::warn!(
             terminal_write_ms,
             threshold_ms = slow_terminal_write_ms,
             frame_bytes = frame_bytes.len(),
@@ -13844,7 +13844,7 @@ pub(super) async fn hydrate_attach_structured_grid_snapshots(
     {
         Ok(snapshots) => snapshots,
         Err(error) => {
-            tracing::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
+            switchy_log::debug!(%error, "structured pane grid snapshot unavailable; pane rendering will wait for structured state");
             return Ok(BTreeSet::new());
         }
     };
@@ -13857,7 +13857,7 @@ pub(super) async fn hydrate_attach_structured_grid_snapshots(
         ) {
             Ok(decoded) => decoded,
             Err(error) => {
-                tracing::warn!(pane_id = %snapshot.pane_id, %error, "failed decoding structured pane grid snapshot");
+                switchy_log::warn!(pane_id = %snapshot.pane_id, %error, "failed decoding structured pane grid snapshot");
                 continue;
             }
         };
@@ -13867,7 +13867,7 @@ pub(super) async fn hydrate_attach_structured_grid_snapshots(
         ) {
             Ok(stream) => stream,
             Err(error) => {
-                tracing::warn!(pane_id = %snapshot.pane_id, %error, "failed hydrating structured pane grid snapshot");
+                switchy_log::warn!(pane_id = %snapshot.pane_id, %error, "failed hydrating structured pane grid snapshot");
                 continue;
             }
         };
@@ -15326,7 +15326,7 @@ async fn report_terminal_focus(client: &mut StreamingBmuxClient, focused: bool) 
         )
         .await
     {
-        tracing::debug!(%error, "terminal focus not reported");
+        switchy_log::debug!(%error, "terminal focus not reported");
     }
 }
 
@@ -15349,7 +15349,7 @@ async fn maybe_sync_remote_clipboard(
             // Disabled, unchanged and rate-limited checks must not reset a failure streak.
             if view_state.clipboard_sync_state.attempt_at != previous_attempt {
                 if view_state.clipboard_sync_state.consecutive_failures > 0 {
-                    tracing::info!("remote clipboard sync recovered");
+                    switchy_log::info!("remote clipboard sync recovered");
                 }
                 view_state.clipboard_sync_state.consecutive_failures = 0;
                 view_state.clipboard_sync_state.retry_after = None;
@@ -15361,13 +15361,13 @@ async fn maybe_sync_remote_clipboard(
             let retry_delay = clipboard_failure_retry_delay(state.consecutive_failures);
             state.retry_after = now.checked_add(retry_delay);
             if state.consecutive_failures == 1 {
-                tracing::warn!(
+                switchy_log::warn!(
                     error = %error,
                     retry_after_secs = retry_delay.as_secs(),
                     "remote clipboard sync failed; backing off"
                 );
             } else {
-                tracing::debug!(
+                switchy_log::debug!(
                     error = %error,
                     retry_after_secs = retry_delay.as_secs(),
                     "remote clipboard sync remains unavailable"
@@ -15381,16 +15381,29 @@ fn clipboard_failure_retry_delay(consecutive_failures: u32) -> Duration {
     Duration::from_secs((5_u64 << consecutive_failures.saturating_sub(1).min(6)).min(300))
 }
 
-#[tracing::instrument(
-    skip(client, view_state),
-    fields(
+async fn sync_remote_clipboard(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    trigger: ClipboardSyncTrigger,
+    now: Instant,
+) -> Result<()> {
+    let span = switchy_log::span!(
+        switchy_log::Level::INFO,
+        "sync_remote_clipboard",
+        now = ?now,
         bmux.component = "clipboard.remote_sync",
         bmux.operation = "sync",
         trigger = ?trigger,
+    );
+    switchy_log::Instrument::instrument(
+        sync_remote_clipboard_in_span(client, view_state, trigger, now),
+        span,
     )
-)]
+    .await
+}
+
 #[allow(clippy::too_many_lines)]
-async fn sync_remote_clipboard(
+async fn sync_remote_clipboard_in_span(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     trigger: ClipboardSyncTrigger,
@@ -15402,7 +15415,7 @@ async fn sync_remote_clipboard(
         || sync.mode == ClipboardRemoteSyncMode::Off
         || sync.mode == ClipboardRemoteSyncMode::Manual
     {
-        tracing::debug!(
+        switchy_log::debug!(
             enabled = sync.enabled,
             mode = ?sync.mode,
             "remote clipboard sync disabled by config"
@@ -15410,7 +15423,7 @@ async fn sync_remote_clipboard(
         return Ok(());
     }
     if sync.mode != ClipboardRemoteSyncMode::FocusLazy {
-        tracing::debug!(mode = ?sync.mode, "remote clipboard sync mode not active for focus-lazy runtime");
+        switchy_log::debug!(mode = ?sync.mode, "remote clipboard sync mode not active for focus-lazy runtime");
         return Ok(());
     }
     if let Some(last_attempt) = view_state.clipboard_sync_state.attempt_at {
@@ -15421,13 +15434,13 @@ async fn sync_remote_clipboard(
             ClipboardSyncTrigger::Connect | ClipboardSyncTrigger::ActivityAfterIdle => min_interval,
         };
         if now.duration_since(last_attempt) < required {
-            tracing::debug!("remote clipboard sync rate limited");
+            switchy_log::debug!("remote clipboard sync rate limited");
             return Ok(());
         }
     }
     view_state.clipboard_sync_state.attempt_at = Some(now);
 
-    tracing::debug!(
+    switchy_log::debug!(
         prefer_image = sync.images,
         text_enabled = sync.text,
         images_enabled = sync.images,
@@ -15440,7 +15453,7 @@ async fn sync_remote_clipboard(
     let payload = read_result.payload;
     let mime = payload.mime().to_string();
     let bytes_len = payload.bytes_len();
-    tracing::debug!(
+    switchy_log::debug!(
         mime,
         bytes_len,
         source,
@@ -15448,11 +15461,11 @@ async fn sync_remote_clipboard(
         "remote clipboard payload read"
     );
     if mime == "text/plain" && !sync.text {
-        tracing::debug!("remote clipboard sync skipped because text is disabled");
+        switchy_log::debug!("remote clipboard sync skipped because text is disabled");
         return Ok(());
     }
     if mime == "image/png" && !sync.images {
-        tracing::debug!("remote clipboard sync skipped because images are disabled");
+        switchy_log::debug!("remote clipboard sync skipped because images are disabled");
         return Ok(());
     }
     let max_for_type = if mime == "text/plain" {
@@ -15462,7 +15475,7 @@ async fn sync_remote_clipboard(
     };
     let bytes_len_u64 = u64::try_from(bytes_len).unwrap_or(u64::MAX);
     if bytes_len_u64 > max_for_type || bytes_len_u64 > sync.max_total_bytes {
-        tracing::debug!(
+        switchy_log::debug!(
             mime,
             bytes_len,
             "remote clipboard sync skipped oversized payload"
@@ -15476,7 +15489,7 @@ async fn sync_remote_clipboard(
     };
     let payload_hash = clipboard_payload_hash(&mime, &bytes);
     if view_state.clipboard_sync_state.payload_hash.as_deref() == Some(payload_hash.as_str()) {
-        tracing::debug!(
+        switchy_log::debug!(
             hash = %payload_hash,
             mime,
             bytes_len,
@@ -15493,7 +15506,7 @@ async fn sync_remote_clipboard(
         source: source.to_string(),
         attempts: attempts.clone(),
     };
-    tracing::debug!(
+    switchy_log::debug!(
         hash = %payload_hash,
         mime = request_v2.mime.as_str(),
         bytes_len,
@@ -15536,7 +15549,7 @@ async fn sync_remote_clipboard(
                 ..
             },
         ) => {
-            tracing::debug!(
+            switchy_log::debug!(
                 error = %error,
                 protocol = "v1",
                 "remote clipboard v2 unavailable; falling back to v1"
@@ -15571,7 +15584,7 @@ async fn sync_remote_clipboard(
     };
     view_state.clipboard_sync_state.payload_hash = Some(payload_hash.clone());
     if clipboard_written.unwrap_or(true) {
-        tracing::info!(
+        switchy_log::info!(
             hash = %payload_hash,
             mime,
             bytes_len,
@@ -15583,7 +15596,7 @@ async fn sync_remote_clipboard(
             "remote clipboard sync completed"
         );
     } else {
-        tracing::warn!(
+        switchy_log::warn!(
             hash = %payload_hash,
             mime,
             bytes_len,
@@ -16989,7 +17002,7 @@ async fn invoke_remote_input(
     event: &AttachInputEvent,
 ) -> std::result::Result<AttachInputResult, ClientError> {
     let codec = extensions.input_codec(endpoint).ok_or_else(|| {
-        tracing::debug!(
+        switchy_log::debug!(
             capability = endpoint.capability.as_str(),
             interface = endpoint.interface_id.as_str(),
             operation = endpoint.operation.as_str(),
@@ -18609,7 +18622,7 @@ async fn execute_attach_ui_effects(
                 if let Err(error) =
                     resize_attach_pane(client, view_state, pane_id, direction, cells).await
                 {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         %error,
                         %pane_id,
                         ?direction,
@@ -19529,12 +19542,12 @@ pub fn attach_key_event_actions(
 ) -> Result<Vec<AttachEventAction>> {
     // Record only event classification, never key codes or modifiers: this path
     // can carry private input from a nested application before it requests focus.
-    let span = tracing::trace_span!(
+    let span = switchy_log::trace_span!(
         target: "bmux_cli::runtime::attach::input",
         "attach_key_event",
         kind = ?key.kind,
-        emitted = tracing::field::Empty,
-        dropped_by_repeat_filter = tracing::field::Empty,
+        emitted = switchy_log::field::Empty,
+        dropped_by_repeat_filter = switchy_log::field::Empty,
     );
     let _enter = span.enter();
 
@@ -19569,7 +19582,7 @@ pub fn attach_key_event_actions(
         // When the repeat filter drops actions we elevate to `debug`
         // so operators investigating multi-press bugs see the drop
         // without enabling `trace`.
-        tracing::debug!(
+        switchy_log::debug!(
             target: "bmux_cli::runtime::attach::input",
             kind = ?key.kind,
             dropped,

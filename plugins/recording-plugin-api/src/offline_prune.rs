@@ -97,7 +97,7 @@ pub fn prune_old_recordings(
             && ended_ms < cutoff_ms
         {
             if let Err(error) = std::fs::remove_dir_all(&path) {
-                tracing::warn!("failed to prune recording {}: {error}", path.display());
+                switchy_log::warn!("failed to prune recording {}: {error}", path.display());
                 continue;
             }
             deleted += 1;

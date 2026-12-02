@@ -494,7 +494,7 @@ impl Drop for WriterOwner {
                     .await
                     .unwrap_or_else(|error| Err(error.to_string()))
                 {
-                    tracing::error!(%error, "capture writer cleanup failed");
+                    switchy_log::error!(%error, "capture writer cleanup failed");
                 }
             });
         }

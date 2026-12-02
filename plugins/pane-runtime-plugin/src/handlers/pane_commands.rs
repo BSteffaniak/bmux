@@ -23,7 +23,7 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
 
-use tracing::warn;
+use switchy_log::warn;
 use switchy_uuid::Uuid;
 
 // ── Wire-format argument structs ─────────────────────────────────
@@ -912,7 +912,7 @@ pub fn pane_direct_input(
         })?;
     if let Err(reason) = host.ensure_client_has_input_target(client_id) {
         // Debug, not warn: a stale client may keep typing while suspended.
-        tracing::debug!(session_id = %req.session_id, pane_id = %req.pane_id, client_id = %client_id.0, "pane direct input rejected: client has no input target");
+        switchy_log::debug!(session_id = %req.session_id, pane_id = %req.pane_id, client_id = %client_id.0, "pane direct input rejected: client has no input target");
         return Err(PaneCommandError::Denied {
             reason: reason.to_string(),
         });

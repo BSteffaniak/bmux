@@ -55,7 +55,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
-use tracing::instrument;
 
 /// Why the neutral writer refuses to select for a client whose selection
 /// was explicitly cleared.
@@ -838,18 +837,30 @@ async fn list_visits_local(
 
 // ── Write handlers (state-local + cross-plugin orchestration) ────────
 
-#[instrument(
-    level = "debug",
-    target = "bmux_contexts_plugin::lifecycle",
-    skip_all,
-    fields(
+async fn create_context_local(
+    events: &ContextEvents,
+    cx: &Call,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
+    name: Option<String>,
+    attributes: BTreeMap<String, String>,
+) -> Result<ContextAck, CreateContextError> {
+    let span = switchy_log::span!(
+        target: "bmux_contexts_plugin::lifecycle",
+        switchy_log::Level::DEBUG,
+        "create_context_local",
         caller_client_id = ?caller_client_id,
         name = %name.as_deref().unwrap_or("<unnamed>"),
-        context_id = tracing::field::Empty,
-        session_id = tracing::field::Empty,
-    ),
-)]
-async fn create_context_local(
+        context_id = switchy_log::field::Empty,
+        session_id = switchy_log::field::Empty,
+    );
+    switchy_log::Instrument::instrument(
+        create_context_local_in_span(events, cx, caller_client_id, name, attributes),
+        span,
+    )
+    .await
+}
+
+async fn create_context_local_in_span(
     events: &ContextEvents,
     cx: &Call,
     caller_client_id: Option<::switchy_uuid::Uuid>,
@@ -879,7 +890,7 @@ async fn create_context_with_options(
     // proves a context mutation actually happened. Their 1:1
     // relationship should hold; if not, the divergence points at the
     // bug.
-    tracing::debug!(
+    switchy_log::debug!(
         target: "bmux_contexts_plugin::lifecycle",
         client_id = %client_id.0,
         name = %name.as_deref().unwrap_or("<unnamed>"),
@@ -960,8 +971,11 @@ async fn create_context_with_options(
     // Record the freshly-minted ids on the instrumentation span so
     // downstream log analysis can attribute events / retargets to the
     // specific create call that produced them.
-    tracing::Span::current().record("context_id", tracing::field::display(context_summary.id));
-    tracing::Span::current().record("session_id", tracing::field::display(session_id.0));
+    switchy_log::Span::current().record(
+        "context_id",
+        switchy_log::field::display(context_summary.id),
+    );
+    switchy_log::Span::current().record("session_id", switchy_log::field::display(session_id.0));
 
     // Event ordering: `Created` first (listings / catalog refresh),
     // then `Selected` (so subscribers observing the selection delta
@@ -1020,17 +1034,28 @@ fn mutate_state_create(
     Ok(context)
 }
 
-#[instrument(
-    level = "debug",
-    target = "bmux_contexts_plugin::lifecycle",
-    skip_all,
-    fields(
-        caller_client_id = ?caller_client_id,
-        context_id = tracing::field::Empty,
-        session_id = tracing::field::Empty,
-    ),
-)]
 async fn activate_context_exact(
+    events: &ContextEvents,
+    cx: &Call,
+    caller_client_id: Option<Uuid>,
+    context_id: Uuid,
+) -> Result<ContextAck, SelectContextError> {
+    let span = switchy_log::span!(
+        target: "bmux_contexts_plugin::lifecycle",
+        switchy_log::Level::DEBUG,
+        "activate_context_exact",
+        caller_client_id = ?caller_client_id,
+        context_id = switchy_log::field::Empty,
+        session_id = switchy_log::field::Empty,
+    );
+    switchy_log::Instrument::instrument(
+        activate_context_exact_in_span(events, cx, caller_client_id, context_id),
+        span,
+    )
+    .await
+}
+
+async fn activate_context_exact_in_span(
     events: &ContextEvents,
     cx: &Call,
     caller_client_id: Option<Uuid>,
@@ -1184,9 +1209,10 @@ async fn select_context_local(
 
     let (context, mut session_after_select) = resolve_selection_target(events, &context_selector)?;
 
-    tracing::Span::current().record("context_id", tracing::field::display(context.id));
+    switchy_log::Span::current().record("context_id", switchy_log::field::display(context.id));
     if let Some(session_id) = session_after_select {
-        tracing::Span::current().record("session_id", tracing::field::display(session_id.0));
+        switchy_log::Span::current()
+            .record("session_id", switchy_log::field::display(session_id.0));
     }
 
     // If the newly-selected context is bound to a session, ask the
@@ -1206,9 +1232,9 @@ async fn select_context_local(
                     .await
                     .map_err(|reason| SelectContextError::Denied { reason })?;
                 session_after_select = Some(replacement_session_id);
-                tracing::Span::current().record(
+                switchy_log::Span::current().record(
                     "session_id",
-                    tracing::field::display(replacement_session_id.0),
+                    switchy_log::field::display(replacement_session_id.0),
                 );
                 log_warn(
                     cx,
@@ -1297,19 +1323,31 @@ fn resolve_selection_target(
 /// nor announced twice. Every client whose selection pointed at the closed
 /// context moves to the most recently used remaining context, or to no
 /// selection when none remain.
-#[instrument(
-    level = "debug",
-    target = "bmux_contexts_plugin::lifecycle",
-    skip_all,
-    fields(
+async fn close_context_local(
+    events: &ContextEvents,
+    cx: &Call,
+    caller_client_id: Option<::switchy_uuid::Uuid>,
+    selector: &StateContextSelector,
+    force: bool,
+) -> Result<ContextAck, CloseContextError> {
+    let span = switchy_log::span!(
+        target: "bmux_contexts_plugin::lifecycle",
+        switchy_log::Level::DEBUG,
+        "close_context_local",
         caller_client_id = ?caller_client_id,
         force,
-        removed_id = tracing::field::Empty,
-        replacement_context_id = tracing::field::Empty,
-        replacement_session_id = tracing::field::Empty,
-    ),
-)]
-async fn close_context_local(
+        removed_id = switchy_log::field::Empty,
+        replacement_context_id = switchy_log::field::Empty,
+        replacement_session_id = switchy_log::field::Empty,
+    );
+    switchy_log::Instrument::instrument(
+        close_context_local_in_span(events, cx, caller_client_id, selector, force),
+        span,
+    )
+    .await
+}
+
+async fn close_context_local_in_span(
     events: &ContextEvents,
     cx: &Call,
     caller_client_id: Option<::switchy_uuid::Uuid>,
@@ -1343,16 +1381,16 @@ async fn close_context_local(
     } = mutate_state_close(events, client_id, target_id)?;
     let removed_id = target_id;
 
-    tracing::Span::current().record("removed_id", tracing::field::display(removed_id));
+    switchy_log::Span::current().record("removed_id", switchy_log::field::display(removed_id));
     if let Some((replacement_context_id, replacement_session_id)) = replacement {
-        tracing::Span::current().record(
+        switchy_log::Span::current().record(
             "replacement_context_id",
-            tracing::field::display(replacement_context_id),
+            switchy_log::field::display(replacement_context_id),
         );
         if let Some(session_id) = replacement_session_id {
-            tracing::Span::current().record(
+            switchy_log::Span::current().record(
                 "replacement_session_id",
-                tracing::field::display(session_id.0),
+                switchy_log::field::display(session_id.0),
             );
         }
     }
@@ -1446,17 +1484,28 @@ fn set_context_attributes_local(
     })
 }
 
-#[instrument(
-    level = "debug",
-    target = "bmux_contexts_plugin::lifecycle",
-    skip_all,
-    fields(
-        context_id = tracing::field::Empty,
-        session_id = tracing::field::Empty,
-        name = %name,
-    ),
-)]
 async fn rename_context_local(
+    events: &ContextEvents,
+    cx: &Call,
+    selector: &StateContextSelector,
+    name: &str,
+) -> Result<ContextAck, RenameContextError> {
+    let span = switchy_log::span!(
+        target: "bmux_contexts_plugin::lifecycle",
+        switchy_log::Level::DEBUG,
+        "rename_context_local",
+        context_id = switchy_log::field::Empty,
+        session_id = switchy_log::field::Empty,
+        name = %name,
+    );
+    switchy_log::Instrument::instrument(
+        rename_context_local_in_span(events, cx, selector, name),
+        span,
+    )
+    .await
+}
+
+async fn rename_context_local_in_span(
     events: &ContextEvents,
     cx: &Call,
     selector: &StateContextSelector,
@@ -1474,9 +1523,10 @@ async fn rename_context_local(
         session_id,
     } = mutate_state_rename(events, &context_selector, name.clone())?;
 
-    tracing::Span::current().record("context_id", tracing::field::display(context_id));
+    switchy_log::Span::current().record("context_id", switchy_log::field::display(context_id));
     if let Some(session_id) = session_id {
-        tracing::Span::current().record("session_id", tracing::field::display(session_id.0));
+        switchy_log::Span::current()
+            .record("session_id", switchy_log::field::display(session_id.0));
         if let Err(reason) = rename_session_via_sessions_plugin(cx, session_id, name.clone()).await
         {
             rollback_context_rename(events, context_id, old_name);

@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, instrument, warn};
+use switchy_log::{debug, warn};
 
 use super::{
     KernelClientFactory, available_capability_providers, available_service_descriptors,
@@ -1048,7 +1048,7 @@ pub(in crate::runtime) fn attach_companions_for_config(
     let registry = match scan_available_plugins(config, paths) {
         Ok(registry) => registry,
         Err(error) => {
-            tracing::warn!(%error, "attach could not scan its plugins; starting installed companions");
+            switchy_log::warn!(%error, "attach could not scan its plugins; starting installed companions");
             return AttachPresentationPlugins {
                 companions,
                 published: Vec::new(),
@@ -1317,7 +1317,7 @@ pub(super) fn load_enabled_plugins(
         } else {
             "dynamic"
         };
-        tracing::info!(plugin_id, backend, "server.startup.plugin.load.begin");
+        switchy_log::info!(plugin_id, backend, "server.startup.plugin.load.begin");
         let loaded = match ProductionPlugin::load_component(
             plugin,
             &host,
@@ -2036,12 +2036,12 @@ pub(super) async fn activate_loaded_plugins(
         // `map_or_else` trips `result_large_err` here because plugin activation
         // returns the repository-wide `PluginError`; the explicit match keeps the
         // large error type out of closure signatures.
-        tracing::info!(
+        switchy_log::info!(
             plugin_id = plugin.declaration.id.as_str(),
             "server.startup.plugin.activate.begin"
         );
         let activate_result = plugin.activate_async(&context).await;
-        tracing::info!(
+        switchy_log::info!(
             plugin_id = plugin.declaration.id.as_str(),
             succeeded = activate_result.is_ok(),
             "server.startup.plugin.activate.complete"
@@ -2051,7 +2051,7 @@ pub(super) async fn activate_loaded_plugins(
             // The activation error is the primary diagnostic: log it before
             // cleanup, and keep it on every cleanup failure reported instead.
             let plugin_id = plugin.declaration.id.as_str();
-            tracing::error!(plugin_id, %error, "server.startup.plugin.activate.failed");
+            switchy_log::error!(plugin_id, %error, "server.startup.plugin.activate.failed");
             let cleanup_context = || {
                 format!(
                     "activation failed for '{plugin_id}' ({error}); rolling back startup failed"
@@ -2202,10 +2202,10 @@ pub(super) async fn deactivate_loaded_plugins(
         plugin.cancel_background_tasks()?;
     }
     let drains = loaded_plugins.iter().map(|plugin| async move {
-        tracing::info!(plugin_id = plugin.declaration.id.as_str(), "shutdown background drain started");
+        switchy_log::info!(plugin_id = plugin.declaration.id.as_str(), "shutdown background drain started");
         let result = plugin.drain_background_tasks().await;
-        if let Err(error) = host_states.shutdown_progress().advance("plugin background scope drained") { tracing::warn!(%error, "shutdown progress publication failed"); }
-        tracing::info!(plugin_id = plugin.declaration.id.as_str(), error = ?result.as_ref().err(), "shutdown background drain completed");
+        if let Err(error) = host_states.shutdown_progress().advance("plugin background scope drained") { switchy_log::warn!(%error, "shutdown progress publication failed"); }
+        switchy_log::info!(plugin_id = plugin.declaration.id.as_str(), error = ?result.as_ref().err(), "shutdown background drain completed");
         result
     });
     let mut failures = Vec::new();
@@ -2249,7 +2249,7 @@ pub(super) async fn deactivate_loaded_plugins(
             .shutdown_progress()
             .advance("plugin deactivated")
         {
-            tracing::warn!(%error, "shutdown progress publication failed");
+            switchy_log::warn!(%error, "shutdown progress publication failed");
         }
     }
 
@@ -2262,7 +2262,7 @@ pub(super) fn dispatch_loaded_plugin_event(
 ) -> Result<()> {
     for plugin in loaded_plugins {
         let started = std::time::Instant::now();
-        tracing::debug!(
+        switchy_log::debug!(
             plugin_id = plugin.declaration.id.as_str(),
             event_kind = event.kind.as_str(),
             "plugin event dispatch started"
@@ -2274,7 +2274,7 @@ pub(super) fn dispatch_loaded_plugin_event(
                 plugin.declaration.id.as_str()
             )
         })?;
-        tracing::debug!(
+        switchy_log::debug!(
             plugin_id = plugin.declaration.id.as_str(),
             event_kind = event.kind.as_str(),
             elapsed_ms = started.elapsed().as_millis(),
@@ -2781,19 +2781,6 @@ pub(super) struct PluginCommandExecution {
     pub(super) outcome: PluginCommandOutcome,
 }
 
-#[instrument(
-    level = "debug",
-    target = "bmux_cli::runtime::plugin_command",
-    skip_all,
-    fields(
-        plugin_id = %plugin_id,
-        command_name = %command_name,
-        invocation_source = ?invocation_source,
-        args_count = args.len(),
-        status = tracing::field::Empty,
-        error = tracing::field::Empty,
-    ),
-)]
 pub(super) fn run_plugin_command_internal(
     plugin_id: &str,
     command_name: &str,
@@ -2803,6 +2790,18 @@ pub(super) fn run_plugin_command_internal(
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
     invocation_source: bmux_plugin_sdk::NativeCommandInvocationSource,
 ) -> Result<PluginCommandExecution> {
+    let span = switchy_log::span!(
+        target: "bmux_cli::runtime::plugin_command",
+        switchy_log::Level::DEBUG,
+        "run_plugin_command_internal",
+        plugin_id = %plugin_id,
+        command_name = %command_name,
+        invocation_source = ?invocation_source,
+        args_count = args.len(),
+        status = switchy_log::field::Empty,
+        error = switchy_log::field::Empty,
+    );
+    let _entered = span.enter();
     run_plugin_command_internal_with_state(
         None,
         plugin_id,
@@ -2963,16 +2962,16 @@ fn run_plugin_command_internal_with_state(
         // Record the error on the current span so structured tracing
         // preserves the full failure shape rather than only the
         // formatted message string the caller sees.
-        tracing::Span::current().record("error", tracing::field::display(&error));
+        switchy_log::Span::current().record("error", switchy_log::field::display(&error));
         bmux_error::Error::msg(format_plugin_command_run_error(
             plugin_id,
             command_name,
             &error,
         ))
     })?;
-    tracing::Span::current().record("status", status);
+    switchy_log::Span::current().record("status", status);
     if let Some(msg) = outcome.error_message.as_deref() {
-        tracing::Span::current().record("error", msg);
+        switchy_log::Span::current().record("error", msg);
     }
     emit_plugin_phase_timing(
         plugin_id,
@@ -3121,7 +3120,7 @@ pub(in crate::runtime) fn with_activated_local_plugin<T>(
     if let Err(error) = loaded.activate_owned(&context) {
         // Settle the failed activation's cleanup; report the activation failure.
         if let Err(cleanup) = retire_command_local_plugin(&state, plugin, &loaded) {
-            tracing::warn!(%plugin_id, %cleanup, "failed local plugin activation cleanup");
+            switchy_log::warn!(%plugin_id, %cleanup, "failed local plugin activation cleanup");
         }
         return Err(bmux_error::Error::from(error))
             .with_context(|| format!("plugin '{plugin_id}' activation failed"));

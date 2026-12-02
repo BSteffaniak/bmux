@@ -451,7 +451,7 @@ impl ScreenInspector {
         {
             Ok(snapshots) => snapshots,
             Err(error) => {
-                tracing::debug!(%error, "structured pane grid snapshot unavailable for playbook inspector");
+                switchy_log::debug!(%error, "structured pane grid snapshot unavailable for playbook inspector");
                 return;
             }
         };
@@ -462,7 +462,7 @@ impl ScreenInspector {
             ) {
                 Ok(decoded) => decoded,
                 Err(error) => {
-                    tracing::warn!(pane_id = %snapshot.pane_id, %error, "failed decoding playbook structured pane grid snapshot");
+                    switchy_log::warn!(pane_id = %snapshot.pane_id, %error, "failed decoding playbook structured pane grid snapshot");
                     continue;
                 }
             };
@@ -472,7 +472,7 @@ impl ScreenInspector {
             ) {
                 Ok(stream) => stream,
                 Err(error) => {
-                    tracing::warn!(pane_id = %snapshot.pane_id, %error, "failed hydrating playbook structured pane grid snapshot");
+                    switchy_log::warn!(pane_id = %snapshot.pane_id, %error, "failed hydrating playbook structured pane grid snapshot");
                     continue;
                 }
             };

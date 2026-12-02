@@ -70,7 +70,7 @@ impl RemoteRoles {
                 }
             }
             // Fail closed: without stored roles no remote principal has access.
-            Err(error) => tracing::warn!("remote roles unavailable: {error}"),
+            Err(error) => switchy_log::warn!("remote roles unavailable: {error}"),
         }
         let registry = bmux_plugin::activation_state_registry(context);
         let _previous = registry.register(&Arc::new(RwLock::new(self.authorizer())));

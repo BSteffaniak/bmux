@@ -271,7 +271,7 @@ async fn settled_local_consensus_member(
         match local_consensus_member(caller) {
             Ok(member) => return Ok(member),
             Err(error) if std::time::Instant::now() < deadline => {
-                tracing::debug!(%error, "retrying local consensus member read");
+                switchy_log::debug!(%error, "retrying local consensus member read");
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             Err(error) => return Err(error),
@@ -368,7 +368,7 @@ async fn ensure_persistent_consensus_runtime(
     tokio::spawn(async move {
         worker_reconciler::run(caller, identity, reconciler_nodes).await;
     });
-    tracing::info!(%node_id, %endpoint, "cluster consensus node started");
+    switchy_log::info!(%node_id, %endpoint, "cluster consensus node started");
     Ok(())
 }
 
@@ -428,7 +428,7 @@ impl ClusterPlugin {
         let cluster_id = load_cluster_id(context).map_err(|error| {
             PluginCommandError::failed(format!("failed loading cluster identity: {error}"))
         })?;
-        tracing::info!(
+        switchy_log::info!(
             node_id = %node_identity.node_id(),
             cluster_id = cluster_id.as_ref().map(ToString::to_string),
             "cluster identity loaded"
@@ -447,7 +447,7 @@ impl ClusterPlugin {
             // A different companion scope is not a new cluster identity. Keep
             // baseline terminal operation available without stealing the
             // retained node endpoint/history from its existing authority.
-            tracing::warn!(%error, "cluster consensus capability requires its retained authority");
+            switchy_log::warn!(%error, "cluster consensus capability requires its retained authority");
         }
         Ok(())
     }
@@ -476,7 +476,7 @@ impl ClusterPlugin {
                 ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight)
                     .await
             {
-                tracing::error!(%error, "failed ensuring persistent cluster consensus runtime");
+                switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
             }
         });
         Ok(())
@@ -583,7 +583,7 @@ impl ClusterPlugin {
         registry: &mut bmux_plugin_sdk::TypedServiceRegistry,
     ) {
         if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            tracing::error!(%error, "cluster durable storage unavailable during service registration");
+            switchy_log::error!(%error, "cluster durable storage unavailable during service registration");
             return;
         }
         let caller = Arc::new(bmux_plugin::TypedServiceCaller::from_registration_context(
@@ -673,7 +673,7 @@ impl ClusterPlugin {
         );
         let durable_worker = worker_runtime::DurableWorkerRegistry::new(worker_registry, caller);
         if let Err(error) = durable_worker.restore_and_reconcile() {
-            tracing::error!(%error, "failed restoring worker registry");
+            switchy_log::error!(%error, "failed restoring worker registry");
             return;
         }
         let worker = Arc::new(worker_runtime::WorkerServiceHandle::from_durable(
@@ -694,7 +694,7 @@ impl ClusterPlugin {
         > = worker;
         // Owned consensus: rpc v1/v2, staged transfer and snapshot install.
         if let Err(error) = consensus_rpc.register(registry) {
-            tracing::error!(%error, "failed registering owned consensus providers");
+            switchy_log::error!(%error, "failed registering owned consensus providers");
         }
         let _ = bmux_cluster_plugin_api::cluster_control_command::register_provider(
             registry,

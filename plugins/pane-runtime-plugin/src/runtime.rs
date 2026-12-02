@@ -68,7 +68,7 @@ use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}
 use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_time::Instant;
 use switchy_async::sync::{mpsc, oneshot};
-use tracing::{trace, warn};
+use switchy_log::{trace, warn};
 
 pub(crate) fn managed_target_identity(host: &PaneRuntimeHost) -> Result<Option<String>, String> {
     managed_scope::selected(host).map(|scope| scope.map(|scope| scope.identity))
@@ -1985,7 +1985,7 @@ fn grid_snapshots_for_panes(
 }
 
 fn warn_grid_snapshot_omitted(pane_id: Uuid, remaining: usize) {
-    tracing::warn!(
+    switchy_log::warn!(
         %pane_id,
         remaining_bytes = remaining,
         wire_budget_bytes = REPLY_WIRE_BUDGET,
@@ -8576,7 +8576,7 @@ impl SessionRuntimeManager {
                         execution_for_reader.notify();
                         return;
                     }
-                    tracing::debug!(pane_id = %pane_id, "execution reader publication released");
+                    switchy_log::debug!(pane_id = %pane_id, "execution reader publication released");
                     let mut buffer = [0_u8; 8192];
                     let mut conpty_projection =
                         console_query.then(console_startup::PrefixQuery::default);
@@ -14502,7 +14502,7 @@ pub(crate) fn activate_pane_runtime(
     config: PaneRuntimePluginConfig,
     padding_config: PanePaddingConfig,
 ) -> std::result::Result<(), String> {
-    tracing::debug!(
+    switchy_log::debug!(
         persist_runtime_overrides = padding_config.persist_runtime_overrides,
         "activating pane padding configuration"
     );

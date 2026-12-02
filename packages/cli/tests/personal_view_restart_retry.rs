@@ -720,10 +720,12 @@ fn exercise(runtime: &switchy_async::runtime::Runtime) -> Result<()> {
 
 #[test]
 fn retries_and_restarts_keep_each_personal_arrangement_exact() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("warn")
-        .with_test_writer()
-        .try_init();
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new("warn"),
+        vec![Box::new(switchy_log::fmt::FmtLayer::new(
+            switchy_log::fmt::TestWriter,
+        ))],
+    ));
     let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

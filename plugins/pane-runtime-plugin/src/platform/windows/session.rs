@@ -209,7 +209,7 @@ impl Session {
     /// Clear kill-on-close so releasing the job leaves its processes running.
     pub(crate) fn release_survivors(&self) {
         if let Err(error) = self.with_job(|job| set_kill_on_close(job, false)) {
-            tracing::warn!(%error, "could not release the pane job's remaining processes");
+            switchy_log::warn!(%error, "could not release the pane job's remaining processes");
         }
     }
 

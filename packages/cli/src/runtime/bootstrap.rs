@@ -14,8 +14,11 @@ use bmux_sessions_plugin_api::sessions_state::{self, SessionSummary};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
+use switchy_log::filter::Filter;
+use switchy_log::fmt::{FmtLayer, Stderr};
+use switchy_log::registry::{Layer, Registry};
+use switchy_log::{Level, LevelFilter, warn};
 use switchy_uuid::Uuid;
-use tracing::{Level, warn};
 
 const BOOTSTRAP_RECORDING_START_ENV: &str = "BMUX_BOOTSTRAP_RECORDING_START";
 
@@ -23,10 +26,10 @@ use super::plugin_kernel::RuntimeLoggingHandle;
 use super::{
     ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL,
     activate_loaded_plugins, active_runtime_name, cleanup_stale_pid_file,
-    deactivate_loaded_plugins, dispatch_loaded_plugin_event, load_enabled_plugins,
+    deactivate_loaded_plugins, dispatch_loaded_plugin_event, event_level, load_enabled_plugins,
     map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
     register_plugin_service_handlers, remove_server_pid_file, resolve_log_level,
-    run_session_attach_with_client, scan_available_plugins, server_is_running, tracing_level,
+    run_session_attach_with_client, scan_available_plugins, server_is_running,
     validate_enabled_plugins, wait_for_server_running, write_server_pid_file,
     write_server_runtime_metadata,
 };
@@ -40,7 +43,7 @@ pub(super) async fn run_default_server_attach(
     _options: DefaultAttachOptions,
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
-    tracing::info!("attach.bootstrap.default_start");
+    switchy_log::info!("attach.bootstrap.default_start");
     // Bare `bmux` attaches locally unless `--target` is given explicitly;
     // `BMUX_TARGET` and `connections.default_target` do not redirect it.
     let attach_connection_context = connection_context
@@ -78,7 +81,7 @@ pub(super) async fn run_default_server_attach(
         selected.connect("bmux-cli-default-attach").await?
     };
     let target = resolve_default_attach_target(&mut client).await?;
-    tracing::info!(session_id = %target, "attach.bootstrap.target_resolved");
+    switchy_log::info!(session_id = %target, "attach.bootstrap.target_resolved");
     let target = target.to_string();
     // A connector-backed client reconnects through its connector.
     let reconnect = selected.is_local().then(default_attach_reconnect);
@@ -126,11 +129,11 @@ pub(super) async fn ensure_server_running_for_default_attach(
     startup_recording: Option<ManualRecordingStartOptions>,
 ) -> Result<()> {
     if server_is_running(connection_context).await? {
-        tracing::info!("attach.bootstrap.server_already_running");
+        switchy_log::info!("attach.bootstrap.server_already_running");
         return Ok(());
     }
 
-    tracing::info!("attach.bootstrap.server_start_required");
+    switchy_log::info!("attach.bootstrap.server_start_required");
     // Daemon mode spawns the server process; it loads no plugins here.
     let _ = run_server_start(
         true,
@@ -145,7 +148,7 @@ pub(super) async fn ensure_server_running_for_default_attach(
     if !server_is_running(connection_context).await? {
         bmux_error::bail!("bmux server failed to start for default attach")
     }
-    tracing::info!("attach.bootstrap.server_started");
+    switchy_log::info!("attach.bootstrap.server_started");
     Ok(())
 }
 
@@ -509,7 +512,7 @@ async fn run_server_start_inner(
             ..bmux_ipc::transport::UnixSecurityPolicy::strict()
         };
         if let Err(error) = strict.prepare_parent(&paths.server_socket()) {
-            tracing::warn!(%error, "local IPC uses private modes and same-user peer authentication, but runtime ancestors permit path replacement; continuing on the selected runtime path");
+            switchy_log::warn!(%error, "local IPC uses private modes and same-user peer authentication, but runtime ancestors permit path replacement; continuing on the selected runtime path");
         }
     }
     // The daemon launcher owns no claim or endpoint mutation authority.
@@ -598,9 +601,9 @@ async fn run_server_start_inner(
         return Ok(0);
     }
 
-    tracing::info!("server.startup.plugins.scan.begin");
+    switchy_log::info!("server.startup.plugins.scan.begin");
     let registry = scan_available_plugins(&config, &paths)?;
-    tracing::info!(
+    switchy_log::info!(
         plugin_count = registry.iter().count(),
         "server.startup.plugins.scan.complete"
     );
@@ -674,7 +677,7 @@ async fn run_server_start_inner(
         );
         runtime
     };
-    tracing::info!("server.startup.plugins.load.begin");
+    switchy_log::info!("server.startup.plugins.load.begin");
     let loaded_plugins = std::sync::Arc::new(load_enabled_plugins(
         &config,
         &paths,
@@ -683,7 +686,7 @@ async fn run_server_start_inner(
         &provider_definitions,
         runtime_owner.as_ref(),
     )?);
-    tracing::info!(
+    switchy_log::info!(
         plugin_count = loaded_plugins.len(),
         "server.startup.plugins.load.complete"
     );
@@ -708,7 +711,7 @@ async fn run_server_start_inner(
     for plugin in loaded_plugins.iter() {
         plugin.bind_lifecycle_authority(server.host_service_context())?;
         if !plugin.bind_host_handles(&plugin_events, &plugin_states)? {
-            tracing::info!(
+            switchy_log::info!(
                 plugin_id = plugin.declaration.id.as_str(),
                 "process-packaged plugin activates without the host state registry; \
                  its declared event publications reach the event bus"
@@ -852,7 +855,7 @@ async fn run_server_start_inner(
                     server.spawn_plugin_bus_json_state_forwarder(kind)
                 }
                 _ => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         plugin_id = plugin.declaration.id.as_str(),
                         kind = kind.as_str(),
                         delivery = ?publication.delivery,
@@ -863,7 +866,7 @@ async fn run_server_start_inner(
                 }
             };
             if let Err(error) = spawn_result {
-                tracing::warn!(
+                switchy_log::warn!(
                     plugin_id = plugin.declaration.id.as_str(),
                     kind = publication.kind.as_str(),
                     error = %error,
@@ -918,7 +921,9 @@ async fn run_server_start_inner(
                     true
                 });
             if !admission_closed {
-                tracing::error!("snapshot startup admission poisoned; restore remains fail-closed");
+                switchy_log::error!(
+                    "snapshot startup admission poisoned; restore remains fail-closed"
+                );
                 server.request_shutdown();
                 return std::future::pending::<()>().await;
             }
@@ -932,7 +937,7 @@ async fn run_server_start_inner(
         match super::managed_companion::watch(managed_idle_policy, Some(caller)).await {
             Ok(()) => server.request_shutdown(),
             Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "managed companion idle watcher disabled; shutdown not authorized");
+                switchy_log::error!(error = %format!("{error:#}"), "managed companion idle watcher disabled; shutdown not authorized");
             }
         }
         std::future::pending::<()>().await;
@@ -1015,7 +1020,7 @@ async fn run_server_start_inner(
     {
         warn!("failed delivering server_stopping plugin event: {error}");
     }
-    tracing::info!("shutdown plugin teardown started");
+    switchy_log::info!("shutdown plugin teardown started");
     let shutdown_result = Box::pin(deactivate_loaded_plugins(
         &loaded_plugins,
         &config,
@@ -1053,9 +1058,9 @@ async fn run_server_start_inner(
         .shutdown_progress()
         .advance("cleanup result published; waiting for process exit")
     {
-        tracing::warn!(%error, "shutdown progress publication failed");
+        switchy_log::warn!(%error, "shutdown progress publication failed");
     }
-    tracing::info!(error = ?result.as_ref().err(), "shutdown completed");
+    switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
     result?;
     Ok(0)
 }
@@ -1336,7 +1341,7 @@ pub(super) async fn run_session_attach(
     global: bool,
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
-    tracing::info!(
+    switchy_log::info!(
         target = target.unwrap_or(""),
         follow = follow.unwrap_or(""),
         global,
@@ -1375,7 +1380,7 @@ pub(super) async fn run_session_attach(
         crate::connection::apply_stale_build_policy(ConnectionPolicyScope::Normal)?;
     }
     let client = selected.connect("bmux-cli-attach").await?;
-    tracing::info!("attach.bootstrap.explicit_connected");
+    switchy_log::info!("attach.bootstrap.explicit_connected");
     let reconnect = explicit_attach_reconnect(&client);
     run_session_attach_with_client(client, target, follow, global, None, Some(reconnect))
         .await
@@ -1419,8 +1424,8 @@ pub(super) fn init_logging(
         cli_level,
         std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
     );
-    let tracing_level = tracing_level(level);
-    let _ = EFFECTIVE_LOG_LEVEL.set(tracing_level);
+    let event_level = event_level(level);
+    let _ = EFFECTIVE_LOG_LEVEL.set(event_level);
 
     let paths = resolve_logging_paths();
     let runtime_level = match level {
@@ -1435,7 +1440,7 @@ pub(super) fn init_logging(
     let stderr_level = stderr_log_level(
         file_only,
         verbose || log_level_requested(std::env::args_os(), std::env::var_os("BMUX_LOG_LEVEL")),
-        tracing_level,
+        event_level,
     );
     if mode == DiagnosticLogMode::Segmented {
         match init_segmented_logging(&paths, &config, scope, runtime_level, stderr_level) {
@@ -1447,7 +1452,7 @@ pub(super) fn init_logging(
                 {
                     let _ = LOG_CONTROL.set(control_handle.control());
                 }
-                tracing::info!(
+                switchy_log::info!(
                     scope = ?scope,
                     mode = ?mode,
                     file_only,
@@ -1463,12 +1468,12 @@ pub(super) fn init_logging(
         return None;
     }
 
-    let mut log_config = moosicbox_log_runtime::init::InitConfig::new(&paths);
+    let mut log_config = moosicbox_log_runtime::switchy_init::InitConfig::new(&paths);
     log_config.default_env_filter = Some(format!("bmux={runtime_level}"));
     log_config.sinks.file = match mode {
         DiagnosticLogMode::Segmented => unreachable!("segmented mode handled above"),
-        DiagnosticLogMode::Unified => Some(moosicbox_log_runtime::init::FileSinkConfig {
-            mode: moosicbox_log_runtime::init::FileMode::Exact(unified_log_file_name(scope)),
+        DiagnosticLogMode::Unified => Some(moosicbox_log_runtime::sinks::FileSinkConfig {
+            mode: moosicbox_log_runtime::sinks::FileMode::Exact(unified_log_file_name(scope)),
         }),
         DiagnosticLogMode::Off => None,
     };
@@ -1478,9 +1483,9 @@ pub(super) fn init_logging(
     if let Some(level) = stderr_level {
         log_config.extra_layers.push(Box::new(stderr_layer(level)));
     }
-    match moosicbox_log_runtime::init::init(log_config) {
+    match moosicbox_log_runtime::switchy_init::init(log_config) {
         Ok(handle) => {
-            tracing::info!(
+            switchy_log::info!(
                 scope = ?scope,
                 mode = ?mode,
                 file_only,
@@ -1529,16 +1534,11 @@ fn log_level_requested(
         })
 }
 
-fn stderr_layer<S>(level: Level) -> impl tracing_subscriber::Layer<S> + Send + Sync + 'static
-where
-    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
-{
+fn stderr_layer(level: Level) -> FmtLayer {
     use std::io::IsTerminal as _;
-    use tracing_subscriber::Layer as _;
-    tracing_subscriber::fmt::layer()
+    FmtLayer::new(Stderr)
         .with_ansi(std::io::stderr().is_terminal())
-        .with_writer(std::io::stderr)
-        .with_filter(tracing_subscriber::filter::LevelFilter::from_level(level))
+        .with_level(LevelFilter::from_level(level))
 }
 
 const fn log_mode_for_scope(config: &BmuxConfig, scope: LogProcessScope) -> DiagnosticLogMode {
@@ -1571,8 +1571,6 @@ fn init_segmented_logging(
     runtime_level: &str,
     stderr_level: Option<Level>,
 ) -> bmux_error::Result<RuntimeLoggingHandle> {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     let (root_dir, file_prefix, segment_mb, retention_days, max_total_mb) = match scope {
         LogProcessScope::Server | LogProcessScope::Command => (
             paths.log_dir.join("server"),
@@ -1602,20 +1600,17 @@ fn init_segmented_logging(
         subject_id: None,
     })?;
     let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
-    let env_filter = tracing_subscriber::EnvFilter::try_new(format!("bmux={runtime_level}"))?;
-    let file_layer = tracing_subscriber::fmt::layer()
-        .with_ansi(false)
-        .with_writer(non_blocking_writer);
-    let stderr_layer = stderr_level.map(stderr_layer);
-    let diagnostics_layer =
-        OperationalDiagnosticsLayer::new(config.diagnostics.clone(), &paths.state_dir);
-    let subscriber = tracing_subscriber::registry()
-        .with(env_filter)
-        .with(file_layer)
-        .with(stderr_layer)
-        .with(diagnostics_layer);
-    tracing::subscriber::set_global_default(subscriber)?;
-    let _ = tracing_log::LogTracer::init();
+    let filter = Filter::try_new(&format!("bmux={runtime_level}"))?;
+    let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(FmtLayer::new(non_blocking_writer))];
+    if let Some(level) = stderr_level {
+        layers.push(Box::new(stderr_layer(level)));
+    }
+    if let Some(diagnostics) =
+        OperationalDiagnosticsLayer::new(config.diagnostics.clone(), &paths.state_dir)
+    {
+        layers.push(Box::new(diagnostics));
+    }
+    moosicbox_log_runtime::switchy_init::install(Registry::new(filter, layers))?;
     Ok(RuntimeLoggingHandle::Diagnostic {
         _guard: guard,
         handle,
@@ -1690,8 +1685,8 @@ mod tests {
     /// The records BMUX writes in each logging setup, as the pinned output below expects.
     fn emit_pinned_records() {
         let error = std::io::Error::other("disk on fire");
-        tracing::info!(target: "bmux", "pin plain");
-        tracing::debug!(
+        switchy_log::info!(target: "bmux", "pin plain");
+        switchy_log::debug!(
             count = 3_usize,
             name = "quoted",
             shown = %"display",
@@ -1700,22 +1695,22 @@ mod tests {
             "pin fields {}",
             1
         );
-        tracing::trace!("pin trace");
-        tracing::warn!(%error, "pin warned");
-        tracing::error!(error = %error, bmux.component = "pin.component", "pin error");
-        tracing::warn!(target: "attach.image", "pin custom target");
-        tracing::warn!(target: "iroh::net", "pin third party");
-        let span = tracing::info_span!("pin_op", id = 7, late = tracing::field::Empty);
+        switchy_log::trace!("pin trace");
+        switchy_log::warn!(%error, "pin warned");
+        switchy_log::error!(error = %error, bmux.component = "pin.component", "pin error");
+        switchy_log::warn!(target: "attach.image", "pin custom target");
+        switchy_log::warn!(target: "iroh::net", "pin third party");
+        let span = switchy_log::info_span!("pin_op", id = 7, late = switchy_log::field::Empty);
         let entered = span.enter();
-        tracing::warn!("pin in span");
+        switchy_log::warn!("pin in span");
         span.record("late", "recorded");
-        tracing::info!(step = 2, "pin after record");
-        let inner = tracing::trace_span!("pin_inner", depth = 1);
-        inner.in_scope(|| tracing::error!("pin inner"));
-        let debug_span = tracing::debug_span!("pin_debug_span", k = "v");
-        debug_span.in_scope(|| tracing::warn!("pin in debug span"));
+        switchy_log::info!(step = 2, "pin after record");
+        let inner = switchy_log::trace_span!("pin_inner", depth = 1);
+        inner.in_scope(|| switchy_log::error!("pin inner"));
+        let debug_span = switchy_log::debug_span!("pin_debug_span", k = "v");
+        debug_span.in_scope(|| switchy_log::warn!("pin in debug span"));
         drop(entered);
-        tracing::info!("pin control \x1b[31m red");
+        switchy_log::info!("pin control \x1b[31m red");
     }
 
     /// Logs `emit_pinned_records` in a fresh process with `env`; what reached stderr, the
@@ -1819,7 +1814,7 @@ mod tests {
         assert_eq!(actual, PINNED_LOG_OUTPUT);
     }
 
-    /// Written by tracing-subscriber 0.3.23, before BMUX logged through switchy_log.
+    /// Written by tracing-subscriber 0.3.23, before BMUX logged through `switchy_log`.
     const PINNED_LOG_OUTPUT: &str = r#"=== command []
 stderr:
  WARN bmux_cli::runtime::bootstrap::tests: pin warned error=disk on fire
@@ -1934,7 +1929,7 @@ state/diagnostics/events.jsonl:
             let _logging_guard =
                 init_logging(false, Some(LogLevel::Info), true, LogProcessScope::Command)
                     .expect("initialize command file logging");
-            tracing::info!(target: "bmux", "command-log-final-record");
+            switchy_log::info!(target: "bmux", "command-log-final-record");
             return;
         }
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();

@@ -70,7 +70,7 @@ pub fn register_plugin_transport_connector(
 ) {
     static REGISTERED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
     let Ok(mut registered) = REGISTERED.get_or_init(Mutex::default).lock() else {
-        tracing::warn!(plugin_id, "transport connector registration lock poisoned");
+        switchy_log::warn!(plugin_id, "transport connector registration lock poisoned");
         return;
     };
     if registered.insert(plugin_id.to_owned()) {

@@ -326,7 +326,7 @@ impl ConfigPaths {
     pub fn ensure_runtime_dir(&self) -> std::io::Result<()> {
         let migrate = self.managed_runtime_dir.as_ref() == Some(&self.runtime_dir);
         if Self::local_ipc_policy().prepare_private_directory(&self.runtime_dir, migrate)? {
-            tracing::info!(path = %self.runtime_dir.display(), "migrated legacy runtime directory permissions to 0700");
+            switchy_log::info!(path = %self.runtime_dir.display(), "migrated legacy runtime directory permissions to 0700");
         }
         Ok(())
     }

@@ -23,7 +23,7 @@ thiserror           = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
 toml    = { workspace = true, features = ["parse"] }
-tracing = { workspace = true }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [build-dependencies]

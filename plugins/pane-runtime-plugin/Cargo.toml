@@ -55,7 +55,7 @@ switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
 toml      = { workspace = true }
 toml_edit = { workspace = true }
-tracing   = { workspace = true, features = ["std"] }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]

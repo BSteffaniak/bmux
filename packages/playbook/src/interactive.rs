@@ -18,8 +18,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use switchy_async::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use switchy_log::{info, warn};
 use switchy_uuid::Uuid;
-use tracing::{info, warn};
 
 use super::engine::{
     drain_output_until_idle, execute_step, recording_plugin_error, start_recording,

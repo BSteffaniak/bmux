@@ -20,7 +20,7 @@ use std::{
     sync::Mutex,
     time::Instant,
 };
-use tracing::{debug, error, info, trace, warn};
+use switchy_log::{debug, error, info, trace, warn};
 
 fn protocol(details: impl Into<String>) -> PluginError {
     PluginError::ServiceProtocol {

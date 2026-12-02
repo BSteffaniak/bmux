@@ -169,7 +169,7 @@ impl Knowledge {
                 Ok(agent) => {
                     rules.insert(agent.id.clone(), agent);
                 }
-                Err(error) => tracing::warn!(%name, %error, "bundled agent rules unreadable"),
+                Err(error) => switchy_log::warn!(%name, %error, "bundled agent rules unreadable"),
             }
         }
         for dir in config_dirs.iter().rev() {
@@ -193,7 +193,7 @@ impl Knowledge {
                         rules.insert(agent.id.clone(), agent);
                     }
                     Err(error) => {
-                        tracing::warn!(path = %path.display(), %error, "agent rules unreadable");
+                        switchy_log::warn!(path = %path.display(), %error, "agent rules unreadable");
                     }
                 }
             }
@@ -513,7 +513,7 @@ impl Observer {
             .events
             .publish_state(&agent_states::STATE_KIND, snapshot)
         {
-            tracing::warn!(%error, "cannot publish agent states");
+            switchy_log::warn!(%error, "cannot publish agent states");
         }
     }
 }
@@ -530,7 +530,7 @@ async fn pane_views(host: &PluginHostServices) -> Option<Vec<tracker::PaneView>>
     let panes = api_pane_state::v1::Client::remote(host.clone())
         .list_pane_signals()
         .await
-        .map_err(|error| tracing::debug!(%error, "cannot list pane signals"))
+        .map_err(|error| switchy_log::debug!(%error, "cannot list pane signals"))
         .ok()?
         .ok()?;
     Some(
@@ -567,7 +567,7 @@ async fn foreground_jobs(host: &PluginHostServices) -> Option<Vec<tracker::Job>>
     let jobs = api_pane_state::v1::Client::remote(host.clone())
         .list_foreground_jobs()
         .await
-        .map_err(|error| tracing::debug!(%error, "cannot list foreground jobs"))
+        .map_err(|error| switchy_log::debug!(%error, "cannot list foreground jobs"))
         .ok()?
         .ok()?;
     Some(

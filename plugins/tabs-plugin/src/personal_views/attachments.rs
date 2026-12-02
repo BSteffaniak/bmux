@@ -724,7 +724,7 @@ impl Attachments {
                 && sink.is_connected(client) != Some(false)
                 && let Err(error) = sink.clear_retained_to(client, STATE_KIND.as_str())
             {
-                tracing::debug!(%client, %error, "clearing a retired personal view projection failed");
+                switchy_log::debug!(%client, %error, "clearing a retired personal view projection failed");
             }
         }
     }
@@ -1114,7 +1114,7 @@ impl Attachments {
             match result {
                 Err(reason) if client == invoker => outcome = Err(unavailable(reason)),
                 Err(reason) => {
-                    tracing::warn!(%client, %reason, "moving an attachment off a removed tab failed");
+                    switchy_log::warn!(%client, %reason, "moving an attachment off a removed tab failed");
                 }
                 Ok(()) => {}
             }
@@ -1657,7 +1657,7 @@ impl Attachments {
             .collect();
         for client in bound {
             if let Err(error) = self.rebind(env, client, owner, default) {
-                tracing::warn!(%client, ?error, "rebinding after a view was deleted failed");
+                switchy_log::warn!(%client, ?error, "rebinding after a view was deleted failed");
             }
         }
         self.schedule();

@@ -27,8 +27,8 @@ use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_personal_attachment, tabs_perso
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use switchy_log::warn;
 use switchy_uuid::Uuid;
-use tracing::warn;
 
 const DEFAULT_ENTRY_FORMAT: &str = "{workspace}/{tab}";
 

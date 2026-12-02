@@ -695,7 +695,7 @@ impl RecordingOwner {
                     if let Ok(runtime) = manual.lock()
                         && let Err(error) = runtime.prune(None)
                     {
-                        tracing::warn!(%error, "recording prune failed");
+                        switchy_log::warn!(%error, "recording prune failed");
                     }
                     std::thread::park_timeout(std::time::Duration::from_secs(3600));
                 }
@@ -1380,7 +1380,7 @@ impl RecordingOwner {
     fn maybe_auto_export_stopped_recording(&self, summary: &RecordingSummary) {
         let export_settings = self.current_auto_export_settings(None);
         if !export_settings.enabled {
-            tracing::info!(recording_id = %summary.id, "recording stop auto-export disabled");
+            switchy_log::info!(recording_id = %summary.id, "recording stop auto-export disabled");
             return;
         }
 
@@ -1391,7 +1391,7 @@ impl RecordingOwner {
             summary.id,
         );
         let output = output_path.to_string_lossy().to_string();
-        tracing::info!(
+        switchy_log::info!(
             recording_id = %summary.id,
             output_path = %output,
             fps = export_settings.fps,
@@ -1405,7 +1405,7 @@ impl RecordingOwner {
             export_settings.fps,
         ) {
             Ok(()) => {
-                tracing::info!(
+                switchy_log::info!(
                     recording_id = %summary.id,
                     output_path = %output,
                     "recording stop auto-export completed"
@@ -1414,7 +1414,7 @@ impl RecordingOwner {
             }
             Err(error) => {
                 let reason = error.to_string();
-                tracing::warn!(
+                switchy_log::warn!(
                     recording_id = %summary.id,
                     output_path = %output,
                     error = %reason,
@@ -1805,7 +1805,7 @@ impl RecordingOwner {
 
         let export_settings = self.current_auto_export_settings(req.export_fps);
         if !export_settings.enabled {
-            tracing::info!(
+            switchy_log::info!(
                 job_id = %job_id,
                 recording_id = %summary.id,
                 "recording cut auto-export disabled"
@@ -1824,7 +1824,7 @@ impl RecordingOwner {
             summary.id,
         );
         let output = output_path.to_string_lossy().to_string();
-        tracing::info!(
+        switchy_log::info!(
             job_id = %job_id,
             recording_id = %summary.id,
             output_path = %output,
@@ -1845,7 +1845,7 @@ impl RecordingOwner {
             export_settings.fps,
         ) {
             Ok(()) => {
-                tracing::info!(
+                switchy_log::info!(
                     job_id = %job_id,
                     recording_id = %summary.id,
                     output_path = %output,
@@ -1859,7 +1859,7 @@ impl RecordingOwner {
             }
             Err(error) => {
                 let reason = error.to_string();
-                tracing::warn!(
+                switchy_log::warn!(
                     job_id = %job_id,
                     recording_id = %summary.id,
                     output_path = %output,
@@ -1884,7 +1884,7 @@ impl RecordingOwner {
         let end_epoch_ms = parse_u64_option(&context.arguments, "end-epoch-ms");
         let export_fps = parse_u32_option(&context.arguments, "export-fps");
         let name = parse_string_option(&context.arguments, "name");
-        tracing::info!(
+        switchy_log::info!(
             invocation_source = ?context.invocation_source,
             ?last_seconds,
             ?export_fps,
@@ -1902,11 +1902,11 @@ impl RecordingOwner {
                 without_input: Some(context.arguments.iter().any(|arg| arg == "--without-input")),
             })
             .map_err(|error| {
-                tracing::warn!(?error, "recording cut queue failed");
+                switchy_log::warn!(?error, "recording cut queue failed");
                 PluginCommandError::failed(format!("failed queueing recording cut: {error:?}"))
             })?;
 
-        tracing::info!(job_id = %job.id, status = ?job.status, "recording cut queued");
+        switchy_log::info!(job_id = %job.id, status = ?job.status, "recording cut queued");
         bmux_plugin_sdk::record_command_outcome_metadata(
             bmux_plugin_sdk::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
             serde_json::json!(format!("recording cut queued: {}", job.id)),

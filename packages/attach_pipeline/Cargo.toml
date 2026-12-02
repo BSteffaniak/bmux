@@ -29,7 +29,7 @@ bmux_terminal_protocol      = { workspace = true }
 bmux_tui                    = { workspace = true, features = ["terminal-io"] }
 
 bmux_error = { workspace = true }
-tracing            = { workspace = true, features = ["std"] }
+switchy_log        = { workspace = true }
 switchy_uuid       = { workspace = true }
 
 [dev-dependencies]

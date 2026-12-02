@@ -20,7 +20,7 @@ bmux_snapshot_plugin_api  = { workspace = true }
 bmux_snapshot_runtime     = { workspace = true }
 clap                      = { workspace = true, features = ["derive", "help", "std", "usage"] }
 serde_json                = { workspace = true }
-tracing                   = { workspace = true, features = ["std"] }
+switchy_log               = { workspace = true }
 
 [dev-dependencies]
 switchy_fs = { workspace = true, features = ["std"] }

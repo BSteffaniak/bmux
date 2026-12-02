@@ -33,7 +33,7 @@ bmux_unicode_segmentation = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
-tracing = { workspace = true }
+switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native"] }
 
 [dev-dependencies]

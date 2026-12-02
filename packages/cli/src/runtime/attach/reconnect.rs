@@ -358,7 +358,7 @@ where
         };
         match outcome {
             Ok(reattached) => {
-                tracing::info!(
+                switchy_log::info!(
                     attempt,
                     outage_ms = lost_at.elapsed().as_millis(),
                     "attach.reconnect.reattached"
@@ -368,14 +368,14 @@ where
             Err(ReattachFailure::Gone) => {
                 gone_answers = gone_answers.saturating_add(1);
                 if gone_answers < policy.gone_confirmations {
-                    tracing::info!(
+                    switchy_log::info!(
                         attempt,
                         gone_answers,
                         "attach.reconnect.session_gone_unconfirmed"
                     );
                     continue;
                 }
-                tracing::info!(attempt, gone_answers, "attach.reconnect.session_gone");
+                switchy_log::info!(attempt, gone_answers, "attach.reconnect.session_gone");
                 host.show(&ConnectionBanner::Gone)?;
                 return Ok(ReconnectEnd::Exit(AttachExitReason::SessionGone));
             }
@@ -383,9 +383,9 @@ where
                 gone_answers = 0;
                 refused = error.downcast_ref::<ReconnectRefused>().is_some();
                 if refused {
-                    tracing::warn!(attempt, error = %format!("{error:#}"), "attach.reconnect.refused");
+                    switchy_log::warn!(attempt, error = %format!("{error:#}"), "attach.reconnect.refused");
                 } else {
-                    tracing::info!(attempt, error = %format!("{error:#}"), "attach.reconnect.attempt_failed");
+                    switchy_log::info!(attempt, error = %format!("{error:#}"), "attach.reconnect.attempt_failed");
                 }
             }
         }

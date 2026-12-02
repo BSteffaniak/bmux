@@ -174,7 +174,7 @@ impl CaptureFailure {
 
     fn fail(&self, error: &bmux_error::Error) {
         if self.cause.set(format!("{error:#}")).is_ok() {
-            tracing::warn!(error = %error, "display capture degraded; recording incomplete; capture writes stopped");
+            switchy_log::warn!(error = %error, "display capture degraded; recording incomplete; capture writes stopped");
         }
     }
 

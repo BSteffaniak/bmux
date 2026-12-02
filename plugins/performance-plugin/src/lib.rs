@@ -928,7 +928,7 @@ impl Drop for PerformancePlugin {
     fn drop(&mut self) {
         // Sampler owns no execution authority. Join before releasing host ports.
         if let Err(error) = self.stop_worker() {
-            tracing::warn!(%error, "metrics sampler cleanup failed");
+            switchy_log::warn!(%error, "metrics sampler cleanup failed");
         }
     }
 }

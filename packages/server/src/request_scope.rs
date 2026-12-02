@@ -195,7 +195,7 @@ pub async fn watch_invocation<F: Future>(
                 if now >= report_at {
                     next_report = next_report.saturating_mul(2);
                 }
-                tracing::warn!(
+                switchy_log::warn!(
                     target: "bmux_server::invoke_service",
                     interface = %interface_id,
                     operation = %operation,

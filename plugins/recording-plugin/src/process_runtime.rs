@@ -1280,8 +1280,8 @@ async fn retire_finished_launch(
     let mutation = Uuid::from_u128(reference.execution_token.as_u128() ^ RETIREMENT_MUTATION_SALT);
     match pane::client::retire(client, reference.clone(), mutation, state.launch.revision).await {
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::debug!(?error, "finished launch not retired"),
-        Err(error) => tracing::debug!(%error, "finished launch retirement unavailable"),
+        Ok(Err(error)) => switchy_log::debug!(?error, "finished launch not retired"),
+        Err(error) => switchy_log::debug!(%error, "finished launch retirement unavailable"),
     }
 }
 

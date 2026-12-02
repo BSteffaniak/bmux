@@ -7,10 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bmux_config::{DiagnosticTraceLevel, DiagnosticsConfig};
 use serde::Serialize;
-use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::Layer;
-use tracing_subscriber::layer::Context;
-use tracing_subscriber::registry::LookupSpan;
+use switchy_log::field::{Field, Fields, Visit};
+use switchy_log::registry::{Layer, Scope};
+use switchy_log::{Event, Level, SpanData};
 
 #[derive(Debug)]
 pub(super) struct OperationalDiagnosticsLayer {
@@ -80,7 +79,7 @@ impl OperationalDiagnosticsLayer {
     }
 
     const fn should_capture(level: Level, min_level: DiagnosticTraceLevel) -> bool {
-        level_rank(level) <= config_level_rank(min_level)
+        level.verbosity() <= config_level_rank(min_level)
     }
 
     fn persist(&self, event: &PersistedDiagnosticEvent) {
@@ -106,38 +105,28 @@ impl OperationalDiagnosticsLayer {
     }
 }
 
-impl<S> Layer<S> for OperationalDiagnosticsLayer
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-{
-    fn on_new_span(
-        &self,
-        attrs: &tracing::span::Attributes<'_>,
-        id: &tracing::Id,
-        ctx: Context<'_, S>,
-    ) {
-        let Some(span) = ctx.span(id) else {
-            return;
-        };
-        let mut fields = DiagnosticFields::default();
-        attrs.record(&mut FieldVisitor::new(&mut fields.values));
-        span.extensions_mut().insert(fields);
+impl Layer for OperationalDiagnosticsLayer {
+    fn on_new_span(&self, span: &SpanData, fields: &dyn Fields) {
+        let mut collected = DiagnosticFields::default();
+        fields.record(&mut FieldVisitor::new(&mut collected.values));
+        span.extensions().insert(collected);
     }
 
-    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+    fn on_event(&self, event: &Event<'_>, scope: Scope<'_>) {
         let metadata = event.metadata();
         let mut fields = DiagnosticFields::default();
-        if let Some(span) = ctx.event_span(event) {
-            for scope_span in span.scope().from_root() {
-                if let Some(span_fields) = scope_span.extensions().get::<DiagnosticFields>() {
-                    fields.values.extend(span_fields.values.clone());
-                }
+        let _ = scope.from_root(|span| {
+            if let Some(span_fields) = span.extensions().get::<DiagnosticFields>() {
+                fields.values.extend(span_fields.values.clone());
             }
-        }
-        event.record(&mut FieldVisitor::new(&mut fields.values));
+            Ok::<(), ()>(())
+        });
+        event
+            .fields()
+            .record(&mut FieldVisitor::new(&mut fields.values));
         let component = self.component_for(metadata.target(), &fields);
         let min_level = self.min_level_for(metadata.target(), &component);
-        if !Self::should_capture(*metadata.level(), min_level) {
+        if !Self::should_capture(metadata.level(), min_level) {
             return;
         }
         let persisted = PersistedDiagnosticEvent {
@@ -164,40 +153,30 @@ impl<'a> FieldVisitor<'a> {
     }
 }
 
-impl tracing::field::Visit for FieldVisitor<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+impl Visit for FieldVisitor<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
         self.fields
             .insert(field.name().to_string(), format!("{value:?}"));
     }
 
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+    fn record_str(&mut self, field: &Field, value: &str) {
         self.fields
             .insert(field.name().to_string(), value.to_string());
     }
 
-    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+    fn record_i64(&mut self, field: &Field, value: i64) {
         self.fields
             .insert(field.name().to_string(), value.to_string());
     }
 
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+    fn record_u64(&mut self, field: &Field, value: u64) {
         self.fields
             .insert(field.name().to_string(), value.to_string());
     }
 
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+    fn record_bool(&mut self, field: &Field, value: bool) {
         self.fields
             .insert(field.name().to_string(), value.to_string());
-    }
-}
-
-const fn level_rank(level: Level) -> u8 {
-    match level {
-        Level::ERROR => 1,
-        Level::WARN => 2,
-        Level::INFO => 3,
-        Level::DEBUG => 4,
-        Level::TRACE => 5,
     }
 }
 

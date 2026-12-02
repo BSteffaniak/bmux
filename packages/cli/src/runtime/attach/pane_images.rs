@@ -156,7 +156,7 @@ impl PaneImagePayloads {
                 let payload = match self.payload(&mut decoded, identity, image) {
                     Ok(payload) => payload,
                     Err(error) => {
-                        tracing::warn!(%pane, image = image.id, %error, "pane image not shown");
+                        switchy_log::warn!(%pane, image = image.id, %error, "pane image not shown");
                         continue;
                     }
                 };
@@ -184,7 +184,7 @@ impl PaneImagePayloads {
                 let strips = match strips {
                     Ok(strips) => strips,
                     Err(error) => {
-                        tracing::warn!(%pane, image = image.id, %error, "pane image not shown");
+                        switchy_log::warn!(%pane, image = image.id, %error, "pane image not shown");
                         continue;
                     }
                 };
@@ -192,7 +192,7 @@ impl PaneImagePayloads {
                 if bytes.saturating_add(size) > MAX_FRAME_PAYLOAD_BYTES
                     || placements.len() + strips.len() > MAX_FRAME_PLACEMENTS
                 {
-                    tracing::warn!(%pane, image = image.id, "pane image budget exceeded");
+                    switchy_log::warn!(%pane, image = image.id, "pane image budget exceeded");
                     continue;
                 }
                 bytes += size;

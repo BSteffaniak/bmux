@@ -842,10 +842,12 @@ async fn exercise() -> Result<()> {
 
 #[test]
 fn two_panes_two_views_normal_zoom_and_failed_output_preserve_source_authority() -> Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("warn")
-        .with_test_writer()
-        .try_init();
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new("warn"),
+        vec![Box::new(switchy_log::fmt::FmtLayer::new(
+            switchy_log::fmt::TestWriter,
+        ))],
+    ));
     // Run in this integration-test process only. Native plugin configuration is
     // process-global/thread-local; neither attach future migrates across threads.
     switchy_async::runtime::Builder::new_multi_thread()

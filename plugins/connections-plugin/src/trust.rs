@@ -292,7 +292,7 @@ impl TrustStore {
     /// [`crate::audit::CAPACITY`]. Best effort: a failure is logged only.
     pub fn record(&self, event: &crate::audit::Event) {
         if let Err(error) = self.append(event) {
-            tracing::warn!("audit log write failed: {error:#}");
+            switchy_log::warn!("audit log write failed: {error:#}");
         }
     }
 

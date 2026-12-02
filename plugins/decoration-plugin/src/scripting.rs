@@ -229,7 +229,7 @@ impl PerfTracker {
 
     /// Record a `decorate()` invocation's duration. Returns the
     /// warning text when a perf threshold was crossed this sample
-    /// (caller logs via `tracing::warn!`), or `None` otherwise.
+    /// (caller logs via `switchy_log::warn!`), or `None` otherwise.
     pub fn record(&self, duration: Duration) -> Option<String> {
         let Ok(mut inner) = self.samples.lock() else {
             return None;
@@ -650,9 +650,9 @@ mod lua_backend {
         // else defaults to "info".
         let log_fn = lua.create_function(|_, (level, message): (String, String)| {
             match level.as_str() {
-                "warn" => tracing::warn!(target: "decoration.script", "{message}"),
-                "error" => tracing::error!(target: "decoration.script", "{message}"),
-                _ => tracing::info!(target: "decoration.script", "{message}"),
+                "warn" => switchy_log::warn!(target: "decoration.script", "{message}"),
+                "error" => switchy_log::error!(target: "decoration.script", "{message}"),
+                _ => switchy_log::info!(target: "decoration.script", "{message}"),
             }
             Ok(())
         })?;
@@ -941,7 +941,7 @@ mod lua_backend {
                 }
                 "semantic_border" => out.push(semantic_border_from_table(&entry, z)?),
                 other => {
-                    tracing::warn!(
+                    switchy_log::warn!(
                         target: "decoration.script",
                         "unknown paint-command kind {other:?}; skipping",
                     );

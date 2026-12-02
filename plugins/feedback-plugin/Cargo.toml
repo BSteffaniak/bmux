@@ -31,7 +31,7 @@ serde                         = { workspace = true, features = ["derive", "std"]
 serde_json                    = { workspace = true, features = ["std"] }
 tokio                         = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 toml                          = { workspace = true }
-tracing                       = { workspace = true }
+switchy_log                   = { workspace = true }
 
 [package.metadata.cargo-machete]
 # The BPDL bindings of the imported interfaces name bmux_ipc types; the embedded

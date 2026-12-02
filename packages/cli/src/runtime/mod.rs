@@ -63,7 +63,7 @@ use bootstrap::{
     map_cli_client_error, run_default_server_attach, run_server_start, run_session_attach,
 };
 use built_in_commands::{BuiltInHandlerId, built_in_command_by_handler};
-use cli_parse::{ParsedRuntimeCli, parse_runtime_cli, resolve_log_level, tracing_level};
+use cli_parse::{ParsedRuntimeCli, parse_runtime_cli, resolve_log_level, event_level};
 use config_cli::{
     run_config_get, run_config_path, run_config_profiles_diff, run_config_profiles_evaluate,
     run_config_profiles_explain, run_config_profiles_lint, run_config_profiles_list,
@@ -312,7 +312,7 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
             startup_future_marker("runtime.before_logging", 0);
             let _logging_guard = init_logging(verbose, Some(log_level), file_only, logging_scope);
             startup_future_marker("runtime.after_logging", 0);
-            tracing::info!(
+            switchy_log::info!(
                 scope = ?logging_scope,
                 file_only,
                 has_command = cli.command.is_some(),
@@ -348,7 +348,7 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
                 plugin_command_profile(&plugin_id, &command_name);
             let _logging_guard =
                 init_logging(false, Some(log_level), enters_raw_mode, logging_scope);
-            tracing::info!(plugin_id, command_name, "runtime.cli.plugin_start");
+            switchy_log::info!(plugin_id, command_name, "runtime.cli.plugin_start");
             maybe_print_slot_startup_banner(enters_raw_mode);
             plugin_runtime::run_plugin_command_with_target(
                 command_state.as_ref(),

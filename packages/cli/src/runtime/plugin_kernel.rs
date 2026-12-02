@@ -18,7 +18,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tracing::Level;
+use switchy_log::Level;
 
 /// A factory that produces a connected [`BmuxClient`] on demand.
 ///
@@ -176,7 +176,7 @@ pub(super) static EFFECTIVE_LOG_LEVEL: OnceLock<Level> = OnceLock::new();
 
 pub(super) enum RuntimeLoggingHandle {
     Moosicbox {
-        _handle: moosicbox_log_runtime::init::LoggingHandle,
+        _handle: moosicbox_log_runtime::switchy_init::LoggingHandle,
     },
     Diagnostic {
         // Drop the non-blocking guard before finalizing the manifest handle.
@@ -1200,7 +1200,7 @@ impl AuthenticatedServiceInvocation {
                 };
                 Some(permit.ok_or_else(|| {
                     let call = kernel_request_label(request);
-                    tracing::warn!(
+                    switchy_log::warn!(
                         call = %call,
                         waited_ms = wait.as_millis(),
                         deadline_bound = wait < HOST_SLOT_WAIT,
@@ -1305,7 +1305,7 @@ impl AuthenticatedServiceInvocation {
         let wait = move || {
             receiver.recv_timeout(reply_wait).map_err(|_| {
                 let call = kernel_request_label(&request_label_source);
-                tracing::warn!(
+                switchy_log::warn!(
                     call = %call,
                     waited_ms = reply_wait.as_millis(),
                     deadline_bound = reply_wait < reply_limit,
@@ -2266,7 +2266,7 @@ pub(super) fn register_plugin_service_handlers(
                         .invoke_service(&service_context, authority)
                         .await?;
                     let elapsed_us = started_at.elapsed().as_micros();
-                    tracing::trace!(
+                    switchy_log::trace!(
                         target: "bmux_cli::plugin_service",
                         plugin_id = provider.declaration.id.as_str(),
                         elapsed_us,

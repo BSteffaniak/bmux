@@ -18,7 +18,7 @@ use bmux_plugin_sdk::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use tracing::{info, warn};
+use switchy_log::{info, warn};
 
 mod appearance_wire;
 mod views;

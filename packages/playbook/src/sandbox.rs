@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
 use bmux_error::{Context, Result};
-use tracing::warn;
+use switchy_log::warn;
 
 use super::types::PluginConfig;
 use crate::host::{HostAdapter, SandboxManifestUpdate};

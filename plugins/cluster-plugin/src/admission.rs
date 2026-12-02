@@ -118,7 +118,7 @@ pub fn remote_protocol_operations() -> Vec<(ServiceKind, &'static str, &'static 
 }
 
 fn denied(reason: &'static str) -> ServiceResponse {
-    tracing::debug!(reason, "cluster admission denied");
+    switchy_log::debug!(reason, "cluster admission denied");
     ServiceResponse::error(
         "cluster_admission_denied",
         format!("cluster protocol origin is not authorized ({reason})"),
@@ -135,7 +135,7 @@ pub fn authorize(context: &NativeServiceContext) -> Result<(), ServiceResponse> 
     let caller = TypedServiceCaller::from_service_context(context);
     let origin = caller.current_stream_origin().map_err(|error| {
         // Keep the wire denial generic, but retain the cause for operators.
-        tracing::warn!(%error, "cluster admission provenance unavailable");
+        switchy_log::warn!(%error, "cluster admission provenance unavailable");
         denied("provenance_unavailable")
     })?;
     match origin {

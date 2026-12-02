@@ -433,6 +433,7 @@ switchy_env           = { git = "https://github.com/MoosicBox/MoosicBox", branch
 switchy_fs            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_http_wire     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_log           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_rustls        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
@@ -512,7 +513,6 @@ toml_edit = { version = "0.25.20", default-features = false, features = [
     "display",
 ] }
 tracing = { version = "0.1.44", default-features = false }
-tracing-log = { version = "0.2.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false }
 trybuild = { version = "1.0.125" }
 ttf-parser = { version = "0.25.1", default-features = true }
@@ -596,6 +596,7 @@ sshenv_vault               = { git = "https://github.com/BSteffaniak/sshenv", br
 # switchy_time          = { path = "../MoosicBox/packages/switchy/time" }
 # moosicbox_log_runtime = { path = "../MoosicBox/packages/log_runtime" }
 # moosicbox_log_watch   = { path = "../MoosicBox/packages/log_watch" }
+# switchy_log           = { path = "../MoosicBox/packages/switchy/log" }
 
 # [patch.crates-io]
 # git_sshripped_recipient    = { path = "../git-ssh-crypt/packages/recipient" }

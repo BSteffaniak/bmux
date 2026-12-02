@@ -949,11 +949,11 @@ impl Drop for PreviewCancelGuard {
                     pane_runtime_commands::client::cancel_pane_padding_preview(&mut route, token)
                         .await;
                 if !matches!(result, Ok(Ok(_))) {
-                    tracing::warn!(?result, "abandoned pane padding preview requires recovery");
+                    switchy_log::warn!(?result, "abandoned pane padding preview requires recovery");
                 }
             });
         } else {
-            tracing::warn!("abandoned pane padding preview requires recovery");
+            switchy_log::warn!("abandoned pane padding preview requires recovery");
         }
     }
 }
@@ -1187,12 +1187,12 @@ impl ConfigureTransaction {
                     self.pane_id
                 );
                 if let Err(error) = bmux_plugin::action_dispatch::dispatch(show) {
-                    tracing::warn!(%error, "applied pane padding could not be reported");
+                    switchy_log::warn!(%error, "applied pane padding could not be reported");
                 }
             }
             Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%error, "pane padding configuration was not applied");
+                switchy_log::warn!(%error, "pane padding configuration was not applied");
             }
         }
     }

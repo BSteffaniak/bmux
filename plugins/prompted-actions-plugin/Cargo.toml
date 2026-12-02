@@ -17,7 +17,7 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 toml                      = { workspace = true, features = ["parse"] }
-tracing                   = { workspace = true }
+switchy_log               = { workspace = true }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }

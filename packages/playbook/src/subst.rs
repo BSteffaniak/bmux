@@ -66,7 +66,7 @@ impl RuntimeVars {
                 if let Some(close) = template[i + 2..].find('}') {
                     let var_name = &template[i + 2..i + 2 + close];
                     if var_name.is_empty() {
-                        tracing::warn!("empty variable reference: ${{}}");
+                        switchy_log::warn!("empty variable reference: ${{}}");
                         result.push_str("${}");
                         i += 3; // skip past ${}
                         continue;
@@ -74,7 +74,7 @@ impl RuntimeVars {
                     if let Some(value) = self.lookup(var_name) {
                         result.push_str(&value);
                     } else {
-                        tracing::warn!("unresolved variable reference: ${{{var_name}}}");
+                        switchy_log::warn!("unresolved variable reference: ${{{var_name}}}");
                         // Leave unresolved
                         result.push_str(&template[i..=(i + 2 + close)]);
                     }

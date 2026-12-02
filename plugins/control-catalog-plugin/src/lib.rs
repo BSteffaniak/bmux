@@ -295,7 +295,7 @@ impl Drop for ControlCatalogPlugin {
             && let Some(worker) = worker.take()
             && worker.join().is_err()
         {
-            tracing::warn!("catalog subscriber panicked during destruction");
+            switchy_log::warn!("catalog subscriber panicked during destruction");
         }
     }
 }

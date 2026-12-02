@@ -218,7 +218,7 @@ impl Host {
             &self.state_dir,
         )?)?);
         if let Err(error) = trust.recover(|principal| Ok(grants.get(principal)?.is_some())) {
-            tracing::warn!("pending device recovery deferred: {error:#}");
+            switchy_log::warn!("pending device recovery deferred: {error:#}");
         }
         let builder = crate::transport::builder(
             self.key.secret(),
@@ -287,7 +287,7 @@ impl Host {
                     format!("{error:#}")
                 }
             );
-            tracing::warn!("{warning}");
+            switchy_log::warn!("{warning}");
             *lock(&self.warning) = Some(warning);
         }
         Ok(())
@@ -344,7 +344,7 @@ impl Host {
             let device = trust.find(selector)?;
             let revoked = trust.revoke(&device.key)?;
             if let Err(error) = grants.clear(device.principal) {
-                tracing::warn!("revoked device keeps a stale role grant: {error:#}");
+                switchy_log::warn!("revoked device keeps a stale role grant: {error:#}");
             }
             trust.record(&AuditEvent::new(AuditKind::Revoked).device(&revoked));
             Ok(revoked)
