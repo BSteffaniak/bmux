@@ -759,6 +759,9 @@ pub struct AttachViewState {
     pub visual_projection_updates: Vec<AttachVisualProjectionUpdate>,
     pub dirty: AttachDirtyFlags,
 
+    /// Resolved host terminal support for left/right margin mode (`DECLRMM` / `DECSLRM`),
+    /// combining startup `DECRQM` probing with the conservative environment heuristic.
+    pub host_left_right_margins: Option<bool>,
     // -- Image protocol support (feature-gated) --
     /// Per-pane image cache received from the server.
     #[cfg(any(
@@ -1170,6 +1173,7 @@ impl AttachViewState {
             },
             visual_projection_updates: Vec::new(),
             dirty: AttachDirtyFlags::default(),
+            host_left_right_margins: None,
             #[cfg(any(
                 feature = "image-sixel",
                 feature = "image-kitty",

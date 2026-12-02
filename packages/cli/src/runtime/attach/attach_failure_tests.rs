@@ -932,6 +932,10 @@ impl AttachTerminal for CountingTerminal {
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
         self.inner.detect_image_capabilities()
     }
+
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.inner.detect_left_right_margins()
+    }
 }
 
 /// A provider session that fails its event stream and every request.

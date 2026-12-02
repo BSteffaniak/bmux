@@ -4,13 +4,13 @@ use crate::pane_runtime_client::BmuxPaneRuntimeClientExt;
 use crate::runtime::attach::runtime::{
     AttachTerminal, AttachTerminalEventFuture, HeadlessAttachTerminal, HeadlessAttachTerminalHandle,
 };
-use bmux_error::{Context, Result, ensure};
 use bmux_attach_token_state::AttachGrant;
 use bmux_client::{
     AttachLayoutState, AttachOpenInfo, AttachSnapshotState, BmuxClient, PaneOutputBatchResult,
 };
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_context_state::ContextSelector;
+use bmux_error::{Context, Result, ensure};
 use bmux_keybind::RuntimeAction;
 use bmux_keyboard::KeyStroke;
 use bmux_playbook::host::{
@@ -31,8 +31,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use switchy_uuid::Uuid;
 use switchy_log::{debug, warn};
+use switchy_uuid::Uuid;
 
 use bmux_playbook::engine::terminal_event_from_stroke;
 pub use bmux_playbook::engine::{
@@ -248,7 +248,9 @@ impl CliHost {
                 switchy_async::task::block_in_place(|| handle.block_on(work))
             }
             Ok(_) => {
-                bmux_error::bail!("selected playbook executor requires a blocking execution context")
+                bmux_error::bail!(
+                    "selected playbook executor requires a blocking execution context"
+                )
             }
             Err(_) => switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -584,6 +586,10 @@ impl AttachTerminal for PlaybookAttachTerminal {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
         self.inner.detect_image_capabilities()
+    }
+
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.inner.detect_left_right_margins()
     }
 }
 

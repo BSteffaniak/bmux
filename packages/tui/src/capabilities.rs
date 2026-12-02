@@ -75,6 +75,12 @@ impl TerminalCapabilities {
 }
 
 impl TerminalCapabilities {
+    /// `DECRQM` query for DEC private mode 69 (left/right margin mode, `DECLRMM`).
+    ///
+    /// Terminals that implement `DECRQM` reply with `CSI ? 69 ; <Ps> $ y`, which
+    /// can be parsed with [`Self::parse_left_right_margins_reply`].
+    pub const LEFT_RIGHT_MARGINS_QUERY: &'static [u8] = b"\x1b[?69$p";
+
     /// Whether the terminal is known to implement left/right margin mode
     /// (DEC private mode 69 with DECSLRM), detected from the current process
     /// environment. See [`Self::left_right_margins_with`].
@@ -88,24 +94,69 @@ impl TerminalCapabilities {
     ///
     /// Terminals that do not implement the mode misread its sequences, so
     /// this is a conservative allowlist: true only for terminals identified
-    /// directly (iTerm2 and Ghostty through `TERM_PROGRAM`, Ghostty through
-    /// `TERM`, xterm through `XTERM_VERSION`) and never inside a multiplexer
-    /// (`TMUX`, `STY`, or a `screen`/`tmux` `TERM`), which presents its own
-    /// screen to the application.
+    /// directly (iTerm2, Ghostty, `WezTerm`, Foot, Contour, and Mintty through
+    /// `TERM_PROGRAM`/`TERM`, and xterm through `XTERM_VERSION`) and never
+    /// inside a multiplexer (`TMUX`, `STY`, `BMUX_PANE`, or a `screen`/`tmux`
+    /// `TERM`), which presents its own screen to the application.
     #[must_use]
     pub fn left_right_margins_with(mut value: impl FnMut(&str) -> Option<String>) -> bool {
         let term = value("TERM").unwrap_or_default().to_ascii_lowercase();
         if value("TMUX").is_some()
             || value("STY").is_some()
+            || value("BMUX_PANE").is_some()
             || term.starts_with("screen")
             || term.starts_with("tmux")
         {
             return false;
         }
-        let program = value("TERM_PROGRAM").unwrap_or_default();
-        matches!(program.as_str(), "iTerm.app" | "ghostty")
-            || term == "xterm-ghostty"
+        let program = value("TERM_PROGRAM")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        matches!(
+            program.as_str(),
+            "iterm.app" | "ghostty" | "wezterm" | "foot" | "contour" | "mintty"
+        ) || term == "xterm-ghostty"
+            || term == "wezterm"
+            || term.starts_with("foot")
+            || term.starts_with("contour")
+            || term.starts_with("mintty")
             || value("XTERM_VERSION").is_some()
+    }
+
+    /// Parse a `DECRPM` reply (`CSI ? 69 ; <Ps> $ y`) for left/right margin mode
+    /// (`DECLRMM`, DEC private mode 69) from a terminal response buffer.
+    ///
+    /// * Returns `Some(true)` when `Ps` is `1` (set) or `2` (reset), indicating
+    ///   `DECLRMM` is recognized and changeable.
+    /// * Returns `Some(false)` when `Ps` is `0` (not recognized) or `4`
+    ///   (permanently reset), indicating `DECLRMM` is unsupported.
+    /// * Returns `None` when `Ps` is `3` (permanently set) or out of range, or
+    ///   when no valid reply is present, so callers can fall back to environment
+    ///   heuristics.
+    #[must_use]
+    pub fn parse_left_right_margins_reply(response: &[u8]) -> Option<bool> {
+        const PREFIX: &[u8] = b"\x1b[?69;";
+        let mut rest = response;
+        while let Some(pos) = rest
+            .windows(PREFIX.len())
+            .position(|window| window == PREFIX)
+        {
+            let after_prefix = &rest[pos + PREFIX.len()..];
+            let digit_len = after_prefix
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digit_len > 0 && after_prefix[digit_len..].starts_with(b"$y") {
+                let digits = std::str::from_utf8(&after_prefix[..digit_len]).ok()?;
+                return match digits.parse::<u8>().ok() {
+                    Some(1 | 2) => Some(true),
+                    Some(0 | 4) => Some(false),
+                    _ => None,
+                };
+            }
+            rest = &rest[pos + 1..];
+        }
+        None
     }
 }
 
@@ -290,22 +341,124 @@ mod tests {
                 .collect::<BTreeMap<_, _>>();
             TerminalCapabilities::left_right_margins_with(|name| values.get(name).cloned())
         };
+        // Known DECSLRM-capable terminals.
         assert!(margins(&[("TERM_PROGRAM", "iTerm.app")]));
+        assert!(margins(&[("TERM_PROGRAM", "ghostty")]));
         assert!(margins(&[("TERM", "xterm-ghostty")]));
         assert!(margins(&[
             ("TERM", "xterm-256color"),
             ("XTERM_VERSION", "XTerm(390)")
         ]));
+        assert!(margins(&[("TERM_PROGRAM", "WezTerm")]));
+        assert!(margins(&[("TERM", "wezterm")]));
+        assert!(margins(&[("TERM", "foot")]));
+        assert!(margins(&[("TERM", "foot-extra")]));
+        assert!(margins(&[("TERM_PROGRAM", "foot")]));
+        assert!(margins(&[("TERM_PROGRAM", "contour")]));
+        assert!(margins(&[("TERM_PROGRAM", "Contour")]));
+        assert!(margins(&[("TERM", "contour-latest")]));
+        assert!(margins(&[("TERM_PROGRAM", "mintty")]));
+        assert!(margins(&[("TERM", "mintty-direct")]));
+
+        // Terminals without DECSLRM or generic TERM values stay disabled.
         assert!(!margins(&[("TERM_PROGRAM", "Apple_Terminal")]));
         assert!(!margins(&[("TERM", "xterm-256color")]));
+        assert!(!margins(&[("TERM", "xterm-kitty")]));
+        assert!(!margins(&[("TERM_PROGRAM", "kitty")]));
+        assert!(!margins(&[("TERM", "alacritty")]));
+        assert!(!margins(&[("TERM_PROGRAM", "Alacritty")]));
+
+        // Multiplexers always suppress the environment heuristic.
         assert!(!margins(&[
             ("TERM_PROGRAM", "iTerm.app"),
             ("TMUX", "/tmp/tmux,1,0")
         ]));
         assert!(!margins(&[
+            ("TERM_PROGRAM", "WezTerm"),
+            ("STY", "1234.pts-0.host")
+        ]));
+        assert!(!margins(&[("TERM", "foot"), ("BMUX_PANE", "pane-1")]));
+        assert!(!margins(&[
             ("TERM_PROGRAM", "iTerm.app"),
             ("TERM", "screen-256color")
         ]));
+        assert!(!margins(&[
+            ("TERM_PROGRAM", "WezTerm"),
+            ("TERM", "tmux-256color")
+        ]));
+    }
+
+    #[test]
+    fn decrqm_left_right_margins_query_and_reply_parsing() {
+        assert_eq!(
+            TerminalCapabilities::LEFT_RIGHT_MARGINS_QUERY,
+            b"\x1b[?69$p"
+        );
+
+        // Ps = 0 (not recognized) and Ps = 4 (permanently reset) -> unsupported.
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;0$y"),
+            Some(false)
+        );
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;4$y"),
+            Some(false)
+        );
+
+        // Ps = 1 (set) and Ps = 2 (reset) -> supported.
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;1$y"),
+            Some(true)
+        );
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;2$y"),
+            Some(true)
+        );
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;02$y"),
+            Some(true)
+        );
+
+        // Ps = 3 (permanently set) -> fall back to environment heuristic.
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;3$y"),
+            None
+        );
+
+        // Embedded alongside DA1 or noise.
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;2$y\x1b[?62;1;4c"),
+            Some(true)
+        );
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?62;1;4c\x1b[?69;0$y"),
+            Some(false)
+        );
+        assert_eq!(
+            TerminalCapabilities::parse_left_right_margins_reply(b"\x1b[?69;bad\x1b[?69;1$y"),
+            Some(true)
+        );
+
+        // Malformed, unrelated, or out-of-range replies -> None.
+        for reply in [
+            b"".as_slice(),
+            b"\x1b[?62;1;4c",
+            b"\x1b[?69;$y",
+            b"\x1b[?69;5$y",
+            b"\x1b[?69;999$y",
+            b"\x1b[?69;2$x",
+            b"\x1b[?69;2y",
+            b"\x1b[?69;2$",
+            b"\x1b[?69;2;0$y",
+            b"\x1b[69;2$y",
+            b"\x1b[?2026;2$y",
+        ] {
+            assert_eq!(
+                TerminalCapabilities::parse_left_right_margins_reply(reply),
+                None,
+                "{reply:?}"
+            );
+        }
     }
 
     #[test]

@@ -179,6 +179,16 @@ pub trait AttachTerminal: Write {
         feature = "image-iterm2"
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities;
+
+    /// Probe whether the host terminal supports left/right margin mode
+    /// (`DECLRMM` / `DECSLRM`) via `DECRQM`.
+    ///
+    /// Returns `Some(true)` on a positive reply (`Ps == 1 | 2`), `Some(false)`
+    /// on a negative reply (`Ps == 0 | 4`), or `None` when no decisive reply
+    /// was received so the caller falls back to environment heuristics.
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        None
+    }
 }
 
 trait AttachHost {
@@ -276,6 +286,10 @@ trait AttachHost {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities;
 
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        None
+    }
+
     /// Embedding notification after the authoritative attachment commits.
     fn attachment_committed(&mut self) {}
 }
@@ -351,6 +365,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
         self.0.detect_image_capabilities()
+    }
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.0.detect_left_right_margins()
     }
 }
 
@@ -1386,8 +1403,15 @@ async fn native_committed_text(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StartupTerminalProbe {
+    da1_sixel: bool,
+    left_right_margins: Option<bool>,
+}
+
 pub struct RealAttachTerminal {
     terminal: bmux_attach_pipeline::terminal::TerminalIo<HostWriter>,
+    startup_probe: Option<StartupTerminalProbe>,
 }
 
 impl RealAttachTerminal {
@@ -1407,7 +1431,19 @@ impl RealAttachTerminal {
                         .as_deref(),
                 ),
             ),
+            startup_probe: None,
         })
+    }
+
+    fn ensure_startup_probe(&mut self) -> StartupTerminalProbe {
+        if let Some(probe) = self.startup_probe {
+            return probe;
+        }
+        // The queries are written to the terminal directly, after everything queued.
+        let _ = self.terminal.writer_mut().drain();
+        let probe = probe_startup_terminal_capabilities();
+        self.startup_probe = Some(probe);
+        probe
     }
 }
 
@@ -1926,15 +1962,170 @@ impl AttachTerminal for RealAttachTerminal {
         feature = "image-iterm2"
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
-        // The queries are written to the terminal directly, after everything queued.
-        let _ = self.terminal.writer_mut().drain();
-        let mut caps = bmux_image::host_caps::detect_with_queries();
+        let probe = self.ensure_startup_probe();
+        let mut caps = bmux_image::host_caps::detect_from_env();
+        if probe.da1_sixel {
+            caps.sixel = true;
+        }
         let (cpw, cph) = bmux_image::host_caps::query_cell_pixel_size();
         caps.cell_pixel_width = cpw;
         caps.cell_pixel_height = cph;
         fill_missing_image_cell_pixels(&mut caps);
         caps
     }
+
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.ensure_startup_probe().left_right_margins
+    }
+}
+
+/// Combined startup query: `DECRQM` for `DECLRMM` (`CSI ? 69 $ p`) followed by
+/// `DA1` (`CSI c`) as a sentinel. Terminals process queries in FIFO order, so a
+/// `DA1` reply tells us immediately whether a `DECRPM` reply was emitted without
+/// adding extra startup latency on terminals that ignore `DECRQM`.
+const STARTUP_CAPABILITY_QUERY: &[u8] = b"\x1b[?69$p\x1b[c";
+const STARTUP_PROBE_TIMEOUT: Duration = Duration::from_millis(100);
+const STARTUP_PROBE_MAX_BYTES: usize = 1024;
+
+#[cfg(unix)]
+fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
+    use std::io::Read;
+    use std::os::unix::io::AsRawFd;
+
+    let mut stdout = io::stdout();
+    if stdout.write_all(STARTUP_CAPABILITY_QUERY).is_err() || stdout.flush().is_err() {
+        return StartupTerminalProbe::default();
+    }
+
+    let deadline = Instant::now() + STARTUP_PROBE_TIMEOUT;
+    let stdin_fd = io::stdin().as_raw_fd();
+    let mut response = Vec::new();
+
+    while Instant::now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let millis = i32::try_from(remaining.as_millis().min(100)).unwrap_or(100);
+
+        let mut pollfd = libc::pollfd {
+            fd: stdin_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&raw mut pollfd, 1, millis) };
+        if ready <= 0 {
+            break;
+        }
+
+        let mut buf = [0u8; 256];
+        let stdin = io::stdin();
+        let mut handle = stdin.lock();
+        match handle.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                response.extend_from_slice(&buf[..n]);
+                if parse_da1_response(&response).is_some() {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    parse_startup_terminal_probe(&response)
+}
+
+#[cfg(windows)]
+fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    let mut stdout = io::stdout();
+    if stdout.write_all(STARTUP_CAPABILITY_QUERY).is_err() || stdout.flush().is_err() {
+        return StartupTerminalProbe::default();
+    }
+
+    let stdin_handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if stdin_handle == INVALID_HANDLE_VALUE {
+        return StartupTerminalProbe::default();
+    }
+
+    let deadline = Instant::now() + STARTUP_PROBE_TIMEOUT;
+    let mut response = Vec::new();
+
+    while Instant::now() < deadline && response.len() < STARTUP_PROBE_MAX_BYTES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let millis = u32::try_from(remaining.as_millis().min(100)).unwrap_or(100);
+
+        let wait_result = unsafe { WaitForSingleObject(stdin_handle, millis) };
+        if wait_result != 0 {
+            break;
+        }
+
+        let mut buf = [0u8; 256];
+        let mut bytes_read: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                stdin_handle,
+                buf.as_mut_ptr().cast(),
+                u32::try_from(buf.len()).unwrap_or(256),
+                &raw mut bytes_read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || bytes_read == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..bytes_read as usize]);
+        if parse_da1_response(&response).is_some() {
+            break;
+        }
+    }
+
+    parse_startup_terminal_probe(&response)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn probe_startup_terminal_capabilities() -> StartupTerminalProbe {
+    StartupTerminalProbe::default()
+}
+
+fn parse_startup_terminal_probe(response: &[u8]) -> StartupTerminalProbe {
+    let da1_sixel = parse_da1_response(response).is_some_and(|attrs| attrs.contains(&4));
+    let left_right_margins =
+        bmux_tui::capabilities::TerminalCapabilities::parse_left_right_margins_reply(response);
+    StartupTerminalProbe {
+        da1_sixel,
+        left_right_margins,
+    }
+}
+
+/// Parse a DA1 response (`ESC [ ? <attrs> c`) from a terminal response buffer.
+///
+/// Scans across all `ESC [ ?` prefixes so preceding replies (such as `DECRPM`)
+/// do not interfere with finding the `DA1` sentinel.
+fn parse_da1_response(response: &[u8]) -> Option<Vec<u32>> {
+    const PREFIX: &[u8] = b"\x1b[?";
+    let mut rest = response;
+    while let Some(pos) = rest
+        .windows(PREFIX.len())
+        .position(|window| window == PREFIX)
+    {
+        let after_prefix = &rest[pos + PREFIX.len()..];
+        let param_len = after_prefix
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit() || **byte == b';')
+            .count();
+        if after_prefix.get(param_len) == Some(&b'c') {
+            let params_str = std::str::from_utf8(&after_prefix[..param_len]).ok()?;
+            let attrs = params_str
+                .split(';')
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect();
+            return Some(attrs);
+        }
+        rest = &rest[pos + 1..];
+    }
+    None
 }
 
 #[cfg(any(
@@ -6494,6 +6685,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             max_images_per_pane: usize::try_from(images.max_images_per_pane)
                 .unwrap_or(usize::MAX),
         };
+    }
+
+    // Resolve host left/right margin mode (DECLRMM / DECSLRM) from startup
+    // DECRQM probing, falling back to the conservative environment heuristic.
+    {
+        let probed_left_right_margins = terminal.detect_left_right_margins();
+        let resolved =
+            resolve_host_left_right_margins(probed_left_right_margins, host_left_right_margins);
+        view_state.host_left_right_margins = Some(resolved);
+        switchy_log::debug!(
+            target: "attach.capabilities",
+            probed_left_right_margins = ?probed_left_right_margins,
+            left_right_margins = resolved,
+            "resolved host left/right margin capability"
+        );
     }
 
     let mut pane_output_pending = false;
@@ -11892,6 +12098,9 @@ fn frame_uses_synchronized_update(frame_damage: &bmux_attach_pipeline::FrameDama
 fn terminal_render_capabilities(
     view_state: &AttachViewState,
 ) -> bmux_plugin::TerminalRenderCapabilities {
+    let left_right_margins = view_state
+        .host_left_right_margins
+        .unwrap_or_else(host_left_right_margins);
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -11906,7 +12115,7 @@ fn terminal_render_capabilities(
                 || view_state.host_image_caps.iterm2_inline,
             cell_pixel_width: view_state.host_image_caps.cell_pixel_width,
             cell_pixel_height: view_state.host_image_caps.cell_pixel_height,
-            left_right_margins: host_left_right_margins(),
+            left_right_margins,
             ..bmux_plugin::TerminalRenderCapabilities::default()
         }
     }
@@ -11916,12 +12125,21 @@ fn terminal_render_capabilities(
         feature = "image-iterm2"
     )))]
     {
-        let _ = view_state;
         bmux_plugin::TerminalRenderCapabilities {
-            left_right_margins: host_left_right_margins(),
+            left_right_margins,
             ..bmux_plugin::TerminalRenderCapabilities::default()
         }
     }
+}
+
+/// Resolve left/right margin capability by preferring an explicit `DECRQM`
+/// probe reply (`Some(true)` or `Some(false)`) and falling back to the
+/// environment heuristic on timeout or no decisive reply (`None`).
+fn resolve_host_left_right_margins(
+    probed: Option<bool>,
+    env_fallback: impl FnOnce() -> bool,
+) -> bool {
+    probed.unwrap_or_else(env_fallback)
 }
 
 /// Whether the host terminal implements left/right margins, so a pane narrower than the screen
@@ -29311,6 +29529,89 @@ server_timeout = 2345
 
         assert_eq!(view_state.mouse.pointer_owner(), None);
         let _ = std::fs::remove_file(temp_path);
+    }
+
+    #[test]
+    fn startup_terminal_probe_parses_combined_decrpm_and_da1_replies() {
+        assert!(
+            STARTUP_CAPABILITY_QUERY.starts_with(
+                bmux_tui::capabilities::TerminalCapabilities::LEFT_RIGHT_MARGINS_QUERY
+            )
+        );
+        assert!(STARTUP_CAPABILITY_QUERY.ends_with(b"\x1b[c"));
+
+        // Positive DECRPM (Ps=2 reset, changeable) + DA1 with sixel (4).
+        let probe = parse_startup_terminal_probe(b"\x1b[?69;2$y\x1b[?62;1;2;4;6;22c");
+        assert_eq!(
+            probe,
+            StartupTerminalProbe {
+                da1_sixel: true,
+                left_right_margins: Some(true),
+            }
+        );
+
+        // Positive DECRPM (Ps=1 set, changeable) + DA1 without sixel.
+        let probe = parse_startup_terminal_probe(b"\x1b[?69;1$y\x1b[?62;22c");
+        assert_eq!(
+            probe,
+            StartupTerminalProbe {
+                da1_sixel: false,
+                left_right_margins: Some(true),
+            }
+        );
+
+        // Negative DECRPM (Ps=0 not recognized, Ps=4 permanently reset) + DA1.
+        assert_eq!(
+            parse_startup_terminal_probe(b"\x1b[?69;0$y\x1b[?62;4c"),
+            StartupTerminalProbe {
+                da1_sixel: true,
+                left_right_margins: Some(false),
+            }
+        );
+        assert_eq!(
+            parse_startup_terminal_probe(b"\x1b[?69;4$y\x1b[?62;c"),
+            StartupTerminalProbe {
+                da1_sixel: false,
+                left_right_margins: Some(false),
+            }
+        );
+
+        // Permanently set (Ps=3) and DA1-only (no DECRQM support) -> fallback (None).
+        assert_eq!(
+            parse_startup_terminal_probe(b"\x1b[?69;3$y\x1b[?62;4c"),
+            StartupTerminalProbe {
+                da1_sixel: true,
+                left_right_margins: None,
+            }
+        );
+        assert_eq!(
+            parse_startup_terminal_probe(b"\x1b[?62;1;4c"),
+            StartupTerminalProbe {
+                da1_sixel: true,
+                left_right_margins: None,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_host_left_right_margins_prefers_probe_and_falls_back_to_env() {
+        assert!(resolve_host_left_right_margins(Some(true), || false));
+        assert!(!resolve_host_left_right_margins(Some(false), || true));
+        assert!(resolve_host_left_right_margins(None, || true));
+        assert!(!resolve_host_left_right_margins(None, || false));
+    }
+
+    #[test]
+    fn terminal_render_capabilities_uses_resolved_host_left_right_margins() {
+        let mut view_state = AttachViewState::new(AttachOpenInfo {
+            context_id: None,
+            session_id: Uuid::new_v4(),
+            can_write: true,
+        });
+        view_state.host_left_right_margins = Some(true);
+        assert!(terminal_render_capabilities(&view_state).left_right_margins);
+        view_state.host_left_right_margins = Some(false);
+        assert!(!terminal_render_capabilities(&view_state).left_right_margins);
     }
 }
 
