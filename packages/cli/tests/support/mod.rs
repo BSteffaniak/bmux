@@ -275,11 +275,33 @@ impl ServerEnv {
     }
 
     fn retire(&mut self) -> std::io::Result<()> {
-        let Some(child) = self.server_child.as_mut() else {
+        let Some(mut child) = self.server_child.take() else {
             return Err(std::io::Error::other(
                 "no owned server handle; retirement unconfirmed",
             ));
         };
+        let retired = self.retire_server(&mut child);
+        self.server_child = Some(child);
+        retired
+    }
+
+    /// Retire `server`, an isolated server the test spawned itself under this
+    /// fixture's directories, and release the fixture root. Call it only once
+    /// the test has passed: a failed test skips it, and the root, with the
+    /// server's logs and state, stays for diagnosis.
+    ///
+    /// # Errors
+    /// Returns why retirement could not be confirmed; the root is then kept.
+    #[allow(dead_code)] // Used by integration targets that spawn their own server.
+    pub fn retire_spawned(&mut self, server: &mut Child) -> std::io::Result<()> {
+        assert!(
+            self.server_child.is_none(),
+            "fixture already owns a started server"
+        );
+        self.retire_server(server)
+    }
+
+    fn retire_server(&mut self, child: &mut Child) -> std::io::Result<()> {
         let pid = child.id();
         if child.try_wait()?.is_some() {
             return Err(std::io::Error::other(
@@ -310,7 +332,6 @@ impl ServerEnv {
         if !stopped.status.success() {
             return Err(std::io::Error::other("shutdown completion unverified"));
         }
-        let child = self.server_child.as_mut().unwrap();
         let deadline = Instant::now() + SERVER_STOP_TIMEOUT;
         while child.try_wait()?.is_none() {
             if Instant::now() >= deadline {

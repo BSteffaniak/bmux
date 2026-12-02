@@ -14,8 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bmux_error::{Context as _, Result, ensure};
 use bmux_client::{BmuxClient, ServerEvent, StreamingBmuxClient};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach;
 use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, STATE_KIND};
 use bmux_tabs_plugin_api::tabs_catalog_v1 as catalog;
@@ -134,6 +134,21 @@ impl Daemon {
         Ok(())
     }
 
+    /// Retire the daemon once the test has passed, so its fixture root is
+    /// released; a failed test never gets here and keeps the root.
+    fn finish(&mut self) -> Result<()> {
+        let mut child = self.child.take().context("daemon not running")?;
+        let retired = self
+            .env
+            .retire_spawned(&mut child)
+            .context("isolated daemon retirement");
+        if retired.is_err() {
+            // Still ours to stop when dropped.
+            self.child = Some(child);
+        }
+        retired
+    }
+
     /// Abrupt loss of the daemon.
     fn kill(&mut self) -> Result<()> {
         let mut child = self.child.take().context("daemon not running")?;
@@ -214,7 +229,9 @@ async fn connect_as(server: &Daemon, principal: Uuid) -> Result<BmuxClient> {
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => {
+                switchy_async::time::sleep(Duration::from_millis(20)).await
+            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -715,7 +732,7 @@ fn exercise(runtime: &switchy_async::runtime::Runtime) -> Result<()> {
             (&removed, &created),
         ))
         .with_context(|| format!("after an abrupt restart: {}", server.logs()))?;
-    Ok(())
+    server.finish()
 }
 
 #[test]

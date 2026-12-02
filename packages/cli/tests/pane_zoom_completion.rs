@@ -76,6 +76,14 @@ impl OwnedDaemon {
         Ok(Self { env, child })
     }
 
+    /// Retire the daemon once the test has passed, so its fixture root is
+    /// released; a failed test never gets here and keeps the root.
+    fn finish(&mut self) -> Result<()> {
+        self.env
+            .retire_spawned(&mut self.child)
+            .context("isolated daemon retirement")
+    }
+
     fn paths(&self) -> ConfigPaths {
         ConfigPaths::new(
             self.env.config_dir.clone(),
@@ -88,6 +96,10 @@ impl OwnedDaemon {
 
 impl Drop for OwnedDaemon {
     fn drop(&mut self) {
+        // A retired daemon has already exited: nothing left to stop.
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
         // Explicit isolated endpoint, then bounded fallback on our exact child.
         // Graceful stop lets the daemon reap its PTYs/helper before root removal.
         if let Ok(mut stop) = isolated_command(
@@ -602,7 +614,7 @@ async fn positioned_transition_sizing(
 }
 
 async fn exercise() -> Result<()> {
-    let daemon = OwnedDaemon::start()?;
+    let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let config = BmuxConfig::load_isolated_with_paths_and_overrides(
         &paths,
@@ -843,7 +855,7 @@ async fn exercise() -> Result<()> {
         outcome_a?.status_code == 0 && outcome_b?.status_code == 0,
         "attach failed"
     );
-    Ok(())
+    daemon.finish()
 }
 
 #[test]

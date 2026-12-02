@@ -13,13 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
 };
 use bmux_client::{BmuxClient, ServerEvent, StreamingBmuxClient};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach;
 use bmux_tabs_plugin_api::personal_view::{PersonalViewProjection, STATE_KIND};
 use bmux_tabs_plugin_api::tabs_personal_attachment as attachment;
@@ -74,6 +74,14 @@ impl OwnedDaemon {
         Ok(Self { env, child })
     }
 
+    /// Retire the daemon once the test has passed, so its fixture root is
+    /// released; a failed test never gets here and keeps the root.
+    fn finish(&mut self) -> Result<()> {
+        self.env
+            .retire_spawned(&mut self.child)
+            .context("isolated daemon retirement")
+    }
+
     fn paths(&self) -> ConfigPaths {
         ConfigPaths::new(
             self.env.config_dir.clone(),
@@ -94,6 +102,10 @@ impl OwnedDaemon {
 
 impl Drop for OwnedDaemon {
     fn drop(&mut self) {
+        // A retired daemon has already exited: nothing left to stop.
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
         if let Ok(mut stop) = isolated_command(
             &self.env,
             &[
@@ -182,7 +194,9 @@ async fn connect_as(paths: &ConfigPaths, principal: Uuid) -> Result<BmuxClient> 
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => {
+                switchy_async::time::sleep(Duration::from_millis(20)).await
+            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -285,7 +299,9 @@ impl WireAttachment {
     async fn drain(&mut self) -> Result<()> {
         let deadline = switchy_async::time::Instant::now() + Duration::from_millis(100);
         loop {
-            match switchy_async::time::timeout_at(deadline, self.client.event_receiver().recv()).await {
+            match switchy_async::time::timeout_at(deadline, self.client.event_receiver().recv())
+                .await
+            {
                 Ok(Some(ServerEvent::PluginBusEvent { kind, payload }))
                     if kind == STATE_KIND.as_str() =>
                 {
@@ -353,7 +369,7 @@ fn pairs(names: &[(&str, bool)]) -> Vec<(String, bool)> {
 }
 
 async fn exercise() -> Result<()> {
-    let daemon = OwnedDaemon::start()?;
+    let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let config = BmuxConfig::load_isolated_with_paths_and_overrides(
         &paths,
@@ -449,21 +465,22 @@ async fn exercise() -> Result<()> {
         Ok::<(), bmux_error::Error>(())
     };
     let target = alpha_session.to_string();
-    let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(400), async {
-        switchy_async::join!(
-            run_native_with_client(client_a, &target, config.clone(), host_a),
-            run_native_with_client(client_b, &target, config.clone(), host_b),
-            controller,
-        )
-    })
-    .await
-    .with_context(|| format!("personal view attach deadline: {}", daemon.logs()))?;
+    let (outcome_a, outcome_b, checks) =
+        switchy_async::time::timeout(Duration::from_secs(400), async {
+            switchy_async::join!(
+                run_native_with_client(client_a, &target, config.clone(), host_a),
+                run_native_with_client(client_b, &target, config.clone(), host_b),
+                controller,
+            )
+        })
+        .await
+        .with_context(|| format!("personal view attach deadline: {}", daemon.logs()))?;
     checks?;
     ensure!(
         outcome_a?.status_code == 0 && outcome_b?.status_code == 0,
         "attach failed"
     );
-    Ok(())
+    daemon.finish()
 }
 
 /// Wire-level checks with three more attachments: two of principal `one`

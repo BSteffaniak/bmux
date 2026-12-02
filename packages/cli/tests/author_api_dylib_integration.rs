@@ -244,6 +244,17 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         if let Some(mut child) = self.server.take() {
+            // A passing test retires the server, releasing the fixture root; a
+            // failing one only stops it, keeping the root for diagnosis.
+            if !std::thread::panicking() {
+                match self.env.retire_spawned(&mut child) {
+                    Ok(()) => return,
+                    Err(error) => eprintln!(
+                        "sandbox retirement unconfirmed at {}: {error}",
+                        self.env.root().display()
+                    ),
+                }
+            }
             let _ = self.run(&["server", "stop"]);
             let deadline = Instant::now() + STOP_TIMEOUT;
             while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {

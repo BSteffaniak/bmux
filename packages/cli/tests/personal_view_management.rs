@@ -19,13 +19,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bmux_error::{Context as _, Result, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
 };
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context as _, Result, ensure};
 use bmux_frontend_runtime::input::{
     InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, PhysicalKey,
 };
@@ -76,6 +76,14 @@ impl OwnedDaemon {
         Ok(Self { env, child })
     }
 
+    /// Retire the daemon once the test has passed, so its fixture root is
+    /// released; a failed test never gets here and keeps the root.
+    fn finish(&mut self) -> Result<()> {
+        self.env
+            .retire_spawned(&mut self.child)
+            .context("isolated daemon retirement")
+    }
+
     fn paths(&self) -> ConfigPaths {
         ConfigPaths::new(
             self.env.config_dir.clone(),
@@ -96,6 +104,10 @@ impl OwnedDaemon {
 
 impl Drop for OwnedDaemon {
     fn drop(&mut self) {
+        // A retired daemon has already exited: nothing left to stop.
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
         if let Ok(mut stop) = isolated_command(
             &self.env,
             &[
@@ -184,7 +196,9 @@ async fn connect_as(paths: &ConfigPaths, principal: Uuid) -> Result<BmuxClient> 
                 client.require_service_contracts()?;
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => {
+                switchy_async::time::sleep(Duration::from_millis(20)).await
+            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -398,7 +412,7 @@ async fn wait_without(frame: &Frame, label: &str, text: &str) -> Result<()> {
 
 #[allow(clippy::too_many_lines)] // One ordered multi-attachment scenario.
 async fn exercise() -> Result<()> {
-    let daemon = OwnedDaemon::start()?;
+    let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
     let mut control = connect_as(&paths, Uuid::new_v4())
         .await
@@ -626,7 +640,7 @@ async fn exercise() -> Result<()> {
         outcome_a?.status_code == 0 && outcome_c?.status_code == 0 && outcome_b?.status_code == 0,
         "attach failed"
     );
-    Ok(())
+    daemon.finish()
 }
 
 #[test]

@@ -430,7 +430,15 @@ async fn exercise(
     )
     .await;
     // Always observe real stop/exit even when the ready/ACK controller failed.
-    let teardown = daemon.stop();
+    // A passing run retires the daemon, releasing its fixture root.
+    let teardown = if result.is_ok() {
+        daemon
+            .env
+            .retire_spawned(&mut daemon.child)
+            .context("stage=daemon-retirement")
+    } else {
+        daemon.stop()
+    };
     if result.is_err() || teardown.is_err() {
         let failure = format!(
             "echo failure: run={:?}; teardown={:?}; fixture={} binary={}\n{}\n{}",

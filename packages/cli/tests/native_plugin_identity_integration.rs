@@ -182,18 +182,13 @@ impl Sandbox {
         panic!("server not ready: {}", self.evidence());
     }
 
+    /// Stop and retire the server, releasing the fixture root: the server
+    /// must shut down cleanly and leave no execution behind.
     fn stop(&mut self) {
-        let stop = self.run(&["server", "stop"]);
-        support::assert_success(&stop, "server stop");
         let mut child = self.server.take().expect("server running");
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while child.try_wait().expect("inspect server").is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "server did not stop: {}",
-                self.evidence()
-            );
-            std::thread::sleep(POLL);
+        if let Err(error) = self.env.retire_spawned(&mut child) {
+            self.server = Some(child);
+            panic!("server retirement failed: {error}: {}", self.evidence());
         }
     }
 
