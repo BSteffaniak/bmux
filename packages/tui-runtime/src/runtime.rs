@@ -529,10 +529,15 @@ where
                 continue;
             }
 
-            let deadline = self.next_deadline();
+            // Deadlines are instants of the runtime's own clock. Sleep for the
+            // remaining duration: switchy_async backends do not all accept a std
+            // instant (the simulator's clock is virtual).
+            let remaining = self
+                .next_deadline()
+                .map(|deadline| deadline.saturating_duration_since(self.control.clock.now()));
             let sleep = async move {
-                match deadline {
-                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                match remaining {
+                    Some(remaining) => switchy_async::time::sleep(remaining).await,
                     None => std::future::pending::<()>().await,
                 }
             };
