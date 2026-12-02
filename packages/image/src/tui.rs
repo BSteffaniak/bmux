@@ -1,6 +1,6 @@
 //! Adapter from protocol-neutral TUI image scenes into BMUX image compositing.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 
 use bmux_tui::image::{ImageKey, ImagePayload as TuiImagePayload, ImagePixelFormat};
@@ -75,6 +75,209 @@ type ContainSignature = (
     bmux_tui::image::ImageFit,
 );
 type RasterSignature = (u64, u16, u16, u16, u16, bmux_tui::image::ImageFit);
+/// Exact caller payload allocation plus its declared shape and validation limit.
+/// Retained entries hold the allocation, so its address cannot be reused while
+/// an identity is indexed.
+type ContentIdentity = (bool, usize, usize, u32, u32, u8, usize);
+type SharedRaster = (ContentIdentity, u16, u16, u16, u16, u8);
+type SharedFit = (
+    ContentIdentity,
+    bmux_tui::geometry::Rect,
+    (u16, u16),
+    u16,
+    u16,
+    u8,
+    bool,
+);
+
+const fn fit_key(fit: bmux_tui::image::ImageFit) -> u8 {
+    match fit {
+        bmux_tui::image::ImageFit::Stretch => 0,
+        bmux_tui::image::ImageFit::Contain => 1,
+    }
+}
+const RETAINED_BYTE_LIMIT: usize = 64 * 1024 * 1024;
+
+fn content_identity(payload: &TuiImagePayload, limit: usize) -> ContentIdentity {
+    match payload {
+        TuiImagePayload::Png {
+            bytes,
+            width,
+            height,
+        } => (
+            true,
+            bytes.as_ptr() as usize,
+            bytes.len(),
+            *width,
+            *height,
+            0,
+            limit,
+        ),
+        TuiImagePayload::Pixels {
+            bytes,
+            width,
+            height,
+            format,
+        } => (
+            false,
+            bytes.as_ptr() as usize,
+            bytes.len(),
+            *width,
+            *height,
+            match format {
+                ImagePixelFormat::Rgb8 => 1,
+                ImagePixelFormat::Rgba8 => 2,
+            },
+            limit,
+        ),
+    }
+}
+
+/// Fit geometry shared by cache lookup and preparation.
+#[derive(Clone, Copy)]
+struct FitGeometry {
+    bounds: bmux_tui::image::ImageBounds,
+    relative: bmux_tui::geometry::Rect,
+    cell: (u16, u16),
+    kitty: bool,
+}
+
+impl FitGeometry {
+    fn new(placement: &bmux_tui::image::ImagePlacement, caps: &HostImageCapabilities) -> Self {
+        #[cfg(feature = "kitty")]
+        let kitty = caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics);
+        #[cfg(not(feature = "kitty"))]
+        let kitty = false;
+        Self {
+            bounds: placement
+                .allocation
+                .unwrap_or_else(|| placement.destination.into()),
+            relative: relative_destination(placement),
+            cell: caps.fitting_cell_size(),
+            kitty,
+        }
+    }
+}
+
+struct FitPlan {
+    geometry: FitGeometry,
+    signature: ContainSignature,
+    shared_fit: Option<SharedFit>,
+    shared_payload: Option<ImagePayload>,
+    raster_signature: RasterSignature,
+    shared_raster: Option<SharedRaster>,
+    raster: Option<Arc<ImagePayload>>,
+    // The raster is already retained under this owner's key and signature.
+    raster_retained: bool,
+}
+
+enum FitLookup {
+    Ready(RetainedImage),
+    Missing(Box<FitPlan>),
+}
+
+struct PreparedFit {
+    raster: Option<Arc<ImagePayload>>,
+    payload: ImagePayload,
+}
+
+/// Rasterize (unless cached), crop and, for Kitty, encode one owner's fit.
+/// Pure: no compositor state, so frames may prepare several owners at once.
+#[allow(clippy::too_many_arguments)]
+fn prepare_fit(
+    geometry: &FitGeometry,
+    placement: &bmux_tui::image::ImagePlacement,
+    source: &ImagePayload,
+    caps: &HostImageCapabilities,
+    config: &ImageConfig,
+    cancellation: Option<&std::sync::atomic::AtomicBool>,
+    raster: Option<Arc<ImagePayload>>,
+    shared_payload: Option<&ImagePayload>,
+) -> Result<PreparedFit, TuiImageError> {
+    if let Some(payload) = shared_payload {
+        return Ok(PreparedFit {
+            raster: None,
+            payload: payload.clone(),
+        });
+    }
+    let bounds = geometry.bounds;
+    let raster = if let Some(raster) = raster {
+        raster
+    } else {
+        let mut allocation = placement.clone();
+        allocation.destination = bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height);
+        allocation.allocation = None;
+        Arc::new(contain_payload_cancellable(
+            &allocation,
+            source,
+            caps,
+            config,
+            cancellation,
+        )?)
+    };
+    let mut payload = (*raster).clone();
+    crop_to_visible(
+        &mut payload,
+        bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height),
+        geometry.relative,
+    );
+    #[cfg(feature = "kitty")]
+    if geometry.kitty {
+        if let Some(token) = cancellation {
+            let pixels = payload.pixels.as_ref().expect("fitted pixels");
+            let png = crate::compositor::clipping::encode_rgba_png_cancellable(pixels, || {
+                token.load(std::sync::atomic::Ordering::Acquire)
+            })?;
+            if png.len() < pixels.data.len() {
+                payload.raw = Some(png);
+            }
+        } else {
+            encode_fitted_png(&mut payload);
+        }
+    }
+    Ok(PreparedFit {
+        raster: Some(raster),
+        payload,
+    })
+}
+
+/// Map items on scoped worker threads, preserving order. Falls back to the
+/// calling thread when parallelism is unavailable (for example on wasm).
+/// No simulation links this crate; workers are joined before returning and
+/// share no locks, so output is independent of scheduling.
+#[cfg(feature = "kitty")]
+fn parallel_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(items.len())
+        .min(8);
+    if threads <= 1 {
+        return items.iter().map(map).collect();
+    }
+    let chunk = items.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = items
+            .chunks(chunk)
+            .map(|chunk| scope.spawn(|| chunk.iter().map(&map).collect::<Vec<_>>()))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+fn payload_bytes(payload: &ImagePayload) -> usize {
+    payload
+        .pixels
+        .as_ref()
+        .map_or(0, |pixels| pixels.data.len())
+        + payload.raw.as_ref().map_or(0, Vec::len)
+}
 
 /// The payload a pane image shows as: its decoded pixels when it carries them, otherwise its
 /// protocol bytes decoded (a completed Kitty transfer is PNG, an iTerm2 body carries its image
@@ -151,6 +354,14 @@ pub struct TuiImageCompositor {
     fitted: BTreeMap<ImageKey, (ContainSignature, RetainedImage)>,
     // Full allocation pixels survive changes to screen position and visible crop.
     rasters: BTreeMap<ImageKey, (RasterSignature, Arc<ImagePayload>)>,
+    // Content-addressed preparation shared by every owner of one caller payload
+    // allocation (for example a placeholder repeated across a page). Owners keep
+    // distinct image IDs; only validated, fitted and encoded bytes are reused.
+    // Entries live only while a retained source still shows that content.
+    content: BTreeMap<u64, ContentIdentity>,
+    shared_sources: BTreeMap<ContentIdentity, RetainedSource>,
+    shared_rasters: BTreeMap<SharedRaster, Arc<ImagePayload>>,
+    shared_fitted: BTreeMap<SharedFit, RetainedImage>,
     kitty_state: KittyHostState,
     reset_pending: bool,
     validations: usize,
@@ -161,6 +372,11 @@ pub struct TuiImageCompositor {
     raster_footprints: Vec<bmux_tui::geometry::Rect>,
     // A write failed, so what reached the host is unknown: only ED2 and a full repaint repair it.
     raster_footprints_uncertain: bool,
+    // Retained bytes only grow on insertion. Unset after a trim leaves every
+    // budget satisfied, so warm frames skip recounting all caches per placement.
+    retention_grew: bool,
+    #[cfg(test)]
+    prefetched: usize,
 }
 
 impl TuiImageCompositor {
@@ -398,6 +614,10 @@ impl TuiImageCompositor {
                 self.source_order.push_back(placement.key.clone());
             }
         }
+        #[cfg(feature = "kitty")]
+        if host_caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics) {
+            self.prefetch_rasters(scene, terminal_clip, host_caps, config)?;
+        }
         for placement in scene.placements() {
             if placement
                 .allocation
@@ -426,37 +646,27 @@ impl TuiImageCompositor {
                     **payload == placement.payload && *limit == config.max_image_bytes
                 });
             if !unchanged {
-                let payload = decode_payload_cancellable(
-                    &placement.key,
-                    &placement.payload,
-                    config,
-                    self.kitty_state.cancellation().as_deref(),
-                )?;
-                self.validations += 1;
-                self.next_id = self
-                    .next_id
-                    .checked_add(1)
-                    .expect("TUI image ID space exhausted");
-                let pixels = payload.pixels.as_ref().expect("validated pixels");
-                let image = FrozenImage::new(PaneImage {
-                    id: self.next_id,
-                    protocol: ImageProtocol::KittyGraphics,
-                    position: ImagePosition { row: 0, col: 0 },
-                    cell_size: ImageCellSize::default(),
-                    pixel_size: ImagePixelSize {
-                        width: pixels.width,
-                        height: pixels.height,
-                    },
-                    payload,
-                });
-                self.sources.insert(
-                    placement.key.clone(),
-                    (
-                        Arc::new(placement.payload.clone()),
-                        config.max_image_bytes,
-                        image,
-                    ),
-                );
+                let identity = content_identity(&placement.payload, config.max_image_bytes);
+                // Another owner already validated this exact caller allocation:
+                // reuse its bytes under a fresh owner identity, without decoding.
+                let shared = self
+                    .shared_sources
+                    .get(&identity)
+                    .filter(|(payload, _, _)| **payload == placement.payload)
+                    .map(|(_, _, image)| image.payload.clone());
+                let payload = if let Some(payload) = shared {
+                    payload
+                } else {
+                    let payload = decode_payload_cancellable(
+                        &placement.key,
+                        &placement.payload,
+                        config,
+                        self.kitty_state.cancellation().as_deref(),
+                    )?;
+                    self.validations += 1;
+                    payload
+                };
+                self.install_source(placement, payload, config);
             }
             self.source_order.retain(|key| key != &placement.key);
             self.source_order.push_back(placement.key.clone());
@@ -536,8 +746,47 @@ impl TuiImageCompositor {
         // Keep inactive preparation within trim_sources' entry/byte budgets so
         // navigating away and back does not decode or resize the same resource.
         self.fitted.retain(|key, _| self.sources.contains_key(key));
+        self.prune_shared();
         self.trim_sources();
         Ok(())
+    }
+
+    /// Retain a validated source under a fresh owner identity.
+    fn install_source(
+        &mut self,
+        placement: &bmux_tui::image::ImagePlacement,
+        payload: ImagePayload,
+        config: &ImageConfig,
+    ) -> RetainedImage {
+        let identity = content_identity(&placement.payload, config.max_image_bytes);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .expect("TUI image ID space exhausted");
+        let pixels = payload.pixels.as_ref().expect("validated pixels");
+        let image = FrozenImage::new(PaneImage {
+            id: self.next_id,
+            protocol: ImageProtocol::KittyGraphics,
+            position: ImagePosition { row: 0, col: 0 },
+            cell_size: ImageCellSize::default(),
+            pixel_size: ImagePixelSize {
+                width: pixels.width,
+                height: pixels.height,
+            },
+            payload,
+        });
+        let retained = (
+            Arc::new(placement.payload.clone()),
+            config.max_image_bytes,
+            Arc::clone(&image),
+        );
+        self.content.insert(image.id, identity);
+        self.shared_sources
+            .entry(identity)
+            .or_insert_with(|| retained.clone());
+        self.sources.insert(placement.key.clone(), retained);
+        self.retention_grew = true;
+        image
     }
 
     fn contained_image(
@@ -547,137 +796,381 @@ impl TuiImageCompositor {
         caps: &HostImageCapabilities,
         config: &ImageConfig,
     ) -> Result<RetainedImage, TuiImageError> {
-        let bounds = placement
-            .allocation
-            .unwrap_or_else(|| placement.destination.into());
-        let relative = relative_destination(placement);
-        let (cw, ch) = caps.fitting_cell_size();
+        let plan = match self.fit_plan(placement, source, caps) {
+            FitLookup::Ready(image) => return Ok(image),
+            FitLookup::Missing(plan) => plan,
+        };
+        let cancellation = self.kitty_state.cancellation();
+        let prepared = prepare_fit(
+            &plan.geometry,
+            placement,
+            &source.payload,
+            caps,
+            config,
+            cancellation.as_deref(),
+            plan.raster.clone(),
+            plan.shared_payload.as_ref(),
+        )?;
+        Ok(self.install_fit(placement, source, plan, prepared))
+    }
+
+    /// Resolve cached preparation for one owner, or describe what is missing.
+    fn fit_plan(
+        &self,
+        placement: &bmux_tui::image::ImagePlacement,
+        source: &RetainedImage,
+        caps: &HostImageCapabilities,
+    ) -> FitLookup {
+        let geometry = FitGeometry::new(placement, caps);
+        let FitGeometry {
+            bounds,
+            relative,
+            cell,
+            kitty,
+        } = geometry;
         let signature = (
             source.id,
             relative,
             (bounds.width, bounds.height),
-            cw,
-            ch,
+            cell.0,
+            cell.1,
             placement.fit,
         );
         if let Some((previous, fitted)) = self.fitted.get(&placement.key)
             && *previous == signature
         {
-            return Ok(Arc::clone(fitted));
+            return FitLookup::Ready(Arc::clone(fitted));
         }
+        let identity = self.content.get(&source.id).copied();
+        let shared_fit = identity.map(|content| {
+            (
+                content,
+                relative,
+                (bounds.width, bounds.height),
+                cell.0,
+                cell.1,
+                fit_key(placement.fit),
+                kitty,
+            )
+        });
+        // Identical content, geometry and metrics: the fitted, cropped and
+        // encoded bytes are equal; only the owner identity differs.
+        let shared_payload = shared_fit
+            .as_ref()
+            .and_then(|key| self.shared_fitted.get(key))
+            .map(|fitted| fitted.payload.clone());
         let raster_signature = (
             source.id,
             bounds.width,
             bounds.height,
-            cw,
-            ch,
+            cell.0,
+            cell.1,
             placement.fit,
         );
-        if self
-            .rasters
-            .get(&placement.key)
-            .is_none_or(|(previous, _)| *previous != raster_signature)
-        {
-            let mut allocation = placement.clone();
-            allocation.destination =
-                bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height);
-            allocation.allocation = None;
-            let cancellation = self.kitty_state.cancellation();
-            let raster = contain_payload_cancellable(
-                &allocation,
-                &source.payload,
-                caps,
-                config,
-                cancellation.as_deref(),
-            )?;
-            self.rasters
-                .insert(placement.key.clone(), (raster_signature, Arc::new(raster)));
-        }
-        let mut payload = (*self.rasters[&placement.key].1).clone();
-        crop_to_visible(
-            &mut payload,
-            bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height),
-            relative,
-        );
-        #[cfg(feature = "kitty")]
-        if caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics) {
-            if self.kitty_state.cancellation().is_some() {
-                let token = self.kitty_state.cancellation();
-                let pixels = payload.pixels.as_ref().expect("fitted pixels");
-                let png = crate::compositor::clipping::encode_rgba_png_cancellable(pixels, || {
-                    token
-                        .as_ref()
-                        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
-                })?;
-                if png.len() < pixels.data.len() {
-                    payload.raw = Some(png);
-                }
-            } else {
-                encode_fitted_png(&mut payload);
+        let shared_raster = identity.map(|content| {
+            (
+                content,
+                bounds.width,
+                bounds.height,
+                cell.0,
+                cell.1,
+                fit_key(placement.fit),
+            )
+        });
+        let (raster, raster_retained) = match self.rasters.get(&placement.key) {
+            Some((previous, raster)) if *previous == raster_signature => {
+                (Some(Arc::clone(raster)), true)
             }
+            _ => (
+                shared_raster
+                    .as_ref()
+                    .and_then(|key| self.shared_rasters.get(key))
+                    .map(Arc::clone),
+                false,
+            ),
+        };
+        FitLookup::Missing(Box::new(FitPlan {
+            geometry,
+            signature,
+            shared_fit,
+            shared_payload,
+            raster_signature,
+            shared_raster,
+            raster,
+            raster_retained,
+        }))
+    }
+
+    /// Retain prepared bytes for one owner under a fresh fitted identity.
+    fn install_fit(
+        &mut self,
+        placement: &bmux_tui::image::ImagePlacement,
+        source: &RetainedImage,
+        plan: Box<FitPlan>,
+        prepared: PreparedFit,
+    ) -> RetainedImage {
+        if let Some(raster) = prepared.raster
+            && !plan.raster_retained
+        {
+            if let Some(key) = plan.shared_raster {
+                self.shared_rasters
+                    .entry(key)
+                    .or_insert_with(|| Arc::clone(&raster));
+            }
+            self.rasters
+                .insert(placement.key.clone(), (plan.raster_signature, raster));
+            self.retention_grew = true;
         }
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("TUI image ID space exhausted");
-        let pixels = payload.pixels.as_ref().expect("contained pixels");
+        let pixels = prepared.payload.pixels.as_ref().expect("contained pixels");
         let fitted = FrozenImage::new(PaneImage {
             id: self.next_id,
             pixel_size: ImagePixelSize {
                 width: pixels.width,
                 height: pixels.height,
             },
-            payload,
+            payload: prepared.payload,
             ..(***source).clone()
         });
+        if let Some(key) = plan.shared_fit {
+            self.shared_fitted
+                .entry(key)
+                .or_insert_with(|| Arc::clone(&fitted));
+        }
         self.fitted
-            .insert(placement.key.clone(), (signature, Arc::clone(&fitted)));
-        Ok(fitted)
+            .insert(placement.key.clone(), (plan.signature, Arc::clone(&fitted)));
+        self.retention_grew = true;
+        fitted
+    }
+
+    /// Prepare this frame's missing Kitty rasters concurrently before output.
+    ///
+    /// Only owners certain to need an allocation raster are prepared: Contain
+    /// whose fit is not cell-exact (or whose source is raw pixels), and Stretch
+    /// with an allocation. Results install in scene order exactly as the serial
+    /// path would produce them; any failure is left for the serial path to
+    /// reproduce, so errors and their ordering are unchanged.
+    #[cfg(feature = "kitty")]
+    fn prefetch_rasters(
+        &mut self,
+        scene: &ImageScene,
+        terminal_clip: bmux_tui::geometry::Rect,
+        host_caps: &HostImageCapabilities,
+        config: &ImageConfig,
+    ) -> Result<(), TuiImageError> {
+        struct Job {
+            placement: bmux_tui::image::ImagePlacement,
+            allocation: bmux_tui::image::ImagePlacement,
+            caps: HostImageCapabilities,
+            source: Option<RetainedImage>,
+            plan: Option<Box<FitPlan>>,
+        }
+        let mut jobs = Vec::new();
+        let mut claimed = BTreeSet::new();
+        for placement in scene.placements() {
+            if clipped_destination(placement.destination, placement.clip, terminal_clip).is_none()
+                || placement
+                    .allocation
+                    .is_some_and(|bounds| !bounds.covers(placement.destination))
+            {
+                continue;
+            }
+            let mut caps = host_caps.clone();
+            let raster_certain = match placement.fit {
+                bmux_tui::image::ImageFit::Contain => {
+                    let (width, height) = host_caps.fitting_cell_size();
+                    caps.cell_pixel_width = width;
+                    caps.cell_pixel_height = height;
+                    matches!(placement.payload, TuiImagePayload::Pixels { .. })
+                        || crate::compositor::contain_needs_raster(placement, &caps)
+                }
+                bmux_tui::image::ImageFit::Stretch => placement.allocation.is_some(),
+            };
+            if !raster_certain {
+                continue;
+            }
+            let bounds = placement
+                .allocation
+                .unwrap_or_else(|| placement.destination.into());
+            let identity = content_identity(&placement.payload, config.max_image_bytes);
+            let (cw, ch) = caps.fitting_cell_size();
+            if !claimed.insert((
+                identity,
+                bounds.width,
+                bounds.height,
+                cw,
+                ch,
+                fit_key(placement.fit),
+            )) {
+                // Another owner in this frame prepares the same bytes; the serial
+                // path then reuses them through the content-addressed caches.
+                continue;
+            }
+            let validated = self
+                .sources
+                .get(&placement.key)
+                .filter(|(payload, limit, _)| {
+                    **payload == placement.payload && *limit == config.max_image_bytes
+                })
+                .map(|(_, _, image)| Arc::clone(image));
+            if validated.is_none()
+                && self
+                    .shared_sources
+                    .get(&identity)
+                    .is_some_and(|(payload, _, _)| **payload == placement.payload)
+            {
+                continue;
+            }
+            let mut allocation = placement.clone();
+            allocation.destination =
+                bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height);
+            allocation.allocation = None;
+            let plan = match &validated {
+                Some(source) => match self.fit_plan(&allocation, source, &caps) {
+                    FitLookup::Missing(plan) if plan.shared_payload.is_none() => Some(plan),
+                    _ => continue,
+                },
+                None => None,
+            };
+            jobs.push(Job {
+                placement: placement.clone(),
+                allocation,
+                caps,
+                source: validated,
+                plan,
+            });
+        }
+        if jobs.len() < 2 {
+            return Ok(());
+        }
+        let cancellation = self.kitty_state.cancellation();
+        let results = parallel_map(&jobs, |job| {
+            let decoded = match &job.source {
+                Some(_) => None,
+                None => Some(decode_payload_cancellable(
+                    &job.placement.key,
+                    &job.placement.payload,
+                    config,
+                    cancellation.as_deref(),
+                )?),
+            };
+            let source_payload = job
+                .source
+                .as_ref()
+                .map_or_else(|| decoded.as_ref().expect("decoded source"), |s| &s.payload);
+            // A newly validated source has no retained or shared preparation.
+            let raster = job.plan.as_ref().and_then(|plan| plan.raster.clone());
+            let prepared = prepare_fit(
+                &FitGeometry::new(&job.allocation, &job.caps),
+                &job.allocation,
+                source_payload,
+                &job.caps,
+                config,
+                cancellation.as_deref(),
+                raster,
+                None,
+            )?;
+            Ok::<_, TuiImageError>((decoded, prepared))
+        });
+        for (job, result) in jobs.into_iter().zip(results) {
+            let (decoded, prepared) = match result {
+                Ok(result) => result,
+                Err(TuiImageError::Cancelled) => return Err(TuiImageError::Cancelled),
+                Err(_) => continue,
+            };
+            let source = match job.source {
+                Some(source) => source,
+                None => {
+                    self.validations += 1;
+                    self.install_source(&job.placement, decoded.expect("decoded source"), config)
+                }
+            };
+            let plan = match job.plan {
+                Some(plan) => plan,
+                None => match self.fit_plan(&job.allocation, &source, &job.caps) {
+                    FitLookup::Missing(plan) => plan,
+                    FitLookup::Ready(_) => continue,
+                },
+            };
+            self.install_fit(&job.allocation, &source, plan, prepared);
+            #[cfg(test)]
+            {
+                self.prefetched += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop content-addressed preparation that no retained source still uses.
+    fn prune_shared(&mut self) {
+        let live_ids: BTreeSet<u64> = self
+            .sources
+            .values()
+            .map(|(_, _, image)| image.id)
+            .collect();
+        self.content.retain(|id, _| live_ids.contains(id));
+        let live: BTreeSet<ContentIdentity> = self.content.values().copied().collect();
+        self.shared_sources
+            .retain(|identity, _| live.contains(identity));
+        self.shared_rasters.retain(|key, _| live.contains(&key.0));
+        self.shared_fitted.retain(|key, _| live.contains(&key.0));
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let sources: usize =
+            self.sources
+                .values()
+                .map(|(source, _, image)| {
+                    let source_bytes = match &**source {
+                        TuiImagePayload::Pixels { bytes, .. }
+                        | TuiImagePayload::Png { bytes, .. } => bytes.len(),
+                    };
+                    source_bytes + payload_bytes(&image.payload)
+                })
+                .sum();
+        let fitted: usize = self
+            .fitted
+            .values()
+            .map(|(_, image)| payload_bytes(&image.payload))
+            .sum();
+        let rasters: usize = self
+            .rasters
+            .values()
+            .map(|(_, payload)| payload.pixels.as_ref().map_or(0, |p| p.data.len()))
+            .sum();
+        let shared: usize = self
+            .shared_rasters
+            .values()
+            .map(|payload| payload.pixels.as_ref().map_or(0, |p| p.data.len()))
+            .chain(
+                self.shared_fitted
+                    .values()
+                    .map(|image| payload_bytes(&image.payload)),
+            )
+            .sum();
+        sources + fitted + rasters + shared
     }
 
     fn trim_sources(&mut self) {
+        if !std::mem::take(&mut self.retention_grew) && self.sources.len() <= 128 {
+            return;
+        }
         // Source retention is derived and bounded; oversized scenes remain correct
         // but are revalidated on their next frame rather than retained unboundedly.
-        while self.sources.len() > 128
-            || self
-                .fitted
-                .values()
-                .map(|(_, image)| {
-                    image.payload.pixels.as_ref().map_or(0, |p| p.data.len())
-                        + image.payload.raw.as_ref().map_or(0, Vec::len)
-                })
-                .sum::<usize>()
-                + self
-                    .rasters
-                    .values()
-                    .map(|(_, payload)| payload.pixels.as_ref().map_or(0, |p| p.data.len()))
-                    .sum::<usize>()
-                + self
-                    .sources
-                    .values()
-                    .map(|(source, _, image)| {
-                        let source_bytes = match &**source {
-                            TuiImagePayload::Pixels { bytes, .. }
-                            | TuiImagePayload::Png { bytes, .. } => bytes.len(),
-                        };
-                        source_bytes
-                            + image.payload.raw.as_ref().map_or(0, Vec::len)
-                            + image
-                                .payload
-                                .pixels
-                                .as_ref()
-                                .map_or(0, |pixels| pixels.data.len())
-                    })
-                    .sum::<usize>()
-                > 64 * 1024 * 1024
-        {
-            let key = self
-                .source_order
-                .pop_front()
-                .expect("retained source order");
+        while self.sources.len() > 128 || self.retained_bytes() > RETAINED_BYTE_LIMIT {
+            let Some(key) = self.source_order.pop_front() else {
+                // Only shared preparation remains; rebuild it rather than exceed the budget.
+                self.shared_rasters.clear();
+                self.shared_fitted.clear();
+                break;
+            };
             self.sources.remove(&key);
             self.rasters.retain(|key, _| self.sources.contains_key(key));
             self.fitted.retain(|key, _| self.sources.contains_key(key));
+            self.prune_shared();
         }
     }
 
@@ -695,6 +1188,10 @@ impl TuiImageCompositor {
         self.source_order.clear();
         self.fitted.clear();
         self.rasters.clear();
+        self.content.clear();
+        self.shared_sources.clear();
+        self.shared_rasters.clear();
+        self.shared_fitted.clear();
     }
 
     /// Emit queued removals and clear all compositor-owned host resources.
@@ -1713,6 +2210,259 @@ mod tests {
             }
             assert_eq!(uploaded.len(), 1);
         }
+    }
+
+    #[cfg(feature = "kitty")]
+    fn shared_test_caps() -> (HostImageCapabilities, PaneRect, ImageConfig) {
+        (
+            HostImageCapabilities {
+                kitty_graphics: true,
+                cell_pixel_width: 1,
+                cell_pixel_height: 1,
+                ..Default::default()
+            },
+            PaneRect {
+                x: 0,
+                y: 0,
+                w: 40,
+                h: 20,
+            },
+            ImageConfig::default(),
+        )
+    }
+
+    #[cfg(feature = "kitty")]
+    fn contained_owner(key: &str, column: u16, payload: ImagePayload) -> ImagePlacement {
+        let mut placed = placement(key, Rect::new(column, 2, 5, 3), Rect::new(0, 0, 40, 20), 0);
+        placed.fit = bmux_tui::image::ImageFit::Contain;
+        placed.allocation = Some(bmux_tui::image::ImageBounds {
+            x: i32::from(column),
+            y: 1,
+            width: 5,
+            height: 4,
+        });
+        placed.payload = payload;
+        placed
+    }
+
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn owners_of_one_payload_allocation_share_preparation_not_identity() {
+        let (caps, terminal, config) = shared_test_caps();
+        let shared = transition_png();
+        let render = |shared_allocation: bool| {
+            let mut compositor = TuiImageCompositor::new();
+            let mut scene = ImageScene::default();
+            let placements: Vec<_> = (0..6_u16)
+                .map(|index| {
+                    let payload = if shared_allocation {
+                        shared.clone()
+                    } else {
+                        transition_png()
+                    };
+                    ImageContribution::Present(contained_owner(
+                        &format!("owner-{index}"),
+                        index * 6,
+                        payload,
+                    ))
+                })
+                .collect();
+            scene.reconcile(&placements);
+            let mut output = Vec::new();
+            compositor
+                .render(&mut output, &scene, terminal, &caps, &config)
+                .unwrap();
+            let mut uploaded = std::collections::BTreeMap::new();
+            let commands = String::from_utf8(output).unwrap();
+            let placed = displayable_kitty_placements(&commands, &mut uploaded).len();
+            (compositor, placed, uploaded.len())
+        };
+        let (shared_compositor, shared_placed, shared_uploads) = render(true);
+        let (separate, separate_placed, separate_uploads) = render(false);
+        // Identical bytes: the host already deduplicates uploads by content.
+        assert_eq!((shared_placed, shared_uploads), (6, 1));
+        assert_eq!((separate_placed, separate_uploads), (6, 1));
+        assert_eq!(shared_compositor.work_counts().0, 1, "one validation");
+        assert_eq!(separate.work_counts().0, 6, "distinct allocations validate");
+        let ids: std::collections::BTreeSet<_> = shared_compositor
+            .sources
+            .values()
+            .map(|(_, _, image)| image.id)
+            .chain(shared_compositor.fitted.values().map(|(_, image)| image.id))
+            .collect();
+        assert_eq!(ids.len(), 12, "every owner keeps distinct identities");
+        assert_eq!(shared_compositor.fitted.len(), 6);
+        for (key, (_, fitted)) in &shared_compositor.fitted {
+            assert_eq!(fitted.payload, separate.fitted[key].1.payload);
+            assert_eq!(
+                shared_compositor.sources[key].2.payload,
+                separate.sources[key].2.payload
+            );
+        }
+        assert_eq!(shared_compositor.shared_sources.len(), 1);
+        assert_eq!(shared_compositor.shared_fitted.len(), 1);
+        let mut cleared = shared_compositor;
+        cleared.clear();
+        assert!(cleared.content.is_empty());
+        assert!(cleared.shared_sources.is_empty());
+        assert!(cleared.shared_rasters.is_empty());
+        assert!(cleared.shared_fitted.is_empty());
+    }
+
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn shared_preparation_is_released_with_its_last_retained_source() {
+        let (caps, terminal, config) = shared_test_caps();
+        let mut compositor = TuiImageCompositor::new();
+        let mut scene = ImageScene::default();
+        let first = transition_png();
+        scene.reconcile(&[ImageContribution::Present(contained_owner(
+            "owner",
+            0,
+            first.clone(),
+        ))]);
+        compositor
+            .render(&mut Vec::new(), &scene, terminal, &caps, &config)
+            .unwrap();
+        let identity = super::content_identity(&first, config.max_image_bytes);
+        assert!(compositor.shared_sources.contains_key(&identity));
+        assert!(compositor.shared_fitted.keys().any(|key| key.0 == identity));
+        // The only owner replaces its content: the old allocation is unindexed.
+        // (Equal bytes in a new allocation are deliberately an unchanged source.)
+        let replacement =
+            bmux_raster::encode_png(8, 4, 4, &[200, 20, 20, 255].repeat(8 * 4)).unwrap();
+        scene.reconcile(&[ImageContribution::Present(contained_owner(
+            "owner",
+            0,
+            ImagePayload::Png {
+                bytes: replacement.into(),
+                width: 8,
+                height: 4,
+            },
+        ))]);
+        compositor
+            .render(&mut Vec::new(), &scene, terminal, &caps, &config)
+            .unwrap();
+        assert!(!compositor.shared_sources.contains_key(&identity));
+        assert_eq!(compositor.shared_sources.len(), 1);
+        assert_eq!(compositor.content.len(), 1);
+        assert!(compositor.shared_fitted.keys().all(|key| key.0 != identity));
+        assert!(
+            compositor
+                .shared_rasters
+                .keys()
+                .all(|key| key.0 != identity)
+        );
+    }
+
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn concurrent_raster_preparation_matches_serial_preparation() {
+        // Non-integral cell metrics force allocation rasters (sub-cell letterboxing).
+        let caps = HostImageCapabilities {
+            kitty_graphics: true,
+            cell_pixel_width: 7,
+            cell_pixel_height: 13,
+            ..Default::default()
+        };
+        let terminal = PaneRect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 20,
+        };
+        let config = ImageConfig::default();
+        let owners: Vec<_> = (0..5_u8)
+            .map(|index| {
+                // Distinct content per owner; the left half carries the marker
+                // colour the placement decoder checks for.
+                let mut rgba = Vec::with_capacity(8 * 4 * 4);
+                for _row in 0..4 {
+                    rgba.extend([20, 120, 220, 255].repeat(4));
+                    rgba.extend([index * 40, 255 - index * 40, 90, 255].repeat(4));
+                }
+                let png = bmux_raster::encode_png(8, 4, 4, &rgba).unwrap();
+                contained_owner(
+                    &format!("owner-{index}"),
+                    u16::from(index) * 6,
+                    ImagePayload::Png {
+                        bytes: png.into(),
+                        width: 8,
+                        height: 4,
+                    },
+                )
+            })
+            .collect();
+        assert!(
+            owners
+                .iter()
+                .all(|owner| crate::compositor::contain_needs_raster(owner, &caps)),
+            "fixture must take the allocation raster path"
+        );
+        let render = |owners: &[ImagePlacement], compositor: &mut TuiImageCompositor| {
+            let mut scene = ImageScene::default();
+            scene.reconcile(
+                &owners
+                    .iter()
+                    .cloned()
+                    .map(ImageContribution::Present)
+                    .collect::<Vec<_>>(),
+            );
+            let mut output = Vec::new();
+            compositor
+                .render(&mut output, &scene, terminal, &caps, &config)
+                .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        // One frame with every owner: prepared concurrently.
+        let mut concurrent = TuiImageCompositor::new();
+        let commands = render(&owners, &mut concurrent);
+        let mut uploaded = std::collections::BTreeMap::new();
+        assert_eq!(
+            displayable_kitty_placements(&commands, &mut uploaded).len(),
+            5
+        );
+        assert_eq!(uploaded.len(), 5);
+        assert_eq!(concurrent.work_counts().0, 5);
+        assert_eq!(concurrent.fitted.len(), 5);
+        assert_eq!(
+            concurrent.prefetched, 5,
+            "all owners prepared before output"
+        );
+        // Each owner alone: one job per frame, so the serial path prepares it.
+        for owner in &owners {
+            let mut serial = TuiImageCompositor::new();
+            render(std::slice::from_ref(owner), &mut serial);
+            assert_eq!(serial.prefetched, 0, "a lone owner uses the serial path");
+            let (signature, expected) = &serial.fitted[&owner.key];
+            let (actual_signature, actual) = &concurrent.fitted[&owner.key];
+            assert_eq!(actual.payload, expected.payload, "{:?}", owner.key);
+            assert_eq!(
+                (actual_signature.1, actual_signature.2, actual_signature.3),
+                (signature.1, signature.2, signature.3)
+            );
+            assert_eq!(
+                concurrent.rasters[&owner.key].1, serial.rasters[&owner.key].1,
+                "retained allocation rasters match"
+            );
+        }
+        // A warm frame prepares nothing new.
+        let before = concurrent.work_counts();
+        let ids: Vec<_> = concurrent
+            .fitted
+            .values()
+            .map(|(_, image)| image.id)
+            .collect();
+        render(&owners, &mut concurrent);
+        assert_eq!(concurrent.work_counts(), before);
+        assert_eq!(
+            concurrent
+                .fitted
+                .values()
+                .map(|(_, image)| image.id)
+                .collect::<Vec<_>>(),
+            ids
+        );
     }
 
     /// Adapter-owned, unchanged representations must not rescan wire bytes on

@@ -176,20 +176,7 @@ impl KittyHostState {
         let bounds = placement
             .allocation
             .unwrap_or_else(|| placement.destination.into());
-        let (cw, ch) = caps.fitting_cell_size();
-        let fit = placement.pixel_rect(f64::from(cw), f64::from(ch));
-        // Native PNG placement centers at cell boundaries, whereas the fitted
-        // raster centers in pixels. Use the raster for sub-cell letterboxing
-        // even before clipping, so opening an overlay cannot move the image.
-        if [
-            fit.x / f64::from(cw),
-            fit.y / f64::from(ch),
-            fit.width / f64::from(cw),
-            fit.height / f64::from(ch),
-        ]
-        .into_iter()
-        .any(|value| !value.is_finite() || (value - value.round()).abs() > 0.000001)
-        {
+        if contain_needs_raster(placement, caps) {
             return Ok(false);
         }
         if bounds.x < 0 || bounds.y < 0 {
@@ -1043,6 +1030,26 @@ fn emit_kitty_data(
         image.cell_size.cols,
         image.cell_size.rows,
     )
+}
+
+/// Native PNG placement centers at cell boundaries, whereas the fitted raster
+/// centers in pixels. A fit that is not cell-exact always uses the raster for
+/// sub-cell letterboxing, even before clipping, so an overlay cannot move it.
+#[cfg(feature = "kitty")]
+pub(crate) fn contain_needs_raster(
+    placement: &bmux_tui::image::ImagePlacement,
+    caps: &HostImageCapabilities,
+) -> bool {
+    let (cw, ch) = caps.fitting_cell_size();
+    let fit = placement.pixel_rect(f64::from(cw), f64::from(ch));
+    [
+        fit.x / f64::from(cw),
+        fit.y / f64::from(ch),
+        fit.width / f64::from(cw),
+        fit.height / f64::from(ch),
+    ]
+    .into_iter()
+    .any(|value| !value.is_finite() || (value - value.round()).abs() > 0.000001)
 }
 
 #[cfg(feature = "kitty")]
