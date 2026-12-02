@@ -61,7 +61,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
         );
         match bmux_client::BmuxClient::connect(
             &endpoint,
-            Duration::from_secs(1),
+            support::HANDSHAKE_ATTEMPT,
             "managed-readiness-test",
         )
         .await
@@ -71,6 +71,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
         }
     };
     owner.require_service_contracts().unwrap();
+    owner.set_request_timeout(support::REQUEST_DEADLINE);
     let ready = client::runtime_readiness(&mut owner).await.unwrap();
     assert_eq!(ready.managed_target_identity.as_deref(), Some(marker));
     // An ordinary cargo test binary may have no packaged supervisor. The

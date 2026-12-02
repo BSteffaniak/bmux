@@ -3,12 +3,12 @@
 #[allow(dead_code)] // Reuse paths/binary selection, not the ambient-environment startup helpers.
 mod support;
 
-use bmux_error::{Context, Result, bail, ensure};
 use bmux_cli::attach::{
     AttachExitReason, NativeAttachEvent, NativeAttachHost, initialize_native_runtime_state,
     run_native_with_client,
 };
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context, Result, bail, ensure};
 use bmux_frontend_runtime::{
     input::{InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey},
     presentation::{PreparedDelivery, PresentationIdentity},
@@ -493,11 +493,11 @@ async fn exercise_attached(
             "owned daemon exited during readiness"
         );
         match switchy_async::time::timeout(
-            Duration::from_secs(1),
+            support::HANDSHAKE_ATTEMPT,
             bmux_client::BmuxClient::connect_with_paths_and_timeout(
                 &paths,
                 "native-echo",
-                Duration::from_secs(1),
+                support::HANDSHAKE_ATTEMPT,
             ),
         )
         .await
@@ -512,6 +512,7 @@ async fn exercise_attached(
     client
         .require_service_contracts()
         .context("stage=service-contracts")?;
+    client.set_request_timeout(support::REQUEST_DEADLINE);
     let readiness =
         bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client::runtime_readiness(
             &mut client,

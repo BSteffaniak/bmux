@@ -10,6 +10,16 @@ use std::time::{Duration, Instant};
 /// reaching it means a hang, however loaded the machine.
 pub const HANG_GUARD: Duration = Duration::from_secs(120);
 const SERVER_READY_TIMEOUT: Duration = HANG_GUARD;
+/// One handshake attempt with a server that may still be starting: short, so an
+/// attempt made before it listens is retried promptly. Not a request deadline.
+pub const HANDSHAKE_ATTEMPT: Duration = Duration::from_secs(1);
+/// The response deadline for requests a test sends once connected. Like
+/// [`HANG_GUARD`] it is never a budget: these requests do real work (creating a
+/// session spawns its pane's process and durably commits its records, which a
+/// loaded host stretches to seconds), the server bounds the request's nested
+/// calls by it, and a timed-out request has an unknown outcome and is never
+/// retried. Behaviour assertions keep their own windows.
+pub const REQUEST_DEADLINE: Duration = HANG_GUARD;
 /// Above the product's own owned-stop exit bound (120 s), so a stuck stop is
 /// reported by the product rather than cut short by the fixture.
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(180);

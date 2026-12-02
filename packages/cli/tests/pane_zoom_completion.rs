@@ -17,12 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bmux_error::{Context as _, Result, bail, ensure};
 use bmux_cli::attach::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePaneZoomRequestStatus,
     NativePaneZoomTarget, initialize_native_runtime_state, run_native_with_client,
 };
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
+use bmux_error::{Context as _, Result, bail, ensure};
 use bmux_frontend_runtime::{
     input::{InputEvent, KeyEvent, KeyPhase, LogicalKey, Modifiers, NamedKey, PhysicalKey},
     presentation::PreparedDelivery,
@@ -217,15 +217,18 @@ async fn connect(paths: &ConfigPaths) -> Result<bmux_client::BmuxClient> {
         match bmux_client::BmuxClient::connect_with_paths_and_timeout(
             paths,
             "pane-zoom-completion",
-            Duration::from_secs(1),
+            support::HANDSHAKE_ATTEMPT,
         )
         .await
         {
             Ok(mut client) => {
                 client.require_service_contracts()?;
+                client.set_request_timeout(support::REQUEST_DEADLINE);
                 return Ok(client);
             }
-            Err(_) if Instant::now() < until => switchy_async::time::sleep(Duration::from_millis(20)).await,
+            Err(_) if Instant::now() < until => {
+                switchy_async::time::sleep(Duration::from_millis(20)).await
+            }
             Err(error) => return Err(error.into()),
         }
     }
@@ -813,25 +816,28 @@ async fn exercise() -> Result<()> {
         Ok::<(), bmux_error::Error>(())
     };
     let session_target = session.to_string();
-    let (outcome_a, outcome_b, checks) = switchy_async::time::timeout(Duration::from_secs(90), async {
-        switchy_async::join!(
-            async {
-                let result =
-                    run_native_with_client(client_a, &session_target, config.clone(), host_a).await;
-                eprintln!("attach A settled: {result:?}");
-                result
-            },
-            async {
-                let result =
-                    run_native_with_client(client_b, &session_target, config.clone(), host_b).await;
-                eprintln!("attach B settled: {result:?}");
-                result
-            },
-            controller,
-        )
-    })
-    .await
-    .context("two-view attach deadline")?;
+    let (outcome_a, outcome_b, checks) =
+        switchy_async::time::timeout(Duration::from_secs(90), async {
+            switchy_async::join!(
+                async {
+                    let result =
+                        run_native_with_client(client_a, &session_target, config.clone(), host_a)
+                            .await;
+                    eprintln!("attach A settled: {result:?}");
+                    result
+                },
+                async {
+                    let result =
+                        run_native_with_client(client_b, &session_target, config.clone(), host_b)
+                            .await;
+                    eprintln!("attach B settled: {result:?}");
+                    result
+                },
+                controller,
+            )
+        })
+        .await
+        .context("two-view attach deadline")?;
     checks?;
     ensure!(
         outcome_a?.status_code == 0 && outcome_b?.status_code == 0,
