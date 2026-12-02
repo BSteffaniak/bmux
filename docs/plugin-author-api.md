@@ -364,6 +364,11 @@ async fn watcher_contract() {
   (`ServiceClient::direct`), otherwise the codec.
 - Streaming operations (`emits`) route through the host too, in order and
   within the credit window, to a provider plugin or a fake.
+- Each host has its own installation data directory (under
+  `BMUX_TEST_TMP_ROOT` when set) and serves the host storage primitive
+  (`bmux.storage`: `storage-query/v1` get, `storage-command/v1` set) in
+  memory, per plugin, on both the synchronous and the asynchronous route, as
+  a real host does. Every other host call is served asynchronously only.
 - `subscribe::<E>()` records contract events from the bus. `events::<C>()`
   returns an events client. `fake::<dyn I, _>(provider)` serves an interface
   from the test. `command(plugin, name, args)` runs a plugin command.

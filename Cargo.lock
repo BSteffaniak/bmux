@@ -6563,6 +6563,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
  "bmux_session_models",
  "bmux_sessions_plugin_api",
  "bmux_snapshot_runtime",

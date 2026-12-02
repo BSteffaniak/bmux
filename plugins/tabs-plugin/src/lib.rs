@@ -34,6 +34,7 @@ use bmux_pane_runtime_plugin_api::{
 use bmux_plugin::{HostRuntimeApi, ServiceCaller, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{
     LogWriteLevel, LogWriteRequest, PluginEventKind, PromptPolicy, PromptRequest, PromptResponse,
     PromptValidation, PromptValue, StorageGetRequest, StorageSetRequest,
@@ -1284,9 +1285,9 @@ struct TabRuntimeState {
     #[cfg(test)]
     tab_order_dirty: bool,
     known_contexts: BTreeMap<Uuid, Option<String>>,
-    /// The bus this activation received. `None` (a dynamic artifact, which is
-    /// handed no in-process bus) drops tab events and snapshots; there is no
-    /// process-wide bus.
+    /// The in-process bus this activation received. `None` (a dynamic
+    /// artifact, handed only the serialized remote bus) drops tab events and
+    /// snapshots; there is no process-wide bus.
     events: Option<Arc<bmux_plugin::EventBus>>,
     /// This activation's view of the host state registry; an empty private
     /// one before activation, never a process-wide one.
@@ -1352,7 +1353,11 @@ impl Plugin for TabsPlugin {
         let data_dir = native.connection.data_dir.clone();
         durable_storage::configure(&data_dir).map_err(author::Error::failed)?;
         let host = cx.host()?;
-        let events = bmux_plugin::activation_event_bus(&native);
+        // Typed channels need the host's in-process bus. A dynamic artifact
+        // is handed only the serialized remote bus, which refuses typed
+        // registration, publication and subscription, so it gets none.
+        let events =
+            bmux_plugin::activation_event_bus(&native).filter(|events| !events.is_remote());
         let states = bmux_plugin::activation_state_registry(&native);
         {
             let mut runtime_state = self
@@ -1391,10 +1396,10 @@ impl Plugin for TabsPlugin {
         if let Some(events) = &events {
             register_channels(events);
         } else {
-            // A dynamic artifact is handed no in-process bus: the services
-            // and commands work, but the tab list, status and bell
-            // snapshots, pane events and personal view projections are not
-            // published, and catalog changes made elsewhere are not observed.
+            // Without an in-process bus (a dynamic artifact) the services and
+            // commands work, but the tab list, status and bell snapshots and
+            // pane events are not published, and catalog changes made
+            // elsewhere are not observed.
             switchy_log::warn!(
                 "bmux.tabs activated without an in-process event bus; tab snapshots, pane events \
                  and catalog observation are disabled"
@@ -3270,11 +3275,11 @@ fn spawn_status_observer(
             // Without the agents plugin this never registers, and tabs carry
             // no agent.
             let mut agents = None;
-            let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
-            tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+            // Late ticks are skipped (each tick resets its interval), not
+            // caught up in a burst.
+            let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
             // How soon a change a pane signalled is shown, at most.
-            let mut refresh = switchy_async::time::interval(std::time::Duration::from_millis(250));
-            refresh.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+            let mut refresh = rt::time::interval(std::time::Duration::from_millis(250));
             let mut dirty = false;
             loop {
                 switchy_async::select! {
@@ -3328,10 +3333,12 @@ fn spawn_status_observer(
                         dirty = true;
                     },
                     _ = refresh.tick(), if dirty => {
+                        refresh.reset();
                         dirty = false;
                         publish_tab_status(&shared, &board).await;
                     }
                     _ = tick.tick() => {
+                        tick.reset();
                         publish_tab_status(&shared, &board).await;
                     }
                 }
@@ -3363,12 +3370,12 @@ fn spawn_attachment_refresher(
         .spawn_background(
             "tabs-personal-attachments",
             move |mut cancellation| async move {
-                let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+                // Late ticks are skipped (each tick resets the interval).
+                let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
-                        _ = tick.tick() => {}
+                        _ = tick.tick() => tick.reset(),
                         () = shared.attachments.woken() => {}
                     }
                     refresh_attachments(&shared).await;
@@ -3896,17 +3903,22 @@ async fn current_tab(caller: &impl Host) -> Result<Option<(Uuid, String)>, Strin
 /// The prompt resolves after the `rename-tab` command has returned, so its
 /// context (and the dispatch route the attach loop serves only while the
 /// command runs) is gone. The rename runs as its own command instead.
+///
+/// The prompt is submitted before the command returns, so a runtime with no
+/// prompt host (no attach loop, or a dynamic artifact, whose copy of the
+/// prompt registry has none) refuses the command instead of dropping the
+/// prompt; the answer is awaited on a plug-rt task.
 fn spawn_rename_tab_prompt((id, initial): (Uuid, String)) -> Result<(), String> {
-    let handle = switchy_async::runtime::Handle::try_current()
-        .map_err(|_| "rename-tab prompt requires attach runtime".to_string())?;
-    handle.spawn(async move {
-        prompt_and_rename_tab(id, initial).await;
-    });
+    let response = prompt::submit(rename_tab_prompt(initial))
+        .map_err(|error| format!("rename-tab prompt unavailable: {error}"))?;
+    drop(rt::spawn_named("tabs-rename-prompt", async move {
+        rename_after_prompt(id, response).await;
+    }));
     Ok(())
 }
 
-async fn prompt_and_rename_tab(id: Uuid, initial: String) {
-    let request = PromptRequest::text_input("Rename tab")
+fn rename_tab_prompt(initial: String) -> PromptRequest {
+    PromptRequest::text_input("Rename tab")
         .message("Enter a new name for the current tab.")
         .submit_label("Rename")
         .owner_plugin_id("bmux.tabs")
@@ -3914,13 +3926,16 @@ async fn prompt_and_rename_tab(id: Uuid, initial: String) {
         .policy(PromptPolicy::Enqueue)
         .input_initial(initial)
         .input_required(true)
-        .input_validation(PromptValidation::NonEmpty);
-    let response = match prompt::request(request).await {
-        Ok(response) => response,
-        Err(error) => {
-            switchy_log::warn!(%error, "bmux.tabs: failed opening rename prompt");
-            return;
-        }
+        .input_validation(PromptValidation::NonEmpty)
+}
+
+async fn rename_after_prompt(
+    id: Uuid,
+    response: switchy_async::sync::oneshot::Receiver<PromptResponse>,
+) {
+    let Ok(response) = response.await else {
+        switchy_log::warn!("bmux.tabs: rename prompt closed without an answer");
+        return;
     };
     let PromptResponse::Submitted(PromptValue::Text(name)) = response else {
         return;

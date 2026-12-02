@@ -117,16 +117,41 @@ pub struct TestHost {
     routes: Arc<Routes>,
     extensions: ExtensionPoints,
     plugins: Vec<Loaded>,
+    /// This host's installation data directory, removed with the host.
+    data_dir: std::path::PathBuf,
+}
+
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+/// A fresh, empty data directory for one host: under `BMUX_TEST_TMP_ROOT`
+/// when set, else the system temporary directory.
+fn fresh_data_dir() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(std::env::temp_dir, Into::into);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let dir = root.join(format!(
+        "bmux-test-host-{}-{unique}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create the test host data directory");
+    dir
 }
 
 /// Identity of calls the test itself makes.
 pub const TEST_CALLER: &str = "bmux.test-host";
 
-fn lifecycle(plugin_id: &str) -> Result<NativeLifecycleContext> {
+fn lifecycle(plugin_id: &str, routes: &Routes) -> Result<NativeLifecycleContext> {
     serde_json::from_value(serde_json::json!({
         "plugin_id": plugin_id,
         "host": routes::host_metadata(),
-        "connection": routes::connection(),
+        "connection": routes.connection(),
     }))
     .map_err(|error| fail(error.to_string()))
 }
@@ -135,13 +160,15 @@ impl TestHost {
     /// An empty host in `mode`.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
+        let data_dir = fresh_data_dir();
         Self {
             mode,
             runtime: PluginRuntimeScopeId::new(),
             bus: Arc::new(EventBus::new()),
-            routes: Arc::new(Routes::default()),
+            routes: Arc::new(Routes::new(data_dir.clone())),
             extensions: ExtensionPoints::new(),
             plugins: Vec::new(),
+            data_dir,
         }
     }
 
@@ -223,7 +250,7 @@ impl TestHost {
         self.routes
             .add_plugin(&metadata.plugin_id, &execution, &declarations.services)?;
         let id = execution.begin_activation(
-            lifecycle(&metadata.plugin_id)?,
+            lifecycle(&metadata.plugin_id, &self.routes)?,
             PluginConcurrencyConfig::Concurrent,
         )?;
         match settle(&execution, id).await? {
@@ -237,7 +264,11 @@ impl TestHost {
             other => return Err(fail(format!("unexpected activation outcome {other:?}"))),
         }
         let typed = match self.mode {
-            Mode::Bundled => Some(Self::typed_registry(&execution, &metadata.plugin_id)?),
+            Mode::Bundled => Some(Self::typed_registry(
+                &execution,
+                &metadata.plugin_id,
+                &self.routes,
+            )?),
             Mode::Dylib => None,
         };
         let id = execution.begin(NativeOperation::Registrations)?;
@@ -260,9 +291,10 @@ impl TestHost {
     fn typed_registry(
         execution: &LoadedExecution,
         plugin_id: &str,
+        routes: &Routes,
     ) -> Result<TypedServiceRegistry> {
         let host = routes::host_metadata();
-        let connection = routes::connection();
+        let connection = routes.connection();
         let settings = std::collections::BTreeMap::new();
         execution
             .collect_typed_services(bmux_plugin_sdk::TypedServiceRegistrationContext {
@@ -375,7 +407,7 @@ impl TestHost {
             registered_plugins: vec![],
             active_keybindings: vec![],
             host: routes::host_metadata(),
-            connection: routes::connection(),
+            connection: self.routes.connection(),
             settings: None,
             plugin_settings_map: std::collections::BTreeMap::new(),
             caller_client_id: None,
@@ -408,8 +440,12 @@ impl TestHost {
             let execution = &plugin.execution;
             execution.cancel_background_tasks()?;
             execution.drain_background_tasks().await?;
-            let id = execution.begin_deactivation(lifecycle(&plugin.id)?).await?;
-            settle(execution, id).await?;
+            let id = execution
+                .begin_deactivation(lifecycle(&plugin.id, &self.routes)?)
+                .await?;
+            settle(execution, id)
+                .await
+                .map_err(|error| fail(format!("deactivating '{}': {error}", plugin.id)))?;
             execution.destroy().await?;
             let leftover = execution.pending_background_work();
             if !leftover.is_empty() {

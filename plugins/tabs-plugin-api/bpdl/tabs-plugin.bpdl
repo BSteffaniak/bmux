@@ -903,7 +903,6 @@ component {
     name "bmux Tabs";
     roles backend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 @access(observe)

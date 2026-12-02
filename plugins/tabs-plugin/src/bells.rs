@@ -52,7 +52,7 @@ impl BellWatch {
 
 /// The running bell watch of one attach runtime; dropping it stops it.
 pub struct BellAlerts {
-    task: switchy_async::task::JoinHandle<()>,
+    task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
 
 impl Drop for BellAlerts {
@@ -68,8 +68,9 @@ impl BellAlerts {
     /// Returns when there is no async runtime to run in or a channel cannot be
     /// followed.
     pub fn install(resources: &AttachPresentationResources) -> Result<Self, String> {
-        let handle = switchy_async::runtime::Handle::try_current()
-            .map_err(|error| format!("tab bells need an async runtime: {error}"))?;
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            return Err("tab bells need an async runtime".to_string());
+        }
         let events = Arc::clone(&resources.events);
         let (_, mut bells) = subscribe_bells(&events)?;
         let mut selection = events
@@ -77,7 +78,7 @@ impl BellAlerts {
             .ok()
             .map(|(_, receiver)| receiver);
         let alerts = bmux_plugin::attach_alerts(&resources.states);
-        let task = handle.spawn(async move {
+        let task = bmux_plugin_sdk::rt::spawn_named("tabs-bells", async move {
             let mut watch = BellWatch::default();
             let mut viewing = selection
                 .as_ref()

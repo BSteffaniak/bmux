@@ -2,6 +2,7 @@
 //! reaches providers through the host, exactly as in a real server.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use bmux_plugin::LoadedExecution;
@@ -12,7 +13,8 @@ use bmux_plugin_sdk::{
     HostServiceDispatch, HostServiceOwnedRequest, HostServiceRequest, NativeServiceContext,
     NativeStreamingServiceContext, PluginError, PluginInvocationId, PortableServiceProvider,
     ProviderId, RegisteredService, ServiceEvent, ServiceEventSink, ServiceEventSinkHandle,
-    ServiceKind, ServiceRequest, ServiceStreamContext,
+    ServiceKind, ServiceRequest, ServiceStreamContext, StorageGetRequest, StorageGetResponse,
+    StorageSetRequest,
 };
 
 pub fn failure(details: impl Into<String>) -> PluginError {
@@ -30,15 +32,19 @@ pub fn host_metadata() -> HostMetadata {
     }
 }
 
-pub const fn connection() -> HostConnectionInfo {
+/// The host's installation directories: only the data directory is set.
+pub fn connection(data_dir: &std::path::Path) -> HostConnectionInfo {
     HostConnectionInfo {
         config_dir: String::new(),
         config_dir_candidates: Vec::new(),
         runtime_dir: String::new(),
-        data_dir: String::new(),
+        data_dir: data_dir.display().to_string(),
         state_dir: String::new(),
     }
 }
+
+/// The capability of the host's key-value storage primitive.
+const STORAGE_CAPABILITY: &str = "bmux.storage";
 
 /// Await one operation through its waker (no repolling), then acknowledge it.
 pub async fn settle(
@@ -51,7 +57,13 @@ pub async fn settle(
         Err(error) => std::task::Poll::Ready(Err(error)),
     })
     .await?;
-    execution.acknowledge(id).await?;
+    // A failed lifecycle outcome cannot be acknowledged; name it.
+    if let Err(error) = execution.acknowledge(id).await {
+        return Err(match outcome {
+            NativeOutcome::Error { message, .. } => failure(format!("{message} ({error})")),
+            _ => error,
+        });
+    }
     Ok(outcome)
 }
 
@@ -70,13 +82,73 @@ enum Provider {
     Fake(Arc<dyn PortableServiceProvider>),
 }
 
-/// Interface id to provider.
-#[derive(Default)]
+/// Interface id to provider, and the host primitives the test host serves
+/// itself.
 pub struct Routes {
     providers: Mutex<BTreeMap<String, Provider>>,
+    /// The storage primitive's values, keyed by `(plugin, key)`.
+    storage: Mutex<BTreeMap<(String, String), Vec<u8>>>,
+    data_dir: PathBuf,
 }
 
 impl Routes {
+    /// Routes for a host whose installation data lives in `data_dir`.
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            providers: Mutex::default(),
+            storage: Mutex::default(),
+            data_dir,
+        }
+    }
+
+    /// The host's installation directories.
+    pub fn connection(&self) -> HostConnectionInfo {
+        connection(&self.data_dir)
+    }
+
+    /// Serve the host's storage primitive (`bmux.storage`: `storage-query/v1`
+    /// get and `storage-command/v1` set) for `caller`, in memory and per
+    /// plugin as a real host keeps it; `None` for any other call.
+    fn storage(
+        &self,
+        caller: &str,
+        capability: &str,
+        interface: &str,
+        operation: &str,
+        payload: &[u8],
+    ) -> Option<bmux_plugin_sdk::Result<Vec<u8>>> {
+        if capability != STORAGE_CAPABILITY {
+            return None;
+        }
+        let key = |key: &bmux_plugin_sdk::StorageKey| (caller.to_owned(), key.to_string());
+        let served = match (interface, operation) {
+            ("storage-query/v1", "get") => bmux_plugin_sdk::decode_service_message::<
+                StorageGetRequest,
+            >(payload)
+            .and_then(|request| {
+                let value = self
+                    .storage
+                    .lock()
+                    .map_err(|_| failure("storage poisoned"))?
+                    .get(&key(&request.key))
+                    .cloned();
+                bmux_plugin_sdk::encode_service_message(&StorageGetResponse { value })
+            }),
+            ("storage-command/v1", "set") => bmux_plugin_sdk::decode_service_message::<
+                StorageSetRequest,
+            >(payload)
+            .and_then(|request| {
+                self.storage
+                    .lock()
+                    .map_err(|_| failure("storage poisoned"))?
+                    .insert(key(&request.key), request.value);
+                bmux_plugin_sdk::encode_service_message(&())
+            }),
+            _ => return None,
+        };
+        Some(served)
+    }
+
     pub fn add_plugin(
         &self,
         id: &str,
@@ -153,6 +225,15 @@ impl Routes {
                     request.capability
                 )));
             }
+            if let Some(served) = routes.storage(
+                &caller,
+                &request.capability,
+                &request.interface,
+                &request.operation,
+                &request.payload,
+            ) {
+                return served;
+            }
             match routes.provider(&request.interface)? {
                 Provider::Fake(provider) => {
                     provider
@@ -174,7 +255,17 @@ impl Routes {
                     let execution = execution
                         .upgrade()
                         .ok_or_else(|| failure(format!("provider '{id}' was unloaded")))?;
-                    invoke(&execution, &id, &caller, &capability, kind, request).await
+                    let connection = routes.connection();
+                    invoke(
+                        &execution,
+                        &id,
+                        &caller,
+                        &capability,
+                        kind,
+                        request,
+                        connection,
+                    )
+                    .await
                 }
             }
         })
@@ -223,7 +314,14 @@ impl Routes {
                         .ok_or_else(|| failure(format!("provider '{id}' was unloaded")))?;
                     let cancellation = stream.cancellation.clone();
                     let context = NativeStreamingServiceContext {
-                        service: service_context(&id, &caller, &capability, kind, request)?,
+                        service: service_context(
+                            &id,
+                            &caller,
+                            &capability,
+                            kind,
+                            request,
+                            routes.connection(),
+                        )?,
                         events: ServiceEventSinkHandle::new(Retagged(stream)),
                     };
                     let operation =
@@ -264,6 +362,7 @@ fn service_context(
     capability: &str,
     kind: ServiceKind,
     request: HostServiceOwnedRequest,
+    connection: HostConnectionInfo,
 ) -> bmux_plugin_sdk::Result<NativeServiceContext> {
     Ok(NativeServiceContext {
         plugin_id: provider.to_owned(),
@@ -285,7 +384,7 @@ fn service_context(
         enabled_plugins: vec![],
         plugin_search_roots: vec![],
         host: host_metadata(),
-        connection: connection(),
+        connection,
         settings: None,
         plugin_settings_map: BTreeMap::new(),
         caller_client_id: None,
@@ -302,8 +401,9 @@ async fn invoke(
     capability: &str,
     kind: ServiceKind,
     request: HostServiceOwnedRequest,
+    connection: HostConnectionInfo,
 ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-    let context = service_context(provider, caller, capability, kind, request)?;
+    let context = service_context(provider, caller, capability, kind, request, connection)?;
     let id = execution.begin(NativeOperation::Invoke {
         invocation_id: PluginInvocationId::new(),
         context,
@@ -320,15 +420,33 @@ pub struct Dispatch {
 }
 
 impl HostServiceDispatch for Dispatch {
+    /// Host primitives (storage) are served synchronously too, as a real
+    /// host serves them; plugin services only asynchronously.
     fn invoke(
         &self,
         _: &bmux_plugin_runtime::InvocationScope,
         request: HostServiceRequest<'_>,
     ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-        Err(failure(format!(
-            "the test host serves '{}' asynchronously only",
-            request.interface
-        )))
+        if !self.granted.contains(request.capability) {
+            return Err(failure(format!(
+                "'{}' does not hold capability '{}'",
+                self.caller, request.capability
+            )));
+        }
+        self.routes
+            .storage(
+                &self.caller,
+                request.capability,
+                request.interface,
+                request.operation,
+                request.payload,
+            )
+            .unwrap_or_else(|| {
+                Err(failure(format!(
+                    "the test host serves '{}' asynchronously only",
+                    request.interface
+                )))
+            })
     }
 
     fn invoke_async(

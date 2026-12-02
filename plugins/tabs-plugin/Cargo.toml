@@ -11,28 +11,39 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml                    = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_agents_plugin_api       = { workspace = true }
-bmux_client_state            = { workspace = true }
-bmux_clients_plugin_api      = { workspace = true }
-bmux_context_state           = { workspace = true }
-bmux_contexts_plugin_api     = { workspace = true }
-bmux_ipc                     = { workspace = true }
+bmux_agents_plugin_api = { workspace = true }
+bmux_client_state = { workspace = true }
+bmux_clients_plugin_api = { workspace = true }
+bmux_context_state = { workspace = true }
+bmux_contexts_plugin_api = { workspace = true }
+bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
-bmux_plugin                  = { workspace = true, features = ["tui"] }
-bmux_plugin_schema_macros    = { workspace = true }
-bmux_plugin_sdk              = { workspace = true }
-bmux_session_models          = { workspace = true }
-bmux_sessions_plugin_api     = { workspace = true }
-bmux_snapshot_runtime        = { workspace = true }
-bmux_tabs_plugin_api         = { workspace = true }
-bmux_workspaces_plugin_api   = { workspace = true }
-serde                        = { workspace = true, features = ["derive", "std"] }
-serde_json                   = { workspace = true }
-switchy_digest               = { workspace = true }
-switchy_log                  = { workspace = true }
-switchy_uuid                 = { workspace = true }
+bmux_plugin = { workspace = true, features = ["tui"] }
+bmux_plugin_schema_macros = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_session_models = { workspace = true }
+bmux_sessions_plugin_api = { workspace = true }
+bmux_snapshot_runtime = { workspace = true }
+bmux_tabs_plugin_api = { workspace = true }
+bmux_toml = { workspace = true }
+bmux_workspaces_plugin_api = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
+switchy_digest = { workspace = true }
+switchy_log = { workspace = true }
+switchy_uuid = { workspace = true }
 
 [dev-dependencies]
 bmux_attach_view_protocol = { workspace = true }
@@ -40,6 +51,7 @@ bmux_client               = { workspace = true }
 bmux_contexts_plugin      = { workspace = true }
 bmux_keybind              = { workspace = true }
 bmux_plugin_runtime       = { workspace = true }
+bmux_plugin_test          = { workspace = true }
 bmux_tab_bar_plugin       = { workspace = true }
 
 [features]
