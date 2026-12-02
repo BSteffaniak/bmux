@@ -459,7 +459,9 @@ impl Observer {
     }
 
     /// List the panes' foreground jobs and identify their agents. Returns
-    /// whether that could change any agent.
+    /// whether that could change any agent. A listing that fails (the pane
+    /// runtime cannot observe processes now) says nothing about any job, so
+    /// every agent stays as it was.
     async fn list_jobs(&self) -> bool {
         let Some(jobs) = foreground_jobs(&self.host).await else {
             return false;

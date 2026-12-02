@@ -11846,7 +11846,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         .flatten()
     }
 
-    fn foreground_jobs(&self) -> Vec<bmux_pane_runtime_state::ForegroundJob> {
+    fn foreground_jobs(&self) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
         // The live terminal names its foreground group: a job is any group
         // but the shell's own (a launched program is its pane's job). Copy
         // the panes' handles out so no terminal is asked under the manager.
@@ -11884,25 +11884,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 (launched || own != Some(group)).then_some((session_id, pane_id, group))
             })
             .collect::<Vec<_>>();
-        if groups.is_empty() {
-            return Vec::new();
-        }
         // One process-table read for every pane, outside the manager lock.
-        let Some(table) = crate::platform::process_table() else {
-            return Vec::new();
-        };
-        groups
-            .into_iter()
-            .filter_map(|(session_id, pane_id, group)| {
-                let commands = foreground_group_commands(&table, group);
-                (!commands.is_empty()).then_some(bmux_pane_runtime_state::ForegroundJob {
-                    session_id,
-                    pane_id,
-                    process_group_id: group,
-                    commands,
-                })
-            })
-            .collect()
+        foreground_jobs_in(groups, crate::platform::process_table)
     }
 
     fn pane_signals(&self) -> Vec<bmux_pane_runtime_state::PaneSignals> {
@@ -14126,6 +14109,34 @@ fn foreground_group_commands(entries: &[PsProcessEntry], group: i32) -> Vec<Stri
         .take(MAX_FOREGROUND_COMMANDS)
         .map(|entry| entry.command.clone())
         .collect()
+}
+
+/// The jobs of the terminals' foreground `groups` (each pane's), by the
+/// process table `table` reads. When the table cannot be read (its probe timed
+/// out or found no free slot, as happens on a loaded machine), the jobs are
+/// unknown, not absent: `None`, so no reader takes every pane's job for ended.
+fn foreground_jobs_in(
+    groups: Vec<(SessionId, Uuid, i32)>,
+    table: impl FnOnce() -> Option<Vec<PsProcessEntry>>,
+) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
+    if groups.is_empty() {
+        return Some(Vec::new());
+    }
+    let table = table()?;
+    Some(
+        groups
+            .into_iter()
+            .filter_map(|(session_id, pane_id, group)| {
+                let commands = foreground_group_commands(&table, group);
+                (!commands.is_empty()).then_some(bmux_pane_runtime_state::ForegroundJob {
+                    session_id,
+                    pane_id,
+                    process_group_id: group,
+                    commands,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// The command and working directory of what runs in process group `process_group_id`.
@@ -22588,6 +22599,36 @@ exit 7"#
             ["node /opt/claude/cli.js", "tee log"]
         );
         assert_eq!(foreground_group_commands(&table, 99).len(), 0);
+    }
+
+    /// A process table that cannot be read leaves every pane's job unknown:
+    /// reporting no jobs instead made every agent's pane look like it had
+    /// ended and come back on the next listing.
+    #[test]
+    fn foreground_jobs_are_unknown_while_the_process_table_is_unreadable() {
+        let session = SessionId(Uuid::new_v4());
+        let pane = Uuid::new_v4();
+        let table = || {
+            Some(vec![PsProcessEntry {
+                pid: 10,
+                pgid: 10,
+                state: "S".into(),
+                command: "claude".into(),
+            }])
+        };
+        let listed = |table: Option<Vec<PsProcessEntry>>| {
+            foreground_jobs_in(vec![(session, pane, 10)], || table)
+                .map(|jobs| jobs.into_iter().map(|job| job.commands).collect::<Vec<_>>())
+        };
+
+        assert_eq!(listed(table()), Some(vec![vec!["claude".to_string()]]));
+        assert_eq!(listed(None), None);
+        assert_eq!(listed(table()), Some(vec![vec!["claude".to_string()]]));
+        // No foreground job anywhere needs no table, and is known.
+        assert_eq!(
+            foreground_jobs_in(Vec::new(), || None).map(|jobs| jobs.len()),
+            Some(0)
+        );
     }
 
     /// A chunk carrying no metadata (escapes, but no OSC) passes through without being copied,

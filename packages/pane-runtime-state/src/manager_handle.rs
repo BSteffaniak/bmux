@@ -566,9 +566,11 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     ) -> Option<PaneScrollbackMetadata>;
 
     fn list_pane_processes(&self) -> Vec<PaneProcessIdentity>;
-    /// Every pane's foreground job (see [`ForegroundJob`]).
-    fn foreground_jobs(&self) -> Vec<ForegroundJob> {
-        Vec::new()
+    /// Every pane's foreground job (see [`ForegroundJob`]), or `None` when
+    /// they cannot be observed now (the process table is unreadable): unknown
+    /// jobs are not absent ones.
+    fn foreground_jobs(&self) -> Option<Vec<ForegroundJob>> {
+        None
     }
     /// Every pane's retained signals (see [`PaneSignals`]).
     fn pane_signals(&self) -> Vec<PaneSignals> {

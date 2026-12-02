@@ -199,6 +199,7 @@ pub fn list_foreground_jobs(
     Ok(handle
         .0
         .foreground_jobs()
+        .ok_or(PaneStateError::ProcessesUnavailable)?
         .into_iter()
         .map(|job| ForegroundJob {
             session_id: job.session_id.0,

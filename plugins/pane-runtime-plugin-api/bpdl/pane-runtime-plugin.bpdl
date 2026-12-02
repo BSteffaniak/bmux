@@ -660,6 +660,9 @@ interface pane-runtime-state {
     variant pane-state-error {
         session-not-found,
         pane-not-found,
+        // The panes' processes cannot be observed now (the process table
+        // is unreadable); what they run is unknown, not nothing.
+        processes-unavailable,
     }
 
     record pane-padding-spec {
@@ -717,7 +720,8 @@ interface pane-runtime-state {
     query get-pane-process(session_id: uuid, pane_id: uuid)
         -> result<pane-process-identity, pane-state-error>;
     // Every pane's foreground job; panes whose shell is in the foreground
-    // are left out.
+    // are left out. Fails with `processes-unavailable` rather than listing
+    // no jobs when the processes cannot be observed.
     query list-foreground-jobs() -> result<list<foreground-job>, pane-state-error>;
     // Every pane's retained signals.
     query list-pane-signals() -> result<list<pane-signals>, pane-state-error>;

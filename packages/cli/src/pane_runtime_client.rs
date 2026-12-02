@@ -5295,6 +5295,7 @@ impl DomainErrorCode for PaneState::PaneStateError {
     fn error_code(&self) -> ErrorCode {
         match self {
             Self::SessionNotFound | Self::PaneNotFound => ErrorCode::NotFound,
+            Self::ProcessesUnavailable => ErrorCode::Unavailable,
         }
     }
 }
