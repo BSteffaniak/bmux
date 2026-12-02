@@ -10,10 +10,11 @@ use bmux_appearance::{
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigScopeTarget, ScopedConfigLoadRequest};
 use bmux_plugin::prompt;
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
-    HostConnectionInfo, NativeServiceContext, PromptEvent, PromptResponse, PromptValue,
-    ServiceKind, ServiceResponse, StorageGetRequest, StorageKey,
+    HostConnectionInfo, PromptEvent, PromptResponse, PromptValue, ServiceKind, StorageGetRequest,
+    StorageKey,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,22 +134,108 @@ struct ThemePreview {
     expires_at: std::time::Instant,
 }
 
-fn restore_preview_checkpoint(
-    context: &(impl ServiceCaller + Sync),
-    active: &ThemePreview,
-    config_dirs: &[String],
-) -> Result<(), String> {
-    let _ = (active, config_dirs);
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_decoration_plugin_api::decoration_commands::client::restore_view_script_state(
-            &mut client,
-        ),
-    )
-    .map_err(|error| error.to_string())?
+/// What a theme body runs with: the host services of the invocation that
+/// admitted it (onward calls and storage, attributed to its caller), the
+/// attachment it acts for, and the plugin's settings and connection roots,
+/// which the activation supplied.
+#[derive(Clone)]
+struct ThemeHost {
+    services: bmux_plugin_sdk::PluginHostServices,
+    caller_client_id: Option<switchy_uuid::Uuid>,
+    settings: Option<bmux_toml::Value>,
+    connection: HostConnectionInfo,
 }
 
-struct DetachTask(switchy_async::task::JoinHandle<()>);
+impl ServiceCaller for ThemeHost {
+    fn host_connection(&self) -> Option<&HostConnectionInfo> {
+        Some(&self.connection)
+    }
+
+    fn call_service_raw(
+        &self,
+        capability: &str,
+        kind: ServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        ServiceCaller::call_service_raw(
+            &self.services,
+            capability,
+            kind,
+            interface_id,
+            operation,
+            payload,
+        )
+    }
+
+    fn call_service_async(
+        &self,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
+        ServiceCaller::call_service_async(&self.services, request)
+    }
+
+    fn execute_kernel_request(
+        &self,
+        request: bmux_ipc::Request,
+    ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
+        ServiceCaller::execute_kernel_request(&self.services, request)
+    }
+}
+
+impl ThemeHost {
+    /// Run synchronous host work (storage, configuration and theme files) on
+    /// the host's blocking pool, as the blocking bodies it replaces did.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let host = self.clone();
+        author::blocking(name, move || work(&host))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The decoration plugin's caller-bound commands, reached through this
+    /// invocation's host services.
+    fn decoration(&self) -> bmux_decoration_plugin_api::decoration_commands::v1::Client {
+        bmux_decoration_plugin_api::decoration_commands::v1::Client::remote(self.services.clone())
+    }
+
+    /// The theme catalog from this host's configuration directories.
+    async fn catalog(&self) -> Result<Vec<ThemeCatalogEntry>, String> {
+        self.blocking("theme-catalog", |host| {
+            load_theme_catalog(&host.connection.config_dir_candidate_paths())
+        })
+        .await
+    }
+
+    /// Load the catalog and resolve `selection` against it with `settings`
+    /// (stored provider settings are synchronous storage reads).
+    async fn resolve(
+        &self,
+        selection: ThemeSelection,
+        settings: ThemePluginSettings,
+    ) -> Result<(Vec<ThemeCatalogEntry>, ResolvedTheme), String> {
+        self.blocking("theme-resolve", move |host| {
+            let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+            let theme = resolve_live_selection(host, &catalog, &selection, &settings)?;
+            Ok((catalog, theme))
+        })
+        .await?
+    }
+}
+
+async fn restore_preview_checkpoint(host: &ThemeHost) -> Result<(), String> {
+    host.decoration()
+        .restore_view_script_state()
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+struct DetachTask(bmux_plugin_sdk::rt::JoinHandle<()>);
 
 impl Drop for DetachTask {
     fn drop(&mut self) {
@@ -156,10 +243,12 @@ impl Drop for DetachTask {
     }
 }
 
+// Selection and preview are async locks: a mutation holds them across its
+// calls to the decoration plugin, as the blocking bodies held theirs.
 #[derive(Default)]
 struct ThemeView {
-    selection: std::sync::Mutex<Option<LiveTheme>>,
-    preview: std::sync::Arc<std::sync::Mutex<Option<ThemePreview>>>,
+    selection: switchy_async::sync::Mutex<Option<LiveTheme>>,
+    preview: std::sync::Arc<switchy_async::sync::Mutex<Option<ThemePreview>>>,
     preview_sequence: std::sync::Arc<std::sync::atomic::AtomicU64>,
     recovery_required: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refreshed_settings: std::sync::Mutex<Option<bmux_toml::Value>>,
@@ -167,7 +256,6 @@ struct ThemeView {
 
 impl ThemeView {
     fn apply_external_form(
-        _context: &NativeServiceContext,
         _revision: u64,
         _provider_id: &str,
         _json: &[u8],
@@ -175,20 +263,64 @@ impl ThemeView {
         Err("provider has no caller-scoped settings contract".into())
     }
 
-    fn current_settings(
-        &self,
-        context: &NativeServiceContext,
-    ) -> Result<ThemePluginSettings, String> {
+    /// Refuse every operation once a rollback failed.
+    fn check_recovery(&self) -> Result<(), String> {
+        if self
+            .recovery_required
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(
+                "theme rollback failed; restart or repair the theme owner before further operations"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn current_settings(&self, host: &ThemeHost) -> Result<ThemePluginSettings, String> {
         let refreshed = self
             .refreshed_settings
             .lock()
             .map_err(|_| "theme settings require recovery")?;
-        try_parse_settings(refreshed.as_ref().or(context.settings.as_ref()))
+        try_parse_settings(refreshed.as_ref().or(host.settings.as_ref()))
     }
 
-    fn set_component_settings(
+    /// The selection snapshot, resolving the startup selection on first use.
+    async fn current(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
+    ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
+        let mut selection = self.selection.lock().await;
+        if selection.is_none() {
+            let settings = try_parse_settings(host.settings.as_ref())?;
+            let (value, resolved) = host
+                .blocking("theme-current", move |host| {
+                    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                    let active = active_theme_stack(host, &settings, &catalog)
+                        .ok_or("theme selection requires recovery")?;
+                    let value = ThemeSelection::from_picker_value(&picker_selection_name(&active))
+                        .ok_or("invalid startup selection")?;
+                    let resolved = resolve_live_selection(host, &catalog, &value, &settings)?;
+                    Ok::<_, String>((value, resolved))
+                })
+                .await??;
+            *selection = Some(LiveTheme {
+                snapshot: control_contract::theme_control_v1::Snapshot {
+                    revision: 0,
+                    selection: value,
+                },
+                resolved,
+            });
+        }
+        selection
+            .as_ref()
+            .map(|live| live.snapshot.clone())
+            .ok_or_else(|| "theme not initialized".into())
+    }
+
+    async fn set_component_settings(
+        &self,
+        host: &ThemeHost,
         revision: u64,
         provider: &str,
         json: &[u8],
@@ -196,17 +328,11 @@ impl ThemeView {
         if json.len() > 65_536 {
             return Err("theme settings exceed 64 KiB".into());
         }
-        let preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let preview = self.preview.lock().await;
         if preview.is_some() {
             return Err("theme preview is active".into());
         }
-        let mut state = self
-            .selection
-            .lock()
-            .map_err(|_| "theme requires recovery")?;
+        let mut state = self.selection.lock().await;
         let live = state.as_ref().ok_or("read current theme first")?;
         if live.snapshot.revision != revision {
             return Err("stale theme revision".into());
@@ -231,19 +357,13 @@ impl ThemeView {
             &BTreeMap::from([(provider.to_string(), json_settings_to_toml(&value))]),
         );
         let owners: Vec<_> = next.resolved.plugins.keys().cloned().collect();
-        if let Err(error) = try_apply_theme_extensions(
-            context,
-            &next.resolved,
-            &owners,
-            &context.connection.config_dir_candidates,
-        ) {
-            if try_apply_theme_extensions(
-                context,
-                &live.resolved,
-                &owners,
-                &context.connection.config_dir_candidates,
-            )
-            .is_err()
+        let config_dirs = &host.connection.config_dir_candidates;
+        if let Err(error) =
+            try_apply_theme_extensions(host, &next.resolved, &owners, config_dirs).await
+        {
+            if try_apply_theme_extensions(host, &live.resolved, &owners, config_dirs)
+                .await
+                .is_err()
             {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -258,22 +378,19 @@ impl ThemeView {
         Ok(snapshot)
     }
 
-    fn begin_preview(&self, context: &NativeServiceContext, revision: u64) -> Result<u64, String> {
-        let owner = context
+    async fn begin_preview(&self, host: &ThemeHost, revision: u64) -> Result<u64, String> {
+        let owner = host
             .caller_client_id
             .ok_or("preview requires an attachment")?
             .to_string();
-        let mut preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let mut preview = self.preview.lock().await;
         if preview.is_some() {
             return Err("another theme preview is active".into());
         }
         let original = self
             .selection
             .lock()
-            .map_err(|_| "theme requires recovery")?
+            .await
             .clone()
             .ok_or("read current theme first")?;
         if original.snapshot.revision != revision {
@@ -289,13 +406,10 @@ impl ThemeView {
             .map_err(|_| "preview sequence exhausted")?
             + 1;
         let owners = original.resolved.plugins.keys().cloned().collect();
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        bmux_plugin::block_on_typed_dispatch(
-            bmux_decoration_plugin_api::decoration_commands::client::checkpoint_view_script_state(
-                &mut client,
-            ),
-        )
-        .map_err(|error| error.to_string())??;
+        host.decoration()
+            .checkpoint_view_script_state()
+            .await
+            .map_err(|error| error.to_string())??;
         *preview = Some(ThemePreview {
             token,
             owner,
@@ -308,15 +422,12 @@ impl ThemeView {
         Ok(token)
     }
 
-    fn renew_preview(&self, context: &NativeServiceContext, token: u64) -> Result<(), String> {
-        let owner = context
+    async fn renew_preview(&self, host: &ThemeHost, token: u64) -> Result<(), String> {
+        let owner = host
             .caller_client_id
             .ok_or("preview requires attachment")?
             .to_string();
-        let mut preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let mut preview = self.preview.lock().await;
         let active = preview.as_mut().ok_or("no active preview")?;
         if active.owner != owner
             || active.token != token
@@ -329,20 +440,17 @@ impl ThemeView {
         Ok(())
     }
 
-    fn preview_theme(
+    async fn preview_theme(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         token: u64,
         value: &ThemeSelection,
     ) -> Result<(), String> {
-        let owner = context
+        let owner = host
             .caller_client_id
             .ok_or("preview requires an attachment")?
             .to_string();
-        let mut preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let mut preview = self.preview.lock().await;
         let active = preview.as_mut().ok_or("no active preview")?;
         if active.token != token
             || active.owner != owner
@@ -350,28 +458,28 @@ impl ThemeView {
         {
             return Err("stale or foreign preview".into());
         }
-        let settings = self.current_settings(context)?;
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        let theme = resolve_live_selection(context, &catalog, value, &settings)?;
+        let settings = self.current_settings(host)?;
+        let (_, theme) = host.resolve(value.clone(), settings).await?;
         validate_provider_transition(&active.displayed, &theme)?;
         validate_provider_transition(&theme, &active.original.resolved)?;
         active.owners.extend(theme.plugins.keys().cloned());
         let owners = active.owners.iter().cloned().collect::<Vec<_>>();
-        let reset = reset_removed_providers(context, &active.displayed, &theme);
+        let reset = reset_removed_providers(host, &active.displayed, &theme);
         active.displayed = theme.clone();
-        if let Err(error) = reset.and_then(|()| {
-            try_apply_theme_extensions(
-                context,
-                &theme,
-                &owners,
-                &context.connection.config_dir_candidates,
-            )
-        }) {
-            if let Err(restore) = restore_preview_checkpoint(
-                context,
-                active,
-                &context.connection.config_dir_candidates,
-            ) {
+        let applied = match reset {
+            Ok(()) => {
+                try_apply_theme_extensions(
+                    host,
+                    &theme,
+                    &owners,
+                    &host.connection.config_dir_candidates,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = applied {
+            if let Err(restore) = restore_preview_checkpoint(host).await {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; preview recovery failed: {restore}"));
@@ -383,20 +491,17 @@ impl ThemeView {
         Ok(())
     }
 
-    fn confirm_preview(
+    async fn confirm_preview(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         token: u64,
         value: ThemeSelection,
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let owner = context
+        let owner = host
             .caller_client_id
             .ok_or("preview requires an attachment")?
             .to_string();
-        let mut preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let mut preview = self.preview.lock().await;
         let active = preview.as_ref().ok_or("no active preview")?;
         if active.token != token
             || active.owner != owner
@@ -406,26 +511,33 @@ impl ThemeView {
         }
         // Selection applies all catalog and committed owners. Clear only owners
         // visited during preview that disappeared from both sets.
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
+        let catalog = host.catalog().await?;
         let known: BTreeSet<String> = theme_catalog_plugin_ids(&catalog)
             .into_iter()
             .chain(active.original.resolved.plugins.keys().cloned())
             .collect();
         let removed: Vec<String> = active.owners.difference(&known).cloned().collect();
-        let result = try_apply_theme_extensions(
-            context,
+        let result = match try_apply_theme_extensions(
+            host,
             &active.original.resolved,
             &removed,
-            &context.connection.config_dir_candidates,
+            &host.connection.config_dir_candidates,
         )
-        .and_then(|()| {
-            self.select_without_preview(context, active.original.snapshot.revision, value)
-        });
+        .await
+        {
+            Ok(()) => {
+                self.select_without_preview(host, active.original.snapshot.revision, value)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         if result.is_ok() {
-            let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-            let disposal = bmux_plugin::block_on_typed_dispatch(
-                bmux_decoration_plugin_api::decoration_commands::client::discard_view_script_checkpoint(&mut client),
-            ).map_err(|error| error.to_string()).and_then(|result| result);
+            let disposal = host
+                .decoration()
+                .discard_view_script_checkpoint()
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
             if let Err(error) = disposal {
                 *preview = None;
                 self.recovery_required
@@ -434,74 +546,57 @@ impl ThemeView {
                     "selection committed, but checkpoint disposal requires recovery: {error}"
                 ));
             }
-        } else {
-            let restoration = restore_preview_checkpoint(
-                context,
-                active,
-                &context.connection.config_dir_candidates,
-            );
-            if let Err(error) = restoration {
-                self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
-                return Err(format!(
-                    "theme confirmation failed and checkpoint restoration requires recovery: {error}"
-                ));
-            }
+        } else if let Err(error) = restore_preview_checkpoint(host).await {
+            self.recovery_required
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err(format!(
+                "theme confirmation failed and checkpoint restoration requires recovery: {error}"
+            ));
         }
         *preview = None;
         drop(preview);
         result
     }
 
-    fn cancel_preview(&self, context: &NativeServiceContext, token: u64) -> Result<(), String> {
-        let owner = context
+    async fn cancel_preview(&self, host: &ThemeHost, token: u64) -> Result<(), String> {
+        let owner = host
             .caller_client_id
             .ok_or("preview requires an attachment")?
             .to_string();
-        let mut preview = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let mut preview = self.preview.lock().await;
         let active = preview.as_ref().ok_or("no active preview")?;
         if active.token != token || active.owner != owner {
             return Err("stale or foreign preview".into());
         }
-        restore_preview_checkpoint(context, active, &context.connection.config_dir_candidates)
-            .inspect_err(|_| {
-                self.recovery_required
-                    .store(true, std::sync::atomic::Ordering::Release);
-            })?;
+        restore_preview_checkpoint(host).await.inspect_err(|_| {
+            self.recovery_required
+                .store(true, std::sync::atomic::Ordering::Release);
+        })?;
         *preview = None;
         drop(preview);
         Ok(())
     }
 
-    fn refresh_live_theme(
+    async fn refresh_live_theme(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         expected_revision: u64,
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let preview_guard = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let preview_guard = self.preview.lock().await;
         if preview_guard.is_some() {
             return Err("theme preview is active".into());
         }
-        let result = self.refresh_without_preview(context, expected_revision);
+        let result = self.refresh_without_preview(host, expected_revision).await;
         drop(preview_guard);
         result
     }
 
-    fn refresh_without_preview(
+    async fn refresh_without_preview(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         expected_revision: u64,
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let mut state = self
-            .selection
-            .lock()
-            .map_err(|_| "theme state requires recovery")?;
+        let mut state = self.selection.lock().await;
         let current = state
             .as_ref()
             .ok_or("read current theme before refreshing")?;
@@ -511,37 +606,40 @@ impl ThemeView {
         let revision = expected_revision
             .checked_add(1)
             .ok_or("theme revision exhausted")?;
-        let config_path = context
-            .connection
-            .probe_config_file("bmux.toml")
-            .unwrap_or_else(|| config_paths_from_connection(&context.connection).config_file());
-        let config = BmuxConfig::load_from_path_with_overrides(
-            &config_path,
-            &ConfigLoadOverrides::for_process(),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut refreshed = self
-            .refreshed_settings
-            .lock()
-            .map_err(|_| "theme settings require recovery")?;
-        let settings_value = config
-            .plugins
-            .settings
-            .get("bmux.theme")
-            .cloned()
-            .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
-        let settings: ThemePluginSettings = config
-            .plugins
-            .settings
-            .get("bmux.theme")
-            .cloned()
-            .map(bmux_toml::from_value)
-            .transpose()
-            .map_err(|error| format!("invalid theme settings: {error}"))?
-            .unwrap_or_default();
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        let theme =
-            resolve_live_selection(context, &catalog, &current.snapshot.selection, &settings)?;
+        let selection = current.snapshot.selection.clone();
+        let (settings_value, theme) = host
+            .blocking("theme-refresh", move |host| {
+                let config_path = host
+                    .connection
+                    .probe_config_file("bmux.toml")
+                    .unwrap_or_else(|| {
+                        config_paths_from_connection(&host.connection).config_file()
+                    });
+                let config = BmuxConfig::load_from_path_with_overrides(
+                    &config_path,
+                    &ConfigLoadOverrides::for_process(),
+                )
+                .map_err(|error| error.to_string())?;
+                let settings_value = config
+                    .plugins
+                    .settings
+                    .get("bmux.theme")
+                    .cloned()
+                    .unwrap_or_else(|| bmux_toml::Value::Table(bmux_toml::Table::new()));
+                let settings: ThemePluginSettings = config
+                    .plugins
+                    .settings
+                    .get("bmux.theme")
+                    .cloned()
+                    .map(bmux_toml::from_value)
+                    .transpose()
+                    .map_err(|error| format!("invalid theme settings: {error}"))?
+                    .unwrap_or_default();
+                let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                let theme = resolve_live_selection(host, &catalog, &selection, &settings)?;
+                Ok::<_, String>((settings_value, theme))
+            })
+            .await??;
         validate_provider_transition(&current.resolved, &theme)?;
         validate_provider_transition(&theme, &current.resolved)?;
         let owners: Vec<String> = current
@@ -553,34 +651,29 @@ impl ThemeView {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        if let Err(error) =
-            reset_removed_providers(context, &current.resolved, &theme).and_then(|()| {
-                try_apply_theme_extensions(
-                    context,
-                    &theme,
-                    &owners,
-                    &context.connection.config_dir_candidates,
-                )
-            })
-        {
-            reset_removed_providers(context, &theme, &current.resolved)
-                .and_then(|()| {
-                    try_apply_theme_extensions(
-                        context,
-                        &current.resolved,
-                        &owners,
-                        &context.connection.config_dir_candidates,
-                    )
-                })
-                .map_err(|restore| {
-                    self.recovery_required
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    format!("{error}; recovery failed: {restore}")
-                })?;
+        let config_dirs = &host.connection.config_dir_candidates;
+        let applied = match reset_removed_providers(host, &current.resolved, &theme) {
+            Ok(()) => try_apply_theme_extensions(host, &theme, &owners, config_dirs).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = applied {
+            let restored = match reset_removed_providers(host, &theme, &current.resolved) {
+                Ok(()) => {
+                    try_apply_theme_extensions(host, &current.resolved, &owners, config_dirs).await
+                }
+                Err(error) => Err(error),
+            };
+            restored.map_err(|restore| {
+                self.recovery_required
+                    .store(true, std::sync::atomic::Ordering::Release);
+                format!("{error}; recovery failed: {restore}")
+            })?;
             return Err(error);
         }
-        *refreshed = Some(settings_value);
-        drop(refreshed);
+        *self
+            .refreshed_settings
+            .lock()
+            .map_err(|_| "theme settings require recovery")? = Some(settings_value);
         let snapshot = control_contract::theme_control_v1::Snapshot {
             revision,
             selection: current.snapshot.selection.clone(),
@@ -593,34 +686,30 @@ impl ThemeView {
         Ok(snapshot)
     }
 
-    fn select_live_theme(
+    async fn select_live_theme(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         expected_revision: u64,
         value: ThemeSelection,
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let preview_guard = self
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
+        let preview_guard = self.preview.lock().await;
         if preview_guard.is_some() {
             return Err("theme preview is active".into());
         }
-        let result = self.select_without_preview(context, expected_revision, value);
+        let result = self
+            .select_without_preview(host, expected_revision, value)
+            .await;
         drop(preview_guard);
         result
     }
 
-    fn select_without_preview(
+    async fn select_without_preview(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         expected_revision: u64,
         value: ThemeSelection,
     ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let mut state = self
-            .selection
-            .lock()
-            .map_err(|_| "theme state requires recovery")?;
+        let mut state = self.selection.lock().await;
         let current = state
             .as_ref()
             .ok_or("read current theme before selecting")?;
@@ -632,9 +721,8 @@ impl ThemeView {
             .revision
             .checked_add(1)
             .ok_or("theme revision exhausted")?;
-        let settings = self.current_settings(context)?;
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        let theme = resolve_live_selection(context, &catalog, &value, &settings)?;
+        let settings = self.current_settings(host)?;
+        let (catalog, theme) = host.resolve(value.clone(), settings).await?;
         validate_provider_transition(&current.resolved, &theme)?;
         validate_provider_transition(&theme, &current.resolved)?;
         let owners: Vec<String> = theme_catalog_plugin_ids(&catalog)
@@ -643,25 +731,19 @@ impl ThemeView {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let apply = reset_removed_providers(context, &current.resolved, &theme).and_then(|()| {
-            try_apply_theme_extensions(
-                context,
-                &theme,
-                &owners,
-                &context.connection.config_dir_candidates,
-            )
-        });
+        let config_dirs = &host.connection.config_dir_candidates;
+        let apply = match reset_removed_providers(host, &current.resolved, &theme) {
+            Ok(()) => try_apply_theme_extensions(host, &theme, &owners, config_dirs).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = apply {
-            if let Err(restore_error) = reset_removed_providers(context, &theme, &current.resolved)
-                .and_then(|()| {
-                    try_apply_theme_extensions(
-                        context,
-                        &current.resolved,
-                        &owners,
-                        &context.connection.config_dir_candidates,
-                    )
-                })
-            {
+            let restored = match reset_removed_providers(host, &theme, &current.resolved) {
+                Ok(()) => {
+                    try_apply_theme_extensions(host, &current.resolved, &owners, config_dirs).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(restore_error) = restored {
                 self.recovery_required
                     .store(true, std::sync::atomic::Ordering::Release);
                 return Err(format!("{error}; theme recovery failed: {restore_error}"));
@@ -678,87 +760,6 @@ impl ThemeView {
         });
         drop(state);
         Ok(snapshot)
-    }
-}
-
-impl ThemeView {
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if self
-            .recovery_required
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return ServiceResponse::error(
-                "theme_recovery_required",
-                "theme rollback failed; restart or repair the theme owner before further operations",
-            );
-        }
-        bmux_plugin_sdk::route_service!(context, {
-            "theme-control-v1", "set-component-settings" => |req: control_contract::theme_control_v1::client::SetComponentSettingsRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.set_component_settings(ctx, req.expected_revision, &req.provider, &req.json))
-            },
-            "theme-control-v1", "apply-external-form" => |req: control_contract::theme_control_v1::client::ApplyExternalFormRequest, ctx| {
-                Ok::<_, ServiceResponse>(Self::apply_external_form(ctx, req.expected_revision, &req.provider, &req.json))
-            },
-            "theme-control-v1", "current" => |_req: (), ctx| {
-                let mut selection = self.selection.lock().map_err(|_| ServiceResponse::error("theme_state_poisoned", "theme selection requires recovery"))?;
-                if selection.is_none() {
-                    let settings = try_parse_settings(ctx.settings.as_ref()).map_err(|error| ServiceResponse::error("invalid_theme_settings", error))?;
-                    let catalog = load_theme_catalog(&ctx.connection.config_dir_candidate_paths());
-                    let active = active_theme_stack(ctx, &settings, &catalog).ok_or_else(|| ServiceResponse::error("theme_not_found", "theme selection requires recovery"))?;
-                    let value = ThemeSelection::from_picker_value(&picker_selection_name(&active)).ok_or_else(|| ServiceResponse::error("invalid_selection", "invalid startup selection"))?;
-                    let resolved = resolve_live_selection(ctx, &catalog, &value, &settings).map_err(|error| ServiceResponse::error("theme_not_found", error))?;
-                    *selection = Some(LiveTheme { snapshot: control_contract::theme_control_v1::Snapshot { revision: 0, selection: value }, resolved });
-                }
-                Ok::<_, ServiceResponse>(selection.as_ref().expect("initialized selection").snapshot.clone())
-            },
-            "theme-control-v1", "begin-preview" => |req: control_contract::theme_control_v1::client::BeginPreviewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.begin_preview(ctx, req.expected_revision))
-            },
-            "theme-control-v1", "renew-preview" => |req: control_contract::theme_control_v1::client::RenewPreviewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.renew_preview(ctx, req.token))
-            },
-            "theme-control-v1", "preview" => |req: control_contract::theme_control_v1::client::PreviewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.preview_theme(ctx, req.token, &req.selection))
-            },
-            "theme-control-v1", "confirm-preview" => |req: control_contract::theme_control_v1::client::ConfirmPreviewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.confirm_preview(ctx, req.token, req.selection))
-            },
-            "theme-control-v1", "cancel-preview" => |req: control_contract::theme_control_v1::client::CancelPreviewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.cancel_preview(ctx, req.token))
-            },
-            "theme-control-v1", "refresh" => |req: control_contract::theme_control_v1::client::RefreshRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.refresh_live_theme(ctx, req.expected_revision))
-            },
-            "theme-control-v1", "select" => |req: control_contract::theme_control_v1::client::SelectRequest, ctx| {
-                let result = self.select_live_theme(ctx, req.expected_revision, req.selection);
-                Ok::<_, ServiceResponse>(result)
-            },
-            "theme-state", "active-appearance" => |_req: (), ctx| {
-                let appearance = active_runtime_appearance(ctx).ok_or_else(|| {
-                    ServiceResponse::error("theme_not_found", "active theme was not found")
-                })?;
-                info!("active runtime appearance service returned resolved theme appearance");
-                Ok(control_contract::theme_state::Appearance::from(appearance))
-            },
-            "theme-state", "active-appearance-for-cwd" => |req: control_contract::theme_state::client::ActiveAppearanceForCwdRequest, ctx| {
-                let appearance = active_runtime_appearance_for_cwd(ctx, &req.cwd).ok_or_else(|| {
-                    ServiceResponse::error("theme_not_found", "active theme was not found for cwd")
-                })?;
-                info!(cwd = %req.cwd, "active runtime appearance service returned cwd-scoped theme appearance");
-                Ok(control_contract::theme_state::Appearance::from(appearance))
-            },
-            "theme-state", "active-appearance-for-scope" => |req: control_contract::theme_state::client::ActiveAppearanceForScopeRequest, ctx| {
-                let target = ConfigScopeTarget {
-                    name: req.scope,
-                    attributes: req.attributes,
-                };
-                let appearance = active_runtime_appearance_for_scope(ctx, target).ok_or_else(|| {
-                    ServiceResponse::error("theme_not_found", "active theme was not found for scope")
-                })?;
-                info!("active runtime appearance service returned scope-scoped theme appearance");
-                Ok(control_contract::theme_state::Appearance::from(appearance))
-            },
-        })
     }
 }
 
@@ -1045,9 +1046,12 @@ enum ActiveThemeSource {
 struct ActiveThemeStack {
     stack: Vec<String>,
     source: ActiveThemeSource,
+    // Read only by the configured-theme resolution, which tests drive.
+    #[cfg_attr(not(test), allow(dead_code))]
     requested_name: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct ActiveThemeResolution {
     stack: Vec<String>,
@@ -1063,12 +1067,14 @@ struct ApplyThemeExtensionArgs {
 }
 
 trait ThemeHostContext: HostRuntimeApi {
+    #[cfg(test)]
     fn settings_value(&self) -> Option<&bmux_toml::Value>;
 
     fn connection_info(&self) -> &HostConnectionInfo;
 }
 
 impl ThemeHostContext for NativeLifecycleContext {
+    #[cfg(test)]
     fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
@@ -1079,6 +1085,7 @@ impl ThemeHostContext for NativeLifecycleContext {
 }
 
 impl ThemeHostContext for NativeCommandContext {
+    #[cfg(test)]
     fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
@@ -1088,7 +1095,8 @@ impl ThemeHostContext for NativeCommandContext {
     }
 }
 
-impl ThemeHostContext for NativeServiceContext {
+impl ThemeHostContext for ThemeHost {
+    #[cfg(test)]
     fn settings_value(&self) -> Option<&bmux_toml::Value> {
         self.settings.as_ref()
     }
@@ -1098,41 +1106,64 @@ impl ThemeHostContext for NativeServiceContext {
     }
 }
 
-fn refresh_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let current = bmux_plugin::block_on_typed_dispatch(
-        control_contract::theme_control_v1::client::current(&mut client),
-    )
-    .map_err(|error| PluginCommandError::unavailable(error.to_string()))?;
-    bmux_plugin::block_on_typed_dispatch(control_contract::theme_control_v1::client::refresh(
-        &mut client,
-        current.revision,
+/// Theme control for a command's attachment, through the command's own host
+/// services (the attachment the command runs for is its caller).
+fn command_control(
+    cx: &Call,
+    command: &str,
+) -> Result<control_contract::theme_control_v1::v1::Client, PluginCommandError> {
+    Ok(control_contract::theme_control_v1::v1::Client::remote(
+        cx.require_host(command)?.clone(),
     ))
-    .map_err(|error| PluginCommandError::unavailable(error.to_string()))?
-    .map_err(PluginCommandError::unavailable)?;
+}
+
+async fn refresh_theme(cx: &Call) -> Result<i32, PluginCommandError> {
+    let control = command_control(cx, "refresh-theme")?;
+    let current = control
+        .current()
+        .await
+        .map_err(|error| PluginCommandError::unavailable(error.message))?;
+    control
+        .refresh(current.revision)
+        .await
+        .map_err(|error| PluginCommandError::unavailable(error.message))?
+        .map_err(PluginCommandError::unavailable)?;
     Ok(EXIT_OK)
 }
 
-fn pick_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-    let handle = switchy_async::runtime::Handle::try_current().map_err(|_| {
-        PluginCommandError::unavailable("no tokio runtime available; theme picker requires attach")
-    })?;
-    let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
-        .map_err(PluginCommandError::unavailable)?;
-    // Everything the picker reads through this command's context is gathered
-    // now: the picker outlives the command, whose host route then ends.
-    let inputs = PickerInputs::gather(context).map_err(PluginCommandError::invalid_arguments)?;
-    handle.spawn(run_theme_picker_with(inputs, PickerTransport::Route(route)));
+async fn pick_theme(cx: &Call, context: NativeCommandContext) -> Result<i32, PluginCommandError> {
+    if !bmux_plugin_sdk::rt::runtime_available() {
+        return Err(PluginCommandError::unavailable(
+            "no tokio runtime available; theme picker requires attach",
+        ));
+    }
+    // The route and everything the picker reads through this command's
+    // context are taken now, inside the command's entry (where the host
+    // installed the route): the picker outlives the command, whose host
+    // route then ends. Gathering reads storage synchronously.
+    let (route, inputs) = cx
+        .blocking_entered("pick-theme", move || {
+            let route =
+                bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+                    .map_err(PluginCommandError::unavailable)?;
+            let inputs =
+                PickerInputs::gather(&context).map_err(PluginCommandError::invalid_arguments)?;
+            Ok::<_, PluginCommandError>((route, inputs))
+        })
+        .await??;
+    drop(bmux_plugin_sdk::rt::spawn_named(
+        "theme-picker",
+        run_theme_picker_with(inputs, PickerTransport::Route(route)),
+    ));
     Ok(EXIT_OK)
 }
 
 /// Report the theme in effect as this command's status message.
-fn show_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let current = bmux_plugin::block_on_typed_dispatch(
-        control_contract::theme_control_v1::client::current(&mut client),
-    )
-    .map_err(|error| PluginCommandError::unavailable(error.to_string()))?;
+async fn show_theme(cx: &Call, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
+    let current = command_control(cx, "show-theme")?
+        .current()
+        .await
+        .map_err(|error| PluginCommandError::unavailable(error.message))?;
     let name = current.selection.status_name();
     let message = context
         .arguments
@@ -1145,10 +1176,7 @@ fn show_theme(context: &NativeCommandContext) -> Result<i32, PluginCommandError>
     if context.invocation_source.is_cli() {
         println!("{message}");
     }
-    bmux_plugin_sdk::record_command_outcome_metadata(
-        bmux_plugin_sdk::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-        message.into(),
-    );
+    cx.set_status_message(message);
     Ok(EXIT_OK)
 }
 
@@ -1165,7 +1193,7 @@ fn report_theme_in_effect(note: Option<&str>) {
 }
 
 #[cfg(test)]
-fn apply_configured_theme_extensions(context: &NativeLifecycleContext) {
+async fn apply_configured_theme_extensions(context: &ThemeHost) {
     let Some(active) = configured_theme(context) else {
         warn!("no active theme resolved for startup extension apply");
         return;
@@ -1184,19 +1212,23 @@ fn apply_configured_theme_extensions(context: &NativeLifecycleContext) {
         &active.theme,
         &all_plugin_ids,
         &context.connection.config_dir_candidates,
-    ) {
+    )
+    .await
+    {
         warn!(%error, "startup theme failed; retaining previous appearance");
         return;
     }
     log_active_theme(context, &active);
 }
 
+#[cfg(test)]
 fn active_runtime_appearance(
     context: &(impl ThemeHostContext + ?Sized),
 ) -> Option<RuntimeAppearance> {
     configured_theme(context).map(|active| active.theme.appearance)
 }
 
+#[cfg(test)]
 fn active_runtime_appearance_for_cwd(
     context: &(impl ThemeHostContext + ?Sized),
     cwd: &str,
@@ -1204,6 +1236,7 @@ fn active_runtime_appearance_for_cwd(
     active_runtime_appearance_for_scope(context, ConfigScopeTarget::with_cwd("pane", cwd))
 }
 
+#[cfg(test)]
 fn active_runtime_appearance_for_scope(
     context: &(impl ThemeHostContext + ?Sized),
     target: ConfigScopeTarget,
@@ -1212,6 +1245,7 @@ fn active_runtime_appearance_for_scope(
     configured_theme_with_settings(context, &scoped_settings).map(|active| active.theme.appearance)
 }
 
+#[cfg(test)]
 fn configured_theme(context: &(impl ThemeHostContext + ?Sized)) -> Option<ActiveThemeResolution> {
     let settings = match try_parse_settings(context.settings_value()) {
         Ok(settings) => settings,
@@ -1225,6 +1259,7 @@ fn configured_theme(context: &(impl ThemeHostContext + ?Sized)) -> Option<Active
     Some(active)
 }
 
+#[cfg(test)]
 fn configured_theme_with_settings(
     context: &(impl ThemeHostContext + ?Sized),
     settings: &ThemePluginSettings,
@@ -1261,6 +1296,7 @@ fn configured_theme_with_settings(
     })
 }
 
+#[cfg(test)]
 fn log_active_theme(context: &(impl ThemeHostContext + ?Sized), active: &ActiveThemeResolution) {
     info!(
         data_dir = %context.connection_info().data_dir,
@@ -1406,47 +1442,26 @@ struct PickerPreviewGuard {
 impl Drop for PickerPreviewGuard {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
-            #[cfg(test)]
-            let route = match self.transport.clone() {
-                PickerTransport::Route(route) => Some(route),
-                PickerTransport::Context(context) => {
-                    // The ServiceCaller adapter completes synchronously, so
-                    // test cleanup does not depend on a runtime that is
-                    // shutting down.
-                    let mut client =
-                        bmux_plugin::ServiceCallerDispatchClient::new(context.as_ref());
-                    let result = bmux_plugin::block_on_typed_dispatch(
-                        control_contract::theme_control_v1::client::cancel_preview(
-                            &mut client,
-                            token,
-                        ),
-                    );
+            if !bmux_plugin_sdk::rt::runtime_available() {
+                warn!("picker cleanup requires server lease recovery");
+                return;
+            }
+            let mut control = PickerControl {
+                transport: self.transport.clone(),
+            };
+            drop(bmux_plugin_sdk::rt::spawn_named(
+                "theme-picker-cleanup",
+                async move {
+                    let result = control_contract::theme_control_v1::client::cancel_preview(
+                        &mut control,
+                        token,
+                    )
+                    .await;
                     if !matches!(result, Ok(Ok(()))) {
                         warn!(?result, "cancelled picker preview requires recovery");
                     }
-                    None
-                }
-            };
-            #[cfg(not(test))]
-            let route = {
-                let PickerTransport::Route(route) = self.transport.clone();
-                Some(route)
-            };
-            if let Some(mut route) = route {
-                if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-                    handle.spawn(async move {
-                        let result = control_contract::theme_control_v1::client::cancel_preview(
-                            &mut route, token,
-                        )
-                        .await;
-                        if !matches!(result, Ok(Ok(()))) {
-                            warn!(?result, "cancelled picker preview requires recovery");
-                        }
-                    });
-                } else {
-                    warn!("picker cleanup requires server lease recovery");
-                }
-            }
+                },
+            ));
         }
     }
 }
@@ -1531,7 +1546,7 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
         token: None,
     };
     let mut preview_token = None;
-    let mut heartbeat = switchy_async::time::interval(std::time::Duration::from_secs(5));
+    let mut heartbeat = bmux_plugin_sdk::rt::time::interval(std::time::Duration::from_secs(5));
     let mut events_open = true;
     let selected_name = loop {
         switchy_async::select! {
@@ -2930,8 +2945,8 @@ fn theme_by_name<'a>(catalog: &'a [ThemeCatalogEntry], name: &str) -> Option<&'a
         .map(|entry| &entry.theme)
 }
 
-fn try_apply_theme_extensions(
-    context: &(impl ServiceCaller + Sync),
+async fn try_apply_theme_extensions(
+    host: &ThemeHost,
     theme: &ResolvedTheme,
     plugin_ids: &[String],
     config_dir_candidates: &[String],
@@ -2965,7 +2980,7 @@ fn try_apply_theme_extensions(
             has_extension,
             "applying theme extension",
         );
-        if let Err(error) = execute_theme_extension_apply(context, &capability, payload) {
+        if let Err(error) = execute_theme_extension_apply(host, &capability, payload).await {
             warn!(
                 %error,
                 plugin_id = %plugin_id,
@@ -2988,34 +3003,36 @@ fn try_apply_theme_extensions(
             .settings
             .providers
             .get(id)
-            .ok_or_else(|| format!("missing settings provider {id}"))?;
-        apply_theme_settings_provider_payload(context, id, provider, payload)?;
+            .ok_or_else(|| format!("missing settings provider {id}"))?
+            .clone();
+        let (id, payload) = (id.clone(), payload.clone());
+        host.blocking("theme-apply-settings", move |host| {
+            apply_theme_settings_provider_payload(host, &id, &provider, &payload)
+        })
+        .await??;
     }
     Ok(())
 }
 
-fn execute_theme_extension_apply(
-    context: &(impl ServiceCaller + Sync),
+async fn execute_theme_extension_apply(
+    host: &ThemeHost,
     capability: &str,
     payload: Vec<u8>,
 ) -> std::result::Result<(), String> {
     if capability == "bmux.decoration.write" {
         let request: ApplyThemeExtensionArgs =
             bmux_plugin_sdk::decode_service_message(&payload).map_err(|error| error.to_string())?;
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-        return bmux_plugin::block_on_typed_dispatch(
-            bmux_decoration_plugin_api::decoration_commands::client::apply_view_theme_extension(
-                &mut client,
-                request.toml,
-                request.config_dir_candidates,
-            ),
-        )
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("decoration rejected theme: {error:?}"));
+        return host
+            .decoration()
+            .apply_view_theme_extension(request.toml, request.config_dir_candidates)
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("decoration rejected theme: {error:?}"));
     }
-    context
-        .call_service_raw(
-            capability,
+    let capability = capability.to_string();
+    host.blocking("theme-extension-apply", move |host| {
+        host.call_service_raw(
+            &capability,
             ServiceKind::Command,
             "theme-extension",
             "apply",
@@ -3023,6 +3040,8 @@ fn execute_theme_extension_apply(
         )
         .map(|_| ())
         .map_err(|error| error.to_string())
+    })
+    .await?
 }
 
 fn normalized_theme_name(name: &str) -> String {
@@ -3076,37 +3095,13 @@ mod tests {
     use super::*;
     use bmux_plugin::test_support::{TestServiceRouter, install_test_service_router};
     use bmux_plugin_sdk::StorageSetRequest;
-    use bmux_plugin_sdk::author::{Declarations, Plugin};
     use bmux_plugin_sdk::{
-        ApiVersion, HostMetadata, HostScope, ProviderId, RegisteredService, ServiceKind,
-        ServiceRequest, StorageGetResponse, decode_service_message, encode_service_message,
+        ApiVersion, HostMetadata, HostScope, NativeServiceContext, ProviderId, RegisteredService,
+        ServiceKind, ServiceRequest, ServiceResponse, StorageGetResponse, decode_service_message,
+        encode_service_message,
     };
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[derive(Default)]
-    struct CountedTheme {
-        plugin: ThemePlugin,
-        calls: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl Plugin for CountedTheme {
-        fn declare(d: &mut Declarations<Self>) {
-            d.blocking_services(Self::invoke_service, None);
-            for name in ["pick-theme", "show-theme", "refresh-theme"] {
-                d.blocking_command(name, |_, context| {
-                    Err(PluginCommandError::unknown_command(&context.command))
-                });
-            }
-        }
-    }
-
-    impl CountedTheme {
-        fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.plugin.invoke_service(context)
-        }
-    }
 
     /// Test-only host authority: always live, never cancelled. Stands in for
     /// the admitted invocation scope a real host binds per call.
@@ -3181,18 +3176,22 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread")]
     async fn checked_theme_mismatch_prevents_actual_provider_invocation() {
         use bmux_plugin_sdk::PluginContract;
-        use bmux_plugin_sdk::definition::PluginInstance;
-        let counted = CountedTheme::default();
-        let calls = Arc::clone(&counted.calls);
-        let adapter = bmux_plugin_sdk::author::DeclaredInstance::new(
-            counted,
-            crate::control_contract::PLUGIN_MANIFEST,
-            crate::control_contract::SERVICE_CONTRACTS,
-        )
-        .unwrap()
-        .for_instance(bmux_plugin_sdk::definition::LoadedInstanceId::from_uuid(
-            switchy_uuid::Uuid::from_u128(0x7e),
-        ));
+        // Every provider body that runs reads the explicit default first.
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let router: TestServiceRouter = Arc::new(
+            // The test router ABI returns PluginError by value.
+            #[allow(clippy::result_large_err)]
+            move |_, _, capability, _, _, operation, _| {
+                assert_eq!((capability, operation), ("bmux.storage", "get"));
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                encode_service_message(&StorageGetResponse { value: None })
+            },
+        );
+        let _router = install_test_service_router(checked_test_router(router));
+        let plugin = crate::ThemePlugin::default();
+        let base = service_context(None);
+        plugin.bind_roots_for_test(None, base.connection.clone());
         assert_eq!(
             <crate::control_contract::Contract as PluginContract>::service_contract_for(
                 "theme-state"
@@ -3202,9 +3201,7 @@ mod tests {
         assert_ne!(SERVICE_CONTRACT, [] as [u8; 0]);
         assert!(bmux_plugin_sdk::service_contract::encode("theme-state", &[], b"request").is_err());
         assert!(bmux_plugin_sdk::service_contract::decode_response(b"legacy response").is_err());
-        for (contract, accepted, expected_calls) in
-            [(&[0_u8; 32][..], false, 0), (SERVICE_CONTRACT, true, 1)]
-        {
+        for (contract, accepted) in [(&[0_u8; 32][..], false), (SERVICE_CONTRACT, true)] {
             let mut context = service_context(None);
             context.request.payload = bmux_plugin_sdk::service_contract::encode(
                 "theme-state",
@@ -3212,11 +3209,17 @@ mod tests {
                 &context.request.payload,
             )
             .unwrap();
-            let result = adapter.invoke(checked_invocation(&context), context).await;
+            let call =
+                bmux_plugin_sdk::author::Call::from_service(checked_invocation(&context), &context)
+                    .with_bound_host(Some(routed_services(
+                        bmux_plugin::test_support::test_service_router(),
+                    )));
+            let result = control_contract::theme_state::v1::dispatch(&plugin, call, context).await;
             assert_eq!(result.is_ok(), accepted, "{result:?}");
             assert_eq!(
-                calls.load(std::sync::atomic::Ordering::SeqCst),
-                expected_calls
+                calls.load(std::sync::atomic::Ordering::SeqCst) > 0,
+                accepted,
+                "only an accepted frame reaches the provider"
             );
             if let Ok(response) = result {
                 assert!(response.error.is_none(), "{:?}", response.error);
@@ -3370,27 +3373,242 @@ mod tests {
         assert_eq!(selected_index(&catalog, CONFIGURED_SELECTION), 0);
     }
 
-    fn selected_test_services() -> bmux_plugin_sdk::PluginHostServices {
-        bmux_plugin_sdk::PluginHostServices::new(
-            // This fixture implements the SDK's by-value error callback ABI.
-            #[allow(clippy::result_large_err)]
-            |request| {
-                let router = bmux_plugin::test_support::test_service_router().ok_or_else(|| {
-                    bmux_plugin_sdk::PluginError::ServiceProtocol {
-                        details: "test service router not installed".into(),
+    /// The host a provider body gets for a call made from `context` now: its
+    /// caller, settings and connection, and services routed to the router
+    /// installed on this thread.
+    pub fn host(context: &NativeServiceContext) -> ThemeHost {
+        ThemeHost {
+            services: routed_services(bmux_plugin::test_support::test_service_router()),
+            caller_client_id: context.caller_client_id,
+            settings: context.settings.clone(),
+            connection: context.connection.clone(),
+        }
+    }
+
+    impl ThemeHostContext for NativeServiceContext {
+        fn settings_value(&self) -> Option<&bmux_toml::Value> {
+            self.settings.as_ref()
+        }
+
+        fn connection_info(&self) -> &HostConnectionInfo {
+            &self.connection
+        }
+    }
+
+    /// The host a body gets for a call routed through `context`'s own
+    /// host services.
+    pub fn command_host(context: &NativeCommandContext) -> ThemeHost {
+        ThemeHost {
+            services: context.host_service_port.clone().unwrap_or_else(|| {
+                routed_services(bmux_plugin::test_support::test_service_router())
+            }),
+            caller_client_id: context.caller_client_id,
+            settings: context.settings.clone(),
+            connection: context.connection.clone(),
+        }
+    }
+
+    /// `.now()` runs an async body to completion from a synchronous test.
+    pub trait Now: std::future::Future + Sized {
+        fn now(self) -> Self::Output {
+            block(self)
+        }
+    }
+    impl<F: std::future::Future> Now for F {}
+
+    /// Run an async body to completion from a synchronous test.
+    pub fn block<F: std::future::Future>(future: F) -> F::Output {
+        switchy_async::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(future)
+    }
+
+    fn respond<T: Serialize>(result: Result<T, String>) -> ServiceResponse {
+        result.map_or_else(
+            |error| ServiceResponse::error("provider_failed", error),
+            |value| ServiceResponse::ok(encode_service_message(&value).expect("response")),
+        )
+    }
+
+    impl ThemeView {
+        /// Serve one theme operation on this view state from `context`, the
+        /// way the plugin's providers do once a view is entered.
+        fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
+            block(self.serve(context))
+        }
+
+        // One flat routing table over every operation the view serves.
+        #[allow(clippy::too_many_lines)]
+        async fn serve(&self, context: &NativeServiceContext) -> ServiceResponse {
+            use control_contract::theme_control_v1::client as control;
+            use control_contract::theme_state::client as state;
+            if let Err(error) = self.check_recovery() {
+                return ServiceResponse::error("theme_recovery_required", error);
+            }
+            let host = host(context);
+            let payload = &context.request.payload;
+            macro_rules! request {
+                ($ty:ty) => {
+                    match decode_service_message::<$ty>(payload) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            return ServiceResponse::error("invalid_request", error.to_string());
+                        }
                     }
-                })?;
+                };
+            }
+            let operation = context.request.operation.as_str();
+            match (context.request.service.interface_id.as_str(), operation) {
+                ("theme-control-v1", "set-component-settings") => {
+                    let req = request!(control::SetComponentSettingsRequest);
+                    respond(Ok(self
+                        .set_component_settings(
+                            &host,
+                            req.expected_revision,
+                            &req.provider,
+                            &req.json,
+                        )
+                        .await))
+                }
+                ("theme-control-v1", "apply-external-form") => {
+                    let req = request!(control::ApplyExternalFormRequest);
+                    respond(Ok(Self::apply_external_form(
+                        req.expected_revision,
+                        &req.provider,
+                        &req.json,
+                    )))
+                }
+                ("theme-control-v1", "current") => respond(self.current(&host).await),
+                ("theme-control-v1", "begin-preview") => {
+                    let req = request!(control::BeginPreviewRequest);
+                    respond(Ok(self.begin_preview(&host, req.expected_revision).await))
+                }
+                ("theme-control-v1", "renew-preview") => {
+                    let req = request!(control::RenewPreviewRequest);
+                    respond(Ok(self.renew_preview(&host, req.token).await))
+                }
+                ("theme-control-v1", "preview") => {
+                    let req = request!(control::PreviewRequest);
+                    respond(Ok(self
+                        .preview_theme(&host, req.token, &req.selection)
+                        .await))
+                }
+                ("theme-control-v1", "confirm-preview") => {
+                    let req = request!(control::ConfirmPreviewRequest);
+                    respond(Ok(self
+                        .confirm_preview(&host, req.token, req.selection)
+                        .await))
+                }
+                ("theme-control-v1", "cancel-preview") => {
+                    let req = request!(control::CancelPreviewRequest);
+                    respond(Ok(self.cancel_preview(&host, req.token).await))
+                }
+                ("theme-control-v1", "refresh") => {
+                    let req = request!(control::RefreshRequest);
+                    respond(Ok(self
+                        .refresh_live_theme(&host, req.expected_revision)
+                        .await))
+                }
+                ("theme-control-v1", "select") => {
+                    let req = request!(control::SelectRequest);
+                    respond(Ok(self
+                        .select_live_theme(&host, req.expected_revision, req.selection)
+                        .await))
+                }
+                ("theme-state", "active-appearance") => respond(
+                    active_runtime_appearance(&host)
+                        .map(control_contract::theme_state::Appearance::from)
+                        .ok_or_else(|| "active theme was not found".to_string()),
+                ),
+                ("theme-state", "active-appearance-for-cwd") => {
+                    let req = request!(state::ActiveAppearanceForCwdRequest);
+                    respond(
+                        active_runtime_appearance_for_cwd(&host, &req.cwd)
+                            .map(control_contract::theme_state::Appearance::from)
+                            .ok_or_else(|| "active theme was not found for cwd".to_string()),
+                    )
+                }
+                ("theme-state", "active-appearance-for-scope") => {
+                    let req = request!(state::ActiveAppearanceForScopeRequest);
+                    let target = ConfigScopeTarget {
+                        name: req.scope,
+                        attributes: req.attributes,
+                    };
+                    respond(
+                        active_runtime_appearance_for_scope(&host, target)
+                            .map(control_contract::theme_state::Appearance::from)
+                            .ok_or_else(|| "active theme was not found for scope".to_string()),
+                    )
+                }
+                (interface, operation) => ServiceResponse::error(
+                    "unsupported_operation",
+                    format!("{interface}/{operation}"),
+                ),
+            }
+        }
+    }
+
+    fn selected_test_services() -> bmux_plugin_sdk::PluginHostServices {
+        routed_services(bmux_plugin::test_support::test_service_router())
+    }
+
+    /// Host services routed to `captured`, else to the router installed on
+    /// the calling thread. Provider bodies run synchronous host work on the
+    /// blocking pool, where no thread-local router is installed, so the host
+    /// a test hands a provider captures the router it installed.
+    pub fn routed_services(
+        captured: Option<TestServiceRouter>,
+    ) -> bmux_plugin_sdk::PluginHostServices {
+        // The test router ABI returns PluginError by value.
+        #[allow(clippy::result_large_err)]
+        let route = Arc::new(
+            move |capability: &str,
+                  kind: ServiceKind,
+                  interface: &str,
+                  operation: &str,
+                  payload: Vec<u8>| {
+                let router = captured
+                    .clone()
+                    .or_else(bmux_plugin::test_support::test_service_router)
+                    .ok_or_else(|| bmux_plugin_sdk::PluginError::ServiceProtocol {
+                        details: "test service router not installed".into(),
+                    })?;
                 router(
                     "bmux.theme",
                     None,
-                    request.capability,
-                    request.kind,
-                    request.interface,
-                    request.operation,
-                    request.payload.to_vec(),
+                    capability,
+                    kind,
+                    interface,
+                    operation,
+                    payload,
                 )
             },
-        )
+        );
+        let synchronous = Arc::clone(&route);
+        bmux_plugin_sdk::PluginHostServices::new(move |request| {
+            synchronous(
+                request.capability,
+                request.kind,
+                request.interface,
+                request.operation,
+                request.payload.to_vec(),
+            )
+        })
+        // Generated clients call through the asynchronous route.
+        .with_async(move |request| {
+            let route = Arc::clone(&route);
+            Box::pin(async move {
+                route(
+                    &request.capability,
+                    request.kind,
+                    &request.interface,
+                    &request.operation,
+                    request.payload,
+                )
+            })
+        })
     }
 
     #[switchy_async::test]
@@ -3731,9 +3949,13 @@ mod tests {
             config_dir_candidates: Vec::new(),
         })
         .expect("encode");
-        let error =
-            execute_theme_extension_apply(&picker_context(), "bmux.decoration.write", payload)
-                .expect_err("validation must propagate");
+        let error = execute_theme_extension_apply(
+            &command_host(&picker_context()),
+            "bmux.decoration.write",
+            payload,
+        )
+        .now()
+        .expect_err("validation must propagate");
         assert!(error.contains("invalid Lua"));
     }
 
@@ -3850,7 +4072,7 @@ mod tests {
     #[test]
     fn stale_selection_revision_is_rejected_before_effects() {
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 4,
                     selection: ThemeSelection::Configured,
@@ -3864,18 +4086,20 @@ mod tests {
             })),
             ..ThemePlugin::default()
         };
-        let result = plugin.select_live_theme(
-            &service_context(None),
-            3,
-            ThemeSelection::Preset {
-                name: "hacker".into(),
-            },
-        );
+        let result = plugin
+            .select_live_theme(
+                &host(&service_context(None)),
+                3,
+                ThemeSelection::Preset {
+                    name: "hacker".into(),
+                },
+            )
+            .now();
         assert_eq!(result.expect_err("stale revision"), "stale theme revision");
         assert_eq!(
             plugin
                 .selection
-                .lock()
+                .try_lock()
                 .expect("state")
                 .as_ref()
                 .expect("snapshot")
@@ -3895,7 +4119,7 @@ mod tests {
         )
         .expect("theme");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 4,
                     selection: ThemeSelection::Configured,
@@ -3922,17 +4146,18 @@ mod tests {
         assert!(
             plugin
                 .select_live_theme(
-                    &context,
+                    &host(&context),
                     4,
                     ThemeSelection::Preset {
                         name: "hacker".into()
                     }
                 )
+                .now()
                 .is_err()
         );
         let live = plugin
             .selection
-            .lock()
+            .try_lock()
             .expect("state")
             .clone()
             .expect("live");
@@ -3956,7 +4181,7 @@ mod tests {
         )
         .expect("original");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 4,
                     selection: ThemeSelection::Preset {
@@ -3982,7 +4207,10 @@ mod tests {
             >(()))
         });
         let _router = install_test_service_router(checked_test_router(router));
-        let snapshot = plugin.refresh_live_theme(&context, 4).expect("refresh");
+        let snapshot = plugin
+            .refresh_live_theme(&host(&context), 4)
+            .now()
+            .expect("refresh");
         assert_eq!(snapshot.revision, 5);
         assert_eq!(
             snapshot.selection,
@@ -3992,12 +4220,12 @@ mod tests {
         );
         let live = plugin
             .selection
-            .lock()
+            .try_lock()
             .expect("state")
             .clone()
             .expect("live");
         assert_eq!(live.resolved.appearance.foreground, "#112233");
-        assert!(plugin.refresh_live_theme(&context, 4).is_err());
+        assert!(plugin.refresh_live_theme(&host(&context), 4).now().is_err());
     }
 
     #[test]
@@ -4019,7 +4247,7 @@ mod tests {
         )
         .expect("original");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 1,
                     selection: ThemeSelection::Configured,
@@ -4037,11 +4265,12 @@ mod tests {
         });
         let _router = install_test_service_router(checked_test_router(router));
         plugin
-            .refresh_live_theme(&context, 1)
+            .refresh_live_theme(&host(&context), 1)
+            .now()
             .expect("refresh fallback");
         let live = plugin
             .selection
-            .lock()
+            .try_lock()
             .expect("state")
             .clone()
             .expect("live");
@@ -4049,7 +4278,7 @@ mod tests {
         assert_eq!(live.snapshot.selection, ThemeSelection::Configured);
         assert_eq!(
             plugin
-                .current_settings(&context)
+                .current_settings(&host(&context))
                 .expect("refreshed settings")
                 .appearance_themes,
             vec!["hacker"]
@@ -4073,26 +4302,31 @@ mod tests {
         context.request.service.interface_id = "theme-control-v1".into();
         context.request.operation = "current".into();
         assert!(plugin.invoke_service(&context).error.is_none());
-        let token = plugin.begin_preview(&context, 0).expect("preview");
-        assert!(plugin.begin_preview(&context, 0).is_err());
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("preview");
+        assert!(plugin.begin_preview(&host(&context), 0).now().is_err());
         assert!(
             plugin
-                .select_live_theme(&context, 0, ThemeSelection::Configured)
+                .select_live_theme(&host(&context), 0, ThemeSelection::Configured)
+                .now()
                 .is_err()
         );
-        assert!(plugin.refresh_live_theme(&context, 0).is_err());
+        assert!(plugin.refresh_live_theme(&host(&context), 0).now().is_err());
         context.caller_client_id = Some(
             "00000000-0000-0000-0000-000000000002"
                 .parse()
                 .expect("uuid"),
         );
-        assert!(plugin.cancel_preview(&context, token).is_err());
+        assert!(plugin.cancel_preview(&host(&context), token).now().is_err());
         assert!(
             plugin
-                .preview_theme(&context, token, &ThemeSelection::Configured)
+                .preview_theme(&host(&context), token, &ThemeSelection::Configured)
+                .now()
                 .is_err()
         );
-        assert!(plugin.preview.lock().expect("preview state").is_some());
+        assert!(plugin.preview.try_lock().expect("preview state").is_some());
     }
 
     #[test]
@@ -4112,7 +4346,10 @@ mod tests {
         context.request.service.interface_id = "theme-control-v1".into();
         context.request.operation = "current".into();
         assert!(plugin.invoke_service(&context).error.is_none());
-        let token = plugin.begin_preview(&context, 0).expect("preview");
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("preview");
         let router: TestServiceRouter = Arc::new(|_, _, capability, _, _, _, _| {
             assert_eq!(capability, "bmux.decoration.write");
             encode_service_message(&Ok::<
@@ -4125,12 +4362,13 @@ mod tests {
             name: "hacker".into(),
         };
         plugin
-            .preview_theme(&context, token, &choice)
+            .preview_theme(&host(&context), token, &choice)
+            .now()
             .expect("preview theme");
         assert_eq!(
             plugin
                 .selection
-                .lock()
+                .try_lock()
                 .expect("state")
                 .as_ref()
                 .expect("live")
@@ -4139,18 +4377,24 @@ mod tests {
             0
         );
         let committed = plugin
-            .confirm_preview(&context, token, choice.clone())
+            .confirm_preview(&host(&context), token, choice.clone())
+            .now()
             .expect("confirm");
         assert_eq!(committed.selection, choice);
         assert_eq!(committed.revision, 1);
-        assert!(plugin.preview.lock().expect("preview").is_none());
-        assert!(plugin.confirm_preview(&context, token, choice).is_err());
-        assert!(plugin.cancel_preview(&context, token).is_err());
+        assert!(plugin.preview.try_lock().expect("preview").is_none());
+        assert!(
+            plugin
+                .confirm_preview(&host(&context), token, choice)
+                .now()
+                .is_err()
+        );
+        assert!(plugin.cancel_preview(&host(&context), token).now().is_err());
     }
 
-    #[test]
+    #[switchy_async::test]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
-    fn dropped_picker_guard_cancels_owned_preview() {
+    async fn dropped_picker_guard_cancels_owned_preview() {
         let cancelled = Arc::new(Mutex::new(Vec::new()));
         let observed = cancelled.clone();
         let router: TestServiceRouter =
@@ -4172,6 +4416,14 @@ mod tests {
             transport: PickerTransport::Context(Box::new(picker_context())),
             token: None,
         });
+        // Cleanup runs as a task on this runtime once the test yields.
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            while cancelled.lock().expect("cancelled").is_empty() {
+                bmux_plugin_sdk::rt::yield_now().await;
+            }
+        })
+        .await
+        .expect("cleanup ran");
         assert_eq!(&*cancelled.lock().expect("cancelled"), &[7]);
     }
 
@@ -4194,7 +4446,10 @@ mod tests {
             install_test_service_router(checked_test_router(Arc::new(|_, _, _, _, _, _, _| {
                 encode_service_message(&Ok::<(), String>(()))
             })));
-        let token = plugin.begin_preview(&context, 0).expect("preview");
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("preview");
         drop(checkpoint_router);
         let router: TestServiceRouter = Arc::new(|_, _, _, _, _, _, _| {
             encode_service_message(&Err::<(), _>(
@@ -4204,7 +4459,7 @@ mod tests {
             ))
         });
         let _router = install_test_service_router(checked_test_router(router));
-        assert!(plugin.cancel_preview(&context, token).is_err());
+        assert!(plugin.cancel_preview(&host(&context), token).now().is_err());
         assert!(
             plugin
                 .recovery_required
@@ -4232,7 +4487,10 @@ mod tests {
             install_test_service_router(checked_test_router(Arc::new(|_, _, _, _, _, _, _| {
                 encode_service_message(&Ok::<(), String>(()))
             })));
-        let token = plugin.begin_preview(&context, 0).expect("begin");
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("begin");
         drop(checkpoint_router);
         let calls = Arc::new(Mutex::new(0));
         let observed = calls.clone();
@@ -4263,16 +4521,17 @@ mod tests {
         assert!(
             plugin
                 .preview_theme(
-                    &context,
+                    &host(&context),
                     token,
                     &ThemeSelection::Preset {
                         name: "minimal".into()
                     }
                 )
+                .now()
                 .is_err()
         );
         assert_eq!(*calls.lock().expect("count"), 2);
-        assert!(plugin.preview.lock().expect("preview").is_none());
+        assert!(plugin.preview.try_lock().expect("preview").is_none());
         assert!(
             !plugin
                 .recovery_required
@@ -4295,7 +4554,7 @@ mod tests {
         context.request.service.interface_id = "theme-control-v1".into();
         context.request.operation = "current".into();
         assert!(plugin.invoke_service(&context).error.is_some());
-        assert!(plugin.selection.lock().expect("selection").is_none());
+        assert!(plugin.selection.try_lock().expect("selection").is_none());
         assert!(try_parse_settings(Some(&bmux_toml::Value::String("bad".into()))).is_err());
         assert!(try_parse_settings(None).is_ok());
     }
@@ -4311,13 +4570,15 @@ mod tests {
         assert!(plugin.invoke_service(&context).error.is_none());
         assert_eq!(
             plugin
-                .set_component_settings(&context, 7, "performance", b"{}")
+                .set_component_settings(&host(&context), 7, "performance", b"{}")
+                .now()
                 .expect_err("stale"),
             "stale theme revision"
         );
         assert!(
             plugin
-                .set_component_settings(&context, 0, "unknown", b"{}")
+                .set_component_settings(&host(&context), 0, "unknown", b"{}")
+                .now()
                 .is_err()
         );
     }
@@ -4450,7 +4711,7 @@ mod tests {
         )
         .expect("theme");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 4,
                     selection: ThemeSelection::Preset {
@@ -4481,12 +4742,13 @@ mod tests {
         ));
         assert!(
             plugin
-                .set_component_settings(&context, 4, "performance", br#"{"color":"red"}"#)
+                .set_component_settings(&host(&context), 4, "performance", br#"{"color":"red"}"#)
+                .now()
                 .is_ok()
         );
         let live = plugin
             .selection
-            .lock()
+            .try_lock()
             .expect("state")
             .clone()
             .expect("live");
@@ -4511,7 +4773,7 @@ mod tests {
         )
         .expect("original");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 9,
                     selection: ThemeSelection::Preset {
@@ -4528,10 +4790,10 @@ mod tests {
         let router: TestServiceRouter =
             Arc::new(|_, _, _, _, _, _, _| panic!("invalid refresh must not invoke services"));
         let _router = install_test_service_router(checked_test_router(router));
-        assert!(plugin.refresh_live_theme(&context, 9).is_err());
+        assert!(plugin.refresh_live_theme(&host(&context), 9).now().is_err());
         let retained = plugin
             .selection
-            .lock()
+            .try_lock()
             .expect("selection")
             .clone()
             .expect("live");
@@ -4555,7 +4817,7 @@ mod tests {
         )
         .expect("default");
         assert!(!original.plugins.contains_key("bmux.decoration"));
-        let preview = ThemePreview {
+        let _preview = ThemePreview {
             displayed: original.clone(),
             token: 1,
             owner: "owner".into(),
@@ -4584,7 +4846,7 @@ mod tests {
                 >(()))
             });
         let _router = install_test_service_router(checked_test_router(router));
-        restore_preview_checkpoint(&service_context(None), &preview, &[]).expect("restore");
+        block(restore_preview_checkpoint(&host(&service_context(None)))).expect("restore");
         assert_eq!(*calls.lock().expect("calls"), 1);
     }
 
@@ -4616,19 +4878,23 @@ mod tests {
         });
         let _router = install_test_service_router(checked_test_router(router));
         assert!(plugin.invoke_service(&context).error.is_none());
-        let token = plugin.begin_preview(&context, 0).expect("begin");
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("begin");
         assert!(
             plugin
                 .confirm_preview(
-                    &context,
+                    &host(&context),
                     token,
                     ThemeSelection::Preset {
                         name: "minimal".into()
                     }
                 )
+                .now()
                 .is_err()
         );
-        assert!(plugin.preview.lock().expect("preview").is_none());
+        assert!(plugin.preview.try_lock().expect("preview").is_none());
         assert!(
             plugin
                 .recovery_required
@@ -4637,7 +4903,7 @@ mod tests {
         assert_eq!(
             plugin
                 .selection
-                .lock()
+                .try_lock()
                 .expect("state")
                 .as_ref()
                 .expect("live")
@@ -4689,24 +4955,28 @@ mod tests {
         );
         let _router = install_test_service_router(checked_test_router(router));
         assert!(plugin.invoke_service(&context).error.is_none());
-        let token = plugin.begin_preview(&context, 0).expect("begin");
+        let token = plugin
+            .begin_preview(&host(&context), 0)
+            .now()
+            .expect("begin");
         assert!(
             plugin
                 .confirm_preview(
-                    &context,
+                    &host(&context),
                     token,
                     ThemeSelection::Preset {
                         name: "minimal".into()
                     }
                 )
+                .now()
                 .is_err()
         );
         assert_eq!(*restored.lock().expect("restored"), 1);
-        assert!(plugin.preview.lock().expect("preview").is_none());
+        assert!(plugin.preview.try_lock().expect("preview").is_none());
         assert_eq!(
             plugin
                 .selection
-                .lock()
+                .try_lock()
                 .expect("state")
                 .as_ref()
                 .expect("live")
@@ -4726,7 +4996,7 @@ mod tests {
         )
         .expect("theme");
         let plugin = ThemePlugin {
-            selection: std::sync::Mutex::new(Some(LiveTheme {
+            selection: switchy_async::sync::Mutex::new(Some(LiveTheme {
                 snapshot: control_contract::theme_control_v1::Snapshot {
                     revision: 8,
                     selection: ThemeSelection::Configured,
@@ -4739,14 +5009,13 @@ mod tests {
             Arc::new(|_, _, _, _, _, _, _| panic!("stale form must not invoke services"));
         let _router = install_test_service_router(checked_test_router(router));
         assert_eq!(
-            ThemePlugin::apply_external_form(&service_context(None), 7, "performance", b"{}")
-                .expect_err("stale form"),
+            ThemePlugin::apply_external_form(7, "performance", b"{}").expect_err("stale form"),
             "provider has no caller-scoped settings contract"
         );
         assert_eq!(
             plugin
                 .selection
-                .lock()
+                .try_lock()
                 .expect("state")
                 .as_ref()
                 .expect("live")
@@ -5070,7 +5339,13 @@ mod tests {
             ]),
         )));
 
-        apply_configured_theme_extensions(&context);
+        apply_configured_theme_extensions(&ThemeHost {
+            services: routed_services(bmux_plugin::test_support::test_service_router()),
+            caller_client_id: None,
+            settings: context.settings,
+            connection: context.connection,
+        })
+        .now();
 
         let extension_toml = {
             let applied = applied.lock().expect("applied extensions lock should hold");

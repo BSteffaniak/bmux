@@ -1,5 +1,7 @@
 use super::*;
+use crate::tests::{block, host};
 use bmux_plugin::test_support::{TestServiceRouter, install_test_service_router};
+use bmux_plugin_sdk::{NativeServiceContext, ServiceResponse};
 use bmux_plugin_sdk::{decode_service_message, encode_service_message};
 
 type Preferences = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
@@ -69,9 +71,32 @@ fn invoke<T: serde::Serialize, R: serde::de::DeserializeOwned>(
     context.request.service.interface_id = interface.into();
     context.request.operation = operation.into();
     context.request.payload = encode_service_message(request).expect("request");
-    let response = plugin.invoke_service(&context);
+    let response = block(serve(plugin, context));
     assert!(response.error.is_none(), "{:?}", response.error);
     decode_service_message(&response.payload).expect("response")
+}
+
+/// Serve one invocation through the generated dispatch of the interface it
+/// names, as the host does for an activation handed `context`'s settings and
+/// connection roots.
+async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceResponse {
+    plugin.bind_roots_for_test(context.settings.clone(), context.connection.clone());
+    let services = crate::tests::routed_services(bmux_plugin::test_support::test_service_router());
+    let call = Call::from_service(
+        bmux_plugin_sdk::PluginCallContext {
+            callback_execution: None,
+            invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+            cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+            host_services: Some(services),
+        },
+        &context,
+    );
+    let result = if context.request.service.interface_id == "theme-state" {
+        control_contract::theme_state::v1::dispatch(plugin, call, context).await
+    } else {
+        control_contract::theme_control_v1::v1::dispatch(plugin, call, context).await
+    };
+    result.unwrap_or_else(|error| author::error_response(&error))
 }
 
 fn current(
@@ -112,40 +137,41 @@ fn owners_preview_cancel_and_close_are_isolated() {
     current(&plugin, &b);
     select(&plugin, &a, 0, "hacker");
     select(&plugin, &b, 0, "minimal");
-    let av = plugin.view(&a).expect("a");
-    let bv = plugin.view(&b).expect("b");
-    let at = av.state.begin_preview(&a, 1).expect("a preview");
-    let bt = bv.state.begin_preview(&b, 1).expect("b preview");
+    let av = plugin.view(&host(&a)).expect("a");
+    let bv = plugin.view(&host(&b)).expect("b");
+    let at = block(av.state.begin_preview(&host(&a), 1)).expect("a preview");
+    let bt = block(bv.state.begin_preview(&host(&b), 1)).expect("b preview");
     assert_ne!(at, bt);
-    av.state
-        .preview_theme(
-            &a,
-            at,
-            &ThemeSelection::Preset {
-                name: "minimal".into(),
-            },
-        )
-        .expect("preview");
-    bv.state
-        .preview_theme(
-            &b,
-            bt,
-            &ThemeSelection::Preset {
-                name: "hacker".into(),
-            },
-        )
-        .expect("preview");
-    assert!(bv.state.cancel_preview(&b, at).is_err());
-    av.state.cancel_preview(&a, at).expect("cancel");
+    block(av.state.preview_theme(
+        &host(&a),
+        at,
+        &ThemeSelection::Preset {
+            name: "minimal".into(),
+        },
+    ))
+    .expect("preview");
+    block(bv.state.preview_theme(
+        &host(&b),
+        bt,
+        &ThemeSelection::Preset {
+            name: "hacker".into(),
+        },
+    ))
+    .expect("preview");
+    assert!(block(bv.state.cancel_preview(&host(&b), at)).is_err());
+    block(av.state.cancel_preview(&host(&a), at)).expect("cancel");
     assert_eq!(
-        av.effective().expect("a effective").appearance.foreground,
+        block(av.effective())
+            .expect("a effective")
+            .appearance
+            .foreground,
         "#39ff14"
     );
     av.close();
     assert!(av.closed.load(std::sync::atomic::Ordering::Acquire));
     assert!(!bv.closed.load(std::sync::atomic::Ordering::Acquire));
-    assert!(bv.state.preview.lock().expect("b preview").is_some());
-    bv.state.cancel_preview(&b, bt).expect("cancel b");
+    assert!(bv.state.preview.try_lock().expect("b preview").is_some());
+    block(bv.state.cancel_preview(&host(&b), bt)).expect("cancel b");
     assert_eq!(current(&plugin, &b).revision, 1);
     assert_eq!(*writes.lock().expect("writes"), 0);
 }
@@ -159,17 +185,17 @@ fn explicit_default_overrides_legacy_policy_only_for_new_and_reset_views() {
     let a = context(1);
     current(&plugin, &a);
     select(&plugin, &a, 0, "minimal");
-    let default = plugin.default_snapshot(&a).expect("default");
+    let default = default_snapshot(&plugin.default, &host(&a)).expect("default");
     assert_eq!(default.selection, ThemeSelection::Configured);
-    plugin
-        .select_default(
-            &a,
-            0,
-            ThemeSelection::Preset {
-                name: "hacker".into(),
-            },
-        )
-        .expect("save default");
+    select_default(
+        &plugin.default,
+        &host(&a),
+        0,
+        ThemeSelection::Preset {
+            name: "hacker".into(),
+        },
+    )
+    .expect("save default");
     assert_eq!(
         current(&plugin, &a).selection,
         ThemeSelection::Preset {
@@ -178,7 +204,9 @@ fn explicit_default_overrides_legacy_policy_only_for_new_and_reset_views() {
     );
     assert_eq!(
         current(&plugin, &context(2)).selection,
-        plugin.default_snapshot(&a).expect("default").selection
+        default_snapshot(&plugin.default, &host(&a))
+            .expect("default")
+            .selection
     );
     let reset: Result<control_contract::theme_control_v1::Snapshot, String> = invoke(
         &plugin,
@@ -217,11 +245,7 @@ fn reset_preserves_configured_split_composition() {
             .expect("settings"),
     );
     current(&plugin, &a);
-    let expected = plugin
-        .view(&a)
-        .expect("view")
-        .effective()
-        .expect("baseline");
+    let expected = block(plugin.view(&host(&a)).expect("view").effective()).expect("baseline");
     select(&plugin, &a, 0, "minimal");
     let reset: Result<control_contract::theme_control_v1::Snapshot, String> = invoke(
         &plugin,
@@ -233,11 +257,7 @@ fn reset_preserves_configured_split_composition() {
         },
     );
     assert_eq!(reset.expect("reset").selection, ThemeSelection::Configured);
-    let actual = plugin
-        .view(&a)
-        .expect("view")
-        .effective()
-        .expect("effective");
+    let actual = block(plugin.view(&host(&a)).expect("view").effective()).expect("effective");
     assert_eq!(actual.appearance, expected.appearance);
     assert_eq!(actual.plugins, expected.plugins);
     assert_eq!(*writes.lock().expect("writes"), 0);
@@ -298,20 +318,19 @@ fn scope_tracks_latest_baseline_beneath_selection_and_preview() {
     );
     assert_eq!(reset.expect("reset").selection, ThemeSelection::Configured);
     assert_eq!(cwd_query(&b_dir).foreground, "#d8e8ff");
-    let v = plugin.view(&c).expect("view");
-    let token = v.state.begin_preview(&c, 2).expect("preview");
-    v.state
-        .preview_theme(
-            &c,
-            token,
-            &ThemeSelection::Preset {
-                name: "minimal".into(),
-            },
-        )
-        .expect("preview");
+    let v = plugin.view(&host(&c)).expect("view");
+    let token = block(v.state.begin_preview(&host(&c), 2)).expect("preview");
+    block(v.state.preview_theme(
+        &host(&c),
+        token,
+        &ThemeSelection::Preset {
+            name: "minimal".into(),
+        },
+    ))
+    .expect("preview");
     cwd_query(&a_dir);
-    assert!(v.state.preview.lock().expect("preview").is_some());
-    v.state.cancel_preview(&c, token).expect("cancel");
+    assert!(v.state.preview.try_lock().expect("preview").is_some());
+    block(v.state.cancel_preview(&host(&c), token)).expect("cancel");
     let reset: Result<control_contract::theme_control_v1::Snapshot, String> = invoke(
         &plugin,
         &c,
@@ -452,18 +471,16 @@ fn publication_is_private_cached_and_close_cannot_reretain() {
         .expect("global")
         .0;
     assert_eq!(*global, sentinel);
-    let view = plugin.view(&a).expect("view");
+    let view = plugin.view(&host(&a)).expect("view");
     std::thread::scope(|scope| {
-        let operation = view.operation.lock().expect("operation");
+        // A delivery in flight holds the publication lock; close waits for it.
+        let delivering = view.published.lock().expect("published");
         let closing = Arc::clone(&view);
         let close = scope.spawn(move || closing.close());
-        view.publish();
-        drop(operation);
+        drop(delivering);
         close.join().expect("close");
     });
-    let operation = view.operation.lock().expect("operation");
-    view.publish();
-    drop(operation);
+    block(view.publish());
     assert!(
         !capture
             .values
@@ -482,9 +499,9 @@ fn neutral_liveness_retires_without_clients_plugin_and_preserves_unknown() {
     let a = context(7);
     let b = context(8);
     let c = context(9);
-    let av = plugin.view(&a).expect("a");
-    let bv = plugin.view(&b).expect("b");
-    let cv = plugin.view(&c).expect("c");
+    let av = plugin.view(&host(&a)).expect("a");
+    let bv = plugin.view(&host(&b)).expect("b");
+    let cv = plugin.view(&host(&c)).expect("c");
     let capture = Capture::default();
     capture.liveness.lock().expect("liveness").extend([
         (a.caller_client_id.expect("a"), false),

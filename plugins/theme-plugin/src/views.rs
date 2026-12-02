@@ -1,20 +1,32 @@
 //! Attachment-local ownership. The default is a preference, never a live view.
 use super::{
     ActiveThemeSource, ConfigScopeTarget, DetachTask, LiveTheme, NativeCommandContext,
-    NativeLifecycleContext, NativeServiceContext, PluginCommandError, ResolvedTheme,
-    ServiceResponse, ThemeSelection, ThemeView, active_theme_stack, control_contract,
-    load_theme_catalog, picker_selection_name, resolve_live_selection,
+    PluginCommandError, ResolvedTheme, ThemeHost, ThemeSelection, ThemeView, active_theme_stack,
+    control_contract, load_theme_catalog, picker_selection_name, resolve_live_selection,
     scoped_theme_settings_for_target, try_parse_settings,
 };
 use bmux_plugin::HostRuntimeApi;
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::HostConnectionInfo;
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
+use control_contract::provides::theme_state::v1::ThemeState;
+use control_contract::theme_control_v1::Snapshot;
+use control_contract::theme_state::Appearance;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+/// The plugin settings and connection roots an activation was handed; every
+/// provider body resolves themes with them.
+#[derive(Clone)]
+struct ActivationRoots {
+    settings: Option<bmux_toml::Value>,
+    connection: HostConnectionInfo,
+}
 
 #[derive(Default)]
 pub struct ThemePlugin {
     views: Arc<Mutex<BTreeMap<String, Arc<View>>>>,
-    default: Mutex<Option<control_contract::theme_control_v1::Snapshot>>,
+    default: Arc<Mutex<Option<Snapshot>>>,
     detach_task: Mutex<Option<DetachTask>>,
     preview_sequence: Arc<std::sync::atomic::AtomicU64>,
     events: std::sync::RwLock<Option<Arc<bmux_plugin::EventBus>>>,
@@ -23,6 +35,7 @@ pub struct ThemePlugin {
     /// host's wire sink when no explicit runtime sink was composed. `None`
     /// before activation; never a process-wide registry.
     states: std::sync::RwLock<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
+    roots: std::sync::RwLock<Option<ActivationRoots>>,
 }
 
 fn slot_mut<T>(
@@ -33,13 +46,17 @@ fn slot_mut<T>(
 }
 
 struct View {
-    // Serializes initialization, mutation, expiry, and effective queries for this view only.
-    operation: Mutex<()>,
+    // Serializes initialization, mutation, expiry, and effective queries for
+    // this view only, across the decoration calls they make.
+    operation: Arc<switchy_async::sync::Mutex<()>>,
     state: ThemeView,
-    context: NativeServiceContext,
+    /// The view owner's first call: expiry restores its preview through it.
+    host: ThemeHost,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
     closed: std::sync::atomic::AtomicBool,
+    /// The last appearance delivered; its lock also orders delivery against
+    /// [`View::close`], so a closed view is never retained again.
     published: Mutex<Option<super::RuntimeAppearance>>,
     explicit: std::sync::atomic::AtomicBool,
     scope: Mutex<Option<ConfigScopeTarget>>,
@@ -62,15 +79,10 @@ impl ThemePlugin {
         events: Arc<bmux_plugin::EventBus>,
         sink: Arc<dyn bmux_plugin_sdk::WireEventSink>,
     ) -> Self {
-        Self {
-            views: Arc::default(),
-            default: Mutex::default(),
-            detach_task: Mutex::default(),
-            preview_sequence: Arc::default(),
-            events: std::sync::RwLock::new(Some(events)),
-            sink: Some(sink),
-            states: std::sync::RwLock::default(),
-        }
+        let mut plugin = Self::default();
+        plugin.events = std::sync::RwLock::new(Some(events));
+        plugin.sink = Some(sink);
+        plugin
     }
 
     fn selected_sink(&self) -> Option<Arc<dyn bmux_plugin_sdk::WireEventSink>> {
@@ -79,44 +91,55 @@ impl ThemePlugin {
             .or_else(|| host_wire_sink(self.states().as_deref()))
     }
 
-    pub(super) fn command_impl(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        if context.caller_client_id.is_none() {
-            return Err(PluginCommandError::unavailable(
-                "theme command requires an attachment; use explicit default control for persistence",
-            ));
-        }
-        bmux_plugin_sdk::route_command!(context, {
-            "pick-theme" => super::pick_theme(context),
-            "refresh-theme" => super::refresh_theme(context),
-            "show-theme" => super::show_theme(context),
+    /// Stand in for the roots an activation hands the plugin.
+    #[cfg(test)]
+    pub(crate) fn bind_roots_for_test(
+        &self,
+        settings: Option<bmux_toml::Value>,
+        connection: HostConnectionInfo,
+    ) {
+        *self.roots.write().expect("roots") = Some(ActivationRoots {
+            settings,
+            connection,
+        });
+    }
+
+    /// The host a provider body runs with: the invocation's services and
+    /// caller, and the activation's settings and connection roots.
+    fn host(&self, cx: &Call) -> author::Result<ThemeHost> {
+        let services = cx.require_host("theme")?.clone();
+        let roots = self
+            .roots
+            .read()
+            .ok()
+            .and_then(|roots| roots.clone())
+            .ok_or_else(|| author::Error::unavailable("theme plugin is not active"))?;
+        Ok(ThemeHost {
+            services,
+            caller_client_id: cx.caller_client_id(),
+            settings: roots.settings,
+            connection: roots.connection,
         })
     }
 
-    fn view(&self, context: &NativeServiceContext) -> Result<Arc<View>, ServiceResponse> {
-        let owner = context
+    fn view(&self, host: &ThemeHost) -> author::Result<Arc<View>> {
+        let owner = host
             .caller_client_id
             .filter(|id| !id.is_nil())
-            .ok_or_else(|| {
-                ServiceResponse::error(
-                    "attachment_required",
-                    "theme operation requires an attachment",
-                )
-            })?
+            .ok_or_else(|| author::Error::failed("theme operation requires an attachment"))?
             .to_string();
-        let mut views = self.views.lock().map_err(|_| {
-            ServiceResponse::error(
-                "theme_state_poisoned",
-                "theme view registry requires recovery",
-            )
-        })?;
+        let mut views = self
+            .views
+            .lock()
+            .map_err(|_| author::Error::failed("theme view registry requires recovery"))?;
         Ok(Arc::clone(views.entry(owner).or_insert_with(|| {
             Arc::new(View {
-                operation: Mutex::new(()),
+                operation: Arc::default(),
                 state: ThemeView {
                     preview_sequence: Arc::clone(&self.preview_sequence),
                     ..ThemeView::default()
                 },
-                context: context.clone(),
+                host: host.clone(),
                 sink: self.selected_sink(),
                 states: self.states(),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -127,82 +150,79 @@ impl ThemePlugin {
         })))
     }
 
-    fn default_snapshot(
+    /// The caller's view, held for this operation: expired previews are
+    /// restored first.
+    async fn enter_view(
         &self,
-        context: &NativeServiceContext,
-    ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        let mut default = self
-            .default
-            .lock()
-            .map_err(|_| "default requires recovery")?;
-        if default.is_none() {
-            let settings = try_parse_settings(context.settings.as_ref())?;
-            let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-
-            *default = Some(control_contract::theme_control_v1::Snapshot {
-                revision: 0,
-                selection: baseline_selection(context, &settings, &catalog)?,
-            });
+        cx: &Call,
+    ) -> author::Result<(
+        Arc<View>,
+        ThemeHost,
+        switchy_async::sync::OwnedMutexGuard<()>,
+    )> {
+        let host = self.host(cx)?;
+        let view = self.view(&host)?;
+        let operation = Arc::clone(&view.operation).lock_owned().await;
+        if view.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(author::Error::failed("theme view is closed"));
         }
-        default
-            .clone()
-            .ok_or_else(|| "default theme not found".into())
+        view.expire().await;
+        Ok((view, host, operation))
     }
 
-    fn select_default(
+    /// [`Self::enter_view`], initialized with the unscoped baseline, for a
+    /// theme-control operation; refused once a rollback failed.
+    async fn enter_control(
         &self,
-        context: &NativeServiceContext,
-        expected: u64,
-        selection: ThemeSelection,
-    ) -> Result<control_contract::theme_control_v1::Snapshot, String> {
-        self.default_snapshot(context)?;
-        let mut default = self
-            .default
-            .lock()
-            .map_err(|_| "default requires recovery")?;
-        let current = default.as_ref().ok_or("default theme not found")?;
-        if current.revision != expected {
-            return Err("stale default revision".into());
-        }
-        let revision = expected
-            .checked_add(1)
-            .ok_or("default revision exhausted")?;
-        let settings = try_parse_settings(context.settings.as_ref())?;
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        // Validate without applying extension/provider state to any attachment.
-        resolve_live_selection(context, &catalog, &selection, &settings)?;
-        let record = super::PersistedThemeSelection {
-            version: 1,
-            preset: match &selection {
-                ThemeSelection::Configured => None,
-                ThemeSelection::Preset { name } => Some(name.clone()),
-            },
-        };
-        context
-            .storage_set(&bmux_plugin_sdk::StorageSetRequest::new(
-                bmux_plugin_sdk::storage_key!("default_theme"),
-                serde_json::to_vec(&record).map_err(|error| error.to_string())?,
-            ))
-            .map_err(|error| error.to_string())?;
-        let snapshot = control_contract::theme_control_v1::Snapshot {
-            revision,
-            selection,
-        };
-        *default = Some(snapshot.clone());
-        drop(default);
-        Ok(snapshot)
+        cx: &Call,
+    ) -> author::Result<(
+        Arc<View>,
+        ThemeHost,
+        switchy_async::sync::OwnedMutexGuard<()>,
+    )> {
+        let (view, host, operation) = self.enter_view(cx).await?;
+        view.initialize(&host, None)
+            .await
+            .map_err(author::Error::failed)?;
+        view.state.check_recovery().map_err(author::Error::failed)?;
+        Ok((view, host, operation))
     }
 
-    fn watch_detach(&self, _context: &NativeLifecycleContext) {
+    /// The caller's effective appearance, or the baseline for a call with
+    /// no attachment.
+    async fn appearance(
+        &self,
+        cx: &Call,
+        target: Option<ConfigScopeTarget>,
+    ) -> author::Result<Appearance> {
+        let host = self.host(cx)?;
+        if host.caller_client_id.is_none() {
+            return host
+                .blocking("theme-baseline-appearance", move |host| {
+                    resolve_baseline_appearance(host, target)
+                })
+                .await
+                .and_then(|result| result)
+                .map_err(author::Error::failed);
+        }
+        let (view, host, _operation) = self.enter_view(cx).await?;
+        view.initialize(&host, target)
+            .await
+            .map_err(author::Error::failed)?;
+        view.publish().await;
+        view.effective()
+            .await
+            .map(|theme| Appearance::from(theme.appearance))
+            .map_err(author::Error::failed)
+    }
+
+    fn watch_detach(&self) {
         let Ok(mut task) = self.detach_task.lock() else {
             return;
         };
-        if task.is_some() {
+        if task.is_some() || !bmux_plugin_sdk::rt::runtime_available() {
             return;
         }
-        let Ok(handle) = switchy_async::runtime::Handle::try_current() else {
-            return;
-        };
         let views = Arc::clone(&self.views);
         let Some(bus) = self.events() else {
             return;
@@ -213,38 +233,378 @@ impl ThemePlugin {
                 &bmux_clients_plugin_api::clients_events::EVENT_KIND,
             )
             .ok();
-        *task = Some(DetachTask(handle.spawn(async move {
-            let mut tick = switchy_async::time::interval(std::time::Duration::from_secs(1));
-            loop {
-                let detached = switchy_async::select! {
-                    _ = tick.tick() => None,
-                    event = async { match events.as_mut() {
-                        Some(events) => events.recv().await,
-                        None => std::future::pending().await,
-                    }} => if let Ok(event) = event { match event.as_ref() {
-                            bmux_clients_plugin_api::clients_events::ClientEvent::Detached { client_id } => Some(client_id.to_string()),
-                            _ => continue,
-                        }
-                    } else { events = bus.subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(&bmux_clients_plugin_api::clients_events::EVENT_KIND).ok(); None }
-                };
-                let mut retired = Vec::new();
-                if let Some(owner) = detached
-                    && let Ok(mut registry) = views.lock()
-                    && let Some(view) = registry.remove(&owner) { retired.push(view); }
-                // Transport liveness works even when the optional clients facade is absent.
-                if let Some(sink) = &sink { retired.extend(retire_disconnected(&views, sink.as_ref())); }
-                let snapshot = if let Ok(registry) = views.lock() {
-                    registry.values().cloned().collect::<Vec<_>>()
-                } else { continue; };
-                // Sink work and per-view synchronization never run under the registry lock.
-                for view in retired { view.close(); }
-                for view in snapshot {
-                    let Ok(_operation) = view.operation.lock() else { continue; };
-                    view.expire();
+        *task = Some(DetachTask(bmux_plugin_sdk::rt::spawn_named(
+            "theme-view-detach",
+            async move {
+                let mut tick =
+                    bmux_plugin_sdk::rt::time::interval(std::time::Duration::from_secs(1));
+                loop {
+                    let detached = switchy_async::select! {
+                        _ = tick.tick() => None,
+                        event = async { match events.as_mut() {
+                            Some(events) => events.recv().await,
+                            None => std::future::pending().await,
+                        }} => if let Ok(event) = event { match event.as_ref() {
+                                bmux_clients_plugin_api::clients_events::ClientEvent::Detached { client_id } => Some(client_id.to_string()),
+                                _ => continue,
+                            }
+                        } else { events = bus.subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(&bmux_clients_plugin_api::clients_events::EVENT_KIND).ok(); None }
+                    };
+                    let mut retired = Vec::new();
+                    if let Some(owner) = detached
+                        && let Ok(mut registry) = views.lock()
+                        && let Some(view) = registry.remove(&owner)
+                    {
+                        retired.push(view);
+                    }
+                    // Transport liveness works even when the optional clients facade is absent.
+                    if let Some(sink) = &sink {
+                        retired.extend(retire_disconnected(&views, sink.as_ref()));
+                    }
+                    let snapshot = if let Ok(registry) = views.lock() {
+                        registry.values().cloned().collect::<Vec<_>>()
+                    } else {
+                        continue;
+                    };
+                    // Sink work and per-view synchronization never run under the registry lock.
+                    for view in retired {
+                        view.close();
+                    }
+                    for view in snapshot {
+                        let _operation = view.operation.lock().await;
+                        view.expire().await;
+                    }
                 }
-            }
-        })));
+            },
+        )));
     }
+}
+
+impl Plugin for ThemePlugin {
+    fn declare(d: &mut Declarations<Self>) {
+        d.provide::<dyn ThemeState>()
+            .provide::<dyn ThemeControlV1>()
+            .commands::<dyn control_contract::Commands>();
+    }
+
+    // Lifecycle hooks are `async fn` by signature; activation only binds the
+    // activation's host mechanisms and starts the detach watcher.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let context = cx.native_with_capabilities();
+        // No lifecycle call applies theme/appearance globally. An explicit
+        // runtime bus wins; otherwise use the bus this activation was handed.
+        if self.events().is_none() {
+            *slot_mut(&self.events)? = bmux_plugin::activation_event_bus(&context);
+        }
+        if self.sink.is_none() {
+            *slot_mut(&self.states)? = Some(bmux_plugin::activation_state_registry(&context));
+        }
+        *slot_mut(&self.roots)? = Some(ActivationRoots {
+            settings: context.settings,
+            connection: context.connection,
+        });
+        self.watch_detach();
+        Ok(())
+    }
+}
+
+/// Theme commands act for the attachment that runs them.
+fn require_attachment(context: &NativeCommandContext) -> Result<(), PluginCommandError> {
+    if context.caller_client_id.is_none() {
+        return Err(PluginCommandError::unavailable(
+            "theme command requires an attachment; use explicit default control for persistence",
+        ));
+    }
+    Ok(())
+}
+
+impl control_contract::Commands for ThemePlugin {
+    async fn pick_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        require_attachment(&context)?;
+        super::pick_theme(cx, context).await
+    }
+
+    async fn show_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        require_attachment(&context)?;
+        super::show_theme(cx, &context).await
+    }
+
+    async fn refresh_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        require_attachment(&context)?;
+        super::refresh_theme(cx).await
+    }
+}
+
+impl ThemeState for ThemePlugin {
+    async fn active_appearance(&self, cx: &Call) -> author::Result<Appearance> {
+        self.appearance(cx, None).await
+    }
+
+    async fn active_appearance_for_cwd(
+        &self,
+        cx: &Call,
+        cwd: String,
+    ) -> author::Result<Appearance> {
+        self.appearance(cx, Some(ConfigScopeTarget::with_cwd("pane", cwd)))
+            .await
+    }
+
+    async fn active_appearance_for_scope(
+        &self,
+        cx: &Call,
+        scope: String,
+        attributes: BTreeMap<String, String>,
+    ) -> author::Result<Appearance> {
+        self.appearance(
+            cx,
+            Some(ConfigScopeTarget {
+                name: scope,
+                attributes,
+            }),
+        )
+        .await
+    }
+}
+
+// Failures keep their messages; the generic `provider_failed` code replaces
+// the hand-picked codes, which no caller inspects. Every operation on a view
+// publishes the view's appearance afterwards, as the hand-routed table did.
+impl ThemeControlV1 for ThemePlugin {
+    async fn apply_external_form(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+        provider: String,
+        json: Vec<u8>,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, _host, _operation) = self.enter_control(cx).await?;
+        let result = ThemeView::apply_external_form(expected_revision, &provider, &json);
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn current_default(&self, cx: &Call) -> author::Result<Snapshot> {
+        let host = self.host(cx)?;
+        let default = Arc::clone(&self.default);
+        host.blocking("theme-current-default", move |host| {
+            default_snapshot(&default, host)
+        })
+        .await
+        .and_then(|result| result)
+        .map_err(author::Error::failed)
+    }
+
+    async fn select_default(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+        selection: ThemeSelection,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let host = self.host(cx)?;
+        let default = Arc::clone(&self.default);
+        host.blocking("theme-select-default", move |host| {
+            select_default(&default, host, expected_revision, selection)
+        })
+        .await
+        .map_err(author::Error::failed)
+    }
+
+    async fn reset_view(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, host, _operation) = self.enter_view(cx).await?;
+        view.initialize(&host, None)
+            .await
+            .map_err(author::Error::failed)?;
+        let result = match view.state.current_settings(&host) {
+            Ok(settings) => match host
+                .blocking("theme-reset-view", move |host| {
+                    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                    baseline_selection(host, &settings, &catalog)
+                })
+                .await
+                .and_then(|result| result)
+            {
+                Ok(selection) => {
+                    view.state
+                        .select_live_theme(&host, expected_revision, selection)
+                        .await
+                }
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        if result.is_ok() {
+            view.explicit
+                .store(false, std::sync::atomic::Ordering::Release);
+            view.publish().await;
+        }
+        Ok(result)
+    }
+
+    async fn current(&self, cx: &Call) -> author::Result<Snapshot> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let current = view
+            .state
+            .current(&host)
+            .await
+            .map_err(author::Error::failed)?;
+        view.publish().await;
+        Ok(current)
+    }
+
+    async fn select(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+        selection: ThemeSelection,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view
+            .state
+            .select_live_theme(&host, expected_revision, selection)
+            .await;
+        Ok(view.settle_explicit(result).await)
+    }
+
+    async fn refresh(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view
+            .state
+            .refresh_live_theme(&host, expected_revision)
+            .await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn begin_preview(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+    ) -> author::Result<Result<u64, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view.state.begin_preview(&host, expected_revision).await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn preview(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+    ) -> author::Result<Result<(), String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view.state.preview_theme(&host, token, &selection).await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn cancel_preview(&self, cx: &Call, token: u64) -> author::Result<Result<(), String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view.state.cancel_preview(&host, token).await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn confirm_preview(
+        &self,
+        cx: &Call,
+        token: u64,
+        selection: ThemeSelection,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view.state.confirm_preview(&host, token, selection).await;
+        Ok(view.settle_explicit(result).await)
+    }
+
+    async fn renew_preview(&self, cx: &Call, token: u64) -> author::Result<Result<(), String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view.state.renew_preview(&host, token).await;
+        view.publish().await;
+        Ok(result)
+    }
+
+    async fn set_component_settings(
+        &self,
+        cx: &Call,
+        expected_revision: u64,
+        provider: String,
+        json: Vec<u8>,
+    ) -> author::Result<Result<Snapshot, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let result = view
+            .state
+            .set_component_settings(&host, expected_revision, &provider, &json)
+            .await;
+        Ok(view.settle_explicit(result).await)
+    }
+}
+
+fn default_snapshot(
+    default: &Mutex<Option<Snapshot>>,
+    host: &ThemeHost,
+) -> Result<Snapshot, String> {
+    let mut default = default.lock().map_err(|_| "default requires recovery")?;
+    if default.is_none() {
+        let settings = try_parse_settings(host.settings.as_ref())?;
+        let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+
+        *default = Some(Snapshot {
+            revision: 0,
+            selection: baseline_selection(host, &settings, &catalog)?,
+        });
+    }
+    default
+        .clone()
+        .ok_or_else(|| "default theme not found".into())
+}
+
+fn select_default(
+    default: &Mutex<Option<Snapshot>>,
+    host: &ThemeHost,
+    expected: u64,
+    selection: ThemeSelection,
+) -> Result<Snapshot, String> {
+    default_snapshot(default, host)?;
+    let mut default = default.lock().map_err(|_| "default requires recovery")?;
+    let current = default.as_ref().ok_or("default theme not found")?;
+    if current.revision != expected {
+        return Err("stale default revision".into());
+    }
+    let revision = expected
+        .checked_add(1)
+        .ok_or("default revision exhausted")?;
+    let settings = try_parse_settings(host.settings.as_ref())?;
+    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    // Validate without applying extension/provider state to any attachment.
+    resolve_live_selection(host, &catalog, &selection, &settings)?;
+    let record = super::PersistedThemeSelection {
+        version: 1,
+        preset: match &selection {
+            ThemeSelection::Configured => None,
+            ThemeSelection::Preset { name } => Some(name.clone()),
+        },
+    };
+    host.storage_set(&bmux_plugin_sdk::StorageSetRequest::new(
+        bmux_plugin_sdk::storage_key!("default_theme"),
+        serde_json::to_vec(&record).map_err(|error| error.to_string())?,
+    ))
+    .map_err(|error| error.to_string())?;
+    let snapshot = Snapshot {
+        revision,
+        selection,
+    };
+    *default = Some(snapshot.clone());
+    drop(default);
+    Ok(snapshot)
 }
 
 // Snapshot before consulting the sink: no transport calls under the registry lock.
@@ -263,7 +623,7 @@ fn retire_disconnected(
     let disconnected = snapshot
         .into_iter()
         .filter(|(_, view)| {
-            view.context
+            view.host
                 .caller_client_id
                 .is_some_and(|owner| sink.is_connected(owner) == Some(false))
         })
@@ -300,75 +660,98 @@ impl View {
             .clone()
             .or_else(|| host_wire_sink(self.states.as_deref()))
     }
-    fn publish(&self) {
+
+    /// Publish the view's appearance, then return `result`, marking the
+    /// selection explicit when a mutation succeeded (rejected mutations do
+    /// not pin a baseline).
+    async fn settle_explicit<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        if result.is_ok() {
+            self.explicit
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.publish().await;
+        result
+    }
+
+    async fn publish(&self) {
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let result = self.effective().and_then(|theme| {
-            let mut published = self
-                .published
-                .lock()
-                .map_err(|_| "appearance publication cache poisoned")?;
-            if published.as_ref() == Some(&theme.appearance) {
-                return Ok(());
-            }
-            let payload =
-                serde_json::to_vec(&theme.appearance).map_err(|error| error.to_string())?;
-            let sink = self
-                .selected_sink()
-                .ok_or("targeted appearance delivery unavailable")?;
-            sink.publish_retained_to(
-                self.context.caller_client_id.ok_or("attachment required")?,
-                super::RUNTIME_APPEARANCE_STATE_KIND.as_str().to_string(),
-                payload,
-            )
-            .map_err(|error| error.to_string())?;
-            *published = Some(theme.appearance);
-            drop(published);
-            Ok(())
-        });
+        let result = match self.effective().await {
+            Ok(theme) => self.deliver(theme.appearance),
+            Err(error) => Err(error),
+        };
         if let Err(error) = result {
             switchy_log::warn!(%error, "private appearance delivery failed; authoritative state remains queryable");
         }
     }
 
+    fn deliver(&self, appearance: super::RuntimeAppearance) -> Result<(), String> {
+        let mut published = self
+            .published
+            .lock()
+            .map_err(|_| "appearance publication cache poisoned")?;
+        // Checked under the publication lock, which `close` takes too.
+        if self.closed.load(std::sync::atomic::Ordering::Acquire)
+            || published.as_ref() == Some(&appearance)
+        {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&appearance).map_err(|error| error.to_string())?;
+        let sink = self
+            .selected_sink()
+            .ok_or("targeted appearance delivery unavailable")?;
+        sink.publish_retained_to(
+            self.host.caller_client_id.ok_or("attachment required")?,
+            super::RUNTIME_APPEARANCE_STATE_KIND.as_str().to_string(),
+            payload,
+        )
+        .map_err(|error| error.to_string())?;
+        *published = Some(appearance);
+        drop(published);
+        Ok(())
+    }
+
     fn close(&self) {
-        // Serialize clear after any in-flight publish, preventing late re-retention.
-        let Ok(_operation) = self.operation.lock() else {
-            return;
-        };
+        // Serialize clear after any in-flight delivery, preventing late re-retention.
+        let published = self
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
-        if let (Some(sink), Some(owner)) = (self.selected_sink(), self.context.caller_client_id)
+        if let (Some(sink), Some(owner)) = (self.selected_sink(), self.host.caller_client_id)
             && let Err(error) =
                 sink.clear_retained_to(owner, super::RUNTIME_APPEARANCE_STATE_KIND.as_str())
         {
             switchy_log::warn!(%error, "private appearance cleanup failed");
         }
+        drop(published);
     }
 
-    fn initialize(
+    async fn initialize(
         &self,
-        context: &NativeServiceContext,
+        host: &ThemeHost,
         target: Option<ConfigScopeTarget>,
     ) -> Result<(), String> {
-        let mut state = self
-            .state
-            .selection
-            .lock()
-            .map_err(|_| "theme requires recovery")?;
-        let mut scope = self.scope.lock().map_err(|_| "scope requires recovery")?;
-        let changed = target
-            .as_ref()
-            .is_some_and(|target| scope.as_ref() != Some(target));
+        let mut state = self.state.selection.lock().await;
+        let changed = {
+            let scope = self.scope.lock().map_err(|_| "scope requires recovery")?;
+            target
+                .as_ref()
+                .is_some_and(|target| scope.as_ref() != Some(target))
+        };
         if state.is_some() && !changed {
             return Ok(());
         }
         let revision = state.as_ref().map_or(0, |live| live.snapshot.revision);
-        let settings = if let Some(target) = target.as_ref() {
-            scoped_theme_settings_for_target(context, target.clone())?
+        let settings = if let Some(target) = target.clone() {
+            host.blocking("theme-scoped-settings", move |host| {
+                scoped_theme_settings_for_target(host, target)
+            })
+            .await??
         } else {
-            try_parse_settings(context.settings.as_ref())?
+            try_parse_settings(host.settings.as_ref())?
         };
         // Latest requested baseline is independent of an explicit/preview overlay.
         *self
@@ -378,44 +761,54 @@ impl View {
             .map_err(|_| "settings require recovery")? =
             Some(bmux_toml::to_value(&settings).map_err(|error| error.to_string())?);
         if target.is_some() {
-            scope.clone_from(&target);
+            self.scope
+                .lock()
+                .map_err(|_| "scope requires recovery")?
+                .clone_from(&target);
         }
         if state.is_some()
             && (self.explicit.load(std::sync::atomic::Ordering::Acquire)
-                || self
-                    .state
-                    .preview
-                    .lock()
-                    .map_err(|_| "preview requires recovery")?
-                    .is_some())
+                || self.state.preview.lock().await.is_some())
         {
             return Ok(());
         }
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        let selection = if self.explicit.load(std::sync::atomic::Ordering::Acquire) {
-            state
-                .as_ref()
-                .ok_or("theme not initialized")?
-                .snapshot
-                .selection
-                .clone()
+        let explicit = if self.explicit.load(std::sync::atomic::Ordering::Acquire) {
+            Some(
+                state
+                    .as_ref()
+                    .ok_or("theme not initialized")?
+                    .snapshot
+                    .selection
+                    .clone(),
+            )
         } else {
-            baseline_selection(context, &settings, &catalog)?
+            None
         };
-        let resolved = resolve_live_selection(context, &catalog, &selection, &settings)?;
+        let settings_value = bmux_toml::to_value(&settings).map_err(|error| error.to_string())?;
+        let (selection, resolved) = host
+            .blocking("theme-initialize", move |host| {
+                let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                let selection = match explicit {
+                    Some(selection) => selection,
+                    None => baseline_selection(host, &settings, &catalog)?,
+                };
+                let resolved = resolve_live_selection(host, &catalog, &selection, &settings)?;
+                Ok::<_, String>((selection, resolved))
+            })
+            .await??;
         super::try_apply_theme_extensions(
-            context,
+            host,
             &resolved,
             &["bmux.decoration".into()],
-            &context.connection.config_dir_candidates,
-        )?;
+            &host.connection.config_dir_candidates,
+        )
+        .await?;
         // Store scoped settings in the view so later mutations use the same baseline.
         *self
             .state
             .refreshed_settings
             .lock()
-            .map_err(|_| "settings require recovery")? =
-            Some(bmux_toml::to_value(&settings).map_err(|error| error.to_string())?);
+            .map_err(|_| "settings require recovery")? = Some(settings_value);
         *state = Some(LiveTheme {
             snapshot: control_contract::theme_control_v1::Snapshot {
                 revision,
@@ -424,31 +817,33 @@ impl View {
             resolved,
         });
         if target.is_some() {
-            *scope = target;
+            *self.scope.lock().map_err(|_| "scope requires recovery")? = target;
         }
-        drop(scope);
         drop(state);
-        self.publish();
+        self.publish().await;
         Ok(())
     }
 
-    fn expire(&self) {
-        let expired = self.state.preview.lock().ok().and_then(|preview| {
-            preview
-                .as_ref()
-                .filter(|preview| std::time::Instant::now() >= preview.expires_at)
-                .map(|preview| preview.token)
-        });
+    async fn expire(&self) {
+        let expired = self
+            .state
+            .preview
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|preview| {
+                (std::time::Instant::now() >= preview.expires_at).then_some(preview.token)
+            });
         if let Some(token) = expired {
-            if let Err(error) = self.state.cancel_preview(&self.context, token) {
+            if let Err(error) = self.state.cancel_preview(&self.host, token).await {
                 switchy_log::warn!(%error, "view preview expiry requires recovery");
             } else {
-                self.publish();
+                self.publish().await;
             }
         }
     }
 
-    fn effective(&self) -> Result<ResolvedTheme, String> {
+    async fn effective(&self) -> Result<ResolvedTheme, String> {
         if self
             .state
             .recovery_required
@@ -456,143 +851,16 @@ impl View {
         {
             return Err("theme view requires recovery".into());
         }
-        let preview = self
-            .state
-            .preview
-            .lock()
-            .map_err(|_| "preview requires recovery")?;
-        if let Some(preview) = preview.as_ref() {
+        if let Some(preview) = self.state.preview.lock().await.as_ref() {
             return Ok(preview.displayed.clone());
         }
-        drop(preview);
         self.state
             .selection
             .lock()
-            .map_err(|_| "theme requires recovery")?
+            .await
             .as_ref()
             .map(|live| live.resolved.clone())
             .ok_or_else(|| "theme not initialized".into())
-    }
-}
-
-impl Plugin for ThemePlugin {
-    fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_command("pick-theme", |_, a0| Self::run_command(a0))
-            .blocking_command("show-theme", |_, a0| Self::run_command(a0))
-            .blocking_command("refresh-theme", |_, a0| Self::run_command(a0))
-            .blocking_services(Self::invoke_service, None);
-    }
-}
-
-impl ThemePlugin {
-    fn activate(
-        &self,
-        context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        // No lifecycle call applies theme/appearance globally. An explicit
-        // runtime bus wins; otherwise use the bus this activation was handed.
-        if self.events().is_none() {
-            *slot_mut(&self.events)? = bmux_plugin::activation_event_bus(context);
-        }
-        if self.sink.is_none() {
-            *slot_mut(&self.states)? = Some(bmux_plugin::activation_state_registry(context));
-        }
-        self.watch_detach(context);
-        Ok(())
-    }
-
-    fn run_command(context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        Self::command_impl(context)
-    }
-
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if context.request.service.interface_id == "theme-control-v1"
-            && matches!(
-                context.request.operation.as_str(),
-                "current-default" | "select-default"
-            )
-        {
-            return bmux_plugin_sdk::route_service!(context, {
-                "theme-control-v1", "current-default" => |_req: (), ctx| {
-                    self.default_snapshot(ctx).map_err(|error| ServiceResponse::error("theme_default_unavailable", error))
-                },
-                "theme-control-v1", "select-default" => |req: control_contract::theme_control_v1::client::SelectDefaultRequest, ctx| {
-                    Ok::<_, ServiceResponse>(self.select_default(ctx, req.expected_revision, req.selection))
-                },
-            });
-        }
-        if context.request.service.interface_id == "theme-state"
-            && context.caller_client_id.is_none()
-        {
-            return baseline_appearance(context);
-        }
-        let view = match self.view(context) {
-            Ok(view) => view,
-            Err(error) => return error,
-        };
-        let Ok(_operation) = view.operation.lock() else {
-            return ServiceResponse::error("theme_recovery_required", "view requires recovery");
-        };
-        if view.closed.load(std::sync::atomic::Ordering::Acquire) {
-            return ServiceResponse::error("attachment_closed", "theme view is closed");
-        }
-        view.expire();
-        let target = match appearance_scope(context) {
-            Ok(target) => target,
-            Err(error) => return error,
-        };
-        if let Err(error) = view.initialize(context, target) {
-            return ServiceResponse::error("theme_not_found", error);
-        }
-        if context.request.service.interface_id == "theme-state" {
-            view.publish();
-            return bmux_plugin_sdk::route_service!(context, {
-                "theme-state", "active-appearance" => |_req: (), _ctx| {
-                    view.effective().map(|theme| control_contract::theme_state::Appearance::from(theme.appearance)).map_err(|error| ServiceResponse::error("theme_not_found", error))
-                },
-                "theme-state", "active-appearance-for-cwd" => |_req: control_contract::theme_state::client::ActiveAppearanceForCwdRequest, _ctx| {
-                    view.effective().map(|theme| control_contract::theme_state::Appearance::from(theme.appearance)).map_err(|error| ServiceResponse::error("theme_not_found", error))
-                },
-                "theme-state", "active-appearance-for-scope" => |_req: control_contract::theme_state::client::ActiveAppearanceForScopeRequest, _ctx| {
-                    view.effective().map(|theme| control_contract::theme_state::Appearance::from(theme.appearance)).map_err(|error| ServiceResponse::error("theme_not_found", error))
-                },
-            });
-        }
-        if context.request.operation == "reset-view" {
-            return bmux_plugin_sdk::route_service!(context, {
-                "theme-control-v1", "reset-view" => |req: control_contract::theme_control_v1::client::ResetViewRequest, ctx| {
-                    let result = view.state.current_settings(ctx).and_then(|settings| {
-                        let catalog = load_theme_catalog(&ctx.connection.config_dir_candidate_paths());
-                        let selection = baseline_selection(ctx, &settings, &catalog)?;
-                        view.state.select_live_theme(ctx, req.expected_revision, selection)
-                    });
-                    if result.is_ok() { view.explicit.store(false, std::sync::atomic::Ordering::Release); view.publish(); }
-                    Ok::<_, ServiceResponse>(result)
-                },
-            });
-        }
-        let explicit = matches!(
-            context.request.operation.as_str(),
-            "select" | "confirm-preview" | "set-component-settings"
-        );
-        let response = view.state.invoke_service(context);
-        if explicit && response.error.is_none() {
-            // Inner result is checked too: rejected mutations do not pin a baseline.
-            if bmux_plugin_sdk::decode_service_message::<
-                Result<control_contract::theme_control_v1::Snapshot, String>,
-            >(&response.payload)
-            .is_ok_and(|result| result.is_ok())
-            {
-                view.explicit
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-        if response.error.is_none() {
-            view.publish();
-        }
-        response
     }
 }
 
@@ -623,14 +891,14 @@ fn explicit_default(
 mod tests;
 
 fn baseline_selection(
-    context: &NativeServiceContext,
+    host: &ThemeHost,
     settings: &super::ThemePluginSettings,
     catalog: &[super::ThemeCatalogEntry],
 ) -> Result<ThemeSelection, String> {
-    if let Some(selection) = explicit_default(context)? {
+    if let Some(selection) = explicit_default(host)? {
         return Ok(selection);
     }
-    let active = active_theme_stack(context, settings, catalog).ok_or("default theme not found")?;
+    let active = active_theme_stack(host, settings, catalog).ok_or("default theme not found")?;
     if active.source == ActiveThemeSource::Persisted {
         ThemeSelection::from_picker_value(&picker_selection_name(&active))
             .ok_or_else(|| "invalid default".into())
@@ -639,31 +907,19 @@ fn baseline_selection(
     }
 }
 
-fn baseline_appearance(context: &NativeServiceContext) -> ServiceResponse {
-    bmux_plugin_sdk::route_service!(context, {
-        "theme-state", "active-appearance" => |_req: (), ctx| { resolve_baseline_appearance(ctx, None) },
-        "theme-state", "active-appearance-for-cwd" => |req: control_contract::theme_state::client::ActiveAppearanceForCwdRequest, ctx| { resolve_baseline_appearance(ctx, Some(ConfigScopeTarget::with_cwd("pane", req.cwd))) },
-        "theme-state", "active-appearance-for-scope" => |req: control_contract::theme_state::client::ActiveAppearanceForScopeRequest, ctx| { resolve_baseline_appearance(ctx, Some(ConfigScopeTarget { name: req.scope, attributes: req.attributes })) },
-    })
-}
-
 fn resolve_baseline_appearance(
-    context: &NativeServiceContext,
+    host: &ThemeHost,
     target: Option<ConfigScopeTarget>,
-) -> Result<control_contract::theme_state::Appearance, ServiceResponse> {
-    let resolved = (|| {
-        let settings = if let Some(target) = target {
-            scoped_theme_settings_for_target(context, target)?
-        } else {
-            try_parse_settings(context.settings.as_ref())?
-        };
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
-        let selection = baseline_selection(context, &settings, &catalog)?;
-        resolve_live_selection(context, &catalog, &selection, &settings)
-    })();
-    resolved
-        .map(|theme| control_contract::theme_state::Appearance::from(theme.appearance))
-        .map_err(|error| ServiceResponse::error("theme_not_found", error))
+) -> Result<Appearance, String> {
+    let settings = if let Some(target) = target {
+        scoped_theme_settings_for_target(host, target)?
+    } else {
+        try_parse_settings(host.settings.as_ref())?
+    };
+    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let selection = baseline_selection(host, &settings, &catalog)?;
+    resolve_live_selection(host, &catalog, &selection, &settings)
+        .map(|theme| Appearance::from(theme.appearance))
 }
 
 impl Drop for ThemePlugin {
@@ -679,34 +935,5 @@ impl Drop for ThemePlugin {
         for view in retired.values() {
             view.close();
         }
-    }
-}
-
-fn appearance_scope(
-    context: &NativeServiceContext,
-) -> Result<Option<ConfigScopeTarget>, ServiceResponse> {
-    if context.request.service.interface_id != "theme-state" {
-        return Ok(None);
-    }
-    let invalid = |error: bmux_plugin_sdk::PluginError| {
-        ServiceResponse::error("invalid_request", error.to_string())
-    };
-    match context.request.operation.as_str() {
-        "active-appearance-for-cwd" => {
-            let req: control_contract::theme_state::client::ActiveAppearanceForCwdRequest =
-                bmux_plugin_sdk::decode_service_message(&context.request.payload)
-                    .map_err(invalid)?;
-            Ok(Some(ConfigScopeTarget::with_cwd("pane", req.cwd)))
-        }
-        "active-appearance-for-scope" => {
-            let req: control_contract::theme_state::client::ActiveAppearanceForScopeRequest =
-                bmux_plugin_sdk::decode_service_message(&context.request.payload)
-                    .map_err(invalid)?;
-            Ok(Some(ConfigScopeTarget {
-                name: req.scope,
-                attributes: req.attributes,
-            }))
-        }
-        _ => Ok(None),
     }
 }

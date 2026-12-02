@@ -112,7 +112,6 @@ component {
     name "bmux Theme";
     roles backend frontend;
     execution native-fast;
-    bundled-only "uses Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command pick-theme "Open the runtime theme picker" {
