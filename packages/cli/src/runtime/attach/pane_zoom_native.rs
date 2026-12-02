@@ -262,15 +262,29 @@ pub(super) fn begin_selection(
         if projection.source.pane != pane {
             return false;
         }
-        view.pane_zoom.selection = None;
-        view.pane_zoom.history_selection = Some(HistoryZoomSelection {
-            projection,
-            start: anchor,
-            end: anchor,
-            dragging: true,
-        });
+        if let Some(previous) = view.pane_zoom.selection.take() {
+            view.dirty.mark_pane_dirty(
+                previous.projection.source.pane,
+                super::state::AttachDirtySource::Mouse,
+            );
+        }
+        if let Some(previous) = view
+            .pane_zoom
+            .history_selection
+            .replace(HistoryZoomSelection {
+                projection,
+                start: anchor,
+                end: anchor,
+                dragging: true,
+            })
+        {
+            view.dirty.mark_pane_dirty(
+                previous.projection.source.pane,
+                super::state::AttachDirtySource::Mouse,
+            );
+        }
         view.dirty
-            .mark_full_frame(super::state::AttachDirtySource::Mouse);
+            .mark_pane_dirty(pane, super::state::AttachDirtySource::Mouse);
         return true;
     }
     let Some((projection, anchor)) = selection_hit(view, event) else {
@@ -279,15 +293,25 @@ pub(super) fn begin_selection(
     if projection.source.pane != pane {
         return false;
     }
-    view.pane_zoom.history_selection = None;
-    view.pane_zoom.selection = Some(ZoomSelection {
+    if let Some(previous) = view.pane_zoom.history_selection.take() {
+        view.dirty.mark_pane_dirty(
+            previous.projection.source.pane,
+            super::state::AttachDirtySource::Mouse,
+        );
+    }
+    if let Some(previous) = view.pane_zoom.selection.replace(ZoomSelection {
         projection,
         start: anchor,
         end: anchor,
         dragging: true,
-    });
+    }) {
+        view.dirty.mark_pane_dirty(
+            previous.projection.source.pane,
+            super::state::AttachDirtySource::Mouse,
+        );
+    }
     view.dirty
-        .mark_full_frame(super::state::AttachDirtySource::Mouse);
+        .mark_pane_dirty(pane, super::state::AttachDirtySource::Mouse);
     true
 }
 
@@ -307,16 +331,19 @@ pub(super) fn drag_selection(
         )
     {
         let hit = history_hit(view, event);
-        if let Some(selection) = view.pane_zoom.history_selection.as_mut() {
+        let pane = view.pane_zoom.history_selection.as_mut().map(|selection| {
             if let Some((projection, anchor)) = hit
                 && projection.matches_source(selection.projection.source, selection.projection.pin)
             {
                 selection.end = anchor;
             }
             selection.dragging = !matches!(event.kind, MouseEventKind::Up(_));
+            selection.projection.source.pane
+        });
+        if let Some(pane) = pane {
+            view.dirty
+                .mark_pane_dirty(pane, super::state::AttachDirtySource::Mouse);
         }
-        view.dirty
-            .mark_full_frame(super::state::AttachDirtySource::Mouse);
         return true;
     }
     if !matches!(
@@ -345,8 +372,9 @@ pub(super) fn drag_selection(
     if matches!(event.kind, MouseEventKind::Up(_)) {
         selection.dragging = false;
     }
+    let pane = selection.projection.source.pane;
     view.dirty
-        .mark_full_frame(super::state::AttachDirtySource::Mouse);
+        .mark_pane_dirty(pane, super::state::AttachDirtySource::Mouse);
     true
 }
 
@@ -1443,5 +1471,51 @@ mod history_tests {
         view.pane_zoom.execution_tokens.insert(pane, Uuid::new_v4());
         assert!(selected_text(&view).is_none());
         assert!(history_hit(&view, event).is_none());
+    }
+
+    #[test]
+    fn history_zoom_selection_marks_targeted_pane_damage_without_full_frame() {
+        let (mut view, pane, id) = history_fixture();
+        let other_pane = Uuid::new_v4();
+        let projection = view.pane_zoom.prepared_history[&id].clone();
+        view.pane_zoom.committed_history.insert(id, projection);
+        view.pane_zoom.shared_pointer_root = Some([3.4, 0.2]);
+        let empty_scene = bmux_attach_layout_protocol::AttachScene {
+            session_id: view.attached_id,
+            focus: bmux_attach_layout_protocol::AttachFocusTarget::None,
+            surfaces: Vec::new(),
+        };
+
+        let down_event = bmux_terminal::event::MouseEvent {
+            kind: bmux_terminal::event::MouseEventKind::Down(
+                bmux_terminal::event::MouseButton::Left,
+            ),
+            column: 0,
+            row: 0,
+            modifiers: bmux_terminal::event::KeyModifiers::empty(),
+        };
+        view.dirty.clear_frame_damage();
+        assert!(begin_selection(&mut view, pane, down_event));
+        let begin_damage = view.dirty.frame_damage(&empty_scene);
+        assert!(!view.dirty.full_pane_redraw);
+        assert!(!begin_damage.is_full_frame());
+        assert!(begin_damage.content_surface_damaged(pane));
+        assert!(!begin_damage.content_surface_damaged(other_pane));
+
+        let drag_event = bmux_terminal::event::MouseEvent {
+            kind: bmux_terminal::event::MouseEventKind::Drag(
+                bmux_terminal::event::MouseButton::Left,
+            ),
+            column: 0,
+            row: 0,
+            modifiers: bmux_terminal::event::KeyModifiers::empty(),
+        };
+        view.dirty.clear_frame_damage();
+        assert!(drag_selection(&mut view, drag_event));
+        let drag_damage = view.dirty.frame_damage(&empty_scene);
+        assert!(!view.dirty.full_pane_redraw);
+        assert!(!drag_damage.is_full_frame());
+        assert!(drag_damage.content_surface_damaged(pane));
+        assert!(!drag_damage.content_surface_damaged(other_pane));
     }
 }

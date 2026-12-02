@@ -1366,7 +1366,8 @@ fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -> bool
     }
     if view.prompt.is_active() {
         let _ = view.prompt.handle_paste(text);
-        view.dirty.mark_full_frame(AttachDirtySource::PromptOverlay);
+        view.dirty
+            .mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         return true;
     }
     view.help_overlay_open
@@ -16186,8 +16187,7 @@ pub async fn handle_attach_terminal_event(
                     }
                     continue;
                 }
-                let prompt_only_action = matches!(action, RuntimeAction::Quit)
-                    || is_windows_close_active_pane_action(&action);
+                let was_scrollback_active = view_state.scrollback_active();
                 if let Err(error) =
                     handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await
                 {
@@ -16200,15 +16200,12 @@ pub async fn handle_attach_terminal_event(
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
-                if prompt_only_action && view_state.prompt.is_active() {
-                    view_state
-                        .dirty
-                        .mark_overlay_dirty(AttachDirtySource::PromptOverlay);
-                } else {
-                    view_state
-                        .dirty
-                        .mark_layout_frame_dirty(AttachDirtySource::UserAction);
-                }
+                mark_attach_ui_action_dirty(
+                    view_state,
+                    &action,
+                    was_scrollback_active,
+                    AttachDirtySource::UserAction,
+                );
                 attach_input_processor.set_scroll_mode(view_state.scrollback_active());
             }
             AttachEventAction::Redraw => {
@@ -16676,6 +16673,7 @@ async fn handle_attach_action_dispatch(
             }
         }
         AttachEventAction::Ui(ui_action) => {
+            let was_scrollback_active = view_state.scrollback_active();
             if let Err(error) =
                 handle_attach_ui_action_with_scrollback(client, &ui_action, view_state, now).await
             {
@@ -16688,9 +16686,12 @@ async fn handle_attach_action_dispatch(
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
-            view_state
-                .dirty
-                .mark_layout_frame_dirty(AttachDirtySource::ActionDispatch);
+            mark_attach_ui_action_dirty(
+                view_state,
+                &ui_action,
+                was_scrollback_active,
+                AttachDirtySource::ActionDispatch,
+            );
         }
         AttachEventAction::Redraw => {
             view_state
@@ -18889,10 +18890,14 @@ pub async fn handle_attach_mouse_gesture_action(
             Ok(true)
         }
         AttachEventAction::Ui(action) => {
+            let was_scrollback_active = view_state.scrollback_active();
             handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await?;
-            view_state
-                .dirty
-                .mark_layout_frame_dirty(AttachDirtySource::Mouse);
+            mark_attach_ui_action_dirty(
+                view_state,
+                &action,
+                was_scrollback_active,
+                AttachDirtySource::Mouse,
+            );
             Ok(true)
         }
         AttachEventAction::Ignore => Ok(true),
@@ -19088,6 +19093,58 @@ pub fn handle_attach_mouse_selection_drag_at(
     }
 }
 
+fn mark_pane_scrollback_or_selection_dirty(
+    view_state: &mut AttachViewState,
+    pane_id: Uuid,
+    was_scrollback_active: bool,
+    source: AttachDirtySource,
+) {
+    if view_state.scrollback_active() == was_scrollback_active {
+        view_state.dirty.mark_pane_dirty(pane_id, source);
+    } else {
+        view_state.dirty.mark_full_frame(source);
+    }
+}
+
+fn mark_attach_ui_action_dirty(
+    view_state: &mut AttachViewState,
+    action: &RuntimeAction,
+    was_scrollback_active: bool,
+    source: AttachDirtySource,
+) {
+    let prompt_only_action =
+        matches!(action, RuntimeAction::Quit) || is_windows_close_active_pane_action(action);
+    if prompt_only_action && view_state.prompt.is_active() {
+        view_state
+            .dirty
+            .mark_overlay_dirty(AttachDirtySource::PromptOverlay);
+        return;
+    }
+    let scrollback_pane_action = matches!(
+        action,
+        RuntimeAction::EnterScrollMode
+            | RuntimeAction::ExitScrollMode
+            | RuntimeAction::ScrollUpLine
+            | RuntimeAction::ScrollDownLine
+            | RuntimeAction::ScrollUpPage
+            | RuntimeAction::ScrollDownPage
+            | RuntimeAction::ScrollTop
+            | RuntimeAction::ScrollBottom
+            | RuntimeAction::MoveCursorLeft
+            | RuntimeAction::MoveCursorRight
+            | RuntimeAction::MoveCursorUp
+            | RuntimeAction::MoveCursorDown
+            | RuntimeAction::BeginSelection
+            | RuntimeAction::CopyScrollback
+            | RuntimeAction::ConfirmScrollback
+    );
+    if scrollback_pane_action && let Some(pane_id) = view_state.focused_pane_id() {
+        mark_pane_scrollback_or_selection_dirty(view_state, pane_id, was_scrollback_active, source);
+        return;
+    }
+    view_state.dirty.mark_layout_frame_dirty(source);
+}
+
 fn update_attach_mouse_selection_drag_at(
     view_state: &mut AttachViewState,
     column: u16,
@@ -19098,6 +19155,7 @@ fn update_attach_mouse_selection_drag_at(
         return false;
     };
 
+    let was_scrollback_active = view_state.scrollback_active();
     if !view_state.scrollback_active_for(drag.pane_id)
         && !enter_attach_scrollback_for(view_state, drag.pane_id)
     {
@@ -19127,9 +19185,12 @@ fn update_attach_mouse_selection_drag_at(
         active: true,
         ..drag
     });
-    view_state
-        .dirty
-        .mark_full_frame(AttachDirtySource::Selection);
+    mark_pane_scrollback_or_selection_dirty(
+        view_state,
+        drag.pane_id,
+        was_scrollback_active,
+        AttachDirtySource::Selection,
+    );
     true
 }
 
@@ -19138,6 +19199,7 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
         return false;
     };
     if drag.active {
+        let was_scrollback_active = view_state.scrollback_active();
         match view_state.mouse.config.selection_release {
             bmux_config::MouseSelectionReleaseBehavior::Select => {}
             bmux_config::MouseSelectionReleaseBehavior::Copy => {
@@ -19147,9 +19209,12 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
                 copy_attach_selection_at(view_state, true, now);
             }
         }
-        view_state
-            .dirty
-            .mark_full_frame(AttachDirtySource::Selection);
+        mark_pane_scrollback_or_selection_dirty(
+            view_state,
+            drag.pane_id,
+            was_scrollback_active,
+            AttachDirtySource::Selection,
+        );
     }
     true
 }
@@ -19233,21 +19298,26 @@ pub fn handle_attach_mouse_scrollback_for(
     let lines = view_state.mouse.config.scroll_lines_per_tick.max(1) as isize;
     match kind {
         MouseEventKind::ScrollUp => {
+            let was_scrollback_active = view_state.scrollback_active();
             if !view_state.scrollback_active_for(pane_id)
                 && !enter_attach_scrollback_for(view_state, pane_id)
             {
                 return false;
             }
             step_attach_scrollback_for(view_state, pane_id, -lines);
-            view_state
-                .dirty
-                .mark_full_frame(AttachDirtySource::Scrollback);
+            mark_pane_scrollback_or_selection_dirty(
+                view_state,
+                pane_id,
+                was_scrollback_active,
+                AttachDirtySource::Scrollback,
+            );
             true
         }
         MouseEventKind::ScrollDown => {
             if !view_state.scrollback_active_for(pane_id) {
                 return false;
             }
+            let was_scrollback_active = view_state.scrollback_active();
             step_attach_scrollback_for(view_state, pane_id, lines);
             if view_state.mouse.config.exit_scrollback_on_bottom
                 && view_state
@@ -19257,9 +19327,12 @@ pub fn handle_attach_mouse_scrollback_for(
             {
                 view_state.exit_scrollback_for(pane_id);
             }
-            view_state
-                .dirty
-                .mark_full_frame(AttachDirtySource::Scrollback);
+            mark_pane_scrollback_or_selection_dirty(
+                view_state,
+                pane_id,
+                was_scrollback_active,
+                AttachDirtySource::Scrollback,
+            );
             true
         }
         _ => false,
@@ -29612,6 +29685,167 @@ server_timeout = 2345
         assert!(terminal_render_capabilities(&view_state).left_right_margins);
         view_state.host_left_right_margins = Some(false);
         assert!(!terminal_render_capabilities(&view_state).left_right_margins);
+    }
+
+    #[test]
+    fn native_committed_text_into_active_prompt_marks_overlay_dirty_without_full_frame() {
+        let mut view_state = AttachViewState::new(AttachOpenInfo {
+            context_id: None,
+            session_id: Uuid::new_v4(),
+            can_write: true,
+        });
+        view_state.prompt.enqueue_internal(
+            PromptRequest::text_input("Rename"),
+            AttachInternalPromptAction::QuitSession,
+        );
+        view_state.dirty.clear_frame_damage();
+
+        assert!(native_capture_committed_text(&mut view_state, "hello"));
+        let damage = view_state.dirty.frame_damage(&AttachScene {
+            session_id: view_state.attached_id,
+            focus: bmux_attach_layout_protocol::AttachFocusTarget::None,
+            surfaces: Vec::new(),
+        });
+        assert!(view_state.dirty.overlay_needs_redraw);
+        assert!(!view_state.dirty.full_pane_redraw);
+        assert!(!damage.is_full_frame());
+    }
+
+    #[test]
+    fn mouse_scrollback_step_in_active_scrollback_marks_targeted_pane_damage() {
+        let (mut view_state, pane_id, other_pane_id) = attach_view_state_with_two_panes_fixture();
+        append_pane_output(
+            view_state
+                .pane_buffers
+                .get_mut(&pane_id)
+                .expect("pane buffer"),
+            b"seven\r\neight\r\nnine\r\n",
+        );
+        view_state.mouse.config.scroll_lines_per_tick = 1;
+        let scene = view_state
+            .cached_layout_state
+            .as_ref()
+            .expect("layout state")
+            .scene
+            .clone();
+
+        assert!(handle_attach_mouse_scrollback_for(
+            &mut view_state,
+            pane_id,
+            MouseEventKind::ScrollUp,
+        ));
+        // Entering scrollback toggles appearance mode to "scroll" -> full frame.
+        assert!(view_state.dirty.frame_damage(&scene).is_full_frame());
+
+        // Subsequent scroll steps inside active scrollback only dirty the scrolled pane.
+        view_state.dirty.clear_frame_damage();
+        assert!(handle_attach_mouse_scrollback_for(
+            &mut view_state,
+            pane_id,
+            MouseEventKind::ScrollUp,
+        ));
+        let up_damage = view_state.dirty.frame_damage(&scene);
+        assert!(!up_damage.is_full_frame());
+        assert!(up_damage.content_surface_damaged(pane_id));
+        assert!(!up_damage.content_surface_damaged(other_pane_id));
+
+        view_state.dirty.clear_frame_damage();
+        assert!(handle_attach_mouse_scrollback_for(
+            &mut view_state,
+            pane_id,
+            MouseEventKind::ScrollDown,
+        ));
+        let down_damage = view_state.dirty.frame_damage(&scene);
+        assert!(!down_damage.is_full_frame());
+        assert!(down_damage.content_surface_damaged(pane_id));
+        assert!(!down_damage.content_surface_damaged(other_pane_id));
+
+        // Scrolling back to bottom exits scrollback, toggling appearance mode -> full frame.
+        view_state.dirty.clear_frame_damage();
+        assert!(handle_attach_mouse_scrollback_for(
+            &mut view_state,
+            pane_id,
+            MouseEventKind::ScrollDown,
+        ));
+        assert!(!view_state.scrollback_active());
+        assert!(view_state.dirty.frame_damage(&scene).is_full_frame());
+    }
+
+    #[test]
+    fn mouse_selection_drag_and_release_in_scrollback_mark_targeted_pane_damage() {
+        let mut view_state = attach_view_state_with_scrollback_fixture();
+        let pane_id = view_state.focused_pane_id().expect("focused pane id");
+        let other_pane_id = Uuid::new_v4();
+        let scene = view_state
+            .cached_layout_state
+            .as_ref()
+            .expect("layout state")
+            .scene
+            .clone();
+        assert!(enter_attach_scrollback_for(&mut view_state, pane_id));
+        view_state.mouse.config.selection_release =
+            bmux_config::MouseSelectionReleaseBehavior::Select;
+        view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
+            pane_id,
+            anchor: AttachScrollbackPosition { line: 0, col: 0 },
+            active: false,
+        });
+        view_state.dirty.clear_frame_damage();
+
+        assert!(update_attach_mouse_selection_drag_at(
+            &mut view_state,
+            2,
+            1,
+            Instant::now(),
+        ));
+        let drag_damage = view_state.dirty.frame_damage(&scene);
+        assert!(!drag_damage.is_full_frame());
+        assert!(drag_damage.content_surface_damaged(pane_id));
+        assert!(!drag_damage.content_surface_damaged(other_pane_id));
+
+        view_state.dirty.clear_frame_damage();
+        assert!(finish_attach_mouse_selection_drag_at(
+            &mut view_state,
+            Instant::now(),
+        ));
+        let finish_damage = view_state.dirty.frame_damage(&scene);
+        assert!(!finish_damage.is_full_frame());
+        assert!(finish_damage.content_surface_damaged(pane_id));
+        assert!(!finish_damage.content_surface_damaged(other_pane_id));
+    }
+
+    #[test]
+    fn ui_scrollback_action_in_active_scrollback_marks_targeted_pane_damage() {
+        let mut view_state = attach_view_state_with_scrollback_fixture();
+        let pane_id = view_state.focused_pane_id().expect("focused pane id");
+        let other_pane_id = Uuid::new_v4();
+        let scene = view_state
+            .cached_layout_state
+            .as_ref()
+            .expect("layout state")
+            .scene
+            .clone();
+        assert!(enter_attach_scrollback_for(&mut view_state, pane_id));
+        view_state.dirty.clear_frame_damage();
+        view_state.dirty.layout_needs_refresh = false;
+
+        let was_scrollback_active = view_state.scrollback_active();
+        handle_attach_ui_action_at(
+            &RuntimeAction::ScrollUpLine,
+            &mut view_state,
+            Instant::now(),
+        );
+        mark_attach_ui_action_dirty(
+            &mut view_state,
+            &RuntimeAction::ScrollUpLine,
+            was_scrollback_active,
+            AttachDirtySource::UserAction,
+        );
+        let damage = view_state.dirty.frame_damage(&scene);
+        assert!(!view_state.dirty.layout_needs_refresh);
+        assert!(!damage.is_full_frame());
+        assert!(damage.content_surface_damaged(pane_id));
+        assert!(!damage.content_surface_damaged(other_pane_id));
     }
 }
 
