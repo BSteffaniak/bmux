@@ -7,7 +7,7 @@ use super::{
 };
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
-use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use control_contract::provides::theme_control_v1::v1::ThemeControlV1;
 use control_contract::provides::theme_state::v1::ThemeState;
 use control_contract::theme_control_v1::Snapshot;
@@ -36,6 +36,9 @@ pub struct ThemePlugin {
     /// before activation; never a process-wide registry.
     states: std::sync::RwLock<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
     roots: std::sync::RwLock<Option<ActivationRoots>>,
+    /// The frontend activation's prompt and action ports (an attachment's
+    /// kept instance, which runs the picker).
+    frontend: bmux_plugin::activation_ports::ActivationPorts,
 }
 
 fn slot_mut<T>(
@@ -304,8 +307,27 @@ impl Plugin for ThemePlugin {
             settings: context.settings,
             connection: context.connection,
         });
+        // The instance an attachment keeps (its frontend component, or the
+        // one component a dynamic library exports) opens the picker with the
+        // attachment's ports; other instances have none, and the picker then
+        // reports itself unavailable.
+        if let Err(error) = self.frontend.activate(cx.lifecycle()) {
+            switchy_log::debug!(error = %error.message, "theme activation has no prompt ports");
+        }
         self.watch_detach();
         Ok(())
+    }
+
+    fn deactivate(
+        &self,
+        cx: &mut Deactivation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        // The host aborted this activation's picker tasks before this hook.
+        let released = self
+            .frontend
+            .close(cx.lifecycle())
+            .and_then(|()| self.frontend.drained(cx.lifecycle()));
+        std::future::ready(released)
     }
 }
 
@@ -322,7 +344,13 @@ fn require_attachment(context: &NativeCommandContext) -> Result<(), PluginComman
 impl control_contract::Commands for ThemePlugin {
     async fn pick_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         require_attachment(&context)?;
-        super::pick_theme(cx, context).await
+        let ports = self.frontend.ports().map_err(|error| {
+            PluginCommandError::unavailable(format!(
+                "theme picker requires an attachment's prompt host: {}",
+                error.message
+            ))
+        })?;
+        super::pick_theme(cx, context, ports).await
     }
 
     async fn show_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {

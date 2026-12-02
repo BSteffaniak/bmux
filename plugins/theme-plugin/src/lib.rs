@@ -8,7 +8,9 @@ use bmux_appearance::{
     RuntimeContentEffectPatch, RuntimeContentEffectScope, RuntimeStatusAppearancePatch,
 };
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigScopeTarget, ScopedConfigLoadRequest};
-use bmux_plugin::prompt;
+use bmux_plugin::action_dispatch::ActionDispatchPort;
+use bmux_plugin::activation_ports::Ports;
+use bmux_plugin::prompt::PromptPort;
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::*;
@@ -1131,7 +1133,11 @@ async fn refresh_theme(cx: &Call) -> Result<i32, PluginCommandError> {
     Ok(EXIT_OK)
 }
 
-async fn pick_theme(cx: &Call, context: NativeCommandContext) -> Result<i32, PluginCommandError> {
+async fn pick_theme(
+    cx: &Call,
+    context: NativeCommandContext,
+    ports: Ports,
+) -> Result<i32, PluginCommandError> {
     if !bmux_plugin_sdk::rt::runtime_available() {
         return Err(PluginCommandError::unavailable(
             "no tokio runtime available; theme picker requires attach",
@@ -1153,7 +1159,7 @@ async fn pick_theme(cx: &Call, context: NativeCommandContext) -> Result<i32, Plu
         .await??;
     drop(bmux_plugin_sdk::rt::spawn_named(
         "theme-picker",
-        run_theme_picker_with(inputs, PickerTransport::Route(route)),
+        run_theme_picker_with(inputs, PickerTransport::Route(route), ports),
     ));
     Ok(EXIT_OK)
 }
@@ -1182,12 +1188,12 @@ async fn show_theme(cx: &Call, context: &NativeCommandContext) -> Result<i32, Pl
 
 /// Ask the attach to show the theme now in effect, as its own command: the
 /// picker's command has returned and has no outcome left to record into.
-fn report_theme_in_effect(note: Option<&str>) {
+fn report_theme_in_effect(actions: &ActionDispatchPort, note: Option<&str>) {
     let action = note.map_or_else(
         || "plugin:bmux.theme:show-theme".to_string(),
         |note| format!("plugin:bmux.theme:show-theme --note \"{note}\""),
     );
-    if let Err(error) = bmux_plugin::action_dispatch::dispatch(action) {
+    if let Err(error) = actions.dispatch(action) {
         warn!(%error, "theme picker result could not be reported");
     }
 }
@@ -1475,18 +1481,19 @@ async fn cancel_picker_preview(control: &mut PickerControl, token: u64) -> bool 
     restored
 }
 
-fn report_picker_error(message: String) {
+fn report_picker_error(prompt: &PromptPort, message: String) {
     warn!(%message, "theme selection failed");
     let request = bmux_plugin_sdk::PromptRequest::confirm("Theme could not be applied")
         .message(message)
         .confirm_labels("OK", "Close")
         .policy(bmux_plugin_sdk::PromptPolicy::Enqueue);
-    if let Err(error) = prompt::submit(request) {
+    if let Err(error) = prompt.submit(request) {
         warn!(%error, "could not display theme error");
     }
 }
 
 async fn confirm_picker_selection(
+    prompt: &PromptPort,
     control: &mut PickerControl,
     token: Option<u64>,
     revision: u64,
@@ -1498,24 +1505,28 @@ async fn confirm_picker_selection(
         control_contract::theme_control_v1::client::select(control, revision, selection).await
     };
     if !matches!(result, Ok(Ok(_))) {
-        report_picker_error(format!("Confirmation failed: {result:?}"));
+        report_picker_error(prompt, format!("Confirmation failed: {result:?}"));
         return false;
     }
     true
 }
 
 #[cfg(test)]
-async fn run_theme_picker(context: NativeCommandContext) {
+async fn run_theme_picker(context: NativeCommandContext, ports: Ports) {
     let Ok(inputs) = PickerInputs::gather(&context)
         .inspect_err(|error| warn!(%error, "cannot open theme picker"))
     else {
         return;
     };
-    run_theme_picker_with(inputs, PickerTransport::Context(Box::new(context))).await;
+    run_theme_picker_with(inputs, PickerTransport::Context(Box::new(context)), ports).await;
 }
 
 #[allow(clippy::too_many_lines)] // One prompt transaction: preview, renew, settle.
-async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport) {
+async fn run_theme_picker_with(
+    inputs: PickerInputs,
+    transport: PickerTransport,
+    (prompt, actions): Ports,
+) {
     let settings = &inputs.settings;
     let catalog = &inputs.catalog;
 
@@ -1536,9 +1547,13 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
         selected_index(catalog, &active_name),
     );
 
-    let Ok((mut response_rx, mut event_rx)) = prompt::submit_with_events(request) else {
-        warn!("theme picker prompt host unavailable");
-        return;
+    let (event_tx, mut event_rx) = switchy_async::sync::mpsc::channel(64);
+    let mut response_rx = match prompt.submit_with_events(request, Some(event_tx)) {
+        Ok(response_rx) => response_rx,
+        Err(error) => {
+            warn!(%error, "theme picker prompt unavailable");
+            return;
+        }
     };
 
     let mut preview_guard = PickerPreviewGuard {
@@ -1573,7 +1588,7 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
                     let token = preview_token.expect("preview acquired");
                     let result = control_contract::theme_control_v1::client::preview(&mut control, token, selection).await;
                     if !matches!(result, Ok(Ok(()))) {
-                        report_picker_error(format!("Preview failed: {result:?}"));
+                        report_picker_error(&prompt, format!("Preview failed: {result:?}"));
                         break None;
                     }
                 }
@@ -1597,7 +1612,14 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
         && let Some(theme) = resolve_picker_value(catalog, &name, settings)
     {
         let selection = ThemeSelection::from_picker_value(&name).expect("resolved picker value");
-        if !confirm_picker_selection(&mut control, preview_token, current.revision, selection).await
+        if !confirm_picker_selection(
+            &prompt,
+            &mut control,
+            preview_token,
+            current.revision,
+            selection,
+        )
+        .await
         {
             if let Some(token) = preview_token {
                 cancel_picker_preview(&mut control, token).await;
@@ -1606,9 +1628,10 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
             return;
         }
         preview_guard.token = None;
-        report_theme_in_effect(None);
+        report_theme_in_effect(&actions, None);
         if name != CONFIGURED_SELECTION {
-            configure_theme_settings_providers(&inputs, &theme, settings, &mut control).await;
+            configure_theme_settings_providers(&prompt, &inputs, &theme, settings, &mut control)
+                .await;
         }
         info!(theme = %name, persistence = ?settings.persistence, "theme selected");
         return;
@@ -1617,12 +1640,13 @@ async fn run_theme_picker_with(inputs: PickerInputs, transport: PickerTransport)
     if let Some(token) = preview_token {
         preview_guard.token = None;
         if cancel_picker_preview(&mut control, token).await {
-            report_theme_in_effect(Some("preview restored"));
+            report_theme_in_effect(&actions, Some("preview restored"));
         }
     }
 }
 
 async fn configure_theme_settings_providers(
+    prompt: &PromptPort,
     inputs: &PickerInputs,
     theme: &ResolvedTheme,
     settings: &ThemePluginSettings,
@@ -1632,8 +1656,16 @@ async fn configure_theme_settings_providers(
         if !provider.prompt_on_select.unwrap_or(false) {
             continue;
         }
-        configure_theme_settings_provider(inputs, theme, provider_id, provider, settings, control)
-            .await;
+        configure_theme_settings_provider(
+            prompt,
+            inputs,
+            theme,
+            provider_id,
+            provider,
+            settings,
+            control,
+        )
+        .await;
     }
 }
 
@@ -1659,6 +1691,7 @@ async fn submit_external_settings(
 }
 
 async fn configure_theme_settings_provider(
+    prompt: &PromptPort,
     inputs: &PickerInputs,
     theme: &ResolvedTheme,
     provider_id: &str,
@@ -1712,7 +1745,7 @@ async fn configure_theme_settings_provider(
                 .unwrap_or_else(|| format!("theme-settings-{provider_id}")),
         )
         .policy(bmux_plugin_sdk::PromptPolicy::Enqueue);
-    let response = match prompt::request(request).await {
+    let response = match prompt.request(request).await {
         Ok(response) => response,
         Err(error) => {
             warn!(%error, provider_id, "failed opening theme settings form");
@@ -3720,6 +3753,30 @@ mod tests {
         )
     }
 
+    /// One frontend activation's prompt and action ports, the prompt inbox
+    /// the test answers from, and what keeps the activation and its action
+    /// inbox alive.
+    fn picker_ports() -> (
+        bmux_plugin::activation_ports::Ports,
+        bmux_plugin::prompt::PromptInbox,
+        (
+            bmux_plugin_runtime::ActivationScope,
+            bmux_plugin::action_dispatch::ActionDispatchInbox,
+        ),
+    ) {
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .expect("activation");
+        owner.mark_active().expect("active");
+        let (prompt, prompts) = PromptPort::channel(owner.clone(), 4).expect("prompt port");
+        let (actions, action_inbox) =
+            ActionDispatchPort::channel(owner.clone(), 4).expect("action port");
+        ((prompt, actions), prompts, (owner, action_inbox))
+    }
+
     fn picker_context() -> NativeCommandContext {
         let lifecycle = lifecycle_context(None);
         NativeCommandContext {
@@ -3767,20 +3824,16 @@ mod tests {
             Ok(Vec::new())
         });
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
-        let _host = prompt::register_host(sender);
+        let (ports, mut prompts, _frontend) = picker_ports();
         let host = async {
-            let request = requests.recv().await.expect("prompt");
-            drop(request.event_tx);
-            // Yield with a closed event stream before delivering the response.
+            let request = prompts.recv().await.expect("prompt");
             switchy_async::task::yield_now().await;
             request
-                .response_tx
-                .send(PromptResponse::RejectedBusy)
+                .respond(PromptResponse::RejectedBusy)
                 .expect("response");
         };
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
-            switchy_async::join!(run_theme_picker(picker_context()), host);
+            switchy_async::join!(run_theme_picker(picker_context(), ports), host);
         })
         .await
         .expect("picker must finish without spinning");
@@ -3816,30 +3869,24 @@ mod tests {
             },
         );
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
-        let _host = prompt::register_host(sender);
+        let (ports, mut prompts, _frontend) = picker_ports();
         let host = async {
-            let request = requests.recv().await.expect("prompt");
+            let request = prompts.recv().await.expect("prompt");
             // The attach host handles a navigation key and then Esc in one
             // pass: the selection event is queued before the cancellation,
             // with no chance for the picker to run in between.
             request
-                .event_tx
-                .as_ref()
-                .expect("live-preview picker requests events")
-                .send(PromptEvent::SelectionChanged {
+                .emit(PromptEvent::SelectionChanged {
                     index: 1,
                     value: "preset:cyberpunk".into(),
                 })
                 .expect("event");
             request
-                .response_tx
-                .send(PromptResponse::Cancelled)
+                .respond(PromptResponse::Cancelled)
                 .expect("response");
-            request.event_tx
         };
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
-            switchy_async::join!(run_theme_picker(picker_context()), host);
+            switchy_async::join!(run_theme_picker(picker_context(), ports), host);
         })
         .await
         .expect("picker must settle");
@@ -3902,23 +3949,21 @@ mod tests {
                 }
             });
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
-        let _host = prompt::register_host(sender);
+        let (ports, mut prompts, _frontend) = picker_ports();
         let mut context = picker_context();
         context.settings = Some(
             bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
         );
         let host = async {
-            let request = requests.recv().await.expect("prompt");
+            let request = prompts.recv().await.expect("prompt");
             request
-                .response_tx
-                .send(PromptResponse::Submitted(PromptValue::Single(
+                .respond(PromptResponse::Submitted(PromptValue::Single(
                     "preset:minimal".into(),
                 )))
                 .expect("response");
         };
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
-            switchy_async::join!(run_theme_picker(context), host);
+            switchy_async::join!(run_theme_picker(context, ports), host);
         })
         .await
         .expect("picker and selected prompt host must settle");
@@ -3993,23 +4038,21 @@ mod tests {
             },
         );
         let _router = install_test_service_router(checked_test_router(router));
-        let (sender, mut requests) = switchy_async::sync::mpsc::unbounded_channel();
-        let _host = prompt::register_host(sender);
+        let (ports, mut prompts, _frontend) = picker_ports();
         let mut context = picker_context();
         context.settings = Some(
             bmux_toml::from_str("persistence = 'persist_between_connects'").expect("settings"),
         );
         let host = async {
-            let request = requests.recv().await.expect("prompt");
+            let request = prompts.recv().await.expect("prompt");
             request
-                .response_tx
-                .send(PromptResponse::Submitted(PromptValue::Single(
+                .respond(PromptResponse::Submitted(PromptValue::Single(
                     "preset:minimal".into(),
                 )))
                 .expect("response");
         };
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
-            switchy_async::join!(run_theme_picker(context), host);
+            switchy_async::join!(run_theme_picker(context, ports), host);
         })
         .await
         .expect("picker and selected prompt host must settle");
