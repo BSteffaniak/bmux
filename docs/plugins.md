@@ -635,7 +635,10 @@ publishes or subscribes; never cache a bus in a `static`. A dynamically
 loaded artifact receives the same view as a remote `EventBus` over its
 instance's plug-rt event port, so the code above is identical in both
 packaging modes: registrations are made on the host and owned by the
-activation, and typed values cross serialized. Every payload type is an
+activation, and typed values cross serialized. A host that bound no bus
+(a standalone `bmux plugin run`, say) gives a dynamic artifact no view, just
+as a bundled plugin receives none: the guest asks the host whether its scope
+has an event port before building the remote view. Every payload type is an
 `EventPayload` (BPDL generates the impl for every declared type) whose
 schema identity the host checks on each typed registration, publication
 and subscription; a mismatch is an `EventBusError::PayloadTypeMismatch`,

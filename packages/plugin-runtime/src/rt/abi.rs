@@ -321,6 +321,10 @@ pub struct PlugRtV1 {
     /// `RT_READY` when the scope's activation serves `name`,
     /// `RT_UNSUPPORTED` otherwise.
     pub scope_service_provided: unsafe extern "C" fn(*const c_void, u64, RtStr) -> RtStatus,
+    /// `RT_READY` when the host serves an event port for the scope (bound
+    /// an event bus to its activation), `RT_UNSUPPORTED` otherwise. A host
+    /// without a bus answers the same way a bundled plugin sees no bus.
+    pub scope_events_bound: unsafe extern "C" fn(*const c_void, u64) -> RtStatus,
 }
 // SAFETY: the table is immutable after installation and its functions are
 // thread-safe; `host` is only interpreted by the host.

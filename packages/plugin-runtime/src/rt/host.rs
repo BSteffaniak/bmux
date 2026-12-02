@@ -140,6 +140,7 @@ impl PlugRtHost {
                 service_stream_cancel: host_service_stream_cancel,
                 scope_service_open: host_scope_service_open,
                 scope_service_provided: host_scope_service_provided,
+                scope_events_bound: host_scope_events_bound,
             },
             label: label.into(),
             runtime,
@@ -977,6 +978,18 @@ unsafe extern "C" fn host_scope_service_open(
         host.start_stream(scope, window, out, "scope-service-call", |events| {
             services.open(&name, request, events)
         })
+    }))
+    .unwrap_or(RT_PANICKED)
+}
+
+unsafe extern "C" fn host_scope_events_bound(host: *const c_void, scope: u64) -> RtStatus {
+    catch_unwind(AssertUnwindSafe(|| {
+        let host = unsafe { host_ref(host) };
+        if host.scope_events(scope).is_ok() {
+            RT_READY
+        } else {
+            RT_UNSUPPORTED
+        }
     }))
     .unwrap_or(RT_PANICKED)
 }

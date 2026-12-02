@@ -51,14 +51,15 @@ async fn invoke<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
     bmux_plugin_sdk::decode_service_message(&response).expect("decode response")
 }
 
-#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_real_server_serves_a_dynamic_tabs_backend() {
+/// An isolated server environment whose config selects the tabs backend
+/// packaged as a dynamic library, for the server and for CLI processes.
+fn dynamic_tabs_env(label: &str) -> support::ServerEnv {
     let library = packaging::package_plugin_component(
         &workspace_root().join("plugins/tabs-plugin/Cargo.toml"),
         "backend-dylib-server-tabs",
         "backend",
     );
-    let mut server = support::ServerEnv::new("backend-dylib");
+    let server = support::ServerEnv::new(label);
     let dir = server.root().join("plugins").join("bmux.tabs");
     std::fs::create_dir_all(&dir).expect("create plugin dir");
     let installed = dir.join(library.file_name().expect("library file name"));
@@ -69,6 +70,12 @@ async fn a_real_server_serves_a_dynamic_tabs_backend() {
         "[plugins.sources.\"bmux.tabs\"]\nsource = \"dynamic\"\nmanifest = {:?}\n",
         manifest.display().to_string()
     ));
+    server
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_real_server_serves_a_dynamic_tabs_backend() {
+    let mut server = dynamic_tabs_env("backend-dylib");
     server.start();
 
     let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
@@ -152,5 +159,25 @@ async fn a_real_server_serves_a_dynamic_tabs_backend() {
         "the command's tab is served: {tabs:?}"
     );
     drop(client);
+    server.finish();
+}
+
+/// A standalone CLI process supplies no event bus. A dynamic plugin learns
+/// that exactly as a bundled one does (it gets no bus), so its command runs
+/// and its instance deactivates cleanly: the process exits 0.
+#[test]
+fn a_cli_plugin_run_deactivates_a_dynamic_tabs_backend_cleanly() {
+    let mut server = dynamic_tabs_env("backend-dylib-cli");
+    server.start();
+    let output = server.run(&["plugin", "run", "bmux.tabs", "list-tabs"]);
+    let combined = support::combined_output(&output);
+    assert!(
+        output.status.success(),
+        "plugin run on the dynamic tabs backend should exit 0: {combined}"
+    );
+    assert!(
+        !combined.contains("cleanup"),
+        "the dynamic instance should deactivate without cleanup: {combined}"
+    );
     server.finish();
 }

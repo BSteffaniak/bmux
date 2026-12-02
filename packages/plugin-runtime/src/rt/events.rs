@@ -282,8 +282,9 @@ impl RemoteEvents {
     }
 
     /// The event port of the instance scope entered on this thread, when
-    /// this image is a dynamic plugin with an installed host table. Bundled
-    /// plugins receive their event view in-process instead.
+    /// this image is a dynamic plugin with an installed host table and the
+    /// host bound an event bus to the scope. A host without a bus answers
+    /// `None`, exactly as a bundled plugin receives no in-process view.
     #[must_use]
     pub fn current() -> Option<Self> {
         if !super::is_dynamic_build() {
@@ -293,7 +294,9 @@ impl RemoteEvents {
         if scope == 0 {
             return None;
         }
-        super::guest::installed().map(|client| client.events(scope))
+        super::guest::installed()
+            .filter(|client| client.scope_events_bound(scope))
+            .map(|client| client.events(scope))
     }
 
     /// The instance scope this port belongs to.

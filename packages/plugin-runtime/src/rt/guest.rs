@@ -315,6 +315,14 @@ impl Client {
         )
     }
 
+    /// Whether the host serves an event port for instance scope `scope`:
+    /// whether it bound an event bus to the scope's activation.
+    #[must_use]
+    pub fn scope_events_bound(&'static self, scope: u64) -> bool {
+        let status = unsafe { (self.table.scope_events_bound)(self.table.host, scope) };
+        status == RT_READY
+    }
+
     /// Whether the activation of instance scope `scope` serves `name`.
     #[must_use]
     pub fn scope_service_provided(&'static self, scope: u64, name: &str) -> bool {

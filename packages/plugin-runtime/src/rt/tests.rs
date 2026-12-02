@@ -343,7 +343,11 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
         events.register("k", "json", false, b"").unwrap_err(),
         super::events::EventPortError::Unsupported
     );
+    // The plugin can tell, as a bundled plugin sees no bus.
+    assert!(!client.scope_events_bound(21));
     host.bind_scope_events(21, Arc::new(FakeEvents::default()));
+    assert!(client.scope_events_bound(21));
+    assert!(!client.scope_events_bound(22));
     events.register("k", "json", false, b"").unwrap();
     // Refusals keep their meaning across the boundary.
     assert_eq!(
@@ -378,6 +382,7 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
     assert_eq!(second.as_deref(), Some(&large[..]));
     // Teardown releases the scope's subscriptions; the stream then ends.
     host.unbind_scope(21);
+    assert!(!client.scope_events_bound(21));
     assert_eq!(host.event_subscription_count(), 0);
     assert_eq!(subscription.next().await, None);
     assert_eq!(
