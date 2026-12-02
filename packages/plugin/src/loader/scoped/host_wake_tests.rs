@@ -509,3 +509,36 @@ async fn native_operation_suspended_inside_its_entry_completes() {
     execution.acknowledge(held).await.unwrap();
     retire(execution).await;
 }
+
+/// Operations started concurrently on one native instance (provider calls,
+/// commands and events arrive on different threads) all reach the guest:
+/// it requires ascending operation identities, so a later identity must
+/// never be started before an earlier one.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_native_starts_reach_the_guest_in_identity_order() {
+    const STARTS: usize = 16;
+    let artifact = load(&native::WAKE).unwrap();
+    let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
+    activate(&execution).await;
+    let barrier = Arc::new(std::sync::Barrier::new(STARTS));
+    // Every starter is spawned before any is joined: they meet at the barrier.
+    let mut starters = Vec::with_capacity(STARTS);
+    for _ in 0..STARTS {
+        let execution = Arc::clone(&execution);
+        let barrier = Arc::clone(&barrier);
+        starters.push(std::thread::spawn(move || {
+            barrier.wait();
+            entered_extension(&execution, "delayed")
+        }));
+    }
+    let mut ids = Vec::with_capacity(STARTS);
+    for starter in starters {
+        ids.push(starter.join().expect("every start is admitted"));
+    }
+    for id in ids {
+        let outcome = observe_bounded(&execution, id).await;
+        assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"delayed"));
+        execution.acknowledge(id).await.unwrap();
+    }
+    retire(execution).await;
+}

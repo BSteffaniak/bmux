@@ -681,6 +681,7 @@ impl DefinitionArtifact {
             control: AtomicBool::new(false),
             operation_admissions: AtomicUsize::new(0),
             acknowledgement_window: AtomicBool::new(false),
+            native_start: Mutex::new(()),
             kernel_dispatch: Mutex::new(None),
             host_dispatch: Mutex::new(None),
             host_state: Mutex::new(None),
@@ -804,6 +805,10 @@ pub struct LoadedExecution {
     /// Open while deactivation, holding lifecycle control, waits for callers
     /// to collect the outcomes of the ordinary work it cancelled and drained.
     acknowledgement_window: AtomicBool,
+    /// Held from allocating a native operation's identity until the guest
+    /// admitted it: the guest requires ascending identities, so a later
+    /// identity must never reach it first.
+    native_start: Mutex<()>,
     kernel_dispatch: Mutex<Option<Arc<dyn crate::InvocationKernelDispatch>>>,
     host_dispatch: Mutex<Option<Arc<dyn bmux_plugin_sdk::HostServiceDispatch>>>,
     host_state: Mutex<Option<Arc<crate::PluginStateRegistry>>>,
@@ -2944,6 +2949,16 @@ impl LoadedExecution {
                     .checked_add(std::time::Duration::from_millis(milliseconds))
             }),
         });
+        // Concurrent starts (provider calls, commands and events arriving
+        // on different threads) reach a native guest in identity order.
+        let _native_start = match &self.backend {
+            ExecutionBackend::Dynamic { .. } => Some(
+                self.native_start
+                    .lock()
+                    .map_err(|_| failure("native start order poisoned"))?,
+            ),
+            ExecutionBackend::Static(_) => None,
+        };
         let id = self.reserve_call(&call)?;
         if let ExecutionBackend::Dynamic { artifact, handle } = &self.backend {
             let result = operation
