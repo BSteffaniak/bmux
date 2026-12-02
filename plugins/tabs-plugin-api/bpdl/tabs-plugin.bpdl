@@ -899,9 +899,12 @@ world tabs {
 
 // Explicit immutable v1 contracts. Route IDs are wire identities, not version
 // syntax: retain legacy names and negotiate their major separately.
+// The frontend component is an attachment's kept instance: it runs
+// `rename-tab`, whose prompt outlives the command, with the attachment's
+// prompt and action ports.
 component {
     name "bmux Tabs";
-    roles backend;
+    roles backend frontend;
     execution native-fast;
 }
 
@@ -927,6 +930,7 @@ cli-command new-tab "Create a workspace tab" {
 cli-command rename-tab "Rename the current workspace tab" {
     alias tab rename;
     execution caller-process;
+    host-instance;
     option name: string short "n" value-name "NAME";
 }
 

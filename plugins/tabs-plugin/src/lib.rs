@@ -31,8 +31,9 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_commands as api_pane_runtime_commands,
     pane_runtime_state as api_pane_runtime_state,
 };
-use bmux_plugin::{HostRuntimeApi, ServiceCaller, prompt};
+use bmux_plugin::{HostRuntimeApi, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{
@@ -1325,6 +1326,9 @@ pub struct TabsPlugin {
     /// Wakes the catalog observer to complete pending placements (after an
     /// arrangement snapshot was restored).
     recovery: Arc<switchy_async::sync::Notify>,
+    /// The frontend activation's prompt and action ports (an attachment's
+    /// kept instance, which runs `rename-tab`).
+    frontend: bmux_plugin::activation_ports::ActivationPorts,
 }
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
@@ -1344,6 +1348,18 @@ impl Plugin for TabsPlugin {
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        // The instance an attachment keeps (its frontend component, or the
+        // backend when tabs is packaged as a backend-only dynamic library)
+        // is the one handed the attachment's prompt and action ports. It only
+        // opens prompts for commands whose work outlives them (`rename-tab`);
+        // the server's backend owns tabs.
+        match self.frontend.activate(cx.lifecycle()) {
+            Ok(()) => return Ok(()),
+            Err(error) if cx.lifecycle().scope.role == ComponentRole::Frontend => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
         let settings = cx.settings().cloned();
         cwd::CwdSettings::parse(settings.as_ref()).map_err(author::Error::invalid_arguments)?;
         attention::FailedClears::parse(settings.as_ref())
@@ -1426,6 +1442,13 @@ impl Plugin for TabsPlugin {
     /// it writes at most once per save interval, and by now teardown has
     /// stopped it and closed its task scope.
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        let kept = self.frontend.ports().is_ok();
+        // The host aborted this activation's prompt tasks before this hook.
+        self.frontend.close(cx.lifecycle())?;
+        self.frontend.drained(cx.lifecycle())?;
+        if kept {
+            return Ok(());
+        }
         match cx.native().host_service_port.clone() {
             Some(host) => self.flush_attention(&host).await,
             None => Ok(()),
@@ -2380,10 +2403,14 @@ async fn handle_command(
             }
             // Resolve the target while this command's host route is live; the
             // prompt outlives the command and must not reuse its context.
+            let ports = plugin
+                .frontend
+                .ports()
+                .map_err(|error| format!("rename-tab prompt unavailable: {}", error.message))?;
             let target = current_tab(caller)
                 .await?
                 .ok_or_else(|| "no current tab to rename".to_string())?;
-            spawn_rename_tab_prompt(target)?;
+            spawn_rename_tab_prompt(ports, target)?;
             Ok(())
         }
         "rename-tab-by-id" => {
@@ -3899,17 +3926,23 @@ async fn current_tab(caller: &impl Host) -> Result<Option<(Uuid, String)>, Strin
 ///
 /// The prompt resolves after the `rename-tab` command has returned, so its
 /// context (and the dispatch route the attach loop serves only while the
-/// command runs) is gone. The rename runs as its own command instead.
+/// command runs) is gone. The rename runs as its own command instead,
+/// dispatched through the attachment's action port.
 ///
-/// The prompt is submitted before the command returns, so a runtime with no
-/// prompt host (no attach loop, or a dynamic artifact, whose copy of the
-/// prompt registry has none) refuses the command instead of dropping the
-/// prompt; the answer is awaited on a plug-rt task.
-fn spawn_rename_tab_prompt((id, initial): (Uuid, String)) -> Result<(), String> {
-    let response = prompt::submit(rename_tab_prompt(initial))
+/// `rename-tab` runs on the attachment's kept instance (`host-instance`),
+/// whose activation owns the prompt and action ports and
+/// the plug-rt task awaiting the answer, so both outlive the command. The
+/// prompt is submitted before the command returns, so a host that supplied
+/// no ports refuses the command instead of dropping the prompt.
+fn spawn_rename_tab_prompt(
+    (prompt, actions): bmux_plugin::activation_ports::Ports,
+    (id, initial): (Uuid, String),
+) -> Result<(), String> {
+    let response = prompt
+        .submit(rename_tab_prompt(initial))
         .map_err(|error| format!("rename-tab prompt unavailable: {error}"))?;
     drop(rt::spawn_named("tabs-rename-prompt", async move {
-        rename_after_prompt(id, response).await;
+        rename_after_prompt(&actions, id, response).await;
     }));
     Ok(())
 }
@@ -3927,6 +3960,7 @@ fn rename_tab_prompt(initial: String) -> PromptRequest {
 }
 
 async fn rename_after_prompt(
+    actions: &bmux_plugin::action_dispatch::ActionDispatchPort,
     id: Uuid,
     response: switchy_async::sync::oneshot::Receiver<PromptResponse>,
 ) {
@@ -3937,7 +3971,7 @@ async fn rename_after_prompt(
     let PromptResponse::Submitted(PromptValue::Text(name)) = response else {
         return;
     };
-    if let Err(error) = bmux_plugin::action_dispatch::dispatch(rename_tab_by_id_action(id, &name)) {
+    if let Err(error) = actions.dispatch(rename_tab_by_id_action(id, &name)) {
         switchy_log::warn!(%error, "bmux.tabs: rename-tab dispatch failed");
     }
 }
