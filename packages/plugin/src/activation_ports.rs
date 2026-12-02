@@ -83,7 +83,7 @@ pub(crate) fn serve_dynamic(
         actions: capabilities.take::<ActionDispatchPort>().ok(),
     };
     if services.prompt.is_some() || services.actions.is_some() {
-        plug_rt.bind_scope_services(handle, Arc::new(services));
+        plug_rt.bind_scope_services(handle, "bmux.frontend-ports", Arc::new(services));
     }
 }
 

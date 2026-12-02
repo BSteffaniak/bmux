@@ -410,6 +410,10 @@ impl InvocationPorts {
         }
         unsafe { super::retained::RetainedHostPort::from_native_owned_v2(output.assume_init()) }
     }
+    /// The host's opaque handle of these ports.
+    pub(crate) const fn handle(&self) -> u64 {
+        self.table.handle
+    }
     pub(crate) const fn capabilities(&self) -> u64 {
         self.table.capabilities
     }

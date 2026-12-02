@@ -402,6 +402,22 @@ impl HostPorts {
 fn log_callback_failure(error: &bmux_plugin_sdk::PluginError) {
     switchy_log::warn!(target: "bmux_plugin::native_ports", %error, "native host callback failed");
 }
+/// The async command route carried by live callback entry port `handle`,
+/// when that entry belongs to `instance`.
+///
+/// Only an entry still held resolves: an operation's own ports, a closed
+/// port, or another instance's entry carry nothing.
+pub(super) fn entry_async_command_route(
+    handle: u64,
+    instance: bmux_plugin_runtime::PluginInstanceId,
+) -> Option<crate::AsyncServiceClient> {
+    let port = lookup(handle).ok()?;
+    port.owned_entry.as_ref()?;
+    if port.state.lock().ok()?.closed {
+        return None;
+    }
+    port.callback.as_ref()?.async_command_route_for(instance)
+}
 fn lookup(handle: u64) -> Result<Arc<HostPorts>> {
     registry()
         .lock()

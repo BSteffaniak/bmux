@@ -643,7 +643,7 @@ async fn dynamic_scope_services_serve_only_their_scope_and_release_with_it() {
     let refused = client.scope_service_open(61, "echo", &[1], 4);
     assert!(refused.refused().is_some());
 
-    host.bind_scope_services(61, Arc::new(EchoScope));
+    host.bind_scope_services(61, "echo", Arc::new(EchoScope));
     assert!(client.scope_service_provided(61, "echo"));
     assert!(!client.scope_service_provided(61, "other"));
     // Another scope's activation was bound nothing.
@@ -679,6 +679,47 @@ async fn dynamic_scope_services_serve_only_their_scope_and_release_with_it() {
             .refused()
             .is_some()
     );
+    tasks.shutdown(Duration::from_secs(1)).await.unwrap();
+}
+
+/// Serves `other`, answering with a fixed byte.
+struct OtherScope(u8);
+impl super::services::ScopeServices for OtherScope {
+    fn provides(&self, name: &str) -> bool {
+        name == "other"
+    }
+    fn open(
+        &self,
+        name: &str,
+        _: Vec<u8>,
+        _: super::services::StreamEvents,
+    ) -> Option<super::services::ServiceOutcome> {
+        let byte = self.0;
+        (name == "other")
+            .then(|| -> super::services::ServiceOutcome { Box::pin(async move { vec![byte] }) })
+    }
+}
+
+/// Services bound under different keys serve side by side; binding under a
+/// key already bound replaces only that key's services.
+#[switchy_async::test]
+async fn dynamic_scope_services_under_distinct_keys_coexist() {
+    use super::services::StreamItem;
+    let (host, client) = dynamic(true);
+    let tasks = BackgroundTasks::new();
+    host.bind_scope(63, tasks.clone());
+    host.bind_scope_services(63, "echo", Arc::new(EchoScope));
+    host.bind_scope_services(63, "other", Arc::new(OtherScope(1)));
+    assert!(client.scope_service_provided(63, "echo"));
+    assert!(client.scope_service_provided(63, "other"));
+    host.bind_scope_services(63, "other", Arc::new(OtherScope(2)));
+    let mut call = client.scope_service_open(63, "other", &[], 4);
+    assert_eq!(call.next().await.unwrap(), StreamItem::Terminal(vec![2]));
+    let mut call = client.scope_service_open(63, "echo", &[7], 4);
+    assert_eq!(call.next().await.unwrap(), StreamItem::Event(vec![7]));
+    host.unbind_scope(63);
+    assert!(!client.scope_service_provided(63, "echo"));
+    assert!(!client.scope_service_provided(63, "other"));
     tasks.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 

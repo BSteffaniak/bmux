@@ -732,6 +732,19 @@ fn create_native(
         // Work the instance spawns through plug-rt joins the same activation
         // scope as bundled work.
         plug_rt.bind_scope(handle, background.clone());
+        // Commands the host issues with an async route reach it from the
+        // instance's entries exactly as bundled ones do (see
+        // `crate::capture_async_command_route`).
+        let instance = scope.instance_id();
+        plug_rt.bind_scope_services(
+            handle,
+            crate::typed_dispatch_bridge::remote_route::BINDING_KEY,
+            Arc::new(
+                crate::typed_dispatch_bridge::remote_route::HostCommandRoutes::new(Box::new(
+                    move |port| ports::entry_async_command_route(port, instance),
+                )),
+            ),
+        );
     }
     Ok(ExecutionBackend::Dynamic {
         artifact: artifact.clone(),

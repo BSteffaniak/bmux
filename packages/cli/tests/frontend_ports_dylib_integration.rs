@@ -148,9 +148,6 @@ fn dynamic_tabs_rename_through_the_attachments_ports() {
 }
 
 #[test]
-#[ignore = "pick-theme captures the attach's async command route, a thread-local of the host \
-            image that a dylib's copy of bmux_plugin never sees (\"async command route \
-            unavailable\"); its prompts reach the attachment once that route crosses plug-rt"]
 fn dynamic_theme_picker_previews_restores_and_commits() {
     let (json, pass) = run_with_dylibs(
         "theme_picker_real_attach.dsl",

@@ -60,6 +60,9 @@ struct Subscription {
     pending: Option<Vec<u8>>,
 }
 
+/// The activation services bound to one scope, each under its binder's key.
+type ScopeServiceSet = Vec<(&'static str, Arc<dyn ScopeServices>)>;
+
 /// Host state behind one library's table. Leaked on purpose: the library
 /// holding pointers to it is never unloaded.
 pub struct PlugRtHost {
@@ -71,7 +74,7 @@ pub struct PlugRtHost {
     tasks: Mutex<HashMap<u64, switchy_async::task::AbortHandle>>,
     timers: Mutex<HashMap<u64, Timer>>,
     events: Mutex<HashMap<u64, Arc<dyn ScopeEvents>>>,
-    scope_services: Mutex<HashMap<u64, Arc<dyn ScopeServices>>>,
+    scope_services: Mutex<HashMap<u64, ScopeServiceSet>>,
     subscriptions: Mutex<HashMap<u64, Arc<Mutex<Subscription>>>>,
     port_services: OnceLock<Arc<dyn PortServices>>,
     calls: Mutex<HashMap<u64, Arc<Mutex<CallSlot>>>>,
@@ -248,9 +251,38 @@ impl PlugRtHost {
     }
 
     /// Serve the activation services of plugin instance `handle` (see
-    /// [`ScopeServices`]); released with the scope.
-    pub fn bind_scope_services(&self, handle: u64, services: Arc<dyn ScopeServices>) {
-        lock(&self.scope_services).insert(handle, services);
+    /// [`ScopeServices`]) under `key`.
+    ///
+    /// Replaces what was bound under the same key; services bound under
+    /// other keys keep serving. Released with the scope.
+    pub fn bind_scope_services(
+        &self,
+        handle: u64,
+        key: &'static str,
+        services: Arc<dyn ScopeServices>,
+    ) {
+        let replaced = {
+            let mut bound = lock(&self.scope_services);
+            let set = bound.entry(handle).or_default();
+            match set.iter_mut().find(|(bound_key, _)| *bound_key == key) {
+                Some((_, slot)) => Some(std::mem::replace(slot, services)),
+                None => {
+                    set.push((key, services));
+                    None
+                }
+            }
+        };
+        // Host services drop outside the registry lock.
+        drop(replaced);
+    }
+
+    /// The service of scope `scope` that serves `name`, if any.
+    fn scope_service(&self, scope: u64, name: &str) -> Option<Arc<dyn ScopeServices>> {
+        lock(&self.scope_services).get(&scope).and_then(|set| {
+            set.iter()
+                .find(|(_, services)| services.provides(name))
+                .map(|(_, services)| Arc::clone(services))
+        })
     }
 
     /// Stop resolving `handle`; later spawns from it are refused as closed,
@@ -937,13 +969,10 @@ unsafe extern "C" fn host_scope_service_open(
             return RT_INVALID;
         }
         let host = unsafe { host_ref(host) };
-        let Some(services) = lock(&host.scope_services).get(&scope).cloned() else {
+        let name = unsafe { name.as_str() }.to_string();
+        let Some(services) = host.scope_service(scope, &name) else {
             return RT_UNSUPPORTED;
         };
-        let name = unsafe { name.as_str() }.to_string();
-        if !services.provides(&name) {
-            return RT_UNSUPPORTED;
-        }
         let request = unsafe { copy_request(request, length) };
         host.start_stream(scope, window, out, "scope-service-call", |events| {
             services.open(&name, request, events)
@@ -960,9 +989,10 @@ unsafe extern "C" fn host_scope_service_provided(
     catch_unwind(AssertUnwindSafe(|| {
         let host = unsafe { host_ref(host) };
         let name = unsafe { name.as_str() };
-        match lock(&host.scope_services).get(&scope) {
-            Some(services) if services.provides(name) => RT_READY,
-            _ => RT_UNSUPPORTED,
+        if host.scope_service(scope, name).is_some() {
+            RT_READY
+        } else {
+            RT_UNSUPPORTED
         }
     }))
     .unwrap_or(RT_PANICKED)

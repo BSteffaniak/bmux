@@ -153,8 +153,18 @@ impl AsyncServiceRequest {
 pub struct AsyncServiceClient {
     checked_service_contracts: bool,
     wait_for_capacity: bool,
-    sender: switchy_async::sync::mpsc::BoundedSender<AsyncServiceRequest>,
+    route: Route,
     services: Option<std::sync::Arc<[bmux_plugin_sdk::RegisteredService]>>,
+}
+
+/// Where a captured route's requests go.
+#[derive(Debug, Clone)]
+enum Route {
+    /// The issuing host's own channel (this image is the host's).
+    Channel(switchy_async::sync::mpsc::BoundedSender<AsyncServiceRequest>),
+    /// The host's route, retained for this dynamic plugin's instance scope
+    /// and reached over plug-rt ([`remote_route`]).
+    Remote(std::sync::Arc<remote_route::RemoteRoute>),
 }
 
 impl AsyncServiceClient {
@@ -175,7 +185,7 @@ impl AsyncServiceClient {
         Ok(Self {
             checked_service_contracts: false,
             wait_for_capacity: false,
-            sender,
+            route: Route::Channel(sender),
             services: None,
         })
     }
@@ -214,6 +224,9 @@ impl AsyncServiceClient {
     }
 }
 
+#[path = "typed_dispatch_bridge/remote_route.rs"]
+pub mod remote_route;
+
 thread_local! {
     static ASYNC_COMMAND_ROUTE: std::cell::RefCell<Option<AsyncServiceClient>> = const { std::cell::RefCell::new(None) };
 }
@@ -243,6 +256,12 @@ pub fn enter_async_command_route(client: AsyncServiceClient) -> AsyncCommandRout
 
 /// Capture a negotiated route before spawning background work.
 ///
+/// Call it inside the command's callback entry. In process the route is the
+/// one the host installed on the entry's thread; inside a dynamic plugin the
+/// host retains the route it issued the entry's command with for this
+/// instance's scope, and the captured client reaches it over plug-rt. Both
+/// behave the same and outlive the command.
+///
 /// # Errors
 /// Rejects unsupported versions or hosts that did not install a route. Never
 /// falls back to a new connection or a later command's route.
@@ -252,6 +271,7 @@ pub fn capture_async_command_route(version: u16) -> Result<AsyncServiceClient, S
     }
     ASYNC_COMMAND_ROUTE
         .with(|slot| slot.borrow().clone())
+        .or_else(remote_route::capture)
         .ok_or_else(|| "async command route unavailable".into())
 }
 
@@ -299,9 +319,28 @@ impl TypedDispatchClient for AsyncServiceClient {
         }) {
             return Err(error("service is outside the captured route inventory"));
         }
+        let sender = match &self.route {
+            Route::Channel(sender) => sender,
+            Route::Remote(remote) => {
+                let result = remote
+                    .call(remote_route::Call {
+                        wait_for_capacity: self.wait_for_capacity,
+                        capability: capability.into(),
+                        kind,
+                        interface_id: interface_id.into(),
+                        operation: operation.into(),
+                        payload,
+                    })
+                    .await?;
+                if result.len() > MAX_ASYNC_SERVICE_BYTES {
+                    return Err(error("async service response exceeds size limit"));
+                }
+                return Ok(result);
+            }
+        };
         let permit = if self.wait_for_capacity {
             Some(
-                self.sender
+                sender
                     .reserve()
                     .await
                     .map_err(|_| closed("async service route closed"))?,
@@ -321,17 +360,15 @@ impl TypedDispatchClient for AsyncServiceClient {
         if let Some(permit) = permit {
             permit.send(request);
         } else {
-            self.sender
-                .try_send(request)
-                .map_err(|failure| match failure {
-                    switchy_async::sync::mpsc::error::TrySendError::Full(_) => failed(
-                        bmux_plugin_sdk::TransportFailure::Unavailable,
-                        "async service route full",
-                    ),
-                    switchy_async::sync::mpsc::error::TrySendError::Closed(_) => {
-                        closed("async service route closed")
-                    }
-                })?;
+            sender.try_send(request).map_err(|failure| match failure {
+                switchy_async::sync::mpsc::error::TrySendError::Full(_) => failed(
+                    bmux_plugin_sdk::TransportFailure::Unavailable,
+                    "async service route full",
+                ),
+                switchy_async::sync::mpsc::error::TrySendError::Closed(_) => {
+                    closed("async service route closed")
+                }
+            })?;
         }
         let result = receiver
             .await

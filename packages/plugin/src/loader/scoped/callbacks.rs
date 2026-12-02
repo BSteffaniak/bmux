@@ -690,6 +690,16 @@ impl CallbackBinding {
         binding.async_command_route = Some(route);
         Ok(self)
     }
+    /// The async service route this invocation's command was issued with,
+    /// when `instance` runs it.
+    pub(super) fn async_command_route_for(
+        &self,
+        instance: bmux_plugin_runtime::PluginInstanceId,
+    ) -> Option<crate::AsyncServiceClient> {
+        (self.0.invocation.instance_id() == instance)
+            .then(|| self.0.async_command_route.clone())
+            .flatten()
+    }
     fn check(&self) -> PluginResult<()> {
         if self.0.cancellation.is_cancelled()
             || self

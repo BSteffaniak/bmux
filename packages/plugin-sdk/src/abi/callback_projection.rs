@@ -401,6 +401,13 @@ impl PluginCallbackExecution for Executor {
         callback: PluginBlockingCallback,
     ) -> PluginCallbackSettlement {
         let jobs = Arc::clone(&self.jobs);
+        // The host port of this live entry, named to the body while it runs
+        // ([`entered_port`]).
+        let port = entry
+            .host_owner()
+            .downcast_ref::<Entry>()
+            .and_then(|entry| entry.owner.ports().ok())
+            .map_or(0, |ports| ports.handle());
         Box::pin(async move {
             entry.validate_for(&authority, instance)?;
             reserve(&jobs)?;
@@ -414,6 +421,7 @@ impl PluginCallbackExecution for Executor {
             let job =
                 crate::rt::spawn_blocking_for_operation("native-plugin-callback", move || {
                     let _slot = slot;
+                    let _port = EnteredPort::enter(port);
                     let result = entry.validate_for(&authority, instance).and_then(|()| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback))
                             .unwrap_or_else(|_| Err(failure(PANICKED)))
@@ -426,6 +434,37 @@ impl PluginCallbackExecution for Executor {
         })
     }
 }
+thread_local! {
+    static ENTERED_PORT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Names the entry's host port on the thread running its blocking body.
+struct EnteredPort(u64);
+impl EnteredPort {
+    fn enter(port: u64) -> Self {
+        Self(ENTERED_PORT.with(|slot| slot.replace(port)))
+    }
+}
+impl Drop for EnteredPort {
+    fn drop(&mut self) {
+        let _ = ENTERED_PORT.try_with(|slot| slot.set(self.0));
+    }
+}
+
+/// The host's handle of the invocation port of the callback entry whose
+/// blocking body runs on this thread, inside a dynamic plugin.
+///
+/// `None` elsewhere. A host can resolve what it bound to that live entry (and
+/// only while the entry is held) through an activation service of the
+/// instance's scope; the handle itself grants nothing.
+#[must_use]
+pub fn entered_port() -> Option<u64> {
+    ENTERED_PORT
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .filter(|port| *port != 0)
+}
+
 impl Executor {
     pub(super) fn project(
         self: &Arc<Self>,

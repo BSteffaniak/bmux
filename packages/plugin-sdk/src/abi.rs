@@ -29,6 +29,7 @@ pub use callback_authority::{
     NativeInvocationPortsV3CallbackAuthorityV1,
 };
 mod callback_projection;
+pub use callback_projection::entered_port;
 pub mod host_wake;
 pub use host_wake::{
     CAP_HOST_WAKE_V1, HOST_WAKE_VERSION, HostWaker, NATIVE_DESCRIPTOR_SIZE_HOST_WAKE_V1,

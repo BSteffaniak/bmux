@@ -51,7 +51,7 @@ pub trait PluginCallbackAuthoritySource: Send + Sync {
 /// invocation, cancel work, unload an image or claim successful cleanup.
 #[must_use = "retain the entry guard through author callback execution"]
 pub struct PluginCallbackEntryGuard {
-    _owner: Box<dyn Any + Send>,
+    owner: Box<dyn Any + Send>,
     binding: Option<(Arc<dyn PluginCallbackAuthoritySource>, PluginInstanceId)>,
     reentrant: bool,
 }
@@ -60,7 +60,7 @@ impl PluginCallbackEntryGuard {
     /// Wrap an actual host-owned dependency, never a payload-provided identity.
     pub fn from_host<T: Send + 'static>(guard: T) -> Self {
         Self {
-            _owner: Box::new(guard),
+            owner: Box::new(guard),
             binding: None,
             reentrant: false,
         }
@@ -79,6 +79,11 @@ impl PluginCallbackEntryGuard {
     #[must_use]
     pub const fn is_reentrant(&self) -> bool {
         self.reentrant
+    }
+    /// The host-owned dependency this guard wraps, for the adapter that
+    /// minted it.
+    pub(crate) fn host_owner(&self) -> &(dyn Any + Send) {
+        self.owner.as_ref()
     }
     /// Validate this exact privately stamped dependency without entering again.
     ///
