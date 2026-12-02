@@ -73,6 +73,8 @@ pub use bmux_plugin_runtime::{
     ConcurrencyGate, EffectiveConcurrencyPolicy, PluginConcurrencyConfig,
 };
 pub use bmux_plugin_sdk::PluginEventKind;
+/// Event bus payload types (see [`EventBus`]).
+pub use bmux_plugin_sdk::{EventBytes, EventPayload};
 pub use declaration::{
     NativePlugin, PluginDeclaration, PluginDependency, PluginEntrypoint, PluginExecutionClass,
     PluginId, PluginLifecycle, PluginOwnedPath,
@@ -84,7 +86,7 @@ pub use discovery::{
 };
 pub use event_bus::{
     ActivationEventBus, DEFAULT_EVENT_BUS_CAPACITY, DeliveryMode, EventBus, EventBusBytesError,
-    EventBusChannelOptions, EventBusError, EventBusResult, JsonPluginEvent, JsonProjectionPolicy,
+    EventBusError, EventBusResult, JsonPluginEvent,
     activation_binder as event_bus_activation_binder, activation_event_bus,
     remote::subscribe_payloads as subscribe_event_payloads, take_activation_event_bus,
 };

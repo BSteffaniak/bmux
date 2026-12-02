@@ -196,11 +196,9 @@ fn event_port_error(error: bmux_plugin_runtime::rt::events::EventPortError) -> P
                 operation: "activation events",
             }
         }
-        rejected @ bmux_plugin_runtime::rt::events::EventPortError::Rejected(_) => {
-            PluginError::ServiceProtocol {
-                details: rejected.to_string(),
-            }
-        }
+        refused => PluginError::ServiceProtocol {
+            details: refused.to_string(),
+        },
     }
 }
 
@@ -542,8 +540,13 @@ impl InvocationPorts {
                 let publish = events.clone();
                 port = port
                     .with_event_subscriptions(move |kind, state| {
+                        let mode = if state {
+                            bmux_plugin_runtime::rt::events::SubscribeMode::State
+                        } else {
+                            bmux_plugin_runtime::rt::events::SubscribeMode::Broadcast
+                        };
                         events
-                            .subscribe(kind, state)
+                            .subscribe(kind, None, mode)
                             .map(|subscription| {
                                 crate::HostEventSubscription::new(
                                     super::host_events::RemoteEventStream(subscription),
@@ -553,15 +556,15 @@ impl InvocationPorts {
                     })
                     .with_event_publisher(
                         move |kind, state| {
-                            if state {
-                                register.register_state(kind)
-                            } else {
-                                register.register(kind)
-                            }
-                            .map_err(event_port_error)
+                            // Untyped JSON channels; a state one starts unset.
+                            register
+                                .register(kind, crate::JSON_VALUE_SCHEMA, state, b"null")
+                                .map_err(event_port_error)
                         },
                         move |kind, payload| {
-                            publish.publish(kind, payload).map_err(event_port_error)
+                            publish
+                                .publish(kind, None, payload)
+                                .map_err(event_port_error)
                         },
                     );
             }

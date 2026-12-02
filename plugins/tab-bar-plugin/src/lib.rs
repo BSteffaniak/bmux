@@ -1252,12 +1252,12 @@ fn subscribe_forwarded_state<T>(
     String,
 >
 where
-    T: Send + Sync + serde::de::DeserializeOwned + 'static,
+    T: bmux_plugin_sdk::EventPayload,
 {
     if let Ok(subscription) = events.subscribe_state::<T>(kind) {
         return Ok(subscription);
     }
-    events.register_state_channel_with_decoder(kind.clone(), initial());
+    events.register_state_channel(kind.clone(), initial());
     events
         .subscribe_state::<T>(kind)
         .map_err(|error| format!("subscribing to {kind}: {error}"))

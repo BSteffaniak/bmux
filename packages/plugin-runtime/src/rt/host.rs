@@ -8,10 +8,11 @@
 //! aborts and reports it like bundled work.
 use super::abi::{
     BUILD_FINGERPRINT, PLUG_RT_ABI_VERSION, PlugRtGuestV1, PlugRtInstallV1, PlugRtV1, RT_CLOSED,
-    RT_INVALID, RT_PANICKED, RT_PENDING, RT_READY, RT_TOO_SMALL, RT_UNSUPPORTED, RtCx, RtJob,
-    RtStatus, RtStr, RtTask, size_u32,
+    RT_DELIVERY_MISMATCH, RT_INVALID, RT_NOT_FOUND, RT_PANICKED, RT_PENDING, RT_READY,
+    RT_SCHEMA_MISMATCH, RT_TOO_SMALL, RT_UNSUPPORTED, RtCx, RtJob, RtStatus, RtStr, RtTask,
+    size_u32,
 };
-use super::events::{EventPortError, EventStream, ScopeEvents};
+use super::events::{EventPortError, EventStream, ScopeEvents, SubscribeMode};
 use super::services::{PortServices, StreamEvents, StreamSlot};
 use super::waker;
 use crate::background::{BackgroundTasks, Ticket};
@@ -119,7 +120,6 @@ impl PlugRtHost {
                 service_call: host_service_call,
                 service_poll: host_service_poll,
                 service_cancel: host_service_cancel,
-                event_register_state: host_event_register_state,
                 io_open: super::host_io::host_io_open,
                 io_open_poll: super::host_io::host_io_open_poll,
                 io_info: super::host_io::host_io_info,
@@ -519,9 +519,9 @@ unsafe extern "C" fn host_timer_new(host: *const c_void, nanos: u64, out: *mut u
         }
         let host = unsafe { host_ref(host) };
         let _runtime = host.runtime.enter();
-        let timer = Arc::new(Mutex::new(Box::pin(switchy_async::time::sleep_until(deadline(
-            nanos,
-        )))));
+        let timer = Arc::new(Mutex::new(Box::pin(switchy_async::time::sleep_until(
+            deadline(nanos),
+        ))));
         let id = host.id();
         lock(&host.timers).insert(id, timer);
         unsafe { out.write(id) };
@@ -579,6 +579,9 @@ fn event_status(result: Result<(), EventPortError>) -> RtStatus {
         Ok(()) => RT_READY,
         Err(EventPortError::Closed) => RT_CLOSED,
         Err(EventPortError::Unsupported) => RT_UNSUPPORTED,
+        Err(EventPortError::NotRegistered) => RT_NOT_FOUND,
+        Err(EventPortError::SchemaMismatch) => RT_SCHEMA_MISMATCH,
+        Err(EventPortError::DeliveryMismatch) => RT_DELIVERY_MISMATCH,
         Err(EventPortError::Rejected(reason)) => {
             switchy_log::debug!(%reason, "plugin event port operation rejected");
             RT_INVALID
@@ -586,26 +589,44 @@ fn event_status(result: Result<(), EventPortError>) -> RtStatus {
     }
 }
 
-unsafe extern "C" fn host_event_register(host: *const c_void, scope: u64, kind: RtStr) -> RtStatus {
-    catch_unwind(AssertUnwindSafe(|| {
-        let host = unsafe { host_ref(host) };
-        match host.scope_events(scope) {
-            Ok(events) => event_status(events.register(unsafe { kind.as_str() })),
-            Err(status) => status,
-        }
-    }))
-    .unwrap_or(RT_PANICKED)
+/// Borrow `length` bytes at `bytes` for one call; `None` for a null pointer
+/// with a non-zero length.
+unsafe fn borrowed_bytes<'a>(bytes: *const u8, length: usize) -> Option<&'a [u8]> {
+    if length == 0 {
+        Some(&[])
+    } else if bytes.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(bytes, length) })
+    }
 }
 
-unsafe extern "C" fn host_event_register_state(
+/// An empty schema is untyped serialized access.
+fn schema_of(schema: &str) -> Option<&str> {
+    (!schema.is_empty()).then_some(schema)
+}
+
+unsafe extern "C" fn host_event_register(
     host: *const c_void,
     scope: u64,
     kind: RtStr,
+    schema: RtStr,
+    state: u32,
+    initial: *const u8,
+    length: usize,
 ) -> RtStatus {
     catch_unwind(AssertUnwindSafe(|| {
+        let Some(initial) = (unsafe { borrowed_bytes(initial, length) }) else {
+            return RT_INVALID;
+        };
         let host = unsafe { host_ref(host) };
         match host.scope_events(scope) {
-            Ok(events) => event_status(events.register_state(unsafe { kind.as_str() })),
+            Ok(events) => event_status(events.register(
+                unsafe { kind.as_str() },
+                unsafe { schema.as_str() },
+                state == 1,
+                initial,
+            )),
             Err(status) => status,
         }
     }))
@@ -616,21 +637,21 @@ unsafe extern "C" fn host_event_publish(
     host: *const c_void,
     scope: u64,
     kind: RtStr,
+    schema: RtStr,
     payload: *const u8,
     length: usize,
 ) -> RtStatus {
     catch_unwind(AssertUnwindSafe(|| {
-        if payload.is_null() && length != 0 {
+        let Some(payload) = (unsafe { borrowed_bytes(payload, length) }) else {
             return RT_INVALID;
-        }
-        let host = unsafe { host_ref(host) };
-        let payload = if length == 0 {
-            &[][..]
-        } else {
-            unsafe { std::slice::from_raw_parts(payload, length) }
         };
+        let host = unsafe { host_ref(host) };
         match host.scope_events(scope) {
-            Ok(events) => event_status(events.publish(unsafe { kind.as_str() }, payload)),
+            Ok(events) => event_status(events.publish(
+                unsafe { kind.as_str() },
+                schema_of(unsafe { schema.as_str() }),
+                payload,
+            )),
             Err(status) => status,
         }
     }))
@@ -641,10 +662,14 @@ unsafe extern "C" fn host_event_subscribe(
     host: *const c_void,
     scope: u64,
     kind: RtStr,
-    state: u32,
+    schema: RtStr,
+    mode: u32,
     out: *mut u64,
 ) -> RtStatus {
     catch_unwind(AssertUnwindSafe(|| {
+        let Some(mode) = SubscribeMode::from_code(mode) else {
+            return RT_INVALID;
+        };
         if out.is_null() {
             return RT_INVALID;
         }
@@ -653,7 +678,11 @@ unsafe extern "C" fn host_event_subscribe(
             Ok(events) => events,
             Err(status) => return status,
         };
-        match events.subscribe(unsafe { kind.as_str() }, state == 1) {
+        match events.subscribe(
+            unsafe { kind.as_str() },
+            schema_of(unsafe { schema.as_str() }),
+            mode,
+        ) {
             Ok(stream) => {
                 let id = host.id();
                 lock(&host.subscriptions).insert(

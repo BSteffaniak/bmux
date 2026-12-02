@@ -3112,10 +3112,7 @@ fn subscribe_appearance(
         .subscribe_state::<bmux_appearance::RuntimeAppearance>(&kind)
         .is_err()
     {
-        events.register_state_channel_with_decoder(
-            kind.clone(),
-            bmux_appearance::RuntimeAppearance::default(),
-        );
+        events.register_state_channel(kind.clone(), bmux_appearance::RuntimeAppearance::default());
     }
     events
         .subscribe_state::<bmux_appearance::RuntimeAppearance>(&kind)
@@ -3158,7 +3155,7 @@ fn subscribe_tab_status(
     {
         return Ok(subscription);
     }
-    events.register_state_channel_with_decoder(
+    events.register_state_channel(
         tabs_status::STATE_KIND,
         tabs_status::TabStatusSnapshot {
             tabs: Vec::new(),
@@ -3189,7 +3186,7 @@ fn subscribe_personal_view(
     {
         return Ok(subscription);
     }
-    events.register_state_channel_with_decoder(
+    events.register_state_channel(
         kind.clone(),
         personal_view::PersonalViewProjection {
             last_removed: None,

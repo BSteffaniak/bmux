@@ -4,15 +4,18 @@
 //! A dynamic library cannot: its copy of every type is distinct. The host
 //! therefore binds a serialized event port to each instance scope
 //! ([`ScopeEvents`], through `PlugRtHost::bind_scope_events`), and the
-//! plugin side reaches it with [`RemoteEvents`]. Payloads are JSON bytes;
-//! channel keys are plain event-kind strings. Subscriptions are host
-//! resources owned by the instance scope: the plugin polls them with its
-//! real waker (no polling loop), and they are released when the plugin
+//! plugin side reaches it with [`RemoteEvents`]. Channel keys are plain
+//! event-kind strings, payloads serialized bytes, and every typed operation
+//! names its payload schema so the host can refuse a mismatch. Subscriptions
+//! are host resources owned by the instance scope: the plugin polls them with
+//! its real waker (no polling loop), and they are released when the plugin
 //! drops them or the host unbinds the scope at teardown.
 //!
-//! The host decides what a kind means; this module only moves bytes.
+//! The host decides what a kind and a schema mean; this module only moves
+//! bytes.
 use super::abi::{
-    PlugRtV1, RT_CLOSED, RT_PENDING, RT_READY, RT_TOO_SMALL, RT_UNSUPPORTED, RtStatus, RtStr,
+    PlugRtV1, RT_CLOSED, RT_DELIVERY_MISMATCH, RT_NOT_FOUND, RT_PENDING, RT_READY,
+    RT_SCHEMA_MISMATCH, RT_TOO_SMALL, RT_UNSUPPORTED, RtStatus, RtStr,
 };
 use super::waker;
 use std::{
@@ -29,8 +32,13 @@ pub enum EventPortError {
     Closed,
     /// The host bound no event port to this instance.
     Unsupported,
-    /// The host refused the operation (unknown channel, wrong delivery
-    /// mode, undecodable payload, ...).
+    /// No channel is registered under the kind.
+    NotRegistered,
+    /// The channel carries a different payload schema.
+    SchemaMismatch,
+    /// The channel uses the other delivery mode.
+    DeliveryMismatch,
+    /// The host refused the operation (undecodable payload, ...).
     Rejected(String),
 }
 impl fmt::Display for EventPortError {
@@ -38,40 +46,93 @@ impl fmt::Display for EventPortError {
         match self {
             Self::Closed => formatter.write_str("activation event scope is closed"),
             Self::Unsupported => formatter.write_str("host supplied no activation events"),
+            Self::NotRegistered => formatter.write_str("no event channel is registered"),
+            Self::SchemaMismatch => {
+                formatter.write_str("event channel carries a different payload schema")
+            }
+            Self::DeliveryMismatch => {
+                formatter.write_str("event channel uses the other delivery mode")
+            }
             Self::Rejected(reason) => write!(formatter, "event port rejected: {reason}"),
+        }
+    }
+}
+
+/// What an event-port subscription observes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscribeMode {
+    /// Every event of a broadcast channel.
+    Broadcast,
+    /// The retained value of a state channel first, then every change.
+    State,
+    /// One (empty) item now and one on each later change to the set of
+    /// channels registered on the scope's bus, for waiting on a provider's
+    /// registration without polling.
+    Registrations,
+}
+impl SubscribeMode {
+    const fn code(self) -> u32 {
+        match self {
+            Self::Broadcast => 0,
+            Self::State => 1,
+            Self::Registrations => 2,
+        }
+    }
+
+    /// The mode an ABI code names.
+    #[must_use]
+    pub const fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Broadcast),
+            1 => Some(Self::State),
+            2 => Some(Self::Registrations),
+            _ => None,
         }
     }
 }
 impl std::error::Error for EventPortError {}
 
 /// Host implementation of one instance scope's serialized event port.
+///
+/// `schema` names the caller's payload schema; `None` is untyped serialized
+/// access, which the channel's own decoder validates.
 pub trait ScopeEvents: Send + Sync {
-    /// Register a JSON channel owned by the scope's activation.
+    /// Register a channel of payload `schema` owned by the scope's
+    /// activation. A state channel is seeded with the serialized `initial`
+    /// value (in its publication form).
     ///
     /// # Errors
     /// The scope closed or the host refused the registration.
-    fn register(&self, kind: &str) -> Result<(), EventPortError>;
-    /// Register a retained JSON state channel owned by the scope's
-    /// activation. Subscribers see JSON `null` until the first publish.
+    fn register(
+        &self,
+        kind: &str,
+        schema: &str,
+        state: bool,
+        initial: &[u8],
+    ) -> Result<(), EventPortError>;
+    /// Publish one serialized payload.
     ///
     /// # Errors
-    /// The scope closed or the host refused the registration; hosts
-    /// without serialized state channels report `Unsupported`.
-    fn register_state(&self, kind: &str) -> Result<(), EventPortError> {
-        let _ = kind;
-        Err(EventPortError::Unsupported)
-    }
-    /// Publish one JSON payload.
+    /// The scope closed, the channel is not registered, its schema differs,
+    /// or it refuses the payload.
+    fn publish(
+        &self,
+        kind: &str,
+        schema: Option<&str>,
+        payload: &[u8],
+    ) -> Result<(), EventPortError>;
+    /// Subscribe in `mode`. Items are serialized events; a state stream
+    /// yields the current value first.
     ///
     /// # Errors
-    /// The scope closed or the channel does not accept serialized input.
-    fn publish(&self, kind: &str, payload: &[u8]) -> Result<(), EventPortError>;
-    /// Subscribe to a broadcast (`state == false`) or state channel. Items
-    /// are serialized events; a state stream yields the current value first.
-    ///
-    /// # Errors
-    /// The scope closed or the channel cannot be observed serialized.
-    fn subscribe(&self, kind: &str, state: bool) -> Result<Box<dyn EventStream>, EventPortError>;
+    /// The scope closed, the channel is not registered, its schema or
+    /// delivery differs, or it cannot be observed serialized.
+    fn subscribe(
+        &self,
+        kind: &str,
+        schema: Option<&str>,
+        mode: SubscribeMode,
+    ) -> Result<Box<dyn EventStream>, EventPortError>;
 }
 
 /// A host-side stream of serialized events. `None` ends the stream.
@@ -204,6 +265,9 @@ fn port_status(status: RtStatus, what: &str) -> Result<(), EventPortError> {
         RT_READY => Ok(()),
         RT_CLOSED => Err(EventPortError::Closed),
         RT_UNSUPPORTED => Err(EventPortError::Unsupported),
+        RT_NOT_FOUND => Err(EventPortError::NotRegistered),
+        RT_SCHEMA_MISMATCH => Err(EventPortError::SchemaMismatch),
+        RT_DELIVERY_MISMATCH => Err(EventPortError::DeliveryMismatch),
         other => Err(EventPortError::Rejected(format!("{what} (status {other})"))),
     }
 }
@@ -242,23 +306,26 @@ impl RemoteEvents {
     ///
     /// # Errors
     /// As reported by the host.
-    pub fn register(&self, kind: &str) -> Result<(), EventPortError> {
-        port_status(
-            unsafe { (self.table.event_register)(self.table.host, self.scope, RtStr::new(kind)) },
-            "register",
-        )
-    }
-
-    /// See [`ScopeEvents::register_state`].
-    ///
-    /// # Errors
-    /// As reported by the host.
-    pub fn register_state(&self, kind: &str) -> Result<(), EventPortError> {
+    pub fn register(
+        &self,
+        kind: &str,
+        schema: &str,
+        state: bool,
+        initial: &[u8],
+    ) -> Result<(), EventPortError> {
         port_status(
             unsafe {
-                (self.table.event_register_state)(self.table.host, self.scope, RtStr::new(kind))
+                (self.table.event_register)(
+                    self.table.host,
+                    self.scope,
+                    RtStr::new(kind),
+                    RtStr::new(schema),
+                    u32::from(state),
+                    initial.as_ptr(),
+                    initial.len(),
+                )
             },
-            "register state",
+            "register",
         )
     }
 
@@ -266,13 +333,19 @@ impl RemoteEvents {
     ///
     /// # Errors
     /// As reported by the host.
-    pub fn publish(&self, kind: &str, payload: &[u8]) -> Result<(), EventPortError> {
+    pub fn publish(
+        &self,
+        kind: &str,
+        schema: Option<&str>,
+        payload: &[u8],
+    ) -> Result<(), EventPortError> {
         port_status(
             unsafe {
                 (self.table.event_publish)(
                     self.table.host,
                     self.scope,
                     RtStr::new(kind),
+                    RtStr::new(schema.unwrap_or_default()),
                     payload.as_ptr(),
                     payload.len(),
                 )
@@ -285,7 +358,12 @@ impl RemoteEvents {
     ///
     /// # Errors
     /// As reported by the host.
-    pub fn subscribe(&self, kind: &str, state: bool) -> Result<RemoteSubscription, EventPortError> {
+    pub fn subscribe(
+        &self,
+        kind: &str,
+        schema: Option<&str>,
+        mode: SubscribeMode,
+    ) -> Result<RemoteSubscription, EventPortError> {
         let mut id = 0;
         port_status(
             unsafe {
@@ -293,7 +371,8 @@ impl RemoteEvents {
                     self.table.host,
                     self.scope,
                     RtStr::new(kind),
-                    u32::from(state),
+                    RtStr::new(schema.unwrap_or_default()),
+                    mode.code(),
                     &raw mut id,
                 )
             },

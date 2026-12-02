@@ -19,7 +19,8 @@ pub const REPLICA_STATE_KIND: PluginEventKind =
     PluginEventKind::from_static("bmux.decoration.renderer/scene-replica");
 
 /// A decoration scene with shared surfaces, as the attach client holds it.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Serialized (off its presentation bus) it is a whole scene's fields.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneReplica {
     pub revision: u64,
     pub surfaces: BTreeMap<Uuid, Arc<SurfaceDecoration>>,
@@ -48,6 +49,11 @@ impl std::fmt::Display for SceneGap {
 }
 
 impl std::error::Error for SceneGap {}
+
+impl bmux_plugin::EventPayload for SceneReplica {
+    // Bump the version when the fields change.
+    const SCHEMA: &'static str = "bmux.decoration.renderer/scene-replica@1";
+}
 
 impl SceneReplica {
     /// The replica of a whole scene.

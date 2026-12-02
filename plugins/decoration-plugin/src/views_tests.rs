@@ -422,7 +422,7 @@ fn subscriptions_cancel_on_reapply_empty_clear_and_checkpoint_without_events() {
         "test/view-cancel-{}",
         shared.runtime.hook_scope
     ));
-    let sender = bus.register_channel_with_json_projection::<String>(kind.clone());
+    let sender = bus.register_channel::<String>(kind.clone());
     let access = crate::decoration_state::ScriptAccessSpec {
         state_channels: vec![],
         event_channels: vec![kind.as_str().into()],

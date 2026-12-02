@@ -22,6 +22,11 @@ pub struct RuntimeAppearance {
     pub modes: BTreeMap<String, RuntimeAppearancePatch>,
 }
 
+impl bmux_plugin_sdk::EventPayload for RuntimeAppearance {
+    // Bump the version when the serialized form changes incompatibly.
+    const SCHEMA: &'static str = "bmux.appearance/runtime-appearance@1";
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeAppearancePatch {

@@ -11,16 +11,27 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_decoration_plugin     = { workspace = true }
-bmux_plugin                = { workspace = true }
-bmux_presentation_scene    = { workspace = true }
-bmux_scene_protocol        = { workspace = true }
+bmux_decoration_plugin = { workspace = true }
+bmux_plugin = { workspace = true }
+bmux_presentation_scene = { workspace = true }
+bmux_scene_protocol = { workspace = true }
 bmux_scene_protocol_render = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 
-serde      = { workspace = true }
-serde_json = { workspace = true }
-switchy_log = { workspace = true }
+serde        = { workspace = true, features = ["derive", "rc"] }
+serde_json   = { workspace = true }
+switchy_log  = { workspace = true }
 switchy_uuid = { workspace = true }
 
 [features]

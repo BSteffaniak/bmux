@@ -2931,9 +2931,9 @@ fn activate_instance(
     }
     views.bind_states(Arc::clone(&states));
     state.set_states(Some(states));
-    // Every channel below lives on the bus this activation was handed;
-    // without one (a dynamic library is handed none) the plugin decorates but
-    // publishes nothing.
+    // Every channel below lives on the bus this activation was handed (the
+    // host's, over plug-rt, in a dynamic library); without one the plugin
+    // decorates but publishes nothing.
     state.set_events(bmux_plugin::activation_event_bus(context));
     let events = state.events();
     // Register the retained scene channel before any mutator (including
@@ -2977,7 +2977,7 @@ fn activate_instance(
     // the server process and relies on this to observe pane
     // geometry without any client-side hardcoded push helper.
     if let Some(bus) = &events {
-        bus.register_state_channel_with_decoder::<
+        bus.register_state_channel::<
             bmux_attach_layout_protocol::attach_layout_protocol::AttachLayoutSnapshot,
         >(
             bmux_attach_layout_protocol::attach_layout_protocol::STATE_KIND,
@@ -3847,6 +3847,18 @@ struct VisualProjectionEntry {
     payload: Arc<[u8]>,
 }
 
+/// The batch a published envelope holds; nothing yet (or an envelope that
+/// does not decode, which is logged) is an empty batch.
+fn visual_projection_batch(bytes: &bmux_plugin_sdk::EventBytes) -> VisualProjectionBatch {
+    if bytes.0.is_empty() {
+        return VisualProjectionBatch::default();
+    }
+    decode_visual_projection_batch(&bytes.0).unwrap_or_else(|error| {
+        switchy_log::warn!(%error, "invalid visual projection batch");
+        VisualProjectionBatch::default()
+    })
+}
+
 fn decode_visual_projection_batch(
     bytes: &[u8],
 ) -> Result<VisualProjectionBatch, bmux_plugin::EventBusBytesError> {
@@ -3957,12 +3969,11 @@ fn spawn_visual_projection_subscriber(state: SharedState) {
         return;
     };
     let event_kind = plugin_event_kind_from_string(DECORATION_VISUAL_PROJECTION_KIND.to_string());
-    let _ = bus.register_state_channel_with_bytes_decoder(
-        event_kind.clone(),
-        VisualProjectionBatch::default(),
-        decode_visual_projection_batch,
-    );
-    let Ok((initial, mut rx)) = bus.subscribe_state::<VisualProjectionBatch>(&event_kind) else {
+    // The relay publishes the binary batch envelope as is; the channel
+    // keeps those bytes and this subscriber decodes them.
+    let _ = bus.register_state_channel(event_kind.clone(), bmux_plugin_sdk::EventBytes::default());
+    let Ok((initial, mut rx)) = bus.subscribe_state::<bmux_plugin_sdk::EventBytes>(&event_kind)
+    else {
         switchy_log::warn!(
             kind = DECORATION_VISUAL_PROJECTION_KIND,
             "visual projection subscribe failed"
@@ -3971,7 +3982,7 @@ fn spawn_visual_projection_subscriber(state: SharedState) {
     };
     let _ = send_engine_fire_and_forget(
         &state,
-        DecorationEngineCommand::VisualProjection(initial.as_ref().clone()),
+        DecorationEngineCommand::VisualProjection(visual_projection_batch(&initial)),
     );
     let host_async_handle = state.host_async_handle();
     let task = async move {
@@ -3979,7 +3990,7 @@ fn spawn_visual_projection_subscriber(state: SharedState) {
             let snapshot = rx.borrow().clone();
             if !send_engine_fire_and_forget(
                 &state,
-                DecorationEngineCommand::VisualProjection(snapshot.as_ref().clone()),
+                DecorationEngineCommand::VisualProjection(visual_projection_batch(&snapshot)),
             ) {
                 break;
             }
@@ -4699,10 +4710,7 @@ mod tests {
         plugin.state.set_events(Some(Arc::clone(&bus)));
         let kind = format!("test.decoration/state-{}", Uuid::new_v4());
         let event_kind = plugin_event_kind_from_string(kind.clone());
-        bus.register_state_channel_with_json_projection::<serde_json::Value>(
-            event_kind,
-            json!({ "value": 42 }),
-        );
+        bus.register_state_channel::<serde_json::Value>(event_kind, json!({ "value": 42 }));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let shared = plugin.state.clone();
         let kind_for_subscription = kind.clone();

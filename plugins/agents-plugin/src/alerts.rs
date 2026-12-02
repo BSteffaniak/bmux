@@ -419,12 +419,12 @@ fn subscribe<T>(
     initial: T,
 ) -> Result<switchy_async::sync::watch::Receiver<Arc<T>>, String>
 where
-    T: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned + 'static,
+    T: Clone + bmux_plugin_sdk::EventPayload,
 {
     if let Ok((_, receiver)) = events.subscribe_state::<T>(kind) {
         return Ok(receiver);
     }
-    events.register_state_channel_with_decoder(kind.clone(), initial);
+    events.register_state_channel(kind.clone(), initial);
     events
         .subscribe_state::<T>(kind)
         .map(|(_, receiver)| receiver)

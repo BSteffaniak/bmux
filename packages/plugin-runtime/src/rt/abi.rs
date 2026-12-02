@@ -20,7 +20,7 @@ use std::{ffi::c_void, task::Waker};
 
 /// Exported by every dynamic-mode plugin wrapper (`export_plugin_entrypoint!`).
 pub const INSTALL_SYMBOL: &str = "bmux_plug_rt_install_v1";
-pub const PLUG_RT_ABI_VERSION: u32 = 1;
+pub const PLUG_RT_ABI_VERSION: u32 = 2;
 
 pub type RtStatus = i32;
 /// Completed (`poll`) or accepted (calls that admit work).
@@ -43,6 +43,12 @@ pub const RT_TOO_SMALL: RtStatus = 7;
 pub const RT_DENIED: RtStatus = 8;
 /// A host IO operation failed; the call's [`RtIoError`] describes it.
 pub const RT_IO_ERROR: RtStatus = 9;
+/// An event channel the operation names is not registered.
+pub const RT_NOT_FOUND: RtStatus = 10;
+/// An event channel carries a different payload schema than the caller's.
+pub const RT_SCHEMA_MISMATCH: RtStatus = 11;
+/// An event channel uses the other delivery mode (broadcast or state).
+pub const RT_DELIVERY_MISMATCH: RtStatus = 12;
 
 /// Borrowed UTF-8 bytes, valid for one call.
 #[repr(C)]
@@ -168,14 +174,21 @@ pub struct PlugRtV1 {
     pub timer_drop: unsafe extern "C" fn(*const c_void, u64),
     /// Serialized activation events (see `rt::events`). `scope` is the
     /// instance handle; `RT_UNSUPPORTED` means the host bound no events.
-    /// Register a JSON channel owned by the scope's activation.
-    pub event_register: unsafe extern "C" fn(*const c_void, u64, RtStr) -> RtStatus,
-    /// Publish one JSON payload on a channel that accepts serialized input.
+    /// Register a channel owned by the scope's activation: `kind`, its
+    /// payload `schema`, `state` = 1 for a retained state channel seeded with
+    /// the serialized `initial` value (ignored for broadcast).
+    pub event_register:
+        unsafe extern "C" fn(*const c_void, u64, RtStr, RtStr, u32, *const u8, usize) -> RtStatus,
+    /// Publish one serialized payload. A non-empty `schema` must equal the
+    /// channel's; an empty one publishes untyped (the channel decodes it).
     pub event_publish:
-        unsafe extern "C" fn(*const c_void, u64, RtStr, *const u8, usize) -> RtStatus,
-    /// Subscribe (`state` = 1 for a state channel); the subscription belongs
-    /// to the scope and is released with it.
-    pub event_subscribe: unsafe extern "C" fn(*const c_void, u64, RtStr, u32, *mut u64) -> RtStatus,
+        unsafe extern "C" fn(*const c_void, u64, RtStr, RtStr, *const u8, usize) -> RtStatus,
+    /// Subscribe to `kind` (`mode`: 0 broadcast, 1 state, 2 registration
+    /// changes of the scope's bus, `kind` ignored). A non-empty `schema` must
+    /// equal the channel's. The subscription belongs to the scope and is
+    /// released with it.
+    pub event_subscribe:
+        unsafe extern "C" fn(*const c_void, u64, RtStr, RtStr, u32, *mut u64) -> RtStatus,
     /// Copy the next item into `buf`: `RT_READY` (length written),
     /// `RT_PENDING` (the waker in `cx` is woken on the next item),
     /// `RT_TOO_SMALL` (length written, item retained) or `RT_CLOSED`.
@@ -209,9 +222,6 @@ pub struct PlugRtV1 {
     ) -> RtStatus,
     /// Cancel and release a call; its host future is dropped.
     pub service_cancel: unsafe extern "C" fn(*const c_void, u64),
-    /// Register a retained JSON state channel owned by the scope's
-    /// activation (subscribers see JSON `null` until the first publish).
-    pub event_register_state: unsafe extern "C" fn(*const c_void, u64, RtStr) -> RtStatus,
     /// Host IO (see `rt::io`): sockets and child processes the host owns and
     /// drives on its runtime, refused with [`RT_DENIED`] unless the calling
     /// scope declared the capability. Objects belong to the scope and are

@@ -1177,10 +1177,7 @@ impl PerformanceHost for ActivationPerformanceHost {
         };
         events.register_channel::<PerformanceEvent>(EVENT_KIND);
         events.register_channel::<MetricEvent>(METRIC_EVENT_KIND);
-        events.register_state_channel_with_json_projection::<MetricsSnapshot>(
-            METRICS_STATE_KIND,
-            initial,
-        );
+        events.register_state_channel::<MetricsSnapshot>(METRICS_STATE_KIND, initial);
         Ok(())
     }
     fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {

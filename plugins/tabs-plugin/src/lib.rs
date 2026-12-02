@@ -1836,7 +1836,7 @@ enum CatalogStep {
 
 /// Subscribe to a catalog channel once it is registered; pending forever
 /// without a bus.
-async fn subscribe_catalog<E: Send + Sync + 'static>(
+async fn subscribe_catalog<E: bmux_plugin_sdk::EventPayload>(
     bus: Option<&bmux_plugin::EventBus>,
     kind: &PluginEventKind,
 ) -> Result<switchy_async::sync::broadcast::Receiver<Arc<E>>, bmux_plugin::EventBusError> {

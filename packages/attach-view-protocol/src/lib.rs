@@ -46,6 +46,11 @@ pub struct AttachLocalPresentationSnapshot {
     pub viewport_rows: u16,
 }
 
+impl bmux_plugin_sdk::EventPayload for AttachLocalPresentationSnapshot {
+    // Bump the version when the serialized form changes incompatibly.
+    const SCHEMA: &'static str = "bmux.attach-view/local-presentation-snapshot@1";
+}
+
 impl AttachLocalPresentationSnapshot {
     #[must_use]
     pub fn initial() -> Self {

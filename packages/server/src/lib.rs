@@ -4,12 +4,12 @@
 
 //! Server component for bmux terminal multiplexer.
 
-use bmux_error::{Context, Result};
 use bmux_attach_image_protocol::CompressionId;
 use bmux_attach_token_state::AttachGrant;
 use bmux_client_state::FollowStateHandle;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_context_state::{ContextSelector, ContextStateHandle};
+use bmux_error::{Context, Result};
 use bmux_ipc::transport::{ErasedIpcStream, IpcTransportError, LocalIpcListener};
 use bmux_ipc::{
     CORE_PROTOCOL_CAPABILITIES, Envelope, EnvelopeKind, ErrorCode, ErrorResponse, Event,
@@ -34,8 +34,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
-use switchy_uuid::Uuid;
 use switchy_log::{Instrument as _, debug, info, warn};
+use switchy_uuid::Uuid;
 
 use bmux_performance_state::{
     PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsHandle,
@@ -618,7 +618,9 @@ impl ServiceInvokeContext {
         let kind = match key.kind {
             bmux_plugin_sdk::ServiceKind::Query => bmux_ipc::InvokeServiceKind::Query,
             bmux_plugin_sdk::ServiceKind::Command => bmux_ipc::InvokeServiceKind::Command,
-            bmux_plugin_sdk::ServiceKind::Event => bmux_error::bail!("event availability unsupported"),
+            bmux_plugin_sdk::ServiceKind::Event => {
+                bmux_error::bail!("event availability unsupported")
+            }
         };
         let matches = |route: &ServiceRoute| {
             route.capability == key.capability
@@ -1297,10 +1299,9 @@ fn resolve_pipeline_template_value(
                     let reference = reference
                         .as_str()
                         .ok_or_else(|| bmux_error::err!("$input reference must be a string"))?;
-                    return inputs
-                        .get(reference)
-                        .cloned()
-                        .ok_or_else(|| bmux_error::err!("pipeline input '{reference}' is missing"));
+                    return inputs.get(reference).cloned().ok_or_else(|| {
+                        bmux_error::err!("pipeline input '{reference}' is missing")
+                    });
                 }
             }
             let resolved = map
@@ -2239,7 +2240,7 @@ impl BmuxServer {
         kind: &bmux_plugin_sdk::PluginEventKind,
     ) -> Result<()>
     where
-        T: Clone + Send + Sync + 'static + serde::Serialize + serde::de::DeserializeOwned,
+        T: Clone + bmux_plugin_sdk::EventPayload,
     {
         // Subscribe to the plugin-owned channel with its typed payload.
         // The plugin registers the channel with the typed struct at
@@ -2312,7 +2313,7 @@ impl BmuxServer {
         kind: &bmux_plugin_sdk::PluginEventKind,
     ) -> Result<()>
     where
-        T: Clone + Send + Sync + 'static + serde::Serialize + serde::de::DeserializeOwned,
+        T: Clone + bmux_plugin_sdk::EventPayload,
     {
         let (_initial, mut rx) = self
             .state
@@ -4794,10 +4795,9 @@ async fn dispatch_request(
         }
         Request::EmitOnPluginBus { kind, payload } => {
             // Relay a wire-encoded payload onto the server's plugin
-            // event bus. Decoders registered via
-            // `EventBus::register_state_channel_with_decoder` pick it
-            // up; channels without a decoder or not yet registered
-            // silently drop the payload (returns `emitted: false`) so
+            // event bus, where the channel decodes it as its payload
+            // type; channels not yet registered silently drop the
+            // payload (returns `emitted: false`) so
             // early wire traffic from a client doesn't fail loudly.
             let event_kind = bmux_plugin_sdk::PluginEventKind::from_owned(kind);
             match state.plugin_events.emit_from_bytes(&event_kind, &payload) {
@@ -6779,7 +6779,8 @@ mod tests {
     #[test]
     fn service_invocation_error_code_finds_typed_failures_behind_context() {
         use bmux_plugin_sdk::PluginError;
-        let code = |error: bmux_error::Error| service_invocation_error_code(&error.context("invoking"));
+        let code =
+            |error: bmux_error::Error| service_invocation_error_code(&error.context("invoking"));
         assert_eq!(
             code(bmux_error::Error::new(ServiceCompatibilityError(
                 "old provider"
@@ -6815,7 +6816,9 @@ mod tests {
                 max: 1,
             })
         };
-        assert!(is_frame_too_large_error(&bmux_error::Error::new(too_large())));
+        assert!(is_frame_too_large_error(&bmux_error::Error::new(
+            too_large()
+        )));
         assert!(is_frame_too_large_error(
             &bmux_error::Error::new(too_large()).context("sending reply")
         ));

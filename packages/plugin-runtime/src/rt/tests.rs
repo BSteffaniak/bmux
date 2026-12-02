@@ -281,8 +281,9 @@ fn install_refuses_bundled_builds_and_reports_identity() {
 
 // ---- Serialized activation events ------------------------------------------
 
-type FakeChannels =
-    std::sync::Mutex<std::collections::HashMap<String, switchy_async::sync::broadcast::Sender<Vec<u8>>>>;
+type FakeChannels = std::sync::Mutex<
+    std::collections::HashMap<String, switchy_async::sync::broadcast::Sender<Vec<u8>>>,
+>;
 
 /// A host event port over one broadcast channel per kind.
 #[derive(Default)]
@@ -290,30 +291,45 @@ struct FakeEvents {
     channels: FakeChannels,
 }
 impl super::events::ScopeEvents for FakeEvents {
-    fn register(&self, kind: &str) -> Result<(), super::events::EventPortError> {
+    fn register(
+        &self,
+        kind: &str,
+        _schema: &str,
+        _state: bool,
+        _initial: &[u8],
+    ) -> Result<(), super::events::EventPortError> {
         self.channels
             .lock()
             .unwrap()
             .insert(kind.into(), switchy_async::sync::broadcast::channel(8).0);
         Ok(())
     }
-    fn publish(&self, kind: &str, payload: &[u8]) -> Result<(), super::events::EventPortError> {
+    fn publish(
+        &self,
+        kind: &str,
+        _schema: Option<&str>,
+        payload: &[u8],
+    ) -> Result<(), super::events::EventPortError> {
         let channels = self.channels.lock().unwrap();
         let channel = channels
             .get(kind)
-            .ok_or_else(|| super::events::EventPortError::Rejected("unknown".into()))?;
+            .ok_or(super::events::EventPortError::NotRegistered)?;
         let _ = channel.send(payload.to_vec());
         Ok(())
     }
     fn subscribe(
         &self,
         kind: &str,
-        _state: bool,
+        schema: Option<&str>,
+        _mode: super::events::SubscribeMode,
     ) -> Result<Box<dyn super::events::EventStream>, super::events::EventPortError> {
+        if schema == Some("other") {
+            return Err(super::events::EventPortError::SchemaMismatch);
+        }
         let channels = self.channels.lock().unwrap();
         let channel = channels
             .get(kind)
-            .ok_or_else(|| super::events::EventPortError::Rejected("unknown".into()))?;
+            .ok_or(super::events::EventPortError::NotRegistered)?;
         Ok(super::events::broadcast_stream(channel.subscribe(), Some))
     }
 }
@@ -324,16 +340,25 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
     let events = client.events(21);
     // No port bound yet: an explicit unsupported error, never a fallback.
     assert_eq!(
-        events.register("k").unwrap_err(),
+        events.register("k", "json", false, b"").unwrap_err(),
         super::events::EventPortError::Unsupported
     );
     host.bind_scope_events(21, Arc::new(FakeEvents::default()));
-    events.register("k").unwrap();
-    assert!(matches!(
-        events.publish("missing", b"{}"),
-        Err(super::events::EventPortError::Rejected(_))
-    ));
-    let mut subscription = events.subscribe("k", false).unwrap();
+    events.register("k", "json", false, b"").unwrap();
+    // Refusals keep their meaning across the boundary.
+    assert_eq!(
+        events.publish("missing", None, b"{}").unwrap_err(),
+        super::events::EventPortError::NotRegistered
+    );
+    assert_eq!(
+        events
+            .subscribe("k", Some("other"), super::events::SubscribeMode::Broadcast)
+            .unwrap_err(),
+        super::events::EventPortError::SchemaMismatch
+    );
+    let mut subscription = events
+        .subscribe("k", Some("json"), super::events::SubscribeMode::Broadcast)
+        .unwrap();
     assert_eq!(host.event_subscription_count(), 1);
     // The plugin waits with its waker; a publish wakes it, nothing repolls.
     let (polls, next) = counted(async move {
@@ -344,10 +369,10 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
     let waiter = switchy_async::task::spawn(next);
     switchy_async::time::sleep(Duration::from_millis(20)).await;
     assert!(polls.load(Ordering::SeqCst) <= 1);
-    events.publish("k", b"{\"n\":1}").unwrap();
+    events.publish("k", None, b"{\"n\":1}").unwrap();
     // Larger than the plugin's initial buffer: retained and copied after growth.
     let large = vec![b'x'; 10_000];
-    events.publish("k", &large).unwrap();
+    events.publish("k", Some("json"), &large).unwrap();
     let (first, second, mut subscription) = waiter.await.unwrap();
     assert_eq!(first.as_deref(), Some(&b"{\"n\":1}"[..]));
     assert_eq!(second.as_deref(), Some(&large[..]));
@@ -356,7 +381,7 @@ async fn dynamic_events_publish_subscribe_with_wakes_and_release_with_the_scope(
     assert_eq!(host.event_subscription_count(), 0);
     assert_eq!(subscription.next().await, None);
     assert_eq!(
-        events.register("k").unwrap_err(),
+        events.register("k", "json", false, b"").unwrap_err(),
         super::events::EventPortError::Unsupported
     );
 }

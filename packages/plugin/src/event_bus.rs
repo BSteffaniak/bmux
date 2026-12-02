@@ -23,6 +23,22 @@
 //! `events T;` generates broadcast bindings; `@state events T;`
 //! generates state-channel bindings (`STATE_KIND` + `StatePayload`).
 //!
+//! # Payloads
+//!
+//! A channel carries one [`EventPayload`] type, identified by its schema
+//! ([`EventPayload::SCHEMA`]; BPDL generates it for every declared type).
+//! Every typed operation checks the caller's schema against the channel's
+//! and fails with [`EventBusError::PayloadTypeMismatch`] on a difference;
+//! nothing is inferred from a payload's shape. Within one schema, values
+//! travel as Rust values where both sides share the type, and serialized
+//! where they cannot: every channel also serves serialized subscribers
+//! ([`EventBus::subscribe_json`], [`EventBus::subscribe_state_json`], lazily
+//! encoding only while one is observing) and serialized publishers
+//! ([`EventBus::emit_json`], [`EventBus::emit_from_bytes`]), and a channel
+//! registered serialized (by a dynamic plugin) serves typed in-process
+//! subscribers of its schema by decoding each value once per subscribing
+//! type.
+//!
 //! # Lifecycle
 //!
 //! 1. Plugin's `activate` calls either
@@ -53,20 +69,20 @@
 //! type is distinct. The host instead serves the same scoped view through a
 //! serialized port on the plug-rt table (see [`remote`]), and inside the
 //! library [`take_activation_event_bus`] returns a remote `EventBus` over it.
-//! The serialized surface works identically in both modes and is what
-//! portable plugin code uses: [`EventBus::register_json_channel`],
-//! [`EventBus::emit_json`], [`EventBus::emit_from_bytes`],
-//! [`EventBus::subscribe_json`] and [`EventBus::subscribe_state_json`].
-//! Typed `emit`/`publish_state`/`subscribe`/`subscribe_state` need an
-//! in-process bus and report [`EventBusError::RemoteSerializedOnly`] on a
-//! remote one; typed registrations on a remote bus stay plugin-local.
+//! The whole API works on a remote bus with the same semantics, so plugin
+//! code is identical in both packaging modes: registrations are made on the
+//! host (owned by the activation, removed when it closes), typed values
+//! cross serialized with their schema checked by the host, subscriptions are
+//! host resources forwarded by plug-rt tasks the activation owns, and every
+//! operation fails with [`EventBusError::Closed`] once the activation has
+//! closed. A sender returned by a typed registration publishes to the host
+//! too.
 
 pub mod remote;
 
 use bmux_plugin_runtime::{ActivationScope, AdmissionGuard};
-use bmux_plugin_sdk::PluginEventKind;
 use bmux_plugin_sdk::definition::ActivationCapabilities;
-use serde::Serialize;
+use bmux_plugin_sdk::{EVENT_BYTES_SCHEMA, EventBytes, EventPayload, PluginEventKind};
 use serde_json::Value as JsonValue;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -93,34 +109,22 @@ pub enum DeliveryMode {
     State,
 }
 
-/// Type-erased JSON projection of a typed plugin event.
-///
-/// Typed plugin channels remain the source of truth; this is an optional,
-/// lazily-produced projection for generic consumers such as decoration scripts.
+impl DeliveryMode {
+    const fn other(self) -> Self {
+        match self {
+            Self::Broadcast => Self::State,
+            Self::State => Self::Broadcast,
+        }
+    }
+}
+
+/// Serialized (JSON) form of one event on a channel, for subscribers that
+/// do not share the channel's Rust payload type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonPluginEvent {
     pub interface: PluginEventKind,
     pub delivery: DeliveryMode,
     pub payload: JsonValue,
-}
-
-/// Controls whether a typed channel exposes a dynamic JSON projection.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum JsonProjectionPolicy {
-    /// No JSON projection is registered. Typed subscribers remain fully
-    /// functional and no JSON serialization is performed.
-    #[default]
-    Disabled,
-    /// JSON is serialized only when a JSON subscriber is active. For state
-    /// channels, the current retained state is serialized on first JSON
-    /// subscription.
-    Lazy,
-}
-
-/// Registration options for event-bus channels.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EventBusChannelOptions {
-    pub json_projection: JsonProjectionPolicy,
 }
 
 impl std::fmt::Display for DeliveryMode {
@@ -141,15 +145,15 @@ pub enum EventBusError {
         /// The interface id that was queried.
         interface: String,
     },
-    /// The stored channel's payload type did not match the caller's
-    /// expected type. Indicates a registration/consumer mismatch.
+    /// The channel carries a different payload schema than the caller's
+    /// type. Indicates a registration/consumer mismatch.
     PayloadTypeMismatch {
         /// The interface id involved.
         interface: String,
-        /// The type name the registered channel holds.
-        expected: &'static str,
-        /// The type name the caller asked for.
-        actual: &'static str,
+        /// The payload schema the registered channel carries.
+        expected: String,
+        /// The payload schema of the caller's type.
+        actual: String,
     },
     /// The registered channel uses a different delivery mode than the
     /// caller's API implies (e.g. calling [`EventBus::emit`] on a
@@ -163,21 +167,17 @@ pub enum EventBusError {
         /// The delivery mode the registered channel actually uses.
         actual: DeliveryMode,
     },
-    /// The channel exists but was registered without a type-erased JSON projection.
-    JsonProjectionUnavailable {
+    /// A value does not encode or decode as the channel's payload type.
+    PayloadRejected {
         /// The interface id involved.
         interface: String,
+        /// Why the value was refused.
+        reason: String,
     },
     /// The activation scope that owns this bus view has closed; nothing is
     /// admitted through it any more.
     Closed,
-    /// A dynamic plugin's bus is remote: typed in-process values cannot
-    /// cross the library boundary. Use the serialized JSON surface.
-    RemoteSerializedOnly {
-        /// The interface id involved.
-        interface: String,
-    },
-    /// The host refused a serialized operation on a remote bus.
+    /// The host refused an operation on a remote bus for another reason.
     Remote(String),
 }
 
@@ -193,8 +193,8 @@ impl std::fmt::Display for EventBusError {
                 actual,
             } => write!(
                 f,
-                "event channel for `{interface}` has payload type `{expected}`; \
-                 caller requested `{actual}`"
+                "event channel for `{interface}` carries payload schema `{expected}`; \
+                 caller's payload schema is `{actual}`"
             ),
             Self::ChannelDeliveryMismatch {
                 interface,
@@ -205,16 +205,13 @@ impl std::fmt::Display for EventBusError {
                 "event channel for `{interface}` is a {actual} channel; \
                  caller's API is {expected}"
             ),
-            Self::JsonProjectionUnavailable { interface } => write!(
-                f,
-                "event channel for `{interface}` was registered without a JSON projection"
-            ),
+            Self::PayloadRejected { interface, reason } => {
+                write!(
+                    f,
+                    "event channel for `{interface}` refused a payload: {reason}"
+                )
+            }
             Self::Closed => f.write_str("event bus view closed with its activation scope"),
-            Self::RemoteSerializedOnly { interface } => write!(
-                f,
-                "event channel `{interface}` is reached through a dynamic plugin's remote bus; \
-                 use the serialized JSON API"
-            ),
             Self::Remote(reason) => write!(f, "remote event bus: {reason}"),
         }
     }
@@ -225,53 +222,7 @@ impl std::error::Error for EventBusError {}
 /// Result alias for event bus operations.
 pub type EventBusResult<T> = std::result::Result<T, EventBusError>;
 
-/// The underlying transport for a registered channel. Internal — the
-/// public surface keeps the two modes separate via explicit
-/// `register_channel`/`register_state_channel` + their matching
-/// `emit`/`publish_state`/`subscribe`/`subscribe_state` methods.
-enum ChannelKind {
-    /// `switchy_async::sync::broadcast::Sender<Arc<T>>` erased as `Arc<dyn Any>`.
-    Broadcast(Arc<dyn Any + Send + Sync>),
-    /// `watch::Sender<Arc<T>>` erased as `Arc<dyn Any>`. Watch state
-    /// channels retain the last published value and replay it to new
-    /// subscribers.
-    State(Arc<dyn Any + Send + Sync>),
-}
-
-type JsonEventEncoder =
-    Arc<dyn Fn(&(dyn Any + Send + Sync)) -> Option<JsonValue> + Send + Sync + 'static>;
-type JsonBroadcastDispatch = (JsonEventEncoder, broadcast::Sender<Arc<JsonPluginEvent>>);
-type JsonStateEncoder = Arc<dyn Fn(&ChannelKind) -> Option<JsonValue> + Send + Sync + 'static>;
-
-struct JsonProjection {
-    broadcast: broadcast::Sender<Arc<JsonPluginEvent>>,
-    state: Option<watch::Sender<Arc<JsonPluginEvent>>>,
-    event_encoder: Option<JsonEventEncoder>,
-    state_encoder: Option<JsonStateEncoder>,
-}
-
-/// Internal handle stored behind an `Arc<dyn Any>`, giving the bus a
-/// uniform type to key on even though each channel's payload type
-/// differs.
-struct ChannelEntry {
-    /// Bus-unique registration identity, so an owner only ever removes the
-    /// registration it made (never a newer one under the same kind).
-    registration: u64,
-    kind: ChannelKind,
-    payload_type_id: TypeId,
-    payload_type_name: &'static str,
-    /// Optional bytes-to-publish trampoline. Registered channels that
-    /// want to receive wire-forwarded payloads (e.g. via the
-    /// `Request::EmitOnPluginBus` cross-process relay) provide a
-    /// decoder at registration time. Channels without a decoder can
-    /// still be published to in-process via the typed
-    /// [`EventBus::publish_state`] / [`EventBus::emit`] APIs; they
-    /// simply can't accept wire-encoded payloads.
-    decoder: Option<BytesDecoder>,
-    json: Option<JsonProjection>,
-}
-
-/// Error surface for `emit_from_bytes` decoder invocation.
+/// Error surface for serialized publication (`emit_from_bytes`).
 #[derive(Debug, switchy_error_derive::Error)]
 pub enum EventBusBytesError {
     #[error("failed to decode wire payload: {0}")]
@@ -280,30 +231,432 @@ pub enum EventBusBytesError {
     Bus(#[from] EventBusError),
 }
 
-/// Type alias for the bytes-to-publish trampoline stored on a
-/// registered channel. Given raw wire bytes, the decoder
-/// deserialises them into the channel's typed payload and invokes
-/// `publish_state` on the owning event bus.
-type BytesDecoder = Arc<dyn Fn(&[u8]) -> Result<(), EventBusBytesError> + Send + Sync + 'static>;
-
-fn event_json_encoder<T>() -> JsonEventEncoder
-where
-    T: Any + Send + Sync + Serialize + 'static,
-{
-    Arc::new(|event| serde_json::to_value(event.downcast_ref::<T>()?).ok())
+fn rejected(interface: &PluginEventKind, reason: impl Into<String>) -> EventBusError {
+    EventBusError::PayloadRejected {
+        interface: interface.as_str().to_string(),
+        reason: reason.into(),
+    }
 }
 
-fn state_json_encoder<T>() -> JsonStateEncoder
-where
-    T: Any + Send + Sync + Serialize + 'static,
-{
-    Arc::new(|kind| {
-        let ChannelKind::State(sender) = kind else {
-            return None;
+type Erased = Arc<dyn Any + Send + Sync>;
+/// Serialize one value of the channel's payload type (given erased).
+type JsonEncoder = Arc<dyn Fn(&(dyn Any + Send + Sync)) -> Option<JsonValue> + Send + Sync>;
+/// Decode one serialized publication into the channel's payload type and
+/// deliver it on `channel`. Returns the broadcast receiver count.
+type BytesDecoder = Arc<
+    dyn Fn(&Channel, &PluginEventKind, &[u8]) -> Result<usize, EventBusBytesError> + Send + Sync,
+>;
+
+/// The serialized projection every channel serves. It is encoded only while
+/// someone observes it.
+struct JsonProjection {
+    broadcast: broadcast::Sender<Arc<JsonPluginEvent>>,
+    /// The retained serialized value of a state channel.
+    state: Option<watch::Sender<Arc<JsonPluginEvent>>>,
+    encode: JsonEncoder,
+}
+
+impl JsonProjection {
+    fn observed(&self) -> bool {
+        self.broadcast.receiver_count() > 0
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|sender| sender.receiver_count() > 0)
+    }
+
+    fn publish(&self, interface: &PluginEventKind, delivery: DeliveryMode, payload: JsonValue) {
+        let event = Arc::new(JsonPluginEvent {
+            interface: interface.clone(),
+            delivery,
+            payload,
+        });
+        let _ = self.broadcast.send(Arc::clone(&event));
+        if let Some(sender) = &self.state {
+            sender.send_replace(event);
+        }
+    }
+}
+
+/// A typed view of a channel for subscribers whose Rust type differs from
+/// the channel's (same schema): a channel registered serialized by a
+/// dynamic plugin, observed in-process.
+trait TypedView: Send + Sync {
+    fn payload_type(&self) -> TypeId;
+    fn sender(&self) -> Erased;
+    /// Whether a publication must reach this view now.
+    fn wanted(&self) -> bool;
+    /// Decode `payload`; the returned delivery sends it.
+    fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String>;
+}
+
+struct BroadcastView<T>(broadcast::Sender<Arc<T>>);
+
+impl<T: EventPayload> TypedView for BroadcastView<T> {
+    fn payload_type(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+    fn sender(&self) -> Erased {
+        Arc::new(self.0.clone())
+    }
+    fn wanted(&self) -> bool {
+        self.0.receiver_count() > 0
+    }
+    fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String> {
+        let value = Arc::new(T::deserialize(payload).map_err(|error| error.to_string())?);
+        let sender = self.0.clone();
+        Ok(Box::new(move || {
+            let _ = sender.send(value);
+        }))
+    }
+}
+
+struct StateView<T>(watch::Sender<Arc<T>>);
+
+impl<T: EventPayload> TypedView for StateView<T> {
+    fn payload_type(&self) -> TypeId {
+        TypeId::of::<T>()
+    }
+    fn sender(&self) -> Erased {
+        Arc::new(self.0.clone())
+    }
+    /// A retained view stays current for its next subscriber.
+    fn wanted(&self) -> bool {
+        true
+    }
+    fn prepare(&self, payload: &JsonValue) -> Result<Box<dyn FnOnce() + Send>, String> {
+        let value = Arc::new(T::deserialize(payload).map_err(|error| error.to_string())?);
+        let sender = self.0.clone();
+        Ok(Box::new(move || {
+            sender.send_replace(value);
+        }))
+    }
+}
+
+type Views = Arc<Mutex<Vec<Box<dyn TypedView>>>>;
+
+/// One registered channel. Cheap to clone: operations clone it out of the
+/// registry and release the registry lock before delivering.
+#[derive(Clone)]
+struct Channel {
+    delivery: DeliveryMode,
+    /// `broadcast::Sender<Arc<T>>` or `watch::Sender<Arc<T>>` of the
+    /// channel's payload type `T`.
+    sender: Erased,
+    payload_type: TypeId,
+    schema: Arc<str>,
+    decoder: BytesDecoder,
+    /// Reads the retained value of a state channel's typed sender.
+    retained: fn(&Erased) -> Option<Erased>,
+    json: Arc<JsonProjection>,
+    /// Serialized publication and delivery to views are ordered by this
+    /// lock, so a new view is seeded with a value no publication overtakes.
+    views: Views,
+}
+
+fn retained<T: EventPayload>(sender: &Erased) -> Option<Erased> {
+    let sender = sender.downcast_ref::<watch::Sender<Arc<T>>>()?;
+    let current: Arc<T> = sender.borrow().clone();
+    Some(current)
+}
+
+fn lock_views(views: &Views) -> std::sync::MutexGuard<'_, Vec<Box<dyn TypedView>>> {
+    views
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Channel {
+    fn new<T: EventPayload>(
+        delivery: DeliveryMode,
+        sender: Erased,
+        schema: Arc<str>,
+        capacity: usize,
+        state: Option<watch::Sender<Arc<JsonPluginEvent>>>,
+    ) -> Self {
+        let decoder: BytesDecoder = Arc::new(|channel, interface, bytes| {
+            let value = T::from_wire(bytes).map_err(EventBusBytesError::Decode)?;
+            Ok(channel.deliver::<T>(interface, value)?)
+        });
+        let encode: JsonEncoder = Arc::new(|value| {
+            value
+                .downcast_ref::<T>()
+                .and_then(|value| serde_json::to_value(value).ok())
+        });
+        Self {
+            delivery,
+            sender,
+            payload_type: TypeId::of::<T>(),
+            schema,
+            decoder,
+            retained: retained::<T>,
+            json: Arc::new(JsonProjection {
+                broadcast: broadcast::channel(capacity).0,
+                state,
+                encode,
+            }),
+            views: Arc::default(),
+        }
+    }
+
+    fn broadcast<T: EventPayload>(
+        capacity: usize,
+        schema: Arc<str>,
+    ) -> (Self, broadcast::Sender<Arc<T>>) {
+        let (sender, _) = broadcast::channel::<Arc<T>>(capacity);
+        let channel = Self::new::<T>(
+            DeliveryMode::Broadcast,
+            Arc::new(sender.clone()),
+            schema,
+            capacity,
+            None,
+        );
+        (channel, sender)
+    }
+
+    fn state<T: EventPayload>(initial: T, schema: Arc<str>) -> (Self, watch::Sender<Arc<T>>) {
+        let (sender, _) = watch::channel(Arc::new(initial));
+        let (json_state, _) = watch::channel(Arc::new(JsonPluginEvent {
+            interface: PluginEventKind::from_static(""),
+            delivery: DeliveryMode::State,
+            payload: JsonValue::Null,
+        }));
+        let channel = Self::new::<T>(
+            DeliveryMode::State,
+            Arc::new(sender.clone()),
+            schema,
+            DEFAULT_EVENT_BUS_CAPACITY,
+            Some(json_state),
+        );
+        (channel, sender)
+    }
+
+    fn check(
+        &self,
+        interface: &PluginEventKind,
+        delivery: DeliveryMode,
+        schema: Option<&str>,
+    ) -> EventBusResult<()> {
+        if self.delivery != delivery {
+            return Err(EventBusError::ChannelDeliveryMismatch {
+                interface: interface.as_str().to_string(),
+                expected: delivery,
+                actual: self.delivery,
+            });
+        }
+        match schema {
+            Some(schema) if schema != &*self.schema => Err(EventBusError::PayloadTypeMismatch {
+                interface: interface.as_str().to_string(),
+                expected: self.schema.to_string(),
+                actual: schema.to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn typed_sender<S: Clone + 'static>(&self) -> Option<S> {
+        self.sender.downcast_ref::<S>().cloned()
+    }
+
+    /// Deliver `value`, of the channel's own payload type `T`: to typed
+    /// subscribers, views and (when observed) serialized subscribers.
+    /// Views decode before anything is sent, so a refused value reaches no
+    /// one.
+    fn deliver<T: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+        value: T,
+    ) -> EventBusResult<usize> {
+        let value = Arc::new(value);
+        let views = lock_views(&self.views);
+        let wanted = views.iter().any(|view| view.wanted());
+        let observed = self.json.observed();
+        let payload = if wanted || observed {
+            Some(
+                serde_json::to_value(value.as_ref())
+                    .map_err(|error| rejected(interface, error.to_string()))?,
+            )
+        } else {
+            None
         };
-        let sender = sender.clone().downcast::<watch::Sender<Arc<T>>>().ok()?;
-        serde_json::to_value(sender.borrow().as_ref()).ok()
-    })
+        let deliveries = match (&payload, wanted) {
+            (Some(payload), true) => views
+                .iter()
+                .filter(|view| view.wanted())
+                .map(|view| view.prepare(payload))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|reason| rejected(interface, reason))?,
+            _ => Vec::new(),
+        };
+        let count = match self.delivery {
+            // Nobody subscribed typed: nothing to queue.
+            DeliveryMode::Broadcast => self
+                .typed_sender::<broadcast::Sender<Arc<T>>>()
+                .filter(|sender| sender.receiver_count() > 0)
+                .map_or(0, |sender| sender.send(value).unwrap_or(0)),
+            DeliveryMode::State => {
+                if let Some(sender) = self.typed_sender::<watch::Sender<Arc<T>>>() {
+                    // `send_replace` updates the retained value even with
+                    // no live receivers, so late subscribers see it.
+                    sender.send_replace(value);
+                }
+                0
+            }
+        };
+        for delivery in deliveries {
+            delivery();
+        }
+        drop(views);
+        if observed && let Some(payload) = payload {
+            self.json.publish(interface, self.delivery, payload);
+        }
+        Ok(count)
+    }
+
+    /// Publish `value` of a caller type `E` of the channel's schema: as a
+    /// Rust value when `E` is the channel's type, else in its wire form.
+    fn publish<E: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+        value: E,
+    ) -> EventBusResult<usize> {
+        if self.payload_type == TypeId::of::<E>() {
+            return self.deliver(interface, value);
+        }
+        let bytes = value
+            .to_wire()
+            .map_err(|reason| rejected(interface, reason))?;
+        self.publish_bytes(interface, &bytes)
+            .map_err(|error| match error {
+                EventBusBytesError::Decode(reason) => rejected(interface, reason),
+                EventBusBytesError::Bus(error) => error,
+            })
+    }
+
+    fn publish_bytes(
+        &self,
+        interface: &PluginEventKind,
+        bytes: &[u8],
+    ) -> Result<usize, EventBusBytesError> {
+        (self.decoder)(self, interface, bytes)
+    }
+
+    /// The current retained value of a state channel, serialized.
+    fn current_json(&self, interface: &PluginEventKind) -> EventBusResult<JsonValue> {
+        let current = self
+            .current_erased()
+            .ok_or_else(|| rejected(interface, "the channel retains no value"))?;
+        (self.json.encode)(current.as_ref())
+            .ok_or_else(|| rejected(interface, "the retained value does not serialize"))
+    }
+
+    /// The retained value of a state channel, erased.
+    fn current_erased(&self) -> Option<Erased> {
+        (self.retained)(&self.sender)
+    }
+
+    fn subscribe<E: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+    ) -> EventBusResult<broadcast::Receiver<Arc<E>>> {
+        if self.payload_type == TypeId::of::<E>() {
+            return self
+                .typed_sender::<broadcast::Sender<Arc<E>>>()
+                .map(|sender| sender.subscribe())
+                .ok_or_else(|| rejected(interface, "channel sender type"));
+        }
+        let mut views = lock_views(&self.views);
+        if let Some(sender) = views
+            .iter()
+            .find(|view| view.payload_type() == TypeId::of::<E>())
+            .and_then(|view| {
+                view.sender()
+                    .downcast_ref::<broadcast::Sender<Arc<E>>>()
+                    .cloned()
+            })
+        {
+            return Ok(sender.subscribe());
+        }
+        let (sender, receiver) = broadcast::channel(DEFAULT_EVENT_BUS_CAPACITY);
+        views.push(Box::new(BroadcastView::<E>(sender)));
+        drop(views);
+        Ok(receiver)
+    }
+
+    fn subscribe_state<T: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+    ) -> EventBusResult<(Arc<T>, watch::Receiver<Arc<T>>)> {
+        if self.payload_type == TypeId::of::<T>() {
+            let receiver = self
+                .typed_sender::<watch::Sender<Arc<T>>>()
+                .map(|sender| sender.subscribe())
+                .ok_or_else(|| rejected(interface, "channel sender type"))?;
+            let current = receiver.borrow().clone();
+            return Ok((current, receiver));
+        }
+        let mut views = lock_views(&self.views);
+        if let Some(sender) = views
+            .iter()
+            .find(|view| view.payload_type() == TypeId::of::<T>())
+            .and_then(|view| {
+                view.sender()
+                    .downcast_ref::<watch::Sender<Arc<T>>>()
+                    .cloned()
+            })
+        {
+            let receiver = sender.subscribe();
+            let current = receiver.borrow().clone();
+            return Ok((current, receiver));
+        }
+        // Seeded under the view lock: no publication can slip between the
+        // value read here and the view joining delivery.
+        let current = self.current_json(interface)?;
+        let current = Arc::new(
+            T::deserialize(&current).map_err(|error| rejected(interface, error.to_string()))?,
+        );
+        let (sender, receiver) = watch::channel(Arc::clone(&current));
+        views.push(Box::new(StateView::<T>(sender)));
+        drop(views);
+        Ok((current, receiver))
+    }
+
+    fn subscribe_json(&self) -> broadcast::Receiver<Arc<JsonPluginEvent>> {
+        self.json.broadcast.subscribe()
+    }
+
+    fn subscribe_state_json(
+        &self,
+        interface: &PluginEventKind,
+    ) -> EventBusResult<(Arc<JsonPluginEvent>, watch::Receiver<Arc<JsonPluginEvent>>)> {
+        let Some(sender) = &self.json.state else {
+            return Err(EventBusError::ChannelDeliveryMismatch {
+                interface: interface.as_str().to_string(),
+                expected: DeliveryMode::State,
+                actual: DeliveryMode::Broadcast,
+            });
+        };
+        // Publications serialize the projection only while it is observed:
+        // refresh the retained value before joining.
+        let views = lock_views(&self.views);
+        let current = Arc::new(JsonPluginEvent {
+            interface: interface.clone(),
+            delivery: DeliveryMode::State,
+            payload: self.current_json(interface)?,
+        });
+        sender.send_replace(Arc::clone(&current));
+        let receiver = sender.subscribe();
+        drop(views);
+        Ok((current, receiver))
+    }
+}
+
+/// A registered channel and the registration that installed it.
+struct ChannelEntry {
+    /// Bus-unique registration identity, so an owner only ever removes the
+    /// registration it made (never a newer one under the same kind).
+    registration: u64,
+    channel: Channel,
 }
 
 /// Channels shared by a root bus and every view scoped from it.
@@ -314,13 +667,38 @@ struct BusCore {
     next_registration: AtomicU64,
 }
 
+impl BusCore {
+    fn channel(&self, interface: &PluginEventKind) -> EventBusResult<Channel> {
+        self.entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(interface)
+            .map(|entry| entry.channel.clone())
+            .ok_or_else(|| EventBusError::ChannelNotRegistered {
+                interface: interface.as_str().to_string(),
+            })
+    }
+
+    fn checked(
+        &self,
+        interface: &PluginEventKind,
+        delivery: DeliveryMode,
+        schema: Option<&str>,
+    ) -> EventBusResult<Channel> {
+        let channel = self.channel(interface)?;
+        channel.check(interface, delivery, schema)?;
+        Ok(channel)
+    }
+}
+
 /// The activation that owns a scoped view, and what it registered.
 struct ScopeOwner {
     scope: ActivationScope,
     owned: Mutex<Vec<(PluginEventKind, u64)>>,
 }
 
-/// Typed event bus: either a host-owned root or an activation-scoped view.
+/// Typed event bus: a host-owned root, an activation-scoped view, or (inside
+/// a dynamic plugin) a remote view of the host's activation view.
 pub struct EventBus {
     core: Arc<BusCore>,
     owner: Option<ScopeOwner>,
@@ -346,6 +724,7 @@ impl std::fmt::Debug for EventBus {
         f.debug_struct("EventBus")
             .field("channels", &count)
             .field("scoped", &self.owner.is_some())
+            .field("remote", &self.remote.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -377,93 +756,6 @@ impl EventBus {
     #[must_use]
     pub const fn is_remote(&self) -> bool {
         self.remote.is_some()
-    }
-
-    fn typed_on_remote(&self, interface: &PluginEventKind) -> EventBusResult<()> {
-        if self.remote.is_some() {
-            return Err(EventBusError::RemoteSerializedOnly {
-                interface: interface.as_str().to_string(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Register a broadcast channel of JSON values, owned like any other
-    /// registration through this view. It accepts serialized input
-    /// ([`Self::emit_json`], [`Self::emit_from_bytes`]) and serves typed
-    /// (`serde_json::Value`) and JSON subscribers. Works on a remote bus.
-    ///
-    /// # Errors
-    /// The view's scope closed, or the host refused a remote registration.
-    pub fn register_json_channel(
-        self: &Arc<Self>,
-        interface: PluginEventKind,
-    ) -> EventBusResult<()> {
-        if let Some(remote) = &self.remote {
-            return remote
-                .register(interface.as_str())
-                .map_err(remote::port_error);
-        }
-        self.admit()?;
-        let kind = interface.clone();
-        self.register_channel_with_json_projection::<JsonValue>(interface);
-        let bus = Arc::downgrade(self);
-        let emit_kind = kind.clone();
-        let decoder: BytesDecoder = Arc::new(move |bytes: &[u8]| {
-            let bus = bus
-                .upgrade()
-                .ok_or_else(|| EventBusBytesError::Decode("event bus dropped".to_string()))?;
-            let value: JsonValue = serde_json::from_slice(bytes)
-                .map_err(|error| EventBusBytesError::Decode(error.to_string()))?;
-            bus.emit::<JsonValue>(&emit_kind, value)?;
-            Ok(())
-        });
-        self.set_bytes_decoder(&kind, decoder);
-        Ok(())
-    }
-
-    /// Register a retained state channel of JSON values, owned like any
-    /// other registration through this view. Its value is JSON `null` until
-    /// the first publication; it accepts serialized input
-    /// ([`Self::emit_json`], [`Self::emit_from_bytes`]) and serves typed
-    /// (`serde_json::Value`) and JSON state subscribers. Works on a remote
-    /// bus.
-    ///
-    /// # Errors
-    /// The view's scope closed, or the host refused a remote registration.
-    pub fn register_json_state_channel(
-        self: &Arc<Self>,
-        interface: PluginEventKind,
-    ) -> EventBusResult<()> {
-        if let Some(remote) = &self.remote {
-            return remote
-                .register_state(interface.as_str())
-                .map_err(remote::port_error);
-        }
-        self.admit()?;
-        let kind = interface.clone();
-        self.register_state_channel_with_json_projection::<JsonValue>(interface, JsonValue::Null);
-        self.install_state_bytes_decoder::<JsonValue, _>(&kind, |bytes| {
-            serde_json::from_slice(bytes)
-                .map_err(|error| EventBusBytesError::Decode(error.to_string()))
-        });
-        Ok(())
-    }
-
-    /// Publish a JSON payload on a channel that accepts serialized input
-    /// (a JSON channel, or a typed channel registered with a decoder).
-    /// Works on a remote bus.
-    ///
-    /// # Errors
-    /// As [`Self::emit_from_bytes`].
-    pub fn emit_json(
-        &self,
-        interface: &PluginEventKind,
-        payload: &JsonValue,
-    ) -> Result<bool, EventBusBytesError> {
-        let bytes = serde_json::to_vec(payload)
-            .map_err(|error| EventBusBytesError::Decode(error.to_string()))?;
-        self.emit_from_bytes(interface, &bytes)
     }
 
     /// A view of this bus owned by one plugin activation.
@@ -506,26 +798,32 @@ impl EventBus {
         )
     }
 
-    /// Publish `entry` under `interface`, recording ownership for a scoped
-    /// view. Returns `false` (and publishes nothing) when the view's scope
-    /// has closed.
-    fn insert_entry(&self, interface: PluginEventKind, mut entry: ChannelEntry) -> bool {
-        let Ok(admission) = self.admit() else {
-            return false;
-        };
+    /// Install `channel` under `interface`, recording ownership for a scoped
+    /// view. Installs nothing when the view's scope has closed.
+    fn insert_channel(&self, interface: PluginEventKind, channel: Channel) -> EventBusResult<()> {
+        let admission = self.admit()?;
         let registration = self.core.next_registration.fetch_add(1, Ordering::Relaxed);
-        entry.registration = registration;
         if let Some(owner) = &self.owner
             && let Ok(mut owned) = owner.owned.lock()
         {
             owned.push((interface.clone(), registration));
         }
-        let mut guard = self.core.entries.write().expect("event bus lock poisoned");
-        guard.insert(interface, entry);
+        let mut guard = self
+            .core
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(
+            interface,
+            ChannelEntry {
+                registration,
+                channel,
+            },
+        );
         drop(guard);
         drop(admission);
         self.core.registrations.send_replace(());
-        true
+        Ok(())
     }
 
     /// Remove every channel this view registered that has not since been
@@ -555,23 +853,38 @@ impl EventBus {
         self.core.registrations.send_replace(());
     }
 
+    /// Changes to the set of registered channels: the receiver is marked
+    /// changed on every registration and release.
+    ///
+    /// # Errors
+    /// The view's scope closed.
+    pub(crate) fn registration_changes(&self) -> EventBusResult<watch::Receiver<()>> {
+        let _admission = self.admit()?;
+        Ok(self.core.registrations.subscribe())
+    }
+
     /// Await a broadcast provider's registration without polling. Subscribing
     /// to registration changes before checking the catalog prevents lost wakes.
     ///
     /// # Errors
     /// Returns incompatible channel type or delivery errors immediately.
-    pub async fn subscribe_when_registered<E>(
+    pub async fn subscribe_when_registered<E: EventPayload>(
         &self,
         interface: &PluginEventKind,
-    ) -> EventBusResult<broadcast::Receiver<Arc<E>>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        let mut registrations = self.core.registrations.subscribe();
+    ) -> EventBusResult<broadcast::Receiver<Arc<E>>> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_when_registered(remote, interface, || {
+                remote::subscribe::<E>(remote, interface)
+            })
+            .await;
+        }
+        let mut registrations = self.registration_changes()?;
         loop {
             match self.subscribe::<E>(interface) {
                 Err(EventBusError::ChannelNotRegistered { .. }) => {
-                    let _ = registrations.changed().await;
+                    if registrations.changed().await.is_err() {
+                        return Err(EventBusError::Closed);
+                    }
                 }
                 result => return result,
             }
@@ -583,18 +896,23 @@ impl EventBus {
     ///
     /// # Errors
     /// Returns incompatible channel type or delivery errors immediately.
-    pub async fn subscribe_state_when_registered<T>(
+    pub async fn subscribe_state_when_registered<T: EventPayload>(
         &self,
         interface: &PluginEventKind,
-    ) -> EventBusResult<(Arc<T>, watch::Receiver<Arc<T>>)>
-    where
-        T: Any + Send + Sync + 'static,
-    {
-        let mut registrations = self.core.registrations.subscribe();
+    ) -> EventBusResult<(Arc<T>, watch::Receiver<Arc<T>>)> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_when_registered(remote, interface, || {
+                remote::subscribe_state::<T>(remote, interface)
+            })
+            .await;
+        }
+        let mut registrations = self.registration_changes()?;
         loop {
             match self.subscribe_state::<T>(interface) {
                 Err(EventBusError::ChannelNotRegistered { .. }) => {
-                    let _ = registrations.changed().await;
+                    if registrations.changed().await.is_err() {
+                        return Err(EventBusError::Closed);
+                    }
                 }
                 result => return result,
             }
@@ -610,75 +928,29 @@ impl EventBus {
     /// Uses [`DEFAULT_EVENT_BUS_CAPACITY`] as the broadcast channel
     /// capacity. For explicit control use
     /// [`Self::register_channel_with_capacity`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_channel<E>(&self, interface: PluginEventKind) -> broadcast::Sender<Arc<E>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        self.register_channel_with_capacity::<E>(interface, DEFAULT_EVENT_BUS_CAPACITY)
-    }
-
-    /// Register a broadcast channel with lazy JSON projection enabled.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_channel_with_json_projection<E>(
+    pub fn register_channel<E: EventPayload>(
         &self,
         interface: PluginEventKind,
-    ) -> broadcast::Sender<Arc<E>>
-    where
-        E: Any + Send + Sync + Serialize + 'static,
-    {
-        self.register_channel_with_capacity_and_options::<E>(
-            interface,
-            DEFAULT_EVENT_BUS_CAPACITY,
-            EventBusChannelOptions {
-                json_projection: JsonProjectionPolicy::Lazy,
-            },
-        )
+    ) -> broadcast::Sender<Arc<E>> {
+        self.register_channel_with_capacity::<E>(interface, DEFAULT_EVENT_BUS_CAPACITY)
     }
 
     /// Like [`Self::register_channel`] but with an explicit capacity.
     ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_channel_with_capacity<E>(
+    /// A registration the bus cannot admit (the view's scope closed, the
+    /// host refused it) installs nothing; the returned sender then reaches
+    /// no subscriber.
+    pub fn register_channel_with_capacity<E: EventPayload>(
         &self,
         interface: PluginEventKind,
         capacity: usize,
-    ) -> broadcast::Sender<Arc<E>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        self.register_channel_with_capacity_and_json_encoder::<E>(interface, capacity, None)
-    }
-
-    /// Register a broadcast channel with explicit options and capacity.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_channel_with_capacity_and_options<E>(
-        &self,
-        interface: PluginEventKind,
-        capacity: usize,
-        options: EventBusChannelOptions,
-    ) -> broadcast::Sender<Arc<E>>
-    where
-        E: Any + Send + Sync + Serialize + 'static,
-    {
-        let event_encoder = (options.json_projection == JsonProjectionPolicy::Lazy)
-            .then(|| event_json_encoder::<E>());
-        self.register_channel_with_capacity_and_json_encoder::<E>(
-            interface,
-            capacity,
-            event_encoder,
-        )
+    ) -> broadcast::Sender<Arc<E>> {
+        if let Some(remote) = &self.remote {
+            return remote::register_channel::<E>(remote, interface, capacity);
+        }
+        let (channel, sender) = Channel::broadcast::<E>(capacity, Arc::from(E::SCHEMA));
+        let _ = self.insert_channel(interface, channel);
+        sender
     }
 
     /// Register a state channel for `T` keyed by `interface`, seeded
@@ -692,260 +964,181 @@ impl EventBus {
     ///
     /// Returns the underlying [`watch::Sender`] so the registering
     /// plugin can publish directly without re-looking up the entry.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_state_channel<T>(
+    pub fn register_state_channel<T: EventPayload>(
         &self,
         interface: PluginEventKind,
         initial: T,
-    ) -> watch::Sender<Arc<T>>
-    where
-        T: Any + Send + Sync + 'static,
-    {
-        let (sender, _) = watch::channel::<Arc<T>>(Arc::new(initial));
-        let entry = ChannelEntry {
-            registration: 0,
-            kind: ChannelKind::State(Arc::new(sender.clone())),
-            payload_type_id: TypeId::of::<T>(),
-            payload_type_name: std::any::type_name::<T>(),
-            decoder: None,
-            json: None,
-        };
-        self.insert_entry(interface, entry);
+    ) -> watch::Sender<Arc<T>> {
+        if let Some(remote) = &self.remote {
+            return remote::register_state_channel(remote, interface, initial);
+        }
+        let (channel, sender) = Channel::state(initial, Arc::from(T::SCHEMA));
+        let _ = self.insert_channel(interface, channel);
         sender
     }
 
-    /// Register a state channel with lazy JSON projection enabled.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_state_channel_with_json_projection<T>(
+    /// Register a channel whose payload type is known only by its schema
+    /// (a dynamic plugin's registration through [`remote::BusScopeEvents`]).
+    /// Its values are held serialized; typed subscribers of the schema
+    /// decode them. A state channel is seeded with `initial`, in its
+    /// publication form.
+    fn register_serialized(
         &self,
         interface: PluginEventKind,
-        initial: T,
-    ) -> watch::Sender<Arc<T>>
-    where
-        T: Any + Send + Sync + Serialize + 'static,
-    {
-        self.register_state_channel_with_options(
-            interface,
-            initial,
-            EventBusChannelOptions {
-                json_projection: JsonProjectionPolicy::Lazy,
-            },
-        )
-    }
-
-    /// Register a retained state channel with explicit options.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    pub fn register_state_channel_with_options<T>(
-        &self,
-        interface: PluginEventKind,
-        initial: T,
-        options: EventBusChannelOptions,
-    ) -> watch::Sender<Arc<T>>
-    where
-        T: Any + Send + Sync + Serialize + 'static,
-    {
-        let (sender, _) = watch::channel::<Arc<T>>(Arc::new(initial));
-        let json = if options.json_projection == JsonProjectionPolicy::Lazy {
-            let initial_json = JsonPluginEvent {
-                interface: interface.clone(),
-                delivery: DeliveryMode::State,
-                payload: JsonValue::Null,
+        schema: &str,
+        state: bool,
+        initial: &[u8],
+    ) -> EventBusResult<()> {
+        fn install<T: EventPayload>(
+            bus: &EventBus,
+            interface: PluginEventKind,
+            schema: Arc<str>,
+            state: bool,
+            initial: &[u8],
+        ) -> EventBusResult<()> {
+            let channel = if state {
+                let initial =
+                    T::from_wire(initial).map_err(|reason| rejected(&interface, reason))?;
+                Channel::state(initial, schema).0
+            } else {
+                Channel::broadcast::<T>(DEFAULT_EVENT_BUS_CAPACITY, schema).0
             };
-            let (json_state_sender, _) =
-                watch::channel::<Arc<JsonPluginEvent>>(Arc::new(initial_json));
-            let (json_broadcast_sender, _) =
-                broadcast::channel::<Arc<JsonPluginEvent>>(DEFAULT_EVENT_BUS_CAPACITY);
-            Some(JsonProjection {
-                broadcast: json_broadcast_sender,
-                state: Some(json_state_sender),
-                event_encoder: None,
-                state_encoder: Some(state_json_encoder::<T>()),
-            })
+            bus.insert_channel(interface, channel)
+        }
+        // Binary payloads keep their raw publication form; everything else
+        // is held as JSON.
+        if schema == EVENT_BYTES_SCHEMA {
+            install::<EventBytes>(self, interface, Arc::from(schema), state, initial)
         } else {
-            None
-        };
-        let entry = ChannelEntry {
-            registration: 0,
-            kind: ChannelKind::State(Arc::new(sender.clone())),
-            payload_type_id: TypeId::of::<T>(),
-            payload_type_name: std::any::type_name::<T>(),
-            decoder: None,
-            json,
-        };
-        self.insert_entry(interface, entry);
-        sender
-    }
-
-    /// Register a state channel plus a wire-bytes decoder so callers
-    /// of [`Self::emit_from_bytes`] can publish on this channel
-    /// without knowing its concrete payload type at compile time.
-    ///
-    /// Use this instead of [`Self::register_state_channel`] when the
-    /// channel needs to accept wire-encoded payloads (e.g. via the
-    /// cross-process `Request::EmitOnPluginBus` relay). The decoder
-    /// takes the JSON-encoded bytes, deserialises them into `T`, and
-    /// invokes `publish_state` on the same bus.
-    ///
-    /// Returns the typed sender so the registering plugin can publish
-    /// directly without re-looking up the entry.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    #[allow(clippy::needless_pass_by_value)] // Consumed twice via `.clone()` into both the registry and the captured closure.
-    pub fn register_state_channel_with_decoder<T>(
-        self: &Arc<Self>,
-        interface: PluginEventKind,
-        initial: T,
-    ) -> watch::Sender<Arc<T>>
-    where
-        T: Any + Send + Sync + 'static + serde::de::DeserializeOwned,
-    {
-        self.register_state_channel_with_bytes_decoder(interface, initial, |bytes| {
-            serde_json::from_slice(bytes).map_err(|err| EventBusBytesError::Decode(err.to_string()))
-        })
-    }
-
-    /// Register a retained state channel with a custom wire decoder.
-    ///
-    /// Use this for non-JSON binary state payloads that arrive through
-    /// [`Self::emit_from_bytes`]. The decoder converts each byte payload into
-    /// the retained state value published on the channel.
-    #[allow(clippy::needless_pass_by_value)] // Consumed via `.clone()` for registration and decoder capture; matches state-channel registration APIs.
-    pub fn register_state_channel_with_bytes_decoder<T, F>(
-        self: &Arc<Self>,
-        interface: PluginEventKind,
-        initial: T,
-        decode: F,
-    ) -> watch::Sender<Arc<T>>
-    where
-        T: Any + Send + Sync + 'static,
-        F: Fn(&[u8]) -> Result<T, EventBusBytesError> + Send + Sync + 'static,
-    {
-        let sender = self.register_state_channel::<T>(interface.clone(), initial);
-        self.install_state_bytes_decoder(&interface, decode);
-        sender
-    }
-
-    fn install_state_bytes_decoder<T, F>(self: &Arc<Self>, interface: &PluginEventKind, decode: F)
-    where
-        T: Any + Send + Sync + 'static,
-        F: Fn(&[u8]) -> Result<T, EventBusBytesError> + Send + Sync + 'static,
-    {
-        let bus = Arc::downgrade(self);
-        let decoder_kind = interface.clone();
-        let decoder: BytesDecoder =
-            Arc::new(move |bytes: &[u8]| -> Result<(), EventBusBytesError> {
-                let Some(bus) = bus.upgrade() else {
-                    return Err(EventBusBytesError::Decode("event bus dropped".to_string()));
-                };
-                let value = decode(bytes)?;
-                bus.publish_state::<T>(&decoder_kind, value)?;
-                Ok(())
-            });
-        self.set_bytes_decoder(interface, decoder);
-    }
-
-    fn set_bytes_decoder(&self, interface: &PluginEventKind, decoder: BytesDecoder) {
-        if let Ok(mut guard) = self.core.entries.write()
-            && let Some(entry) = guard.get_mut(interface)
-        {
-            entry.decoder = Some(decoder);
+            install::<JsonValue>(self, interface, Arc::from(schema), state, initial)
         }
     }
 
-    /// Publish a wire-encoded payload on the channel registered for
-    /// `interface`. The channel must have been registered with a
-    /// decoder via [`Self::register_state_channel_with_decoder`];
-    /// otherwise the payload is silently dropped (returns
-    /// `Ok(false)`) so early wire events before a subscribing plugin
-    /// activates don't fail loudly.
+    /// Register a broadcast channel of untyped JSON values (schema
+    /// [`bmux_plugin_sdk::JSON_VALUE_SCHEMA`]), owned like any other
+    /// registration through this view.
     ///
-    /// Returns `Ok(true)` when a decoder ran and published, `Ok(false)`
-    /// when no channel or no decoder is registered.
+    /// # Errors
+    /// The view's scope closed, or the host refused a remote registration.
+    pub fn register_json_channel(&self, interface: PluginEventKind) -> EventBusResult<()> {
+        if let Some(remote) = &self.remote {
+            return remote::register::<JsonValue>(remote, &interface, None);
+        }
+        let (channel, _) = Channel::broadcast::<JsonValue>(
+            DEFAULT_EVENT_BUS_CAPACITY,
+            Arc::from(bmux_plugin_sdk::JSON_VALUE_SCHEMA),
+        );
+        self.insert_channel(interface, channel)
+    }
+
+    /// Register a retained state channel of untyped JSON values, owned like
+    /// any other registration through this view. Its value is JSON `null`
+    /// until the first publication.
+    ///
+    /// # Errors
+    /// The view's scope closed, or the host refused a remote registration.
+    pub fn register_json_state_channel(&self, interface: PluginEventKind) -> EventBusResult<()> {
+        if let Some(remote) = &self.remote {
+            return remote::register(remote, &interface, Some(&JsonValue::Null));
+        }
+        let (channel, _) = Channel::state(
+            JsonValue::Null,
+            Arc::from(bmux_plugin_sdk::JSON_VALUE_SCHEMA),
+        );
+        self.insert_channel(interface, channel)
+    }
+
+    /// Publish a JSON payload on any channel; the channel decodes it as its
+    /// payload type.
+    ///
+    /// # Errors
+    /// As [`Self::emit_from_bytes`].
+    pub fn emit_json(
+        &self,
+        interface: &PluginEventKind,
+        payload: &JsonValue,
+    ) -> Result<bool, EventBusBytesError> {
+        let bytes = serde_json::to_vec(payload)
+            .map_err(|error| EventBusBytesError::Decode(error.to_string()))?;
+        self.emit_from_bytes(interface, &bytes)
+    }
+
+    /// Publish a serialized payload on the channel registered for
+    /// `interface`, decoded as the channel's payload type
+    /// ([`EventPayload::from_wire`]: JSON unless the type has its own wire
+    /// form). Payloads for a kind nobody registered yet are dropped
+    /// (`Ok(false)`), so early wire events before a subscribing plugin
+    /// activates don't fail loudly.
     ///
     /// # Errors
     ///
-    /// Returns [`EventBusBytesError::Decode`] when the decoder fails
-    /// to parse the payload or when the underlying
-    /// [`Self::publish_state`] rejects the type.
+    /// Returns [`EventBusBytesError::Decode`] when the payload is not a
+    /// value of the channel's payload type, and
+    /// [`EventBusBytesError::Bus`] when the view is closed or the channel
+    /// refuses it.
     pub fn emit_from_bytes(
         &self,
         interface: &PluginEventKind,
         payload: &[u8],
     ) -> Result<bool, EventBusBytesError> {
+        self.publish_serialized(interface, None, payload)
+    }
+
+    /// Serialized publication, schema-checked when `schema` is given.
+    fn publish_serialized(
+        &self,
+        interface: &PluginEventKind,
+        schema: Option<&str>,
+        payload: &[u8],
+    ) -> Result<bool, EventBusBytesError> {
         if let Some(remote) = &self.remote {
-            return remote::publish(remote, interface, payload);
+            return remote::publish(remote, interface, schema, payload);
         }
         let _admission = self.admit()?;
-        let decoder = self
-            .core
-            .entries
-            .read()
-            .map_err(|_| EventBusBytesError::Decode("event bus lock poisoned".to_string()))?
-            .get(interface)
-            .and_then(|entry| entry.decoder.as_ref().map(Arc::clone));
-        let Some(decoder) = decoder else {
-            return Ok(false);
+        let channel = match self.core.channel(interface) {
+            Ok(channel) => channel,
+            Err(EventBusError::ChannelNotRegistered { .. }) if schema.is_none() => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
         };
-        decoder(payload)?;
+        if let Some(schema) = schema {
+            channel.check(interface, channel.delivery, Some(schema))?;
+        }
+        channel.publish_bytes(interface, payload)?;
         Ok(true)
     }
 
     /// Emit an event on the broadcast channel registered for
     /// `interface`.
     ///
-    /// Returns the number of subscribers the event was queued for
-    /// (same semantics as [`broadcast::Sender::send`]'s `Ok` path).
+    /// Returns the number of in-process typed subscribers the event was
+    /// queued for (same semantics as [`broadcast::Sender::send`]'s `Ok`
+    /// path; 0 through a remote bus, which does not count the host's).
     ///
     /// # Errors
     ///
     /// Returns [`EventBusError::ChannelNotRegistered`] when no plugin
     /// has registered the interface yet;
     /// [`EventBusError::PayloadTypeMismatch`] when the registered
-    /// channel's payload type differs from `E`;
+    /// channel's payload schema differs from `E`'s;
     /// [`EventBusError::ChannelDeliveryMismatch`] when the registered
     /// channel is a state channel (caller should use
     /// [`Self::publish_state`] instead). If all subscribers have been
-    /// dropped, the underlying broadcast `send` error is swallowed
-    /// and `Ok(0)` is returned (matching the "fire and forget" event
-    /// model).
-    pub fn emit<E>(&self, interface: &PluginEventKind, event: E) -> EventBusResult<usize>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        self.typed_on_remote(interface)?;
+    /// dropped, `Ok(0)` is returned (matching the "fire and forget"
+    /// event model).
+    pub fn emit<E: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+        event: E,
+    ) -> EventBusResult<usize> {
+        if let Some(remote) = &self.remote {
+            return remote::emit(remote, interface, &event).map(|()| 0);
+        }
         let _admission = self.admit()?;
-        let (sender, json_dispatch) = self.broadcast_dispatch::<E>(interface)?;
-        let has_typed_receivers = sender.receiver_count() > 0;
-        if !has_typed_receivers && json_dispatch.is_none() {
-            return Ok(0);
-        }
-        let json_payload = json_dispatch
-            .as_ref()
-            .and_then(|(encoder, _)| encoder(&event));
-        let count = if has_typed_receivers {
-            sender.send(Arc::new(event)).unwrap_or(0)
-        } else {
-            0
-        };
-        if let (Some(payload), Some((_, json_sender))) = (json_payload, json_dispatch) {
-            let _ = json_sender.send(Arc::new(JsonPluginEvent {
-                interface: interface.clone(),
-                delivery: DeliveryMode::Broadcast,
-                payload,
-            }));
-        }
-        Ok(count)
+        self.core
+            .checked(interface, DeliveryMode::Broadcast, Some(E::SCHEMA))?
+            .publish(interface, event)
     }
 
     /// Publish a new value on the state channel registered for
@@ -959,19 +1152,19 @@ impl EventBus {
     /// channel (caller should use [`Self::emit`] instead). Publish
     /// succeeds even when no subscribers are live — the retained
     /// value is still updated for future subscribers.
-    pub fn publish_state<T>(&self, interface: &PluginEventKind, value: T) -> EventBusResult<()>
-    where
-        T: Any + Send + Sync + 'static,
-    {
-        self.typed_on_remote(interface)?;
+    pub fn publish_state<T: EventPayload>(
+        &self,
+        interface: &PluginEventKind,
+        value: T,
+    ) -> EventBusResult<()> {
+        if let Some(remote) = &self.remote {
+            return remote::emit(remote, interface, &value);
+        }
         let _admission = self.admit()?;
-        let sender = self.state_sender::<T>(interface)?;
-        // `send_replace` always updates the retained value, even when
-        // no receivers are live. Using `send` would return an error
-        // in that case and leave late subscribers with stale data.
-        sender.send_replace(Arc::new(value));
-        self.publish_json_projection_from_state_if_observed(interface);
-        Ok(())
+        self.core
+            .checked(interface, DeliveryMode::State, Some(T::SCHEMA))?
+            .publish(interface, value)
+            .map(|_| ())
     }
 
     /// Subscribe to events emitted on the broadcast channel for
@@ -981,18 +1174,18 @@ impl EventBus {
     ///
     /// Same error conditions as [`Self::emit`] minus the "no
     /// subscribers" case (a subscription always succeeds if the
-    /// channel is registered and the payload type matches).
-    pub fn subscribe<E>(
+    /// channel is registered and the payload schema matches).
+    pub fn subscribe<E: EventPayload>(
         &self,
         interface: &PluginEventKind,
-    ) -> EventBusResult<broadcast::Receiver<Arc<E>>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        self.typed_on_remote(interface)?;
+    ) -> EventBusResult<broadcast::Receiver<Arc<E>>> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe::<E>(remote, interface);
+        }
         let _admission = self.admit()?;
-        let sender = self.broadcast_sender::<E>(interface)?;
-        Ok(sender.subscribe())
+        self.core
+            .checked(interface, DeliveryMode::Broadcast, Some(E::SCHEMA))?
+            .subscribe(interface)
     }
 
     /// Subscribe to the state channel for `interface`, returning the
@@ -1008,136 +1201,83 @@ impl EventBus {
     ///
     /// Same as [`Self::subscribe`] but surfaces delivery mismatch
     /// when the registered channel is a broadcast channel.
-    pub fn subscribe_state<T>(
+    pub fn subscribe_state<T: EventPayload>(
         &self,
         interface: &PluginEventKind,
-    ) -> EventBusResult<(Arc<T>, watch::Receiver<Arc<T>>)>
-    where
-        T: Any + Send + Sync + 'static,
-    {
-        self.typed_on_remote(interface)?;
+    ) -> EventBusResult<(Arc<T>, watch::Receiver<Arc<T>>)> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_state::<T>(remote, interface);
+        }
         let _admission = self.admit()?;
-        let sender = self.state_sender::<T>(interface)?;
-        let rx = sender.subscribe();
-        let current = rx.borrow().clone();
-        Ok((current, rx))
+        self.core
+            .checked(interface, DeliveryMode::State, Some(T::SCHEMA))?
+            .subscribe_state(interface)
     }
 
-    /// Subscribe to a type-erased JSON projection of a broadcast channel.
+    /// Subscribe to the serialized (JSON) form of a broadcast channel.
     ///
     /// # Errors
     ///
     /// Returns the same registration/delivery errors as typed
-    /// [`Self::subscribe`], but without payload type checks.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    #[allow(clippy::significant_drop_tightening)] // We clone the sender out while holding the registry guard, then subscribe after the guard drops.
+    /// [`Self::subscribe`], but without payload schema checks.
     pub fn subscribe_json(
         &self,
         interface: &PluginEventKind,
     ) -> EventBusResult<broadcast::Receiver<Arc<JsonPluginEvent>>> {
-        if let Some(remote) = &self.remote {
-            return remote::subscribe_json(remote, interface);
-        }
-        let _admission = self.admit()?;
-        let sender = {
-            let guard = self.core.entries.read().expect("event bus lock poisoned");
-            let entry =
-                guard
-                    .get(interface)
-                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
-                        interface: interface.as_str().to_string(),
-                    })?;
-            if !matches!(entry.kind, ChannelKind::Broadcast(_)) {
-                return Err(EventBusError::ChannelDeliveryMismatch {
-                    interface: interface.as_str().to_string(),
-                    expected: DeliveryMode::Broadcast,
-                    actual: DeliveryMode::State,
-                });
-            }
-            let Some(json) = entry.json.as_ref() else {
-                return Err(EventBusError::JsonProjectionUnavailable {
-                    interface: interface.as_str().to_string(),
-                });
-            };
-            json.broadcast.clone()
-        };
-        Ok(sender.subscribe())
+        self.subscribe_json_checked(interface, None)
     }
 
-    /// Subscribe to a type-erased JSON projection of a state channel.
-    /// Returns the current retained JSON value plus live updates.
+    fn subscribe_json_checked(
+        &self,
+        interface: &PluginEventKind,
+        schema: Option<&str>,
+    ) -> EventBusResult<broadcast::Receiver<Arc<JsonPluginEvent>>> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_json(remote, interface, schema);
+        }
+        let _admission = self.admit()?;
+        Ok(self
+            .core
+            .checked(interface, DeliveryMode::Broadcast, schema)?
+            .subscribe_json())
+    }
+
+    /// Subscribe to the serialized (JSON) form of a state channel. Returns
+    /// the current retained value plus live updates.
     ///
     /// # Errors
     ///
     /// Returns the same registration/delivery errors as typed
-    /// [`Self::subscribe_state`], but without payload type checks.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
-    #[allow(clippy::significant_drop_tightening)] // We clone the sender out while holding the registry guard, then subscribe after the guard drops.
+    /// [`Self::subscribe_state`], but without payload schema checks.
     pub fn subscribe_state_json(
         &self,
         interface: &PluginEventKind,
     ) -> EventBusResult<(Arc<JsonPluginEvent>, watch::Receiver<Arc<JsonPluginEvent>>)> {
-        if let Some(remote) = &self.remote {
-            return remote::subscribe_state_json(remote, interface);
-        }
-        let _admission = self.admit()?;
-        let (sender, current) = {
-            let guard = self.core.entries.read().expect("event bus lock poisoned");
-            let entry =
-                guard
-                    .get(interface)
-                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
-                        interface: interface.as_str().to_string(),
-                    })?;
-            let Some(json) = entry.json.as_ref() else {
-                return Err(EventBusError::JsonProjectionUnavailable {
-                    interface: interface.as_str().to_string(),
-                });
-            };
-            let Some(sender) = json.state.as_ref() else {
-                return Err(EventBusError::ChannelDeliveryMismatch {
-                    interface: interface.as_str().to_string(),
-                    expected: DeliveryMode::State,
-                    actual: DeliveryMode::Broadcast,
-                });
-            };
-            let Some(encoder) = json.state_encoder.as_ref() else {
-                return Err(EventBusError::ChannelDeliveryMismatch {
-                    interface: interface.as_str().to_string(),
-                    expected: DeliveryMode::State,
-                    actual: DeliveryMode::Broadcast,
-                });
-            };
-            let payload = encoder(&entry.kind).unwrap_or(JsonValue::Null);
-            let current = Arc::new(JsonPluginEvent {
-                interface: interface.clone(),
-                delivery: DeliveryMode::State,
-                payload,
-            });
-            sender.send_replace(Arc::clone(&current));
-            (sender.clone(), current)
-        };
-        let rx = sender.subscribe();
-        Ok((current, rx))
+        self.subscribe_state_json_checked(interface, None)
     }
 
-    /// Number of distinct interfaces currently registered.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the registry's internal lock is poisoned.
+    fn subscribe_state_json_checked(
+        &self,
+        interface: &PluginEventKind,
+        schema: Option<&str>,
+    ) -> EventBusResult<(Arc<JsonPluginEvent>, watch::Receiver<Arc<JsonPluginEvent>>)> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_state_json(remote, interface, schema);
+        }
+        let _admission = self.admit()?;
+        self.core
+            .checked(interface, DeliveryMode::State, schema)?
+            .subscribe_state_json(interface)
+    }
+
+    /// Number of distinct interfaces currently registered (on this bus's
+    /// own channels; a remote bus holds none).
     #[must_use]
     pub fn len(&self) -> usize {
         self.core
             .entries
             .read()
-            .expect("event bus lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
@@ -1145,249 +1285,6 @@ impl EventBus {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    // clippy's `significant_drop_tightening` cannot see that the
-    // `guard.get(...)` reference is what extends the guard's
-    // lifetime; the scoped clone-out pattern here is intentional.
-    #[allow(clippy::significant_drop_tightening)]
-    fn broadcast_dispatch<E>(
-        &self,
-        interface: &PluginEventKind,
-    ) -> EventBusResult<(broadcast::Sender<Arc<E>>, Option<JsonBroadcastDispatch>)>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        let (sender_arc, payload_type_id, payload_type_name, json_dispatch) = {
-            let guard = self.core.entries.read().expect("event bus lock poisoned");
-            let entry =
-                guard
-                    .get(interface)
-                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
-                        interface: interface.as_str().to_string(),
-                    })?;
-            match &entry.kind {
-                ChannelKind::Broadcast(sender) => {
-                    let json_dispatch = entry.json.as_ref().and_then(|json| {
-                        (json.broadcast.receiver_count() > 0)
-                            .then(|| {
-                                json.event_encoder
-                                    .clone()
-                                    .map(|encoder| (encoder, json.broadcast.clone()))
-                            })
-                            .flatten()
-                    });
-                    (
-                        sender.clone(),
-                        entry.payload_type_id,
-                        entry.payload_type_name,
-                        json_dispatch,
-                    )
-                }
-                ChannelKind::State(_) => {
-                    return Err(EventBusError::ChannelDeliveryMismatch {
-                        interface: interface.as_str().to_string(),
-                        expected: DeliveryMode::Broadcast,
-                        actual: DeliveryMode::State,
-                    });
-                }
-            }
-        };
-        if payload_type_id != TypeId::of::<E>() {
-            return Err(EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<E>(),
-            });
-        }
-        let downcast = sender_arc
-            .downcast::<broadcast::Sender<Arc<E>>>()
-            .map_err(|_| EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<E>(),
-            })?;
-        Ok(((*downcast).clone(), json_dispatch))
-    }
-
-    // clippy's `significant_drop_tightening` cannot see that the
-    // `guard.get(...)` reference is what extends the guard's
-    // lifetime; the scoped clone-out pattern here is intentional.
-    #[allow(clippy::significant_drop_tightening)]
-    fn broadcast_sender<E>(
-        &self,
-        interface: &PluginEventKind,
-    ) -> EventBusResult<broadcast::Sender<Arc<E>>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        let (sender_arc, payload_type_id, payload_type_name) = {
-            let guard = self.core.entries.read().expect("event bus lock poisoned");
-            let entry =
-                guard
-                    .get(interface)
-                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
-                        interface: interface.as_str().to_string(),
-                    })?;
-            match &entry.kind {
-                ChannelKind::Broadcast(sender) => (
-                    sender.clone(),
-                    entry.payload_type_id,
-                    entry.payload_type_name,
-                ),
-                ChannelKind::State(_) => {
-                    return Err(EventBusError::ChannelDeliveryMismatch {
-                        interface: interface.as_str().to_string(),
-                        expected: DeliveryMode::Broadcast,
-                        actual: DeliveryMode::State,
-                    });
-                }
-            }
-        };
-        if payload_type_id != TypeId::of::<E>() {
-            return Err(EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<E>(),
-            });
-        }
-        let downcast = sender_arc
-            .downcast::<broadcast::Sender<Arc<E>>>()
-            .map_err(|_| EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<E>(),
-            })?;
-        Ok((*downcast).clone())
-    }
-
-    fn register_channel_with_capacity_and_json_encoder<E>(
-        &self,
-        interface: PluginEventKind,
-        capacity: usize,
-        event_encoder: Option<JsonEventEncoder>,
-    ) -> broadcast::Sender<Arc<E>>
-    where
-        E: Any + Send + Sync + 'static,
-    {
-        let (sender, _) = broadcast::channel::<Arc<E>>(capacity);
-        let json = event_encoder.map(|event_encoder| {
-            let (json_sender, _) = broadcast::channel::<Arc<JsonPluginEvent>>(capacity);
-            JsonProjection {
-                broadcast: json_sender,
-                state: None,
-                event_encoder: Some(event_encoder),
-                state_encoder: None,
-            }
-        });
-        let entry = ChannelEntry {
-            registration: 0,
-            kind: ChannelKind::Broadcast(Arc::new(sender.clone())),
-            payload_type_id: TypeId::of::<E>(),
-            payload_type_name: std::any::type_name::<E>(),
-            decoder: None,
-            json,
-        };
-        self.insert_entry(interface, entry);
-        sender
-    }
-
-    fn publish_json_projection_from_state_if_observed(&self, interface: &PluginEventKind) {
-        let payload = {
-            let Ok(guard) = self.core.entries.read() else {
-                return;
-            };
-            let Some(entry) = guard.get(interface) else {
-                return;
-            };
-            let Some(json) = entry.json.as_ref() else {
-                return;
-            };
-            let observed = json.broadcast.receiver_count() > 0
-                || json
-                    .state
-                    .as_ref()
-                    .is_some_and(|sender| sender.receiver_count() > 0);
-            if !observed {
-                return;
-            }
-            let Some(encoder) = json.state_encoder.as_ref() else {
-                return;
-            };
-            encoder(&entry.kind).unwrap_or(JsonValue::Null)
-        };
-        self.publish_json_projection(interface, DeliveryMode::State, payload);
-    }
-
-    fn publish_json_projection(
-        &self,
-        interface: &PluginEventKind,
-        delivery: DeliveryMode,
-        payload: JsonValue,
-    ) {
-        let event = Arc::new(JsonPluginEvent {
-            interface: interface.clone(),
-            delivery,
-            payload,
-        });
-        let Ok(guard) = self.core.entries.read() else {
-            return;
-        };
-        let Some(entry) = guard.get(interface) else {
-            return;
-        };
-        let Some(json) = entry.json.as_ref() else {
-            return;
-        };
-        let _ = json.broadcast.send(event.clone());
-        if let Some(sender) = json.state.as_ref() {
-            sender.send_replace(event);
-        }
-    }
-
-    #[allow(clippy::significant_drop_tightening)]
-    fn state_sender<T>(&self, interface: &PluginEventKind) -> EventBusResult<watch::Sender<Arc<T>>>
-    where
-        T: Any + Send + Sync + 'static,
-    {
-        let (sender_arc, payload_type_id, payload_type_name) = {
-            let guard = self.core.entries.read().expect("event bus lock poisoned");
-            let entry =
-                guard
-                    .get(interface)
-                    .ok_or_else(|| EventBusError::ChannelNotRegistered {
-                        interface: interface.as_str().to_string(),
-                    })?;
-            match &entry.kind {
-                ChannelKind::State(sender) => (
-                    sender.clone(),
-                    entry.payload_type_id,
-                    entry.payload_type_name,
-                ),
-                ChannelKind::Broadcast(_) => {
-                    return Err(EventBusError::ChannelDeliveryMismatch {
-                        interface: interface.as_str().to_string(),
-                        expected: DeliveryMode::State,
-                        actual: DeliveryMode::Broadcast,
-                    });
-                }
-            }
-        };
-        if payload_type_id != TypeId::of::<T>() {
-            return Err(EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<T>(),
-            });
-        }
-        let downcast = sender_arc
-            .downcast::<watch::Sender<Arc<T>>>()
-            .map_err(|_| EventBusError::PayloadTypeMismatch {
-                interface: interface.as_str().to_string(),
-                expected: payload_type_name,
-                actual: std::any::type_name::<T>(),
-            })?;
-        Ok((*downcast).clone())
     }
 }
 
@@ -1410,7 +1307,8 @@ pub fn activation_binder(bus: Arc<EventBus>) -> Arc<crate::ActivationBinder> {
 }
 
 /// Take the event bus view the host supplied for a legacy author's
-/// activation, reporting at activation time when there is none.
+/// activation (in-process, or the remote view inside a dynamic plugin),
+/// reporting at activation time when there is none.
 ///
 /// A plugin without a bus keeps running with its events disabled; it never
 /// falls back to process-wide state.
@@ -1434,12 +1332,13 @@ pub fn activation_event_bus(
 /// The activation-scoped bus a host offers through [`activation_binder`].
 pub struct ActivationEventBus(pub Arc<EventBus>);
 
-/// Take the event bus view the host supplied for this activation.
+/// Take the event bus view the host supplied for this activation: the
+/// in-process view, or inside a dynamic plugin the remote view over the
+/// entered instance's event port.
 ///
 /// # Errors
-/// Returns an explicit unavailable error when the host supplied no bus (for
-/// example a dynamically loaded artifact, which cannot receive in-process
-/// values) or it was already taken. There is no process-wide fallback.
+/// Returns an explicit unavailable error when the host supplied no bus or
+/// it was already taken. There is no process-wide fallback.
 pub fn take_activation_event_bus(
     capabilities: &ActivationCapabilities,
 ) -> Result<Arc<EventBus>, bmux_plugin_sdk::PluginCommandError> {
@@ -1457,25 +1356,20 @@ pub fn take_activation_event_bus(
 mod tests {
     use super::*;
     use bmux_plugin_sdk::PluginEventKind;
-    use serde::Serializer;
+    use serde::{Deserialize, Serialize, Serializer};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct SampleEvent {
         payload: u32,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct OtherEvent {
         value: String,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct NonSerializeEvent {
-        payload: u32,
-    }
-
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
     struct FocusSnapshot {
         focused: Option<u64>,
         revision: u64,
@@ -1484,7 +1378,8 @@ mod tests {
     static JSON_EVENT_SERIALIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
     static JSON_STATE_SERIALIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+    #[serde(transparent)]
     struct CountingEvent {
         value: u64,
     }
@@ -1499,7 +1394,8 @@ mod tests {
         }
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+    #[serde(transparent)]
     struct CountingSnapshot {
         value: u64,
     }
@@ -1513,6 +1409,22 @@ mod tests {
             serializer.serialize_u64(self.value)
         }
     }
+
+    macro_rules! test_payloads {
+        ($($ty:ident),* $(,)?) => {
+            $(impl EventPayload for $ty {
+                const SCHEMA: &'static str = concat!("test.plugin/", stringify!($ty), "@1");
+            })*
+        };
+    }
+
+    test_payloads!(
+        SampleEvent,
+        OtherEvent,
+        FocusSnapshot,
+        CountingEvent,
+        CountingSnapshot
+    );
 
     const TEST_IFACE: PluginEventKind = PluginEventKind::from_static("test.plugin/test-events");
     const OTHER_IFACE: PluginEventKind = PluginEventKind::from_static("test.plugin/other-events");
@@ -1528,19 +1440,6 @@ mod tests {
 
         let received = subscriber.recv().await.expect("should receive event");
         assert_eq!(received.as_ref(), &SampleEvent { payload: 42 });
-    }
-
-    #[switchy_async::test]
-    async fn non_json_broadcast_channels_do_not_require_serialize() {
-        let bus = EventBus::new();
-        bus.register_channel::<NonSerializeEvent>(TEST_IFACE);
-        let mut subscriber = bus.subscribe::<NonSerializeEvent>(&TEST_IFACE).unwrap();
-
-        bus.emit(&TEST_IFACE, NonSerializeEvent { payload: 42 })
-            .unwrap();
-
-        let received = subscriber.recv().await.expect("should receive event");
-        assert_eq!(received.as_ref(), &NonSerializeEvent { payload: 42 });
     }
 
     #[switchy_async::test]
@@ -1561,7 +1460,7 @@ mod tests {
     #[switchy_async::test]
     async fn broadcast_json_subscriber_receives_serialized_payload() {
         let bus = EventBus::new();
-        bus.register_channel_with_json_projection::<SampleEvent>(TEST_IFACE);
+        bus.register_channel::<SampleEvent>(TEST_IFACE);
         let mut rx = bus.subscribe_json(&TEST_IFACE).unwrap();
 
         bus.emit(&TEST_IFACE, SampleEvent { payload: 99 }).unwrap();
@@ -1707,30 +1606,10 @@ mod tests {
     }
 
     #[switchy_async::test]
-    async fn state_channel_without_json_projection_rejects_json_subscriber() {
-        let bus = EventBus::new();
-        bus.register_state_channel::<FocusSnapshot>(
-            STATE_IFACE,
-            FocusSnapshot {
-                focused: None,
-                revision: 0,
-            },
-        );
-        let err = bus.subscribe_state_json(&STATE_IFACE).unwrap_err();
-        assert!(matches!(
-            err,
-            EventBusError::JsonProjectionUnavailable { .. }
-        ));
-    }
-
-    #[switchy_async::test]
     async fn lazy_json_projection_serializes_state_only_when_observed() {
         JSON_STATE_SERIALIZE_COUNT.store(0, Ordering::SeqCst);
         let bus = EventBus::new();
-        bus.register_state_channel_with_json_projection::<CountingSnapshot>(
-            STATE_IFACE,
-            CountingSnapshot { value: 0 },
-        );
+        bus.register_state_channel::<CountingSnapshot>(STATE_IFACE, CountingSnapshot { value: 0 });
         assert_eq!(JSON_STATE_SERIALIZE_COUNT.load(Ordering::SeqCst), 0);
 
         bus.publish_state(&STATE_IFACE, CountingSnapshot { value: 1 })
@@ -1752,7 +1631,7 @@ mod tests {
     async fn lazy_json_projection_serializes_broadcast_only_when_observed() {
         JSON_EVENT_SERIALIZE_COUNT.store(0, Ordering::SeqCst);
         let bus = EventBus::new();
-        bus.register_channel_with_json_projection::<CountingEvent>(TEST_IFACE);
+        bus.register_channel::<CountingEvent>(TEST_IFACE);
 
         bus.emit(&TEST_IFACE, CountingEvent { value: 1 }).unwrap();
         assert_eq!(JSON_EVENT_SERIALIZE_COUNT.load(Ordering::SeqCst), 0);
@@ -1767,7 +1646,7 @@ mod tests {
     #[switchy_async::test]
     async fn state_json_subscriber_receives_initial_and_live_payloads() {
         let bus = EventBus::new();
-        bus.register_state_channel_with_json_projection::<FocusSnapshot>(
+        bus.register_state_channel::<FocusSnapshot>(
             STATE_IFACE,
             FocusSnapshot {
                 focused: None,
@@ -2014,5 +1893,316 @@ mod tests {
         assert!(!Arc::ptr_eq(&a, &b));
         assert!(a.shares_channels_with(&root) && b.shares_channels_with(&root));
         assert!(take_activation_event_bus(&ActivationCapabilities::default()).is_err());
+    }
+
+    // ── Typed and serialized across one schema ──────────────────────
+
+    #[switchy_async::test]
+    async fn typed_channel_serves_schema_checked_serialized_subscribers() {
+        let bus = EventBus::new();
+        bus.register_channel::<SampleEvent>(TEST_IFACE);
+        let mut json = bus
+            .subscribe_json_checked(&TEST_IFACE, Some(SampleEvent::SCHEMA))
+            .unwrap();
+        assert!(matches!(
+            bus.subscribe_json_checked(&TEST_IFACE, Some(OtherEvent::SCHEMA)),
+            Err(EventBusError::PayloadTypeMismatch { .. })
+        ));
+        bus.emit(&TEST_IFACE, SampleEvent { payload: 5 }).unwrap();
+        assert_eq!(json.recv().await.unwrap().payload["payload"], 5);
+        // Serialized publication decodes as the channel's type.
+        let mut typed = bus.subscribe::<SampleEvent>(&TEST_IFACE).unwrap();
+        assert!(
+            bus.emit_json(&TEST_IFACE, &serde_json::json!({ "payload": 6 }))
+                .unwrap()
+        );
+        assert_eq!(typed.recv().await.unwrap().payload, 6);
+        assert!(matches!(
+            bus.emit_json(&TEST_IFACE, &serde_json::json!({ "other": true })),
+            Err(EventBusBytesError::Decode(_))
+        ));
+    }
+
+    #[switchy_async::test]
+    async fn serialized_registration_serves_typed_subscribers_of_its_schema() {
+        let bus = Arc::new(EventBus::new());
+        bus.register_serialized(TEST_IFACE, SampleEvent::SCHEMA, false, b"")
+            .unwrap();
+        let mut first = bus.subscribe::<SampleEvent>(&TEST_IFACE).unwrap();
+        let mut second = bus.subscribe::<SampleEvent>(&TEST_IFACE).unwrap();
+        bus.emit_from_bytes(&TEST_IFACE, br#"{"payload":1}"#)
+            .unwrap();
+        bus.emit(&TEST_IFACE, SampleEvent { payload: 2 }).unwrap();
+        for receiver in [&mut first, &mut second] {
+            assert_eq!(receiver.recv().await.unwrap().payload, 1);
+            assert_eq!(receiver.recv().await.unwrap().payload, 2);
+        }
+        // The schema decides, never the payload's shape.
+        for result in [
+            bus.subscribe::<OtherEvent>(&TEST_IFACE).map(drop),
+            bus.subscribe::<JsonValue>(&TEST_IFACE).map(drop),
+        ] {
+            assert!(matches!(
+                result,
+                Err(EventBusError::PayloadTypeMismatch { .. })
+            ));
+        }
+        // A payload a typed subscriber cannot decode reaches no one.
+        let mut json = bus.subscribe_json(&TEST_IFACE).unwrap();
+        assert!(matches!(
+            bus.emit_from_bytes(&TEST_IFACE, br#"{"payload":"x"}"#),
+            Err(EventBusBytesError::Bus(
+                EventBusError::PayloadRejected { .. }
+            ))
+        ));
+        bus.emit(&TEST_IFACE, SampleEvent { payload: 3 }).unwrap();
+        assert_eq!(first.recv().await.unwrap().payload, 3);
+        assert_eq!(json.recv().await.unwrap().payload["payload"], 3);
+    }
+
+    #[switchy_async::test]
+    async fn serialized_state_registration_replays_latest_to_typed_subscribers() {
+        let bus = Arc::new(EventBus::new());
+        let initial = serde_json::to_vec(&FocusSnapshot {
+            focused: Some(1),
+            revision: 1,
+        })
+        .unwrap();
+        bus.register_serialized(STATE_IFACE, FocusSnapshot::SCHEMA, true, &initial)
+            .unwrap();
+        let (current, mut updates) = bus.subscribe_state::<FocusSnapshot>(&STATE_IFACE).unwrap();
+        assert_eq!(current.revision, 1);
+        bus.publish_state(
+            &STATE_IFACE,
+            FocusSnapshot {
+                focused: Some(2),
+                revision: 2,
+            },
+        )
+        .unwrap();
+        updates.changed().await.unwrap();
+        assert_eq!(updates.borrow().revision, 2);
+        let (late, _) = bus.subscribe_state::<FocusSnapshot>(&STATE_IFACE).unwrap();
+        assert_eq!(late.focused, Some(2), "a late subscriber sees the latest");
+        let (json, _) = bus.subscribe_state_json(&STATE_IFACE).unwrap();
+        assert_eq!(json.payload["revision"], 2);
+    }
+
+    #[test]
+    fn binary_payloads_keep_their_raw_publication_form() {
+        let bus = Arc::new(EventBus::new());
+        bus.register_serialized(STATE_IFACE, EVENT_BYTES_SCHEMA, true, b"")
+            .unwrap();
+        bus.emit_from_bytes(&STATE_IFACE, &[0xff, 0, 7]).unwrap();
+        let (current, _) = bus.subscribe_state::<EventBytes>(&STATE_IFACE).unwrap();
+        assert_eq!(current.0, vec![0xff, 0, 7]);
+    }
+
+    // ── A dynamic plugin's remote bus ───────────────────────────────
+
+    struct RemotePair {
+        root: Arc<EventBus>,
+        scope: bmux_plugin_runtime::ActivationScope,
+        remote: Arc<EventBus>,
+        host: &'static bmux_plugin_runtime::rt::host::PlugRtHost,
+    }
+
+    const REMOTE_INSTANCE: u64 = 41;
+
+    /// A host bus whose activation view is served over a real plug-rt
+    /// table, and the remote bus a dynamic plugin builds on it.
+    fn remote_pair() -> RemotePair {
+        let host = bmux_plugin_runtime::rt::host::PlugRtHost::new(
+            switchy_async::runtime::Handle::current(),
+            "test.event-bus",
+        );
+        let client: &'static bmux_plugin_runtime::rt::guest::Client = Box::leak(Box::new(
+            unsafe { bmux_plugin_runtime::rt::guest::Client::adopt(host.table()) }
+                .expect("valid host table"),
+        ));
+        let root = Arc::new(EventBus::new());
+        let scope = activation();
+        host.bind_scope_events(
+            REMOTE_INSTANCE,
+            Arc::new(remote::BusScopeEvents(root.scoped(scope.clone()))),
+        );
+        let remote = EventBus::remote(client.events(REMOTE_INSTANCE));
+        RemotePair {
+            root,
+            scope,
+            remote,
+            host,
+        }
+    }
+
+    async fn next<T: Clone>(receiver: &mut broadcast::Receiver<T>) -> T {
+        switchy_async::time::timeout(std::time::Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("event within the deadline")
+            .expect("open channel")
+    }
+
+    async fn changed<T: Send + Sync>(receiver: &mut watch::Receiver<T>) {
+        switchy_async::time::timeout(std::time::Duration::from_secs(5), receiver.changed())
+            .await
+            .expect("change within the deadline")
+            .expect("open channel");
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_typed_broadcast_fans_out_in_both_directions() {
+        let pair = remote_pair();
+        let sender = pair.remote.register_channel::<SampleEvent>(TEST_IFACE);
+        let mut host_typed = pair.root.subscribe::<SampleEvent>(&TEST_IFACE).unwrap();
+        let mut host_json = pair.root.subscribe_json(&TEST_IFACE).unwrap();
+        let mut remote_typed = pair.remote.subscribe::<SampleEvent>(&TEST_IFACE).unwrap();
+        pair.remote
+            .emit(&TEST_IFACE, SampleEvent { payload: 1 })
+            .unwrap();
+        pair.root
+            .emit(&TEST_IFACE, SampleEvent { payload: 2 })
+            .unwrap();
+        for expected in [1, 2] {
+            assert_eq!(next(&mut host_typed).await.payload, expected);
+            assert_eq!(next(&mut host_json).await.payload["payload"], expected);
+            assert_eq!(next(&mut remote_typed).await.payload, expected);
+        }
+        // The sender a registration returns publishes to the host too.
+        sender.send(Arc::new(SampleEvent { payload: 3 })).unwrap();
+        assert_eq!(next(&mut host_typed).await.payload, 3);
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_state_replays_latest_to_remote_typed_subscribers() {
+        let pair = remote_pair();
+        pair.root
+            .register_state_channel(STATE_IFACE, FocusSnapshot::default());
+        pair.root
+            .publish_state(
+                &STATE_IFACE,
+                FocusSnapshot {
+                    focused: Some(1),
+                    revision: 1,
+                },
+            )
+            .unwrap();
+        let (current, mut updates) = pair
+            .remote
+            .subscribe_state::<FocusSnapshot>(&STATE_IFACE)
+            .unwrap();
+        assert_eq!(current.revision, 1, "a new subscriber sees the latest");
+        pair.remote
+            .publish_state(
+                &STATE_IFACE,
+                FocusSnapshot {
+                    focused: Some(2),
+                    revision: 2,
+                },
+            )
+            .unwrap();
+        changed(&mut updates).await;
+        assert_eq!(updates.borrow().revision, 2);
+        let (host_current, _) = pair
+            .root
+            .subscribe_state::<FocusSnapshot>(&STATE_IFACE)
+            .unwrap();
+        assert_eq!(host_current.revision, 2);
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_registrations_belong_to_the_activation() {
+        let pair = remote_pair();
+        let state = pair.remote.register_state_channel(
+            STATE_IFACE,
+            FocusSnapshot {
+                focused: Some(4),
+                revision: 4,
+            },
+        );
+        let (current, mut host_updates) = pair
+            .root
+            .subscribe_state::<FocusSnapshot>(&STATE_IFACE)
+            .unwrap();
+        assert_eq!(current.revision, 4, "registered with its initial value");
+        state.send_replace(Arc::new(FocusSnapshot {
+            focused: None,
+            revision: 5,
+        }));
+        changed(&mut host_updates).await;
+        assert_eq!(host_updates.borrow().revision, 5);
+        pair.scope.close().unwrap();
+        assert!(matches!(
+            pair.remote
+                .publish_state(&STATE_IFACE, FocusSnapshot::default()),
+            Err(EventBusError::Closed)
+        ));
+        assert!(matches!(
+            pair.remote.subscribe_state::<FocusSnapshot>(&STATE_IFACE),
+            Err(EventBusError::Closed)
+        ));
+        assert!(matches!(
+            pair.root.subscribe_state::<FocusSnapshot>(&STATE_IFACE),
+            Err(EventBusError::ChannelNotRegistered { .. })
+        ));
+        pair.host.unbind_scope(REMOTE_INSTANCE);
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_schema_and_delivery_mismatches_are_errors() {
+        let pair = remote_pair();
+        pair.root.register_channel::<SampleEvent>(TEST_IFACE);
+        assert!(matches!(
+            pair.remote.subscribe::<OtherEvent>(&TEST_IFACE),
+            Err(EventBusError::PayloadTypeMismatch { .. })
+        ));
+        assert!(matches!(
+            pair.remote.emit(
+                &TEST_IFACE,
+                OtherEvent {
+                    value: String::new()
+                }
+            ),
+            Err(EventBusError::PayloadTypeMismatch { .. })
+        ));
+        assert!(matches!(
+            pair.remote.subscribe_state::<SampleEvent>(&TEST_IFACE),
+            Err(EventBusError::ChannelDeliveryMismatch {
+                expected: DeliveryMode::State,
+                actual: DeliveryMode::Broadcast,
+                ..
+            })
+        ));
+        assert!(matches!(
+            pair.remote.subscribe::<SampleEvent>(&OTHER_IFACE),
+            Err(EventBusError::ChannelNotRegistered { .. })
+        ));
+    }
+
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_registration_wait_wakes_on_host_registration() {
+        use std::future::Future;
+        let pair = remote_pair();
+        let remote = Arc::clone(&pair.remote);
+        let kind = STATE_IFACE;
+        let waiting = remote.subscribe_state_when_registered::<FocusSnapshot>(&kind);
+        switchy_async::pin!(waiting);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(
+                waiting.as_mut().poll(cx).is_pending()
+            ))
+            .await
+        );
+        pair.root.register_state_channel(
+            STATE_IFACE,
+            FocusSnapshot {
+                focused: Some(9),
+                revision: 9,
+            },
+        );
+        let (current, _) = switchy_async::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("woken by the registration")
+            .unwrap();
+        assert_eq!(current.revision, 9);
     }
 }

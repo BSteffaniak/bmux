@@ -139,7 +139,7 @@ fn subscribe_bells(events: &Arc<bmux_plugin::EventBus>) -> Result<BellsSubscript
     {
         return Ok(subscription);
     }
-    events.register_state_channel_with_decoder(
+    events.register_state_channel(
         tabs_bells::STATE_KIND,
         tabs_bells::TabBellsSnapshot {
             tabs: Vec::new(),
