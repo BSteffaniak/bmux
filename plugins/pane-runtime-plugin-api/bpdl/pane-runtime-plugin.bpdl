@@ -1810,9 +1810,12 @@ world pane-runtime {
 // safe spawn support (see PaneRuntimePlugin::declared_services).
 // Explicit immutable v1 contracts. Route IDs are wire identities, not version
 // syntax: retain legacy names and negotiate their major separately.
+// The frontend component is an attachment's kept instance: it runs
+// `pane-padding-configure`, whose prompt outlives the command, with the
+// attachment's prompt and action ports.
 component {
     name "bmux Pane Runtime";
-    roles backend;
+    roles backend frontend;
     execution native-fast;
     native-abi "1.1";
     bundled-only "uses block_in_place, Tokio tasks and timers directly instead of plug-rt";
@@ -1844,6 +1847,7 @@ cli-command pane-padding-set "Set a runtime padding override for a pane" {
 cli-command pane-padding-configure "Open the live pane padding configurator" {
     path pane-padding configure;
     execution caller-process;
+    host-instance;
     option session: string short "s" value-name "SESSION";
     option pane-id: string value-name "UUID";
 }

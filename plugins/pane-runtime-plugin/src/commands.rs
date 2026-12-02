@@ -3,7 +3,9 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_commands,
     pane_runtime_state::{self, PanePaddingState},
 };
-use bmux_plugin::{ServiceCallerDispatchClient, prompt};
+use bmux_plugin::ServiceCallerDispatchClient;
+use bmux_plugin::action_dispatch::ActionDispatchPort;
+use bmux_plugin::activation_ports::ActivationPorts;
 use bmux_plugin_sdk::{
     COMMAND_OUTCOME_STATUS_MESSAGE_KEY, NativeCommandContext, PluginCommandError, PromptEvent,
     PromptFormField, PromptFormFieldKind, PromptFormSection, PromptFormValue, PromptOption,
@@ -255,12 +257,13 @@ fn set_spec(
 
 pub(crate) fn run(
     host: &crate::runtime::PaneRuntimeHost,
+    frontend: &ActivationPorts,
     context: &NativeCommandContext,
 ) -> Result<(), PluginCommandError> {
     if context.command == "pane-padding-configure" {
-        // Runs in the caller process: it reaches the pane runtime only through
-        // typed services, never this process's local runtime handle.
-        return configure(host, context);
+        // Runs on the attachment's kept frontend instance: it reaches the pane
+        // runtime only through typed services, never a local runtime handle.
+        return configure(host, frontend, context);
     }
     let session_id = selected_session(host, context)?;
     let pane_id = target_pane(&context.arguments)?;
@@ -974,10 +977,22 @@ fn rect_size(rect: Option<&pane_runtime_state::PanePaddingRect>) -> String {
 /// gathered here while this command's host route is live; the transaction then
 /// holds only the captured async route, so it never blocks on a route the
 /// attach loop serves only while a command runs, and it outlives the command.
+///
+/// The command runs on the attachment's kept frontend instance
+/// (`host-instance`), whose activation holds the attachment's prompt and
+/// action ports; the prompt is submitted through them before the command
+/// returns, so a host that supplied none refuses the command.
 fn configure(
     host: &crate::runtime::PaneRuntimeHost,
+    frontend: &ActivationPorts,
     context: &NativeCommandContext,
 ) -> Result<(), PluginCommandError> {
+    let (prompt, actions) = frontend.ports().map_err(|error| {
+        PluginCommandError::unavailable(format!(
+            "pane padding configurator needs an attachment's prompt host: {}",
+            error.message
+        ))
+    })?;
     let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
         .map_err(|error| {
             PluginCommandError::unavailable(format!(
@@ -1031,11 +1046,14 @@ fn configure(
         COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
         preview_feedback(&started.panes).into(),
     );
-    let prompt = configure_request(initial_spec, windows_available, Some(target_summary));
-    let (responses, events) = prompt::submit_with_events(prompt)
+    let request = configure_request(initial_spec, windows_available, Some(target_summary));
+    let (event_tx, events) = switchy_async::sync::mpsc::channel(CONFIGURE_EVENT_CAPACITY);
+    let responses = prompt
+        .submit_with_events(request, Some(event_tx))
         .map_err(|error| PluginCommandError::unavailable(error.to_string()))?;
     let transaction = ConfigureTransaction {
         route,
+        actions,
         guard,
         token: started.token,
         session_id,
@@ -1052,9 +1070,15 @@ fn configure(
     Ok(())
 }
 
+/// Live form changes the configurator may leave unread before the prompt
+/// host treats it as gone.
+const CONFIGURE_EVENT_CAPACITY: usize = 64;
+
 /// One configurator session after its command returned.
 struct ConfigureTransaction {
     route: ConfigureRoute,
+    /// Reports the applied result as a command of its own.
+    actions: ActionDispatchPort,
     guard: PreviewCancelGuard,
     token: Uuid,
     session_id: SessionId,
@@ -1072,7 +1096,7 @@ impl ConfigureTransaction {
     async fn run(
         mut self,
         mut responses: switchy_async::sync::oneshot::Receiver<PromptResponse>,
-        mut events: switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
+        mut events: switchy_async::sync::mpsc::BoundedReceiver<PromptEvent>,
     ) {
         let mut events_open = true;
         let mut pending_numeric: Option<(String, BTreeMap<String, PromptFormValue>)> = None;
@@ -1190,7 +1214,7 @@ impl ConfigureTransaction {
                     "plugin:bmux.pane_runtime:pane-padding-show --pane-id {}",
                     self.pane_id
                 );
-                if let Err(error) = bmux_plugin::action_dispatch::dispatch(show) {
+                if let Err(error) = self.actions.dispatch(show) {
                     switchy_log::warn!(%error, "applied pane padding could not be reported");
                 }
             }

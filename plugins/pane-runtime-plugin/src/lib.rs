@@ -21,7 +21,8 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_events::{self, PaneEvent},
     pane_runtime_focus::{self, SessionFocusStateMap},
 };
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
 use std::collections::BTreeMap;
@@ -168,6 +169,12 @@ bmux_plugin_sdk::plugin!(PaneRuntimePlugin);
 pub struct PaneRuntimePlugin {
     /// The host handles this instance's activation received.
     host: switchy_thread::sync::RwLock<runtime::PaneRuntimeHost>,
+    /// The frontend activation's prompt and action ports (an attachment's
+    /// kept instance, which runs `pane-padding-configure`).
+    frontend: bmux_plugin::activation_ports::ActivationPorts,
+    /// Whether this is a frontend instance: it binds the ports and runs no
+    /// pane runtime of its own.
+    is_frontend: switchy_thread::sync::atomic::AtomicBool,
 }
 
 fn slot_mut<T>(
@@ -181,6 +188,11 @@ fn slot_mut<T>(
 }
 
 impl PaneRuntimePlugin {
+    fn frontend_only(&self) -> bool {
+        self.is_frontend
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+    }
+
     fn host(&self) -> runtime::PaneRuntimeHost {
         self.host
             .read()
@@ -205,6 +217,38 @@ impl PaneRuntimePlugin {
 }
 
 impl Plugin for PaneRuntimePlugin {
+    /// A frontend instance (an attachment's kept instance) only binds the
+    /// attachment's prompt and action ports; the server's backend owns the
+    /// pane runtime.
+    fn activate(
+        &self,
+        cx: &mut Activation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let bound = if cx.lifecycle().scope.role == ComponentRole::Frontend {
+            self.is_frontend
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
+            self.frontend.activate(cx.lifecycle())
+        } else {
+            Ok(())
+        };
+        std::future::ready(bound)
+    }
+
+    /// The host aborted this activation's tasks before this hook.
+    fn deactivate(
+        &self,
+        cx: &mut Deactivation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let released = if self.frontend_only() {
+            self.frontend
+                .close(cx.lifecycle())
+                .and_then(|()| self.frontend.drained(cx.lifecycle()))
+        } else {
+            Ok(())
+        };
+        std::future::ready(released)
+    }
+
     fn declare(d: &mut Declarations<Self>) {
         d.blocking_activate(Self::activate)
             .blocking_deactivate(Self::deactivate)
@@ -230,6 +274,9 @@ impl PaneRuntimePlugin {
         context: &NativeLifecycleContext,
         _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         // The host handles this activation received; every runtime, handler
         // and task reaches the host through them.
         let states = bmux_plugin::activation_state_registry(context);
@@ -293,6 +340,9 @@ impl PaneRuntimePlugin {
         &self,
         _context: &NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         let host = &self.host();
         if let Some(handle) = host
             .states()
@@ -313,7 +363,7 @@ impl PaneRuntimePlugin {
         &self,
         context: &NativeCommandContext,
     ) -> std::result::Result<i32, PluginCommandError> {
-        commands::run(&self.host(), context)?;
+        commands::run(&self.host(), &self.frontend, context)?;
         Ok(bmux_plugin_sdk::EXIT_OK)
     }
 
