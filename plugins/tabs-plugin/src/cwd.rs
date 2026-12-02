@@ -4,8 +4,8 @@
 //! Runtime resolution and explicit command overrides are separate operations.
 
 use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::{self, InitialShellOptions, SpawnError};
-use bmux_plugin::ServiceCaller;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::path::Path;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -65,8 +65,8 @@ impl CwdSettings {
 }
 
 /// Resolve only the explicitly captured source; never consult runtime-global focus.
-pub fn resolve_split_options(
-    caller: &(impl ServiceCaller + Sync),
+pub async fn resolve_split_options(
+    caller: &impl crate::Host,
     policy: &DirectoryPolicy,
     session_id: switchy_uuid::Uuid,
     target: Option<switchy_uuid::Uuid>,
@@ -74,28 +74,31 @@ pub fn resolve_split_options(
     let cwd = match policy {
         DirectoryPolicy::RuntimeDefault => None,
         DirectoryPolicy::Path { path } => Some(path.clone()),
-        DirectoryPolicy::Home => Some(resolve_home(caller, session_id)?),
+        DirectoryPolicy::Home => Some(resolve_home(caller, session_id).await?),
         DirectoryPolicy::SourcePane { fallback } => {
-            let observation = target
-                .map(|pane_id| {
-                    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-                    let source = bmux_plugin::block_on_typed_dispatch(
-                        pane_runtime_spawn_v1::client::capture_source(
-                            &mut client,
-                            session_id,
-                            pane_id,
-                        ),
+            let observation = match target {
+                Some(pane_id) => {
+                    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller);
+                    let source = pane_runtime_spawn_v1::client::capture_source(
+                        &mut client,
+                        session_id,
+                        pane_id,
                     )
+                    .await
                     .map_err(|error| format!("capture source service failed: {error}"))?;
-                    match source {
-                        Ok(source) => bmux_plugin::block_on_typed_dispatch(
-                            pane_runtime_spawn_v1::client::observe_directory(&mut client, source),
-                        )
-                        .map_err(|error| format!("observe directory service failed: {error}")),
-                        Err(error) => Ok(Err(error)),
-                    }
-                })
-                .transpose()?;
+                    Some(match source {
+                        Ok(source) => {
+                            pane_runtime_spawn_v1::client::observe_directory(&mut client, source)
+                                .await
+                                .map_err(|error| {
+                                    format!("observe directory service failed: {error}")
+                                })?
+                        }
+                        Err(error) => Err(error),
+                    })
+                }
+                None => None,
+            };
             match observation {
                 Some(Ok(observation)) => Some(observation.path),
                 None
@@ -106,7 +109,7 @@ pub fn resolve_split_options(
                     | SpawnError::ObservationTimeout,
                 )) => match fallback {
                     DirectoryFallback::RuntimeDefault => None,
-                    DirectoryFallback::Home => Some(resolve_home(caller, session_id)?),
+                    DirectoryFallback::Home => Some(resolve_home(caller, session_id).await?),
                 },
                 Some(Err(error)) => return Err(format!("source directory failed: {error:?}")),
             }
@@ -118,10 +121,10 @@ pub fn resolve_split_options(
 /// Resolve policies when no attachment-local source was captured. Only home
 /// resolution needs a session authorization context; fixed paths and the runtime
 /// default must remain usable without an existing execution.
-pub fn resolve_without_source(
-    caller: &(impl ServiceCaller + Sync),
+pub async fn resolve_without_source<F: Future<Output = Result<switchy_uuid::Uuid, String>>>(
+    caller: &impl crate::Host,
     policy: &DirectoryPolicy,
-    session: impl FnOnce() -> Result<switchy_uuid::Uuid, String>,
+    session: impl FnOnce() -> F,
 ) -> Result<InitialShellOptions, String> {
     let cwd = match policy {
         DirectoryPolicy::Path { path } => Some(path.clone()),
@@ -132,24 +135,24 @@ pub fn resolve_without_source(
         DirectoryPolicy::Home
         | DirectoryPolicy::SourcePane {
             fallback: DirectoryFallback::Home,
-        } => Some(resolve_home(caller, session()?)?),
+        } => Some(resolve_home(caller, session().await?).await?),
     };
     Ok(InitialShellOptions { cwd })
 }
 
 /// Explain through the same read-only resolver used by creation. This does not
 /// claim that a resolved path has passed execution-side startup validation.
-pub fn explain(
-    caller: &(impl ServiceCaller + Sync),
+pub async fn explain<F: Future<Output = Result<switchy_uuid::Uuid, String>>>(
+    caller: &impl crate::Host,
     operation: &str,
     policy: &DirectoryPolicy,
     source: Option<(switchy_uuid::Uuid, switchy_uuid::Uuid)>,
-    session: impl FnOnce() -> Result<switchy_uuid::Uuid, String>,
+    session: impl FnOnce() -> F,
 ) -> serde_json::Value {
     let result = if let Some((session_id, pane_id)) = source {
-        resolve_split_options(caller, policy, session_id, Some(pane_id))
+        resolve_split_options(caller, policy, session_id, Some(pane_id)).await
     } else {
-        resolve_without_source(caller, policy, session)
+        resolve_without_source(caller, policy, session).await
     };
     serde_json::json!({
         "operation": operation,
@@ -161,17 +164,15 @@ pub fn explain(
     })
 }
 
-fn resolve_home(
-    caller: &(impl ServiceCaller + Sync),
+async fn resolve_home(
+    caller: &impl crate::Host,
     session_id: switchy_uuid::Uuid,
 ) -> Result<String, String> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    bmux_plugin::block_on_typed_dispatch(pane_runtime_spawn_v1::client::home_directory(
-        &mut client,
-        session_id,
-    ))
-    .map_err(|error| format!("execution home service failed: {error}"))?
-    .map_err(|error| format!("execution home unavailable: {error:?}"))
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller);
+    pane_runtime_spawn_v1::client::home_directory(&mut client, session_id)
+        .await
+        .map_err(|error| format!("execution home service failed: {error}"))?
+        .map_err(|error| format!("execution home unavailable: {error:?}"))
 }
 
 impl DirectoryPolicy {
@@ -196,9 +197,18 @@ impl DirectoryPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_plugin::ServiceCaller;
 
-    #[test]
-    fn explanation_reuses_headless_resolution_without_side_effects() {
+    fn no_selection_query() -> std::future::Ready<Result<switchy_uuid::Uuid, String>> {
+        panic!("headless runtime fallback needs no selection query")
+    }
+
+    fn no_unrelated_session() -> std::future::Ready<Result<switchy_uuid::Uuid, String>> {
+        panic!("must not resolve an unrelated session")
+    }
+
+    #[switchy_async::test]
+    async fn explanation_reuses_headless_resolution_without_side_effects() {
         let report = explain(
             &NoCalls,
             "pane",
@@ -206,8 +216,9 @@ mod tests {
                 fallback: DirectoryFallback::RuntimeDefault,
             },
             None,
-            || panic!("headless runtime fallback needs no selection query"),
-        );
+            no_selection_query,
+        )
+        .await;
         assert!(report["cwd"].is_null());
         assert!(report["error"].is_null());
         assert_eq!(report["creation_validated"], false);
@@ -215,8 +226,8 @@ mod tests {
         assert_eq!(report["policy"]["fallback"], "runtime-default");
     }
 
-    #[test]
-    fn source_independent_policies_do_not_require_an_existing_session() {
+    #[switchy_async::test]
+    async fn source_independent_policies_do_not_require_an_existing_session() {
         for (policy, expected) in [
             (
                 DirectoryPolicy::Path {
@@ -232,10 +243,9 @@ mod tests {
                 None,
             ),
         ] {
-            let options = resolve_without_source(&NoCalls, &policy, || {
-                panic!("must not resolve an unrelated session")
-            })
-            .unwrap();
+            let options = resolve_without_source(&NoCalls, &policy, no_unrelated_session)
+                .await
+                .unwrap();
             assert_eq!(options.cwd.as_deref(), expected);
         }
     }
@@ -252,9 +262,12 @@ mod tests {
         );
     }
 
+    #[derive(Clone)]
     struct NoCalls;
 
     impl ServiceCaller for NoCalls {
+        crate::sync_test_service_route!();
+
         fn execute_kernel_request(
             &self,
             _request: bmux_ipc::Request,
@@ -274,33 +287,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn headless_source_falls_back_without_querying_global_focus() {
+    #[switchy_async::test]
+    async fn headless_source_falls_back_without_querying_global_focus() {
         let policy = DirectoryPolicy::SourcePane {
             fallback: DirectoryFallback::RuntimeDefault,
         };
         assert_eq!(
             resolve_split_options(&NoCalls, &policy, switchy_uuid::Uuid::nil(), None)
+                .await
                 .unwrap()
                 .cwd,
             None
         );
     }
 
-    #[test]
-    fn fixed_directory_is_forwarded_without_local_filesystem_lookup() {
+    #[switchy_async::test]
+    async fn fixed_directory_is_forwarded_without_local_filesystem_lookup() {
         let path = "/execution-host-only/project".to_string();
         let policy = DirectoryPolicy::Path { path: path.clone() };
         assert_eq!(
             resolve_split_options(&NoCalls, &policy, switchy_uuid::Uuid::nil(), None)
+                .await
                 .unwrap()
                 .cwd,
             Some(path)
         );
     }
 
+    #[derive(Clone)]
     struct HomeAuthority;
     impl ServiceCaller for HomeAuthority {
+        crate::sync_test_service_route!();
+
         fn execute_kernel_request(
             &self,
             _: bmux_ipc::Request,
@@ -333,8 +351,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn home_and_headless_home_fallback_use_execution_authority() {
+    #[switchy_async::test]
+    async fn home_and_headless_home_fallback_use_execution_authority() {
         for policy in [
             DirectoryPolicy::Home,
             DirectoryPolicy::SourcePane {
@@ -343,6 +361,7 @@ mod tests {
         ] {
             assert_eq!(
                 resolve_split_options(&HomeAuthority, &policy, switchy_uuid::Uuid::nil(), None)
+                    .await
                     .unwrap()
                     .cwd
                     .as_deref(),

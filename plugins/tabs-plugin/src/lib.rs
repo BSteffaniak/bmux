@@ -18,6 +18,7 @@ mod bells;
 mod cwd;
 mod durable_storage;
 mod personal_views;
+mod providers;
 mod status;
 mod storage_migration;
 
@@ -30,34 +31,22 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_commands as api_pane_runtime_commands,
     pane_runtime_state as api_pane_runtime_state,
 };
-use bmux_plugin::{HostRuntimeApi, ServiceCaller, TypedServiceCaller, prompt};
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin::{HostRuntimeApi, ServiceCaller, prompt};
+use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{
-    LogWriteLevel, LogWriteRequest, PromptPolicy, PromptRequest, PromptResponse, PromptValidation,
-    PromptValue, StorageGetRequest, StorageSetRequest, TypedServiceRegistrationContext,
-    TypedServiceRegistry,
-    perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing},
+    LogWriteLevel, LogWriteRequest, PluginEventKind, PromptPolicy, PromptRequest, PromptResponse,
+    PromptValidation, PromptValue, StorageGetRequest, StorageSetRequest,
+    perf_telemetry::{PhaseChannel, emit as emit_phase_timing},
 };
-use bmux_tabs_plugin_api::tabs_catalog_v1::{self, TabsCatalogV1Service};
 use bmux_tabs_plugin_api::tabs_commands::{
-    self, CloseError, FloatingPaneMoveDirection, FocusError, PaneAck, PaneDirection,
-    PaneMutationError, PaneResizeDirection, PaneZoomAck, Selector, TabAck, TabError,
-    TabMovePlacement, TabsCommandsService,
+    FloatingPaneMoveDirection, PaneDirection, PaneResizeDirection, PaneZoomAck, Selector, TabAck,
+    TabMovePlacement,
 };
-use bmux_tabs_plugin_api::tabs_personal_actions as personal_actions;
 use bmux_tabs_plugin_api::tabs_personal_attachment as personal_attachment;
-use bmux_tabs_plugin_api::tabs_personal_commands as personal_commands;
-use bmux_tabs_plugin_api::tabs_personal_labels as personal_labels;
 use bmux_tabs_plugin_api::tabs_personal_views;
-use bmux_tabs_plugin_api::tabs_state::{
-    self, ActiveTabPaneQueryError, ActiveTabPaneSet, FloatingPaneState, PaneState, TabEntry,
-    TabsStateService,
-};
-use serde::{Deserialize, Serialize};
+use bmux_tabs_plugin_api::tabs_state::{ActiveTabPaneQueryError, ActiveTabPaneSet, TabEntry};
 use std::collections::{BTreeMap, HashSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use switchy_uuid::Uuid;
@@ -80,10 +69,31 @@ fn typed_service_error(operation: &'static str, err: impl std::fmt::Display) -> 
     format!("{operation} failed: {err}")
 }
 
+/// What a tabs operation calls through: generated clients over the host's
+/// asynchronous route, and host storage, which is synchronous and so runs on
+/// the blocking pool ([`storage`]). `PluginHostServices` in production; tests
+/// supply in-memory hosts.
+pub(crate) trait Host: ServiceCaller + Clone + Send + Sync + 'static {}
+
+impl<T: ServiceCaller + Clone + Send + Sync + 'static> Host for T {}
+
+/// A generated-client transport over `caller`'s asynchronous host route.
 const fn dispatch_client<C: ServiceCaller + Sync + ?Sized>(
     caller: &C,
 ) -> bmux_plugin::ServiceCallerDispatchClient<'_, C> {
-    bmux_plugin::ServiceCallerDispatchClient::new(caller)
+    bmux_plugin::ServiceCallerDispatchClient::new_async(caller)
+}
+
+/// Run synchronous storage work (host storage, arrangement documents) on the
+/// host's blocking pool with its own handle to `caller`.
+async fn storage<H: Host, T: Send + 'static>(
+    caller: &H,
+    work: impl FnOnce(&H) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let caller = caller.clone();
+    author::blocking("bmux.tabs.storage", move || work(&caller))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 const fn context_selector_by_id(id: Uuid) -> ContextSelector {
@@ -120,20 +130,20 @@ fn tabs_selector_to_session_selector(
     }
 }
 
-fn list_contexts(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<ContextSummary>, String> {
+async fn list_contexts(caller: &impl Host) -> Result<Vec<ContextSummary>, String> {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(api_contexts_state::client::list_contexts(&mut client))
+    api_contexts_state::client::list_contexts(&mut client)
+        .await
         .map_err(|err| typed_service_error("contexts-state/list-contexts", err))
 }
 
-fn active_workspace_id(caller: &(impl ServiceCaller + Sync)) -> Uuid {
+async fn active_workspace_id(caller: &impl Host) -> Uuid {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client),
-    )
-    .ok()
-    .flatten()
-    .map_or_else(Uuid::nil, |workspace| workspace.id)
+    bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
+        .await
+        .ok()
+        .flatten()
+        .map_or_else(Uuid::nil, |workspace| workspace.id)
 }
 
 fn filter_contexts_for_workspace(
@@ -146,18 +156,19 @@ fn filter_contexts_for_workspace(
         .collect()
 }
 
-fn list_contexts_in_active_workspace(
-    caller: &(impl ServiceCaller + Sync),
+async fn list_contexts_in_active_workspace(
+    caller: &impl Host,
 ) -> Result<Vec<ContextSummary>, String> {
     Ok(filter_contexts_for_workspace(
-        list_contexts(caller)?,
-        active_workspace_id(caller),
+        list_contexts(caller).await?,
+        active_workspace_id(caller).await,
     ))
 }
 
-fn current_context(caller: &(impl ServiceCaller + Sync)) -> Result<Option<ContextSummary>, String> {
+async fn current_context(caller: &impl Host) -> Result<Option<ContextSummary>, String> {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(api_contexts_state::client::current_context(&mut client))
+    api_contexts_state::client::current_context(&mut client)
+        .await
         .map_err(|err| typed_service_error("contexts-state/current-context", err))
 }
 
@@ -182,22 +193,20 @@ fn active_tab_pane_set(
     })
 }
 
-fn active_tab_panes(
-    caller: &(impl ServiceCaller + Sync),
-) -> Result<ActiveTabPaneSet, ActiveTabPaneQueryError> {
+async fn active_tab_panes(caller: &impl Host) -> Result<ActiveTabPaneSet, ActiveTabPaneQueryError> {
     let tab = current_context(caller)
+        .await
         .map_err(|reason| ActiveTabPaneQueryError::Failed { reason })?
         .ok_or(ActiveTabPaneQueryError::NoActiveTab)?;
     let mut client = dispatch_client(caller);
-    let current_client = bmux_plugin::block_on_typed_dispatch(
-        api_clients_state::client::current_client(&mut client),
-    )
-    .map_err(|error| ActiveTabPaneQueryError::Failed {
-        reason: typed_service_error("clients-state/current-client", error),
-    })?
-    .map_err(|error| ActiveTabPaneQueryError::Failed {
-        reason: format!("current client unavailable: {error:?}"),
-    })?;
+    let current_client = api_clients_state::client::current_client(&mut client)
+        .await
+        .map_err(|error| ActiveTabPaneQueryError::Failed {
+            reason: typed_service_error("clients-state/current-client", error),
+        })?
+        .map_err(|error| ActiveTabPaneQueryError::Failed {
+            reason: format!("current client unavailable: {error:?}"),
+        })?;
     if current_client
         .selected_context_id
         .is_some_and(|id| id != tab.id)
@@ -211,22 +220,21 @@ fn active_tab_panes(
         .selected_session_id
         .ok_or(ActiveTabPaneQueryError::NoSelectedSession)?;
     let panes = list_panes(caller, Some(session_id))
+        .await
         .map_err(|reason| ActiveTabPaneQueryError::Failed { reason })?;
     active_tab_pane_set(&tab, Some(session_id), panes)
 }
 
-fn create_context(
-    caller: &(impl ServiceCaller + Sync),
+async fn create_context(
+    caller: &impl Host,
     name: Option<String>,
     attributes: BTreeMap<String, String>,
 ) -> Result<ContextSummary, String> {
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::create_context(
-        &mut client,
-        name.clone(),
-        attributes.clone(),
-    ))
-    .map_err(|err| typed_service_error("contexts-commands/create-context", err))?;
+    let result =
+        contexts_commands::client::create_context(&mut client, name.clone(), attributes.clone())
+            .await
+            .map_err(|err| typed_service_error("contexts-commands/create-context", err))?;
     let ack = result.map_err(|err| format!("create-context failed: {err:?}"))?;
     Ok(ContextSummary {
         id: ack.id,
@@ -235,50 +243,39 @@ fn create_context(
     })
 }
 
-fn rename_context(
-    caller: &(impl ServiceCaller + Sync),
+async fn rename_context(
+    caller: &impl Host,
     selector: ContextSelector,
     name: String,
 ) -> Result<Uuid, String> {
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::rename_context(
-        &mut client,
-        selector,
-        name,
-    ))
-    .map_err(|err| typed_service_error("contexts-commands/rename-context", err))?;
+    let result = contexts_commands::client::rename_context(&mut client, selector, name)
+        .await
+        .map_err(|err| typed_service_error("contexts-commands/rename-context", err))?;
     result
         .map(|ack| ack.id)
         .map_err(|err| format!("rename-context failed: {err:?}"))
 }
 
-fn select_context(
-    caller: &(impl ServiceCaller + Sync),
-    selector: ContextSelector,
-) -> Result<Uuid, String> {
+async fn select_context(caller: &impl Host, selector: ContextSelector) -> Result<Uuid, String> {
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::select_context(
-        &mut client,
-        selector,
-    ))
-    .map_err(|err| typed_service_error("contexts-commands/select-context", err))?;
+    let result = contexts_commands::client::select_context(&mut client, selector)
+        .await
+        .map_err(|err| typed_service_error("contexts-commands/select-context", err))?;
     result
         .map(|ack| ack.id)
         .map_err(|err| format!("select-context failed: {err:?}"))
 }
 
-fn close_context(
-    caller: &(impl ServiceCaller + Sync),
+async fn close_context(
+    caller: &impl Host,
     selector: ContextSelector,
     force: bool,
 ) -> Result<Uuid, String> {
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(contexts_commands::client::close_context(
-        &mut client,
-        selector,
-        force,
-    ))
-    .map_err(|err| typed_service_error("contexts-commands/close-context", err))?;
+    let result = contexts_commands::client::close_context(&mut client, selector, force)
+        .await
+        .map_err(|err| typed_service_error("contexts-commands/close-context", err))?;
     result
         .map(|ack| ack.id)
         .map_err(|err| format!("close-context failed: {err:?}"))
@@ -286,36 +283,44 @@ fn close_context(
 
 /// The contexts selection authority, acting for attachments other than the
 /// invoking one (`contexts-client-selection-v1`).
-struct ContextsClientSelection<'a, C: ?Sized>(&'a C);
+struct ContextsClientSelection<C>(C);
 
-impl<C: ServiceCaller + Sync + ?Sized> personal_views::attachments::ClientSelection
-    for ContextsClientSelection<'_, C>
-{
-    fn select_for(&self, client: Uuid, context: Uuid) -> Result<(), String> {
+impl<C: Host> personal_views::attachments::ClientSelection for ContextsClientSelection<C> {
+    fn select_for(
+        &self,
+        client: Uuid,
+        context: Uuid,
+    ) -> personal_views::attachments::SelectionFuture<'_> {
         use bmux_contexts_plugin_api::contexts_client_selection_v1::client::select_for_client;
-        let mut dispatch = dispatch_client(self.0);
-        bmux_plugin::block_on_typed_dispatch(select_for_client(&mut dispatch, client, context))
-            .map_err(|err| {
-                typed_service_error("contexts-client-selection-v1/select-for-client", err)
-            })?
-            .map(|_| ())
-            .map_err(|err| format!("select-for-client failed: {err:?}"))
+        Box::pin(async move {
+            let mut dispatch = dispatch_client(&self.0);
+            select_for_client(&mut dispatch, client, context)
+                .await
+                .map_err(|err| {
+                    typed_service_error("contexts-client-selection-v1/select-for-client", err)
+                })?
+                .map(|_| ())
+                .map_err(|err| format!("select-for-client failed: {err:?}"))
+        })
     }
 
-    fn clear_for(&self, client: Uuid) -> Result<(), String> {
+    fn clear_for(&self, client: Uuid) -> personal_views::attachments::SelectionFuture<'_> {
         use bmux_contexts_plugin_api::contexts_client_selection_v1::client::clear_for_client;
-        let mut dispatch = dispatch_client(self.0);
-        bmux_plugin::block_on_typed_dispatch(clear_for_client(&mut dispatch, client))
-            .map_err(|err| {
-                typed_service_error("contexts-client-selection-v1/clear-for-client", err)
-            })?
-            .map(|_| ())
-            .map_err(|err| format!("clear-for-client failed: {err:?}"))
+        Box::pin(async move {
+            let mut dispatch = dispatch_client(&self.0);
+            clear_for_client(&mut dispatch, client)
+                .await
+                .map_err(|err| {
+                    typed_service_error("contexts-client-selection-v1/clear-for-client", err)
+                })?
+                .map(|_| ())
+                .map_err(|err| format!("clear-for-client failed: {err:?}"))
+        })
     }
 }
 
-fn resolve_session_id(
-    caller: &(impl ServiceCaller + Sync),
+async fn resolve_session_id(
+    caller: &impl Host,
     selector: Option<&Selector>,
 ) -> Result<Uuid, String> {
     if let Some(selector) = selector {
@@ -324,12 +329,11 @@ fn resolve_session_id(
         }
         if selector.name.is_some() {
             let mut client = dispatch_client(caller);
-            let result = bmux_plugin::block_on_typed_dispatch(
-                bmux_sessions_plugin_api::sessions_state::client::get_session(
-                    &mut client,
-                    tabs_selector_to_session_selector(selector),
-                ),
+            let result = bmux_sessions_plugin_api::sessions_state::client::get_session(
+                &mut client,
+                tabs_selector_to_session_selector(selector),
             )
+            .await
             .map_err(|err| typed_service_error("sessions-state/get-session", err))?;
             return result
                 .map(|session| session.id)
@@ -338,60 +342,57 @@ fn resolve_session_id(
     }
 
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(api_clients_state::client::current_client(
-        &mut client,
-    ))
-    .map_err(|err| typed_service_error("clients-state/current-client", err))?;
+    let result = api_clients_state::client::current_client(&mut client)
+        .await
+        .map_err(|err| typed_service_error("clients-state/current-client", err))?;
     result
         .map_err(|err| format!("current client unavailable: {err:?}"))?
         .selected_session_id
         .ok_or_else(|| "current client has no selected session".to_string())
 }
 
-fn list_panes(
-    caller: &(impl ServiceCaller + Sync),
+async fn list_panes(
+    caller: &impl Host,
     session_id: Option<Uuid>,
 ) -> Result<api_pane_runtime_state::SessionPaneList, String> {
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(api_pane_runtime_state::client::list_panes(
-        &mut client,
-        session_id,
-    ))
-    .map_err(|err| typed_service_error("pane-runtime-state/list-panes", err))?;
+    let result = api_pane_runtime_state::client::list_panes(&mut client, session_id)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-state/list-panes", err))?;
     result.map_err(|err| format!("list-panes failed: {err:?}"))
 }
 
 /// Every pane's retained signals; none when the pane runtime cannot say.
-fn pane_signals(caller: &(impl ServiceCaller + Sync)) -> Vec<status::RetainedSignals> {
+async fn pane_signals(caller: &impl Host) -> Vec<status::RetainedSignals> {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(api_pane_runtime_state::client::list_pane_signals(
-        &mut client,
-    ))
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or_default()
-    .into_iter()
-    .map(|pane| status::RetainedSignals {
-        pane_id: pane.pane_id,
-        title: pane.title,
-        working_directory: pane.working_directory,
-        notifications: pane.notifications,
-        last_notification: pane.last_notification,
-        bells: pane.bells,
-        exit_status: pane.exit_status,
-        screen_revision: pane.screen_revision,
-    })
-    .collect()
+    api_pane_runtime_state::client::list_pane_signals(&mut client)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|pane| status::RetainedSignals {
+            pane_id: pane.pane_id,
+            title: pane.title,
+            working_directory: pane.working_directory,
+            notifications: pane.notifications,
+            last_notification: pane.last_notification,
+            bells: pane.bells,
+            exit_status: pane.exit_status,
+            screen_revision: pane.screen_revision,
+        })
+        .collect()
 }
 
-fn list_floating_panes(
-    caller: &(impl ServiceCaller + Sync),
+async fn list_floating_panes(
+    caller: &impl Host,
     session_id: Option<Uuid>,
 ) -> Result<Vec<(Uuid, api_pane_runtime_state::FloatingPaneSummary)>, String> {
     let session_ids = if let Some(session_id) = session_id {
         vec![session_id]
     } else {
-        list_contexts(caller)?
+        list_contexts(caller)
+            .await?
             .into_iter()
             .map(|context| context.id)
             .collect()
@@ -399,10 +400,9 @@ fn list_floating_panes(
     let mut panes = Vec::new();
     for session_id in session_ids {
         let mut client = dispatch_client(caller);
-        let result = bmux_plugin::block_on_typed_dispatch(
-            api_pane_runtime_state::client::list_floating_panes(&mut client, session_id),
-        )
-        .map_err(|err| typed_service_error("pane-runtime-state/list-floating-panes", err))?;
+        let result = api_pane_runtime_state::client::list_floating_panes(&mut client, session_id)
+            .await
+            .map_err(|err| typed_service_error("pane-runtime-state/list-floating-panes", err))?;
         if let Ok(list) = result {
             panes.extend(list.panes.into_iter().map(|pane| (session_id, pane)));
         }
@@ -410,8 +410,8 @@ fn list_floating_panes(
     Ok(panes)
 }
 
-fn resolve_target_pane_id(
-    caller: &(impl ServiceCaller + Sync),
+async fn resolve_target_pane_id(
+    caller: &impl Host,
     session_id: Uuid,
     selector: Option<&Selector>,
 ) -> Result<Option<Uuid>, String> {
@@ -424,7 +424,7 @@ fn resolve_target_pane_id(
     let Some(index) = selector.index else {
         return Ok(None);
     };
-    let panes = list_panes(caller, Some(session_id))?.panes;
+    let panes = list_panes(caller, Some(session_id)).await?.panes;
     panes
         .into_iter()
         .enumerate()
@@ -433,24 +433,24 @@ fn resolve_target_pane_id(
         .ok_or_else(|| format!("pane index '{index}' not found"))
 }
 
-fn focus_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn focus_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
     direction: &str,
 ) -> Result<api_pane_runtime_commands::PaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let mut client = dispatch_client(caller);
-    let result =
-        bmux_plugin::block_on_typed_dispatch(api_pane_runtime_commands::client::focus_pane(
-            &mut client,
-            session_id,
-            target,
-            direction.to_string(),
-        ))
-        .map_err(|err| typed_service_error("pane-runtime-commands/focus-pane", err))?;
+    let result = api_pane_runtime_commands::client::focus_pane(
+        &mut client,
+        session_id,
+        target,
+        direction.to_string(),
+    )
+    .await
+    .map_err(|err| typed_service_error("pane-runtime-commands/focus-pane", err))?;
     let ack = result.map_err(|err| format!("focus-pane failed: {err:?}"))?;
     emit_pane_event(
         runtime_state,
@@ -461,8 +461,8 @@ fn focus_pane(
     Ok(ack)
 }
 
-fn split_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn split_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
@@ -480,6 +480,7 @@ fn split_pane(
         ratio_pct,
         &policy,
     )
+    .await
 }
 
 fn validate_directory_split_target(selector: Option<&Selector>) -> Result<(), String> {
@@ -492,8 +493,8 @@ fn validate_directory_split_target(selector: Option<&Selector>) -> Result<(), St
     Ok(())
 }
 
-fn split_pane_with_policy(
-    caller: &(impl ServiceCaller + Sync),
+async fn split_pane_with_policy(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
@@ -504,35 +505,35 @@ fn split_pane_with_policy(
     if *policy != cwd::DirectoryPolicy::RuntimeDefault {
         validate_directory_split_target(target)?;
     }
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let ratio = ratio_pct.unwrap_or(50).clamp(10, 90) as u8;
     let mut client = dispatch_client(caller);
     let ack = if *policy == cwd::DirectoryPolicy::RuntimeDefault {
-        bmux_plugin::block_on_typed_dispatch(api_pane_runtime_commands::client::split_pane(
+        api_pane_runtime_commands::client::split_pane(
             &mut client,
             session_id,
             target,
             pane_direction_name(direction).to_string(),
             ratio,
-        ))
+        )
+        .await
         .map_err(|err| typed_service_error("pane-runtime-commands/split-pane", err))?
         .map_err(|err| format!("split-pane failed: {err:?}"))?
     } else {
         let target = target.ok_or_else(|| {
             "directory-aware split requires an explicit attachment-local target".to_string()
         })?;
-        let options = cwd::resolve_split_options(caller, policy, session_id, Some(target))?;
-        bmux_plugin::block_on_typed_dispatch(
-            bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::split_shell(
-                &mut client,
-                session_id,
-                target,
-                pane_direction_name(direction).to_string(),
-                ratio,
-                options,
-            ),
+        let options = cwd::resolve_split_options(caller, policy, session_id, Some(target)).await?;
+        bmux_pane_runtime_plugin_api::pane_runtime_spawn_commands_v1::client::split_shell(
+            &mut client,
+            session_id,
+            target,
+            pane_direction_name(direction).to_string(),
+            ratio,
+            options,
         )
+        .await
         .map_err(|err| typed_service_error("pane-runtime-spawn-commands-v1/split-shell", err))?
         .map_err(|err| format!("split-shell failed: {err:?}"))?
     };
@@ -546,29 +547,29 @@ fn split_pane_with_policy(
     Ok(ack)
 }
 
-fn launch_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn launch_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
     request: LaunchPaneRequest,
 ) -> Result<api_pane_runtime_commands::PaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let mut client = dispatch_client(caller);
-    let result =
-        bmux_plugin::block_on_typed_dispatch(api_pane_runtime_commands::client::launch_pane(
-            &mut client,
-            session_id,
-            target,
-            pane_direction_name(request.direction).to_string(),
-            50,
-            request.name,
-            request.program,
-            request.args,
-            request.cwd,
-        ))
-        .map_err(|err| typed_service_error("pane-runtime-commands/launch-pane", err))?;
+    let result = api_pane_runtime_commands::client::launch_pane(
+        &mut client,
+        session_id,
+        target,
+        pane_direction_name(request.direction).to_string(),
+        50,
+        request.name,
+        request.program,
+        request.args,
+        request.cwd,
+    )
+    .await
+    .map_err(|err| typed_service_error("pane-runtime-commands/launch-pane", err))?;
     let ack = result.map_err(|err| format!("launch-pane failed: {err:?}"))?;
     emit_pane_event(
         runtime_state,
@@ -580,41 +581,40 @@ fn launch_pane(
     Ok(ack)
 }
 
-fn resize_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn resize_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: Option<&Selector>,
     direction: PaneResizeDirection,
     cells: u16,
 ) -> Result<api_pane_runtime_commands::SessionAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let mut client = dispatch_client(caller);
-    let result =
-        bmux_plugin::block_on_typed_dispatch(api_pane_runtime_commands::client::resize_pane(
-            &mut client,
-            session_id,
-            target,
-            resize_direction_name(direction).to_string(),
-            cells.max(1),
-        ))
-        .map_err(|err| typed_service_error("pane-runtime-commands/resize-pane", err))?;
+    let result = api_pane_runtime_commands::client::resize_pane(
+        &mut client,
+        session_id,
+        target,
+        resize_direction_name(direction).to_string(),
+        cells.max(1),
+    )
+    .await
+    .map_err(|err| typed_service_error("pane-runtime-commands/resize-pane", err))?;
     result.map_err(|err| format!("resize-pane failed: {err:?}"))
 }
 
-fn close_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn close_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
 ) -> Result<api_pane_runtime_commands::PaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::close_pane(&mut client, session_id, target),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/close-pane", err))?;
+    let result = api_pane_runtime_commands::client::close_pane(&mut client, session_id, target)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-commands/close-pane", err))?;
     let ack = result.map_err(|err| format!("close-pane failed: {err:?}"))?;
     emit_pane_event(
         runtime_state,
@@ -630,19 +630,18 @@ fn close_pane(
 /// the pane id, name, and last-known cwd while dropping the recorded
 /// active command, so the pane returns to a clean prompt without
 /// disturbing the layout tree.
-fn restart_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn restart_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
     target: Option<&Selector>,
 ) -> Result<api_pane_runtime_commands::PaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::restart_pane(&mut client, session_id, target),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/restart-pane", err))?;
+    let result = api_pane_runtime_commands::client::restart_pane(&mut client, session_id, target)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-commands/restart-pane", err))?;
     let ack = result.map_err(|err| format!("restart-pane failed: {err:?}"))?;
     // The tabs-plugin pane-event variant set has no dedicated
     // `restarted` case; a respawned pane is a lifecycle transition back
@@ -788,98 +787,87 @@ fn toml_string_list_field(
     }
 }
 
-fn create_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn create_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: Option<&Selector>,
     options: FloatingPaneCommandOptions,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let target = resolve_target_pane_id(caller, session_id, target)?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let target = resolve_target_pane_id(caller, session_id, target).await?;
     let context_id = current_context(caller)
+        .await
         .ok()
         .flatten()
         .map(|context| context.id);
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::create_floating_pane(
-            &mut client,
-            session_id,
-            target,
-            target,
-            context_id,
-            None,
-            options.origin_x,
-            options.origin_y,
-            options.width,
-            options.height,
-            options.z_index,
-            options.layer,
-            options.scope,
-            None,
-            options.program,
-            options.args,
-            None,
-        ),
+    let result = api_pane_runtime_commands::client::create_floating_pane(
+        &mut client,
+        session_id,
+        target,
+        target,
+        context_id,
+        None,
+        options.origin_x,
+        options.origin_y,
+        options.width,
+        options.height,
+        options.z_index,
+        options.layer,
+        options.scope,
+        None,
+        options.program,
+        options.args,
+        None,
     )
+    .await
     .map_err(|err| typed_service_error("pane-runtime-commands/create-floating-pane", err))?;
     result.map_err(|err| format!("create-floating-pane failed: {err:?}"))
 }
 
-fn create_floating_pane_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn create_floating_pane_command(
+    caller: &impl Host,
     options: FloatingPaneCommandOptions,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    create_floating_pane(caller, None, None, options)
+    create_floating_pane(caller, None, None, options).await
 }
 
-fn mutate_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn mutate_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: &Selector,
     command: &str,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))?
+    let session_id = resolve_session_id(caller, session).await?;
+    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))
+        .await?
         .ok_or_else(|| "floating pane target did not resolve".to_string())?;
     let mut client = dispatch_client(caller);
     let result = match command {
-        "focus" => bmux_plugin::block_on_typed_dispatch(
-            api_pane_runtime_commands::client::focus_floating_pane(
-                &mut client,
-                session_id,
-                pane_id,
-            ),
-        ),
-        "raise" => bmux_plugin::block_on_typed_dispatch(
-            api_pane_runtime_commands::client::raise_floating_pane(
-                &mut client,
-                session_id,
-                pane_id,
-            ),
-        ),
-        "lower" => bmux_plugin::block_on_typed_dispatch(
-            api_pane_runtime_commands::client::lower_floating_pane(
-                &mut client,
-                session_id,
-                pane_id,
-            ),
-        ),
-        "close" => bmux_plugin::block_on_typed_dispatch(
-            api_pane_runtime_commands::client::close_floating_pane(
-                &mut client,
-                session_id,
-                pane_id,
-            ),
-        ),
+        "focus" => {
+            api_pane_runtime_commands::client::focus_floating_pane(&mut client, session_id, pane_id)
+                .await
+        }
+        "raise" => {
+            api_pane_runtime_commands::client::raise_floating_pane(&mut client, session_id, pane_id)
+                .await
+        }
+        "lower" => {
+            api_pane_runtime_commands::client::lower_floating_pane(&mut client, session_id, pane_id)
+                .await
+        }
+        "close" => {
+            api_pane_runtime_commands::client::close_floating_pane(&mut client, session_id, pane_id)
+                .await
+        }
         other => return Err(format!("unknown floating pane command '{other}'")),
     }
     .map_err(|err| typed_service_error("pane-runtime-commands/floating-pane", err))?;
     result.map_err(|err| format!("{command}-floating-pane failed: {err:?}"))
 }
 
-fn mutate_floating_pane_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn mutate_floating_pane_command(
+    caller: &impl Host,
     command: &str,
     pane_id: Uuid,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
@@ -893,34 +881,35 @@ fn mutate_floating_pane_command(
         },
         command,
     )
+    .await
 }
 
-fn move_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn move_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: &Selector,
     origin_x: u16,
     origin_y: u16,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))?
+    let session_id = resolve_session_id(caller, session).await?;
+    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))
+        .await?
         .ok_or_else(|| "floating pane target did not resolve".to_string())?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::move_floating_pane(
-            &mut client,
-            session_id,
-            pane_id,
-            origin_x,
-            origin_y,
-        ),
+    let result = api_pane_runtime_commands::client::move_floating_pane(
+        &mut client,
+        session_id,
+        pane_id,
+        origin_x,
+        origin_y,
     )
+    .await
     .map_err(|err| typed_service_error("pane-runtime-commands/move-floating-pane", err))?;
     result.map_err(|err| format!("move-floating-pane failed: {err:?}"))
 }
 
-fn move_floating_pane_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn move_floating_pane_command(
+    caller: &impl Host,
     pane_id: Uuid,
     origin_x: u16,
     origin_y: u16,
@@ -936,34 +925,35 @@ fn move_floating_pane_command(
         origin_x,
         origin_y,
     )
+    .await
 }
 
-fn resize_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn resize_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: &Selector,
     width: u16,
     height: u16,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))?
+    let session_id = resolve_session_id(caller, session).await?;
+    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))
+        .await?
         .ok_or_else(|| "floating pane target did not resolve".to_string())?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::resize_floating_pane(
-            &mut client,
-            session_id,
-            pane_id,
-            width,
-            height,
-        ),
+    let result = api_pane_runtime_commands::client::resize_floating_pane(
+        &mut client,
+        session_id,
+        pane_id,
+        width,
+        height,
     )
+    .await
     .map_err(|err| typed_service_error("pane-runtime-commands/resize-floating-pane", err))?;
     result.map_err(|err| format!("resize-floating-pane failed: {err:?}"))
 }
 
-fn resize_floating_pane_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn resize_floating_pane_command(
+    caller: &impl Host,
     pane_id: Uuid,
     width: u16,
     height: u16,
@@ -979,6 +969,7 @@ fn resize_floating_pane_command(
         width,
         height,
     )
+    .await
 }
 
 const fn selector_by_id(id: Uuid) -> Selector {
@@ -989,14 +980,15 @@ const fn selector_by_id(id: Uuid) -> Selector {
     }
 }
 
-fn active_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn active_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<(Selector, api_pane_runtime_state::FloatingPaneSummary), String> {
-    let requested_session_id = session
-        .map(|selector| resolve_session_id(caller, Some(selector)))
-        .transpose()?;
-    let mut panes = list_floating_panes(caller, requested_session_id)?;
+    let requested_session_id = match session {
+        Some(selector) => Some(resolve_session_id(caller, Some(selector)).await?),
+        None => None,
+    };
+    let mut panes = list_floating_panes(caller, requested_session_id).await?;
     panes.sort_by_key(|(session_id, pane)| (*session_id, pane.z, pane.pane_id));
     let (session_id, pane) = panes
         .iter()
@@ -1006,22 +998,23 @@ fn active_floating_pane(
     Ok((selector_by_id(*session_id), pane.clone()))
 }
 
-fn active_floating_pane_target(
-    caller: &(impl ServiceCaller + Sync),
+async fn active_floating_pane_target(
+    caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<(Selector, Selector), String> {
-    let (session_id, pane) = active_floating_pane(caller, session)?;
+    let (session_id, pane) = active_floating_pane(caller, session).await?;
     Ok((session_id, selector_by_id(pane.pane_id)))
 }
 
-fn next_floating_pane_target(
-    caller: &(impl ServiceCaller + Sync),
+async fn next_floating_pane_target(
+    caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<(Selector, Selector), String> {
-    let requested_session_id = session
-        .map(|selector| resolve_session_id(caller, Some(selector)))
-        .transpose()?;
-    let mut panes = list_floating_panes(caller, requested_session_id)?;
+    let requested_session_id = match session {
+        Some(selector) => Some(resolve_session_id(caller, Some(selector)).await?),
+        None => None,
+    };
+    let mut panes = list_floating_panes(caller, requested_session_id).await?;
     panes.retain(|(_, pane)| pane.visible);
     panes.sort_by_key(|(session_id, pane)| (*session_id, pane.z, pane.pane_id));
     if panes.is_empty() {
@@ -1046,30 +1039,30 @@ fn next_floating_pane_target(
     ))
 }
 
-fn mutate_active_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn mutate_active_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     command: &str,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let (owner_session, target) = active_floating_pane_target(caller, session)?;
-    mutate_floating_pane(caller, Some(&owner_session), &target, command)
+    let (owner_session, target) = active_floating_pane_target(caller, session).await?;
+    mutate_floating_pane(caller, Some(&owner_session), &target, command).await
 }
 
-fn focus_next_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn focus_next_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let (owner_session, target) = next_floating_pane_target(caller, session)?;
-    mutate_floating_pane(caller, Some(&owner_session), &target, "focus")
+    let (owner_session, target) = next_floating_pane_target(caller, session).await?;
+    mutate_floating_pane(caller, Some(&owner_session), &target, "focus").await
 }
 
-fn move_active_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn move_active_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     direction: FloatingPaneMoveDirection,
     cells: u16,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let (owner_session, pane) = active_floating_pane(caller, session)?;
+    let (owner_session, pane) = active_floating_pane(caller, session).await?;
     let cells = cells.max(1);
     let (x, y) = match direction {
         FloatingPaneMoveDirection::Left => (pane.x.saturating_sub(cells), pane.y),
@@ -1084,22 +1077,23 @@ fn move_active_floating_pane(
         x,
         y,
     )
+    .await
 }
 
-fn resize_active_floating_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn resize_active_floating_pane(
+    caller: &impl Host,
     session: Option<&Selector>,
     direction: PaneResizeDirection,
     cells: u16,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let (owner_session, pane) = active_floating_pane(caller, session)?;
+    let (owner_session, pane) = active_floating_pane(caller, session).await?;
     let target = selector_by_id(pane.pane_id);
     let cells = cells.max(1);
     let (x, y, w, h) = floating_resize_geometry(&pane, direction, cells);
     if x != pane.x || y != pane.y {
-        move_floating_pane(caller, Some(&owner_session), &target, x, y)?;
+        move_floating_pane(caller, Some(&owner_session), &target, x, y).await?;
     }
-    resize_floating_pane(caller, Some(&owner_session), &target, w, h)
+    resize_floating_pane(caller, Some(&owner_session), &target, w, h).await
 }
 
 fn floating_resize_geometry(
@@ -1135,25 +1129,26 @@ fn floating_resize_geometry(
     }
 }
 
-fn set_floating_pane_z(
-    caller: &(impl ServiceCaller + Sync),
+async fn set_floating_pane_z(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: &Selector,
     z: i32,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))?
+    let session_id = resolve_session_id(caller, session).await?;
+    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))
+        .await?
         .ok_or_else(|| "floating pane target did not resolve".to_string())?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::set_floating_pane_z(&mut client, session_id, pane_id, z),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/set-floating-pane-z", err))?;
+    let result =
+        api_pane_runtime_commands::client::set_floating_pane_z(&mut client, session_id, pane_id, z)
+            .await
+            .map_err(|err| typed_service_error("pane-runtime-commands/set-floating-pane-z", err))?;
     result.map_err(|err| format!("set-floating-pane-z failed: {err:?}"))
 }
 
-fn set_floating_pane_z_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn set_floating_pane_z_command(
+    caller: &impl Host,
     pane_id: Uuid,
     z: i32,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
@@ -1167,32 +1162,33 @@ fn set_floating_pane_z_command(
         },
         z,
     )
+    .await
 }
 
-fn set_floating_pane_layer(
-    caller: &(impl ServiceCaller + Sync),
+async fn set_floating_pane_layer(
+    caller: &impl Host,
     session: Option<&Selector>,
     target: &Selector,
     layer: String,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
-    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))?
+    let session_id = resolve_session_id(caller, session).await?;
+    let pane_id = resolve_target_pane_id(caller, session_id, Some(target))
+        .await?
         .ok_or_else(|| "floating pane target did not resolve".to_string())?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::set_floating_pane_layer(
-            &mut client,
-            session_id,
-            pane_id,
-            layer,
-        ),
+    let result = api_pane_runtime_commands::client::set_floating_pane_layer(
+        &mut client,
+        session_id,
+        pane_id,
+        layer,
     )
+    .await
     .map_err(|err| typed_service_error("pane-runtime-commands/set-floating-pane-layer", err))?;
     result.map_err(|err| format!("set-floating-pane-layer failed: {err:?}"))
 }
 
-fn set_floating_pane_layer_command(
-    caller: &(impl ServiceCaller + Sync),
+async fn set_floating_pane_layer_command(
+    caller: &impl Host,
     pane_id: Uuid,
     layer: String,
 ) -> Result<api_pane_runtime_commands::FloatingPaneAck, String> {
@@ -1206,19 +1202,19 @@ fn set_floating_pane_layer_command(
         },
         layer,
     )
+    .await
 }
 
-fn zoom_pane(
-    caller: &(impl ServiceCaller + Sync),
+async fn zoom_pane(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     session: Option<&Selector>,
 ) -> Result<PaneZoomAck, String> {
-    let session_id = resolve_session_id(caller, session)?;
+    let session_id = resolve_session_id(caller, session).await?;
     let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::zoom_pane(&mut client, session_id),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/zoom-pane", err))?;
+    let result = api_pane_runtime_commands::client::zoom_pane(&mut client, session_id)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-commands/zoom-pane", err))?;
     let ack = result.map_err(|err| format!("zoom-pane failed: {err:?}"))?;
     emit_pane_event(
         runtime_state,
@@ -1266,10 +1262,6 @@ fn emit_attach_phase_timing(payload: &serde_json::Value) {
     emit_phase_timing(PhaseChannel::Attach, payload);
 }
 
-fn emit_tabs_plugin_phase_timing(payload: &serde_json::Value) {
-    emit_phase_timing(PhaseChannel::Plugin, payload);
-}
-
 fn emit_pane_event(
     runtime_state: &TabRuntimeStateHandle,
     event: bmux_tabs_plugin_api::tabs_events::PaneEvent,
@@ -1292,8 +1284,9 @@ struct TabRuntimeState {
     #[cfg(test)]
     tab_order_dirty: bool,
     known_contexts: BTreeMap<Uuid, Option<String>>,
-    /// The bus this activation received. `None` (for example a dynamic
-    /// artifact) drops tab events; there is no process-wide bus.
+    /// The bus this activation received. `None` (a dynamic artifact, which is
+    /// handed no in-process bus) drops tab events and snapshots; there is no
+    /// process-wide bus.
     events: Option<Arc<bmux_plugin::EventBus>>,
     /// This activation's view of the host state registry; an empty private
     /// one before activation, never a process-wide one.
@@ -1327,382 +1320,225 @@ pub struct TabsPlugin {
     /// The live activation's status board, for its last attention write at
     /// deactivation (the observer's task scope is closed by then).
     status_board: Arc<Mutex<Option<StatusBoardHandle>>>,
+    /// The activation's `bmux.tabs` settings, read by providers.
+    settings: Arc<std::sync::RwLock<Option<bmux_toml::Value>>>,
+    /// Wakes the catalog observer to complete pending placements (after an
+    /// arrangement snapshot was restored).
+    recovery: Arc<switchy_async::sync::Notify>,
 }
 
 type StatusBoardHandle = Arc<Mutex<status::StatusBoard>>;
 
 impl Plugin for TabsPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate_with_async)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_command("explain-spawn-directory", Self::run_command)
-            .blocking_command("new-tab", Self::run_command)
-            .blocking_command("rename-tab", Self::run_command)
-            .blocking_command("rename-tab-by-id", Self::run_command)
-            .blocking_command("list-tabs", Self::run_command)
-            .blocking_command("kill-tab", Self::run_command)
-            .blocking_command("kill-all-tabs", Self::run_command)
-            .blocking_command("switch-tab", Self::run_command)
-            .blocking_command("move-tab", Self::run_command)
-            .blocking_command("next-tab", Self::run_command)
-            .blocking_command("prev-tab", Self::run_command)
-            .blocking_command("last-tab", Self::run_command)
-            .blocking_command("goto-tab", Self::run_command)
-            .blocking_command("close-current-tab", Self::run_command)
-            .blocking_command("remove-from-view", Self::run_command)
-            .blocking_command("undo-remove-from-view", Self::run_command)
-            .blocking_command("open-tab", Self::run_command)
-            .blocking_command("add-tab-to-view", Self::run_command)
-            .blocking_command("list-views", Self::run_command)
-            .blocking_command("create-view", Self::run_command)
-            .blocking_command("switch-view", Self::run_command)
-            .blocking_command("rename-view", Self::run_command)
-            .blocking_command("delete-view", Self::run_command)
-            .blocking_command("set-default-view", Self::run_command)
-            .blocking_command("set-tab-label", Self::run_command)
-            .blocking_command("clear-tab-label", Self::run_command)
-            .blocking_command("reset-order", Self::run_command)
-            .blocking_command("focus-pane-in-direction", Self::run_command)
-            .blocking_command("split-pane", Self::run_command)
-            .blocking_command("resize-pane", Self::run_command)
-            .blocking_command("zoom-pane", Self::run_command)
-            .blocking_command("list-floating-panes", Self::run_command)
-            .blocking_command("create-floating-pane", Self::run_command)
-            .blocking_command("focus-floating-pane", Self::run_command)
-            .blocking_command("raise-floating-pane", Self::run_command)
-            .blocking_command("lower-floating-pane", Self::run_command)
-            .blocking_command("focus-next-floating-pane", Self::run_command)
-            .blocking_command("raise-active-floating-pane", Self::run_command)
-            .blocking_command("lower-active-floating-pane", Self::run_command)
-            .blocking_command("close-active-floating-pane", Self::run_command)
-            .blocking_command("move-floating-pane", Self::run_command)
-            .blocking_command("resize-floating-pane", Self::run_command)
-            .blocking_command("move-active-floating-pane", Self::run_command)
-            .blocking_command("resize-active-floating-pane", Self::run_command)
-            .blocking_command("set-floating-pane-z", Self::run_command)
-            .blocking_command("set-floating-pane-layer", Self::run_command)
-            .blocking_command("close-floating-pane", Self::run_command)
-            .blocking_command("close-active-pane", Self::run_command)
-            .blocking_command("restart-pane", Self::run_command)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        d.provide::<dyn declaration::provides::tabs_catalog_v1::v1::TabsCatalogV1>()
+            .provide::<dyn declaration::provides::tabs_state::v1::TabsState>()
+            .provide::<dyn declaration::provides::tabs_commands::v1::TabsCommands>()
+            .provide::<dyn declaration::provides::tabs_placement_v1::v1::TabsPlacementV1>()
+            .provide::<dyn declaration::provides::tabs_personal_views::v1::TabsPersonalViews>()
+            .provide::<dyn declaration::provides::tabs_personal_commands::v1::TabsPersonalCommands>()
+            .provide::<dyn declaration::provides::tabs_personal_attachment::v1::TabsPersonalAttachment>()
+            .provide::<dyn declaration::provides::tabs_personal_actions::v1::TabsPersonalActions>()
+            .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
+            .commands::<dyn declaration::Commands>();
     }
-}
 
-impl TabsPlugin {
-    fn activate(
-        &self,
-        context: &NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        cwd::CwdSettings::parse(context.settings.as_ref())
-            .map_err(PluginCommandError::invalid_arguments)?;
-        attention::FailedClears::parse(context.settings.as_ref())
-            .map_err(PluginCommandError::invalid_arguments)?;
-        durable_storage::configure(&context.connection.data_dir)
-            .map_err(PluginCommandError::failed)?;
-        let migration_guard = TAB_ORDER_MUTATION
-            .lock()
-            .map_err(PluginCommandError::failed)?;
-        storage_migration::migrate(std::path::Path::new(&context.connection.data_dir))
-            .map_err(PluginCommandError::failed)?;
-        drop(migration_guard);
-        let events = bmux_plugin::activation_event_bus(context);
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        let settings = cx.settings().cloned();
+        cwd::CwdSettings::parse(settings.as_ref()).map_err(author::Error::invalid_arguments)?;
+        attention::FailedClears::parse(settings.as_ref())
+            .map_err(author::Error::invalid_arguments)?;
+        let native = cx.native_with_capabilities();
+        let data_dir = native.connection.data_dir.clone();
+        durable_storage::configure(&data_dir).map_err(author::Error::failed)?;
+        let host = cx.host()?;
+        let events = bmux_plugin::activation_event_bus(&native);
+        let states = bmux_plugin::activation_state_registry(&native);
         {
             let mut runtime_state = self
                 .runtime_state
                 .lock()
-                .map_err(|_| PluginCommandError::failed("tab runtime state poisoned"))?;
+                .map_err(|_| author::Error::failed("tab runtime state poisoned"))?;
             runtime_state.events.clone_from(&events);
-            runtime_state.states = bmux_plugin::activation_state_registry(context);
+            runtime_state.states = Arc::clone(&states);
         }
-        arrangements::activate(context, self.runtime_state.clone())
-            .map_err(PluginCommandError::failed)?;
-        personal_views::activate(context, &tab_states(&self.runtime_state))
-            .map_err(PluginCommandError::failed)?;
-        // Register the typed event-bus channel for pane-event so
-        // subscribers (decoration, future UI plugins) can wait on
-        // `subscribe::<PaneEvent>(...)` without racing the first emit.
-        let Some(events) = events else {
+        self.settings
+            .write()
+            .map_err(|_| author::Error::failed("tabs settings lock poisoned"))?
+            .clone_from(&settings);
+        // Storage migration and the arrangement authority switch are
+        // synchronous filesystem and storage work.
+        let (activation_host, activation_states, recovery) = (
+            host.clone(),
+            Arc::clone(&states),
+            Arc::clone(&self.recovery),
+        );
+        author::blocking("bmux.tabs.activate", move || {
+            {
+                let _migration = TAB_ORDER_MUTATION.lock_blocking()?;
+                storage_migration::migrate(std::path::Path::new(&data_dir))?;
+            }
+            arrangements::activate(
+                activation_host.clone(),
+                &data_dir,
+                &activation_states,
+                recovery,
+            )?;
+            personal_views::activate(activation_host, &activation_states)
+        })
+        .await?
+        .map_err(author::Error::failed)?;
+        if let Some(events) = &events {
+            register_channels(events);
+        } else {
+            // A dynamic artifact is handed no in-process bus: the services
+            // and commands work, but the tab list, status and bell
+            // snapshots, pane events and personal view projections are not
+            // published, and catalog changes made elsewhere are not observed.
+            switchy_log::warn!(
+                "bmux.tabs activated without an in-process event bus; tab snapshots, pane events \
+                 and catalog observation are disabled"
+            );
+        }
+        let shared = TabsSharedState {
+            caller: host,
+            settings,
+            runtime_state: self.runtime_state.clone(),
+            attachments: self.attachments.clone(),
+        };
+        let board = StatusBoardHandle::default();
+        *self
+            .status_board
+            .lock()
+            .map_err(|_| author::Error::failed("tabs status board lock poisoned"))? =
+            Some(Arc::clone(&board));
+        let Some(tasks) = cx.tasks() else {
             return Ok(());
         };
-        events.register_channel::<bmux_tabs_plugin_api::tabs_events::PaneEvent>(
-            bmux_tabs_plugin_api::tabs_events::EVENT_KIND,
-        );
+        spawn_status_observer(tasks, shared.clone(), board)?;
+        spawn_attachment_refresher(tasks, shared.clone())?;
+        spawn_catalog_observer(tasks, shared, Arc::clone(&self.recovery))
+    }
 
-        // Register the reactive state channel carrying the ordered
-        // tab list. The attach tab bar subscribes via
-        // `subscribe_state::<TabListSnapshot>` and observes every
-        // order mutation without polling. Seed with an empty snapshot
-        // — the first real publish happens on the first mutation
-        // (new-tab / switch-tab / …). If a consumer activates
-        // before the first mutation they see an empty list, which
-        // correctly reflects that no tabs exist yet.
-        events.register_state_channel::<bmux_tabs_plugin_api::tabs_list::TabListSnapshot>(
-            bmux_tabs_plugin_api::tabs_list::STATE_KIND,
-            bmux_tabs_plugin_api::tabs_list::TabListSnapshot {
-                tabs: Vec::new(),
-                revision: 0,
-            },
-        );
-        events.register_state_channel::<bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot>(
-            bmux_tabs_plugin_api::tabs_status::STATE_KIND,
-            bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot {
-                tabs: Vec::new(),
-                now_ms: status::now_ms(),
-                revision: 0,
-            },
-        );
-        events.register_state_channel::<bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot>(
-            bmux_tabs_plugin_api::tabs_bells::STATE_KIND,
-            bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot {
-                tabs: Vec::new(),
-                revision: 0,
-            },
-        );
+    /// Write the attention changes the status observer has not written yet:
+    /// it writes at most once per save interval, and by now teardown has
+    /// stopped it and closed its task scope.
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        match cx.native().host_service_port.clone() {
+            Some(host) => self.flush_attention(&host).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// Register the activation's typed event channels: pane events and the
+/// retained tab list, status and bell snapshots. Subscribers (decoration, the
+/// attach tab bar and sidebar) wait on them without racing the first publish;
+/// the snapshots start empty until the catalog observer publishes.
+fn register_channels(events: &bmux_plugin::EventBus) {
+    events.register_channel::<bmux_tabs_plugin_api::tabs_events::PaneEvent>(
+        bmux_tabs_plugin_api::tabs_events::EVENT_KIND,
+    );
+    events.register_state_channel::<bmux_tabs_plugin_api::tabs_list::TabListSnapshot>(
+        bmux_tabs_plugin_api::tabs_list::STATE_KIND,
+        bmux_tabs_plugin_api::tabs_list::TabListSnapshot {
+            tabs: Vec::new(),
+            revision: 0,
+        },
+    );
+    events.register_state_channel::<bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot>(
+        bmux_tabs_plugin_api::tabs_status::STATE_KIND,
+        bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot {
+            tabs: Vec::new(),
+            now_ms: status::now_ms(),
+            revision: 0,
+        },
+    );
+    events.register_state_channel::<bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot>(
+        bmux_tabs_plugin_api::tabs_bells::STATE_KIND,
+        bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot {
+            tabs: Vec::new(),
+            revision: 0,
+        },
+    );
+}
+
+/// The attachment environment of one operation: its host, the activation's
+/// registry (attachment host state and the recipient-scoped sink) and the
+/// selection authority.
+struct AttachmentScope<H> {
+    caller: H,
+    states: Arc<bmux_plugin::PluginStateRegistry>,
+    host: personal_views::attachments::RegistryHost,
+    selection: ContextsClientSelection<H>,
+    sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
+}
+
+impl<H: Host> AttachmentScope<H> {
+    fn new(caller: &H, states: Arc<bmux_plugin::PluginStateRegistry>) -> Self {
+        Self {
+            caller: caller.clone(),
+            host: personal_views::attachments::RegistryHost(Arc::clone(&states)),
+            sink: personal_views::attachments::host_wire_sink(&states),
+            selection: ContextsClientSelection(caller.clone()),
+            states,
+        }
+    }
+
+    fn env(&self) -> personal_views::attachments::Env<'_, H> {
+        personal_views::attachments::Env {
+            caller: &self.caller,
+            states: Some(Arc::clone(&self.states)),
+            host: &self.host,
+            selection: &self.selection,
+            sink: self.sink.as_deref(),
+            now_ms: status::now_ms(),
+        }
+    }
+}
+
+impl TabsPlugin {
+    /// Write the live activation's pending attention changes now.
+    async fn flush_attention(&self, host: &impl Host) -> author::Result<()> {
+        let board = self
+            .status_board
+            .lock()
+            .map_err(|_| author::Error::failed("tabs status board lock poisoned"))?
+            .take();
+        if let Some(board) = board {
+            save_attention_if_due(host, &board, status::now_ms(), true).await;
+        }
         Ok(())
     }
 
-    fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        durable_storage::configure(&context.connection.data_dir)
-            .map_err(PluginCommandError::failed)?;
-        handle_command(self, context)?;
-        Ok(EXIT_OK)
+    fn settings(&self) -> Option<bmux_toml::Value> {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|settings| settings.clone())
     }
 
-    #[allow(clippy::too_many_lines)] // route_service! covers every tabs-commands op; the block is naturally long.
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            return ServiceResponse::error("storage_authority_unavailable", error);
-        }
-        bmux_plugin_sdk::route_service!(context, {
-            "tabs-placement-v1", "place-tab" => |req: PlaceTabArgs, ctx| {
-                Ok(place_tab(ctx, &self.runtime_state, req.context_id, req.workspace_id))
-            },
-            "tabs-catalog-v1", "list-tabs" => |_req: (), ctx| {
-                Ok(list_catalog(ctx))
-            },
-            "tabs-personal-views/v1", "list-views" => |_req: (), ctx| {
-                Ok::<_, ServiceResponse>(personal_views::list_views_for_caller(ctx))
-            },
-            "tabs-personal-views/v1", "get-view" => |req: tabs_personal_views::client::GetViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(personal_views::get_view_for_caller(ctx, req.view_id))
-            },
-            "tabs-personal-views/v1", "default-view" => |_req: (), ctx| {
-                Ok::<_, ServiceResponse>(personal_views::default_view_for_caller(ctx))
-            },
-            "tabs-personal-commands/v1", "ensure-default" => |req: personal_commands::client::EnsureDefaultRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::EnsureDefault))
-            },
-            "tabs-personal-commands/v1", "create-view" => |req: personal_commands::client::CreateViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::CreateView { view_id: req.view_id, name: req.name }))
-            },
-            "tabs-personal-commands/v1", "rename-view" => |req: personal_commands::client::RenameViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::RenameView { view_id: req.view_id, expected_revision: req.expected_revision, name: req.name }))
-            },
-            "tabs-personal-commands/v1", "delete-view" => |req: personal_commands::client::DeleteViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::DeleteView { view_id: req.view_id, expected_revision: req.expected_revision }))
-            },
-            "tabs-personal-commands/v1", "set-default-view" => |req: personal_commands::client::SetDefaultViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::SetDefaultView { view_id: req.view_id }))
-            },
-            "tabs-personal-commands/v1", "initialize-workspace" => |req: personal_commands::client::InitializeWorkspaceRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::InitializeWorkspace { view_id: req.view_id, expected_revision: req.expected_revision, workspace_id: req.workspace_id }))
-            },
-            "tabs-personal-commands/v1", "add-tab" => |req: personal_commands::client::AddTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::AddTab { view_id: req.view_id, expected_revision: req.expected_revision, context_id: req.context_id, before: req.before }))
-            },
-            "tabs-personal-commands/v1", "remove-tab" => |req: personal_commands::client::RemoveTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::RemoveTab { view_id: req.view_id, expected_revision: req.expected_revision, member_id: req.member_id }))
-            },
-            "tabs-personal-commands/v1", "move-tab" => |req: personal_commands::client::MoveTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::MoveTab { view_id: req.view_id, expected_revision: req.expected_revision, member_id: req.member_id, before: req.before }))
-            },
-            "tabs-personal-commands/v1", "set-label" => |req: personal_commands::client::SetLabelRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_command(ctx, req.mutation_id, &personal_views::Command::SetLabel { view_id: req.view_id, expected_revision: req.expected_revision, member_id: req.member_id, label: req.label }))
-            },
-            "tabs-personal-attachment/v1", "current-binding" => |_req: (), ctx| {
-                Ok::<_, ServiceResponse>(self.with_attachment_env(ctx, |env| {
-                    self.attachments.current_binding(env, ctx.caller_client_id)
-                }))
-            },
-            "tabs-personal-attachment/v1", "bind-view" => |req: personal_attachment::client::BindViewRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.with_attachment_env(ctx, |env| {
-                    self.attachments.bind_view(env, ctx.caller_client_id, req.view_id, req.expected_binding_revision)
-                }))
-            },
-            "tabs-personal-attachment/v1", "select-member" => |req: personal_attachment::client::SelectMemberRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.with_attachment_env(ctx, |env| {
-                    // The ordinary tab switch: contexts selection for this
-                    // client, with its per-client history.
-                    self.attachments.select_member(env, ctx.caller_client_id, req.member_id, req.expected_binding_revision, |context_id| {
-                        switch_tab(ctx, &self.runtime_state, context_selector_by_id(context_id), &self.last_selected_by_client, ctx.caller_client_id).map(|_| ())
-                    })
-                }))
-            },
-            "tabs-personal-labels/v1", "set-label" => |req: personal_labels::client::SetLabelRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.with_attachment_env(ctx, |env| {
-                    self.attachments.set_label(env, ctx.caller_client_id, req.context_id, req.label.as_deref())
-                }))
-            },
-            "tabs-personal-actions/v1", "add-tab" => |req: personal_actions::client::AddTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_action(ctx, ctx.caller_client_id, req.context_id, PersonalAction::Add))
-            },
-            "tabs-personal-actions/v1", "open-tab" => |req: personal_actions::client::OpenTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_action(ctx, ctx.caller_client_id, req.context_id, PersonalAction::Open))
-            },
-            "tabs-personal-actions/v1", "remove-tab" => |req: personal_actions::client::RemoveTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_action(ctx, ctx.caller_client_id, req.context_id, PersonalAction::Remove))
-            },
-            "tabs-personal-actions/v1", "move-tab" => |req: personal_actions::client::MoveTabRequest, ctx| {
-                Ok::<_, ServiceResponse>(self.personal_action(ctx, ctx.caller_client_id, req.context_id, PersonalAction::Move { before: req.before }))
-            },
-            "tabs-state", "list-tabs" => |req: ListTabsArgs, ctx| {
-                let tabs = list_tabs(ctx, &self.runtime_state, req.session.as_deref(), ActiveMarking::Caller)
-                    .map_err(|e| ServiceResponse::error("list_failed", e))?;
-                Ok(tabs)
-            },
-            "tabs-state", "active-tab-panes" => |_req: (), ctx| {
-                Ok::<_, ServiceResponse>(active_tab_panes(ctx))
-            },
-            "tabs-commands", "new-tab" => |req: NewTabArgs, ctx| {
-                let bound = self.attachments.bound_view(ctx.caller_client_id);
-                Ok::<_, ServiceResponse>(create_tab_with_settings(ctx, &self.runtime_state, req.name, ctx.settings.as_ref(), bound)
-                    .map_err(|reason| TabError::Failed { reason }))
-            },
-            "tabs-commands", "rename-tab" => |req: RenameTabArgs, ctx| {
-                Ok::<_, ServiceResponse>(rename_tab(ctx, &self.runtime_state, &req.name)
-                    .map_err(|reason| TabError::Failed { reason }))
-            },
-            "tabs-commands", "rename-tab-by-id" => |req: RenameTabByIdArgs, ctx| {
-                Ok::<_, ServiceResponse>(rename_tab_by_id(ctx, &self.runtime_state, req.id, &req.name)
-                    .map_err(|reason| TabError::Failed { reason }))
-            },
-            "tabs-commands", "kill-tab" => |req: KillTabArgs, ctx| {
-                let result = parse_selector(&req.target)
-                    .and_then(|selector| kill_tab(ctx, &self.runtime_state, selector, req.force_local))
-                    .map_err(|reason| TabError::Failed { reason });
-                Ok::<_, ServiceResponse>(result)
-            },
-            "tabs-commands", "kill-all-tabs" => |req: KillAllTabsArgs, ctx| {
-                Ok::<_, ServiceResponse>(kill_all_tabs(ctx, &self.runtime_state, req.force_local)
-                    .map_err(|reason| TabError::Failed { reason }))
-            },
-            "tabs-commands", "switch-tab" => |req: SwitchTabArgs, ctx| {
-                let result = parse_selector(&req.target).and_then(|selector| {
-                    switch_tab(
-                        ctx,
-                        &self.runtime_state,
-                        selector,
-                        &self.last_selected_by_client,
-                        ctx.caller_client_id,
-                    )
-                }).map_err(|reason| TabError::Failed { reason });
-                Ok::<_, ServiceResponse>(result)
-            },
-            "tabs-commands", "move-tab" => |req: MoveTabArgs, ctx| {
-                Ok::<_, ServiceResponse>(move_tab(ctx, &self.runtime_state, req.source, req.target, req.placement)
-                    .map_err(|reason| TabError::Failed { reason }))
-            },
-            "tabs-commands", "focus-pane" => |req: FocusPaneArgs, ctx| {
-                let target = Selector { id: Some(req.id), name: None, index: None };
-                Ok::<_, ServiceResponse>(focus_pane(ctx, &self.runtime_state, None, Some(&target), "")
-                    .map(|_| ())
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::FocusError::FocusDenied { reason }))
-            },
-            "tabs-commands", "close-pane" => |req: ClosePaneArgs, ctx| {
-                let target = Selector { id: Some(req.id), name: None, index: None };
-                Ok::<_, ServiceResponse>(close_pane(ctx, &self.runtime_state, None, Some(&target))
-                    .map(|_| ())
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::CloseError::CloseDenied { reason }))
-            },
-            "tabs-commands", "focus-pane-by-selector" => |req: FocusPaneBySelectorArgs, ctx| {
-                Ok::<_, ServiceResponse>(focus_pane(ctx, &self.runtime_state, req.session.as_ref(), Some(&req.target), "")
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "close-pane-by-selector" => |req: ClosePaneBySelectorArgs, ctx| {
-                Ok::<_, ServiceResponse>(close_pane(ctx, &self.runtime_state, req.session.as_ref(), Some(&req.target))
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "close-active-pane" => |req: CloseActivePaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(close_pane(ctx, &self.runtime_state, req.session.as_ref(), None)
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "focus-pane-in-direction" => |req: FocusPaneInDirectionArgs, ctx| {
-                let Some(focus_dir) = focus_direction_name(req.direction) else {
-                    return Ok::<_, ServiceResponse>(Err(bmux_tabs_plugin_api::tabs_commands::PaneMutationError::InvalidArgument { reason: "direction must be left/right/up/down".into() }));
-                };
-                Ok::<_, ServiceResponse>(focus_pane(ctx, &self.runtime_state, req.session.as_ref(), None, focus_dir)
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "split-pane" => |req: SplitPaneArgs, ctx| {
-                let result: Result<PaneAck, bmux_tabs_plugin_api::tabs_commands::PaneMutationError> =
-                    split_pane(ctx, &self.runtime_state, req.session.as_ref(), req.target.as_ref(), req.direction, req.ratio_pct, ctx.settings.as_ref())
-                        .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                        .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason });
-                Ok::<_, ServiceResponse>(result)
-            },
-            "tabs-commands", "launch-pane" => |req: LaunchPaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(launch_pane(ctx, &self.runtime_state, req.session.as_ref(), req.target.as_ref(), LaunchPaneRequest {
-                    direction: req.direction,
-                    name: req.name,
-                    program: req.program,
-                    args: req.args,
-                    cwd: None,
-                })
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "resize-pane" => |req: ResizePaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(resize_pane(ctx, req.session.as_ref(), req.target.as_ref(), req.direction, req.cells)
-                    .map(|_| PaneAck { ok: true, pane_id: None })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "focus-floating-pane" => |req: FocusPaneBySelectorArgs, ctx| {
-                Ok::<_, ServiceResponse>(mutate_floating_pane(ctx, req.session.as_ref(), &req.target, "focus")
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "move-floating-pane" => |req: MoveFloatingPaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(move_floating_pane(ctx, req.session.as_ref(), &req.target, req.x, req.y)
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "zoom-pane" => |req: ZoomPaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(zoom_pane(ctx, &self.runtime_state, req.session.as_ref())
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-            "tabs-commands", "restart-pane" => |req: RestartPaneArgs, ctx| {
-                Ok::<_, ServiceResponse>(restart_pane(ctx, &self.runtime_state, req.session.as_ref(), req.target.as_ref())
-                    .map(|ack| PaneAck { ok: true, pane_id: Some(ack.pane_id) })
-                    .map_err(|reason| bmux_tabs_plugin_api::tabs_commands::PaneMutationError::Failed { reason }))
-            },
-        })
+    fn attachment_scope<H: Host>(&self, caller: &H) -> AttachmentScope<H> {
+        AttachmentScope::new(caller, tab_states(&self.runtime_state))
     }
 
     /// One `tabs-personal-commands/v1` operation for the invoking client.
-    fn personal_command(
+    async fn personal_command(
         &self,
-        context: &NativeServiceContext,
+        caller: &impl Host,
         mutation_id: Uuid,
-        command: &personal_views::Command,
+        command: personal_views::Command,
     ) -> Result<
         bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck,
         bmux_tabs_plugin_api::tabs_personal_views::PersonalViewError,
     > {
         let result = personal_views::apply_for_caller(
-            context,
-            &tab_states(&self.runtime_state),
+            caller,
+            tab_states(&self.runtime_state),
             mutation_id,
             command,
-        );
+        )
+        .await;
         if result.is_ok() {
             // Republish to every attachment bound to the edited view.
             self.attachments.schedule();
@@ -1710,49 +1546,21 @@ impl TabsPlugin {
         result
     }
 
-    /// Run one `tabs-personal-attachment/v1` operation with the invocation as
-    /// the caller and the host's attachment state.
-    fn with_attachment_env<C: HostRuntimeApi + Sync, T>(
-        &self,
-        context: &C,
-        operation: impl FnOnce(&personal_views::attachments::Env<'_, C>) -> T,
-    ) -> T {
-        let states = tab_states(&self.runtime_state);
-        let sink = personal_views::attachments::host_wire_sink(&states);
-        let host = personal_views::attachments::RegistryHost(&states);
-        let selection = ContextsClientSelection(context);
-        operation(&personal_views::attachments::Env {
-            caller: context,
-            states: Some(&states),
-            host: &host,
-            selection: &selection,
-            sink: sink.as_deref(),
-            now_ms: status::now_ms(),
-        })
-    }
-
-    /// The caller's personal navigation order in `workspace`
-    /// ([`personal_views::attachments::Attachments::navigation_order`]).
-    fn personal_order<C: HostRuntimeApi + Sync>(
-        &self,
-        context: &C,
-        client: Option<Uuid>,
-        workspace: Uuid,
-    ) -> Result<Option<Vec<Uuid>>, String> {
-        self.with_attachment_env(context, |env| {
-            self.attachments
-                .navigation_order(env, client, workspace)
-                .map_err(|error| format!("personal tab view unavailable: {error:?}"))
-        })
+    /// The caller's personal navigation ([`PersonalNavigation`]).
+    const fn personal_navigation(&self, client: Option<Uuid>) -> PersonalNavigation<'_> {
+        PersonalNavigation::Attachments {
+            plugin: self,
+            client,
+        }
     }
 
     /// One `tabs-personal-actions/v1` edit of the invoking attachment's bound
     /// view. Removing the attachment's selected tab selects its neighbour
     /// through the ordinary tab switch; opening a tab activates it through the
     /// workspaces authority, crossing workspaces.
-    fn personal_action<C: HostRuntimeApi + Sync>(
+    async fn personal_action(
         &self,
-        context: &C,
+        caller: &impl Host,
         client: Option<Uuid>,
         context_id: Uuid,
         action: PersonalAction,
@@ -1766,76 +1574,184 @@ impl TabsPlugin {
             PersonalAction::Remove => ViewEdit::Remove,
             PersonalAction::Move { before } => ViewEdit::Move { before },
         };
-        let ack = self.with_attachment_env(context, |env| {
-            self.attachments
-                .edit_view(env, client, context_id, edit, |neighbour| {
-                    switch_tab(
-                        context,
-                        &self.runtime_state,
-                        context_selector_by_id(neighbour),
-                        &self.last_selected_by_client,
-                        client,
-                    )
-                    .map(|_| ())
-                })
-        })?;
+        let scope = self.attachment_scope(caller);
+        let ack = self
+            .attachments
+            .edit_view(&scope.env(), client, context_id, edit, |neighbour| {
+                self.switch_for(caller, neighbour, client)
+            })
+            .await?;
         if action == PersonalAction::Open {
-            activate_tab_anywhere(context, context_id).map_err(|reason| {
-                personal_attachment::PersonalAttachmentError::Unavailable { reason }
-            })?;
+            activate_tab_anywhere(caller, context_id)
+                .await
+                .map_err(
+                    |reason| personal_attachment::PersonalAttachmentError::Unavailable { reason },
+                )?;
             self.attachments.schedule();
         }
         Ok(ack)
     }
 
+    /// The ordinary tab switch to `context_id` for `client`: contexts
+    /// selection with its per-client history.
+    async fn switch_for(
+        &self,
+        caller: &impl Host,
+        context_id: Uuid,
+        client: Option<Uuid>,
+    ) -> Result<(), String> {
+        switch_tab(
+            caller,
+            &self.runtime_state,
+            context_selector_by_id(context_id),
+            &self.last_selected_by_client,
+            client,
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// Undo the invoking attachment's last removal from its view, selecting
     /// the tab again when it was the attachment's selected tab.
-    fn undo_removal<C: HostRuntimeApi + Sync>(
+    async fn undo_removal(
         &self,
-        context: &C,
+        caller: &impl Host,
         client: Option<Uuid>,
     ) -> Result<personal_views::attachments::Removal, personal_attachment::PersonalAttachmentError>
     {
-        let (removal, _) =
-            self.with_attachment_env(context, |env| self.attachments.undo_removal(env, client))?;
+        let scope = self.attachment_scope(caller);
+        let (removal, _) = self.attachments.undo_removal(&scope.env(), client).await?;
         if removal.was_selected {
-            activate_tab_anywhere(context, removal.context_id).map_err(|reason| {
-                personal_attachment::PersonalAttachmentError::Unavailable { reason }
-            })?;
+            activate_tab_anywhere(caller, removal.context_id)
+                .await
+                .map_err(
+                    |reason| personal_attachment::PersonalAttachmentError::Unavailable { reason },
+                )?;
             self.attachments.schedule();
         }
         Ok(removal)
     }
 
-    fn activate_with_async(
+    /// Serve one service invocation through the generated dispatchers, the
+    /// way the host serves an activated instance. Onward calls use the
+    /// context's host services; the caller's client is the context's.
+    #[cfg(test)]
+    async fn serve(&self, context: NativeServiceContext) -> ServiceResponse {
+        use declaration::provides::{
+            tabs_catalog_v1, tabs_commands as commands, tabs_personal_actions,
+            tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels,
+            tabs_personal_views as views, tabs_placement_v1, tabs_state as state,
+        };
+        let call = author::Call::from_service(
+            bmux_plugin_sdk::PluginCallContext {
+                callback_execution: None,
+                invocation_id: bmux_plugin_sdk::PluginInvocationId::new(),
+                cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
+                host_services: context.host_service_port.clone(),
+            },
+            &context,
+        );
+        let interface = context.request.service.interface_id.clone();
+        let served = match interface.as_str() {
+            id if id == tabs_catalog_v1::INTERFACE_ID.as_str() => {
+                tabs_catalog_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == state::INTERFACE_ID.as_str() => {
+                state::v1::dispatch(self, call, context).await
+            }
+            id if id == commands::INTERFACE_ID.as_str() => {
+                commands::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_placement_v1::INTERFACE_ID.as_str() => {
+                tabs_placement_v1::v1::dispatch(self, call, context).await
+            }
+            id if id == views::INTERFACE_ID.as_str() => {
+                views::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_personal_commands::INTERFACE_ID.as_str() => {
+                tabs_personal_commands::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_personal_attachment::INTERFACE_ID.as_str() => {
+                tabs_personal_attachment::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_personal_actions::INTERFACE_ID.as_str() => {
+                tabs_personal_actions::v1::dispatch(self, call, context).await
+            }
+            id if id == tabs_personal_labels::INTERFACE_ID.as_str() => {
+                tabs_personal_labels::v1::dispatch(self, call, context).await
+            }
+            other => {
+                return ServiceResponse::error(
+                    "unsupported_service_interface",
+                    format!("interface '{other}' is not served by bmux.tabs"),
+                );
+            }
+        };
+        served.unwrap_or_else(|error| author::error_response(&error))
+    }
+
+    /// Use these settings, as activation would.
+    #[cfg(test)]
+    fn with_settings(self, settings: Option<bmux_toml::Value>) -> Self {
+        if let Ok(mut slot) = self.settings.write() {
+            *slot = settings;
+        }
+        self
+    }
+}
+
+/// Where navigation finds the caller's personal tab order: given the active
+/// workspace, the context ids of the caller's view arrangement of it in view
+/// order, or `None` when personal order does not apply to this caller.
+enum PersonalNavigation<'a> {
+    /// The caller's personal view, through its attachment binding.
+    Attachments {
+        plugin: &'a TabsPlugin,
+        client: Option<Uuid>,
+    },
+    /// A fixed answer for every workspace.
+    #[cfg(test)]
+    Fixed(Result<Option<Vec<Uuid>>, String>),
+}
+
+impl PersonalNavigation<'_> {
+    /// The caller's personal navigation order in `workspace`
+    /// ([`personal_views::attachments::Attachments::navigation_order`]).
+    async fn order(
         &self,
-        context: &NativeLifecycleContext,
-        async_handle: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.activate(&context.clone(), None)?;
-        let Some(async_handle) = async_handle else {
-            return Ok(());
-        };
-        let shared = TabsSharedState {
-            caller: Arc::new(TypedServiceCaller::from_lifecycle_context(context)),
-            settings: context.settings.clone(),
-            last_selected_by_client: self.last_selected_by_client.clone(),
-            runtime_state: self.runtime_state.clone(),
-            attachments: self.attachments.clone(),
-        };
-        let board = StatusBoardHandle::default();
-        *self
-            .status_board
-            .lock()
-            .map_err(|_| PluginCommandError::failed("tabs status board lock poisoned"))? =
-            Some(Arc::clone(&board));
-        spawn_status_observer(&async_handle, shared.clone(), board)?;
-        spawn_attachment_refresher(&async_handle, shared.clone())?;
-        let worker = async_handle.clone();
-        async_handle.spawn_background("tabs-catalog-observer", move |mut cancellation| async move {
-            let Some(bus) = tab_events(&shared.runtime_state) else {
-                return Ok(());
-            };
+        caller: &impl Host,
+        workspace: Uuid,
+    ) -> Result<Option<Vec<Uuid>>, String> {
+        match self {
+            Self::Attachments { plugin, client } => {
+                let scope = plugin.attachment_scope(caller);
+                plugin
+                    .attachments
+                    .navigation_order(&scope.env(), *client, workspace)
+                    .await
+                    .map_err(|error| format!("personal tab view unavailable: {error:?}"))
+            }
+            #[cfg(test)]
+            Self::Fixed(order) => order.clone(),
+        }
+    }
+}
+
+/// Follow the contexts and workspaces catalogs and keep the shared tab order
+/// and the tab list current; complete pending placements first on every
+/// step, and on demand after an arrangement snapshot was restored.
+///
+/// Its first step publishes the activation's tab list from storage, so
+/// attach clients see the persisted order without waiting for a mutation.
+fn spawn_catalog_observer(
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
+    shared: TabsSharedState,
+    recovery: Arc<switchy_async::sync::Notify>,
+) -> author::Result<()> {
+    tasks
+        .spawn_background("tabs-catalog-observer", move |mut cancellation| async move {
+            initial_publish(&shared).await;
+            let bus = tab_events(&shared.runtime_state);
             let mut contexts = None;
             let mut workspaces = None;
             loop {
@@ -1843,9 +1759,10 @@ impl TabsPlugin {
                 use bmux_workspaces_plugin_api::workspaces_events::{self, WorkspaceEvent};
                 let contexts_kind = contexts_events::EVENT_KIND;
                 let workspaces_kind = workspaces_events::EVENT_KIND;
-                let event = switchy_async::select! {
+                let step = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
-                    ready = bus.subscribe_when_registered::<ContextEvent>(&contexts_kind), if contexts.is_none() => {
+                    () = recovery.notified() => CatalogStep::Recover,
+                    ready = subscribe_catalog::<ContextEvent>(bus.as_deref(), &contexts_kind), if contexts.is_none() => {
                         contexts = Some(match ready {
                             Ok(receiver) => receiver,
                             // Deactivation closes the activation's bus view;
@@ -1853,9 +1770,9 @@ impl TabsPlugin {
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        None
+                        continue;
                     }
-                    ready = bus.subscribe_when_registered::<WorkspaceEvent>(&workspaces_kind), if workspaces.is_none() => {
+                    ready = subscribe_catalog::<WorkspaceEvent>(bus.as_deref(), &workspaces_kind), if workspaces.is_none() => {
                         workspaces = Some(match ready {
                             Ok(receiver) => receiver,
                             // Deactivation closes the activation's bus view;
@@ -1863,147 +1780,80 @@ impl TabsPlugin {
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        None
+                        continue;
                     }
                     event = receive_catalog_event(&mut contexts) => {
                         match event {
-                            Ok(event) => Some(event),
-                            Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                            Ok(event) => CatalogStep::Context(event),
+                            Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => CatalogStep::Publish,
                             Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { contexts = None; continue; }
                         }
                     }
                     event = receive_catalog_event(&mut workspaces) => {
                         match event {
-                            Ok(_) | Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => None,
+                            Ok(_) | Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => CatalogStep::Publish,
                             Err(switchy_async::sync::broadcast::error::RecvError::Closed) => { workspaces = None; continue; }
                         }
                     }
                 };
-                let shared = shared.clone();
-                // Serialize effects and await blocking work even during shutdown:
-                // cancellation cannot make an in-flight service call disappear.
-                let ran = worker.run_blocking(move || {
-                    if let Err(error) = recover_tab_placements(
-                        &tab_states(&shared.runtime_state),
-                        shared.caller.as_ref(),
-                    ) {
-                        log_tab_rename_error(shared.caller.as_ref(), format!("tab placement recovery required: {error}"));
+                // Effects run to completion once a step was taken:
+                // cancellation cannot make an in-flight service call
+                // disappear, so it is observed only between steps.
+                let caller = &shared.caller;
+                if let Err(error) =
+                    recover_tab_placements(&tab_states(&shared.runtime_state), caller).await
+                {
+                    log_tab_rename_error(caller, format!("tab placement recovery required: {error}"))
+                        .await;
+                }
+                match step {
+                    CatalogStep::Context(event) => handle_context_event(&shared, &event).await,
+                    CatalogStep::Publish | CatalogStep::Recover => {
+                        publish_tab_list_snapshot(caller, &shared.runtime_state).await;
                     }
-                    if let Some(event) = event { handle_context_event(&shared, &event); }
-                    else { publish_tab_list_snapshot(shared.caller.as_ref(), &shared.runtime_state); }
-                    // Tab create/rename/close, selection and workspace changes
-                    // can change attachments' projections.
-                    shared.attachments.schedule();
-                }).await?;
-                // Teardown refused the step: a normal stop, as on cancellation.
-                if ran.is_none() { return Ok(()); }
+                }
+                // Tab create/rename/close, selection and workspace changes
+                // can change attachments' projections.
+                shared.attachments.schedule();
             }
-        }).map_err(PluginCommandError::failed)?;
-        Ok(())
+        })
+        .map_err(author::Error::failed)
+}
+
+/// What the catalog observer does next.
+enum CatalogStep {
+    Context(Arc<bmux_contexts_plugin_api::contexts_events::ContextEvent>),
+    /// A workspace changed, or context events were missed.
+    Publish,
+    /// An arrangement snapshot was restored.
+    Recover,
+}
+
+/// Subscribe to a catalog channel once it is registered; pending forever
+/// without a bus.
+async fn subscribe_catalog<E: Send + Sync + 'static>(
+    bus: Option<&bmux_plugin::EventBus>,
+    kind: &PluginEventKind,
+) -> Result<switchy_async::sync::broadcast::Receiver<Arc<E>>, bmux_plugin::EventBusError> {
+    match bus {
+        Some(bus) => bus.subscribe_when_registered::<E>(kind).await,
+        None => std::future::pending().await,
     }
+}
 
-    /// Write the attention changes the status observer has not written yet:
-    /// it writes at most once per save interval, and by now teardown has
-    /// stopped it and closed its task scope.
-    fn deactivate(
-        &self,
-        context: &NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.flush_attention(&TypedServiceCaller::from_lifecycle_context(context))
+/// The activation's first publication: retire the old global marker and
+/// publish the tab list from the persisted order.
+async fn initial_publish(shared: &TabsSharedState) {
+    let caller = &shared.caller;
+    if let Err(error) = retire_global_active_marker(caller).await {
+        // Stale marker data is inert; retry on the next activation.
+        log_tab_rename_error(
+            caller,
+            format!("retiring the global active-tab marker failed: {error}"),
+        )
+        .await;
     }
-
-    fn flush_attention(
-        &self,
-        caller: &(impl ServiceCaller + Sync),
-    ) -> std::result::Result<(), PluginCommandError> {
-        let board = self
-            .status_board
-            .lock()
-            .map_err(|_| PluginCommandError::failed("tabs status board lock poisoned"))?
-            .take();
-        if let Some(board) = board {
-            save_attention_if_due(caller, &board, status::now_ms(), true);
-        }
-        Ok(())
-    }
-
-    fn register_typed_services(
-        &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        let total_started = Instant::now();
-        if let Err(error) = durable_storage::configure(&context.connection.data_dir) {
-            switchy_log::error!(%error, "tabs durable storage unavailable during service registration");
-            return;
-        }
-        // Provider handles share the same `LastSelectedByClient` map
-        // as the byte-encoded path on `TabsPlugin` so state stays
-        // consistent between transports.
-        let shared = TabsSharedState {
-            caller: Arc::new(TypedServiceCaller::from_registration_context(context)),
-            settings: context.plugin_settings_map.get("bmux.tabs").cloned(),
-            last_selected_by_client: self.last_selected_by_client.clone(),
-            runtime_state: self.runtime_state.clone(),
-            attachments: self.attachments.clone(),
-        };
-
-        let handles_started = Instant::now();
-        let commands: Arc<dyn TabsCommandsService + Send + Sync> =
-            Arc::new(TabsCommandsHandle::new(shared.clone()));
-        let _ = tabs_commands::register_provider(registry, commands);
-
-        let placement: Arc<
-            dyn bmux_tabs_plugin_api::tabs_placement_v1::TabsPlacementV1Service + Send + Sync,
-        > = Arc::new(TabsCommandsHandle::new(shared.clone()));
-        let _ = bmux_tabs_plugin_api::tabs_placement_v1::register_provider(registry, placement);
-        let catalog: Arc<dyn TabsCatalogV1Service + Send + Sync> =
-            Arc::new(TabsStateHandle::new(shared.clone()));
-        let _ = tabs_catalog_v1::register_provider(registry, catalog);
-        let state: Arc<dyn TabsStateService + Send + Sync> =
-            Arc::new(TabsStateHandle::new(shared.clone()));
-        let _ = tabs_state::register_provider(registry, state);
-        let handle_register_us = handles_started.elapsed().as_micros();
-
-        // Publish the initial tab-list snapshot populated from the
-        // plugin's persisted `tabs.order` storage projected through
-        // the current context list. The `register_state_channel` call
-        // in `activate` registered an empty placeholder because
-        // `activate` has no host access; now that we have a
-        // `TypedServiceCaller` we publish the authoritative state
-        // synchronously so:
-        //
-        //   - The server's `spawn_plugin_bus_state_forwarder` (which
-        //     runs after us in bootstrap) reads the populated value
-        //     when it calls `subscribe_state` to capture `initial`.
-        //   - Attach clients connecting afterward see the correct
-        //     tab order on first frame — no flash of `1:terminal`
-        //     even when the server starts with pre-existing contexts
-        //     restored from a prior session.
-        //
-        // `tabs.order` is persisted under
-        // `<data_dir>/plugin-storage/bmux.tabs/tabs.order.bin`
-        // by the kernel storage service, so the user sees their tab
-        // order exactly as they left it before the server shutdown.
-        if let Err(error) = retire_global_active_marker(shared.caller.as_ref()) {
-            // Stale marker data is inert; retry on the next activation.
-            log_tab_rename_error(
-                shared.caller.as_ref(),
-                format!("retiring the global active-tab marker failed: {error}"),
-            );
-        }
-        let snapshot_started = Instant::now();
-        publish_tab_list_snapshot(shared.caller.as_ref(), &shared.runtime_state);
-        let snapshot_publish_us = snapshot_started.elapsed().as_micros();
-        emit_tabs_plugin_phase_timing(
-            &PhasePayload::new("bmux.tabs.typed_services")
-                .field("plugin_id", "bmux.tabs")
-                .field("handle_register_us", handle_register_us)
-                .field("snapshot_publish_us", snapshot_publish_us)
-                .field("total_us", total_started.elapsed().as_micros())
-                .finish(),
-        );
-    }
+    publish_tab_list_snapshot(caller, &shared.runtime_state).await;
 }
 
 async fn receive_catalog_event<E: Send + Sync>(
@@ -2019,17 +1869,18 @@ async fn receive_catalog_event<E: Send + Sync>(
 /// persisted tab order. Create/select event bursts
 /// are coalesced so the hot `new-tab` path does not publish the
 /// same tab list three times.
-fn handle_context_event(
+async fn handle_context_event(
     shared: &TabsSharedState,
     event: &bmux_contexts_plugin_api::contexts_events::ContextEvent,
 ) {
     use bmux_contexts_plugin_api::contexts_events::ContextEvent;
 
-    let caller = shared.caller.as_ref();
+    let caller = &shared.caller;
     match event {
         ContextEvent::Created { context_id, name } => {
             cache_known_context(&shared.runtime_state, *context_id, name.clone());
             let workspace_id = list_contexts(caller)
+                .await
                 .ok()
                 .and_then(|contexts| {
                     contexts
@@ -2042,7 +1893,8 @@ fn handle_context_event(
                 caller,
                 workspace_id,
                 *context_id,
-            );
+            )
+            .await;
         }
         ContextEvent::Closed { context_id } => {
             remove_known_context(&shared.runtime_state, *context_id);
@@ -2050,134 +1902,139 @@ fn handle_context_event(
                 &tab_states(&shared.runtime_state),
                 caller,
                 *context_id,
-            );
+            )
+            .await;
             // Attachments that showed the deleted tab move to their own
             // view's neighbour (or to no selection) before it is pruned.
-            for failure in with_shared_attachment_env(shared, |env| {
-                shared.attachments.reconcile_deleted(env, *context_id)
-            }) {
+            let scope = AttachmentScope::new(caller, tab_states(&shared.runtime_state));
+            for failure in shared
+                .attachments
+                .reconcile_deleted(&scope.env(), *context_id)
+                .await
+            {
                 switchy_log::warn!(%failure, "reconciling attachments after a tab closed");
             }
             // Confirmed deletion prunes every owner's personal views.
             if let Err(error) = personal_views::prune_deleted_context(
                 caller,
-                &tab_states(&shared.runtime_state),
+                tab_states(&shared.runtime_state),
                 *context_id,
-            ) {
-                log_tab_rename_error(caller, error);
+            )
+            .await
+            {
+                log_tab_rename_error(caller, error).await;
             }
-            publish_tab_list_snapshot(caller, &shared.runtime_state);
+            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
         }
         // Selection is per client and lives in the contexts plugin; it never
         // changes the shared catalog. `Selected` still publishes because it
         // closes the `Created` burst, which deliberately does not publish.
         ContextEvent::Selected { .. } => {
-            publish_tab_list_snapshot(caller, &shared.runtime_state);
+            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
         }
         ContextEvent::Renamed { context_id, name } => {
             cache_known_context(&shared.runtime_state, *context_id, Some(name.clone()));
-            publish_tab_list_snapshot(caller, &shared.runtime_state);
+            publish_tab_list_snapshot(caller, &shared.runtime_state).await;
         }
         ContextEvent::SessionActiveContextChanged { .. } => {}
     }
 }
 
-#[derive(Deserialize)]
-struct PlaceTabArgs {
-    context_id: Uuid,
-    workspace_id: Uuid,
-}
-
-fn place_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn place_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     context_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<(), String> {
     let mut client = dispatch_client(caller);
-    let workspaces = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client),
-    )
-    .map_err(|error| error.to_string())?;
+    let workspaces =
+        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+            .await
+            .map_err(|error| error.to_string())?;
     if !workspaces
         .iter()
         .any(|workspace| workspace.id == workspace_id)
     {
         return Err(format!("unknown destination workspace {workspace_id}"));
     }
-    let _context = list_contexts(caller)?
+    let _context = list_contexts(caller)
+        .await?
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("unknown tab {context_id}"))?;
-    let _transfer = TAB_TRANSFER_MUTATION
-        .lock()
-        .map_err(|_| "tab transfer lock poisoned")?;
+    let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
     {
-        let _mutation = TAB_ORDER_MUTATION.lock()?;
-        let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
-        if state
-            .pending
-            .get(&context_id)
-            .is_some_and(|id| *id != workspace_id)
-        {
-            return Err("tab has an incomplete transfer to another workspace".into());
-        }
-        state.pending.insert(context_id, workspace_id);
-        arrangements::write_state(caller, &state)?;
+        let _mutation = TAB_ORDER_MUTATION.lock().await?;
+        storage(caller, move |caller| {
+            let mut state =
+                arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
+            if state
+                .pending
+                .get(&context_id)
+                .is_some_and(|id| *id != workspace_id)
+            {
+                return Err("tab has an incomplete transfer to another workspace".into());
+            }
+            state.pending.insert(context_id, workspace_id);
+            arrangements::write_state(caller, &state)
+        })
+        .await?;
     }
-    complete_tab_placement(&tab_states(runtime_state), caller, context_id, workspace_id)?;
-    publish_tab_list_snapshot(caller, runtime_state);
+    complete_tab_placement(&tab_states(runtime_state), caller, context_id, workspace_id).await?;
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(())
 }
 
 static TAB_TRANSFER_MUTATION: durable_storage::ArrangementMutation =
     durable_storage::ArrangementMutation::transfer();
 
-fn complete_tab_placement(
-    states: &bmux_plugin::PluginStateRegistry,
-    caller: &(impl HostRuntimeApi + Sync),
+async fn complete_tab_placement(
+    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    caller: &impl Host,
     context_id: Uuid,
     workspace_id: Uuid,
 ) -> Result<(), String> {
-    append_context_to_workspace_order(states, caller, workspace_id, context_id)?;
+    append_context_to_workspace_order(states, caller, workspace_id, context_id).await?;
     let mut client = dispatch_client(caller);
     // Re-read after the durable append: a retry must preserve unrelated
     // attributes updated since the transfer began.
-    let context = list_contexts(caller)?
+    let context = list_contexts(caller)
+        .await?
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("tab disappeared during placement: {context_id}"))?;
     let mut attributes = context.attributes;
     attributes.insert("workspace".into(), workspace_id.to_string());
-    bmux_plugin::block_on_typed_dispatch(contexts_commands::client::set_context_attributes(
+    contexts_commands::client::set_context_attributes(
         &mut client,
         context_selector_by_id(context_id),
         attributes,
-    ))
+    )
+    .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
-    let _mutation = TAB_ORDER_MUTATION.lock()?;
-    let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
-    state.pending.remove(&context_id);
-    arrangements::write_state(caller, &state)?;
-    Ok(())
+    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    storage(caller, move |caller| {
+        let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
+        state.pending.remove(&context_id);
+        arrangements::write_state(caller, &state)
+    })
+    .await
 }
 
-fn recover_tab_placements(
-    states: &bmux_plugin::PluginStateRegistry,
-    caller: &(impl HostRuntimeApi + Sync),
+async fn recover_tab_placements(
+    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    caller: &impl Host,
 ) -> Result<(), String> {
-    let _transfer = TAB_TRANSFER_MUTATION
-        .lock()
-        .map_err(|_| "tab transfer lock poisoned")?;
-    let Some(state) = arrangements::read_state(caller)? else {
+    let _transfer = TAB_TRANSFER_MUTATION.lock().await?;
+    let Some(state) = storage(caller, arrangements::read_state).await? else {
         return Ok(());
     };
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(caller).await?;
     for (context_id, workspace_id) in state.pending {
         // An incomplete restore is not evidence that the resource was deleted.
         if contexts.iter().any(|context| context.id == context_id) {
-            complete_tab_placement(states, caller, context_id, workspace_id)?;
+            complete_tab_placement(states, caller, context_id, workspace_id).await?;
         }
     }
     Ok(())
@@ -2188,17 +2045,17 @@ fn recover_tab_placements(
 static TAB_ORDER_MUTATION: durable_storage::ArrangementMutation =
     durable_storage::ArrangementMutation::new();
 
-fn append_context_to_workspace_order(
-    states: &bmux_plugin::PluginStateRegistry,
-    caller: &(impl HostRuntimeApi + Sync),
+async fn append_context_to_workspace_order(
+    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    caller: &impl Host,
     workspace_id: Uuid,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION.lock()?;
-    let mut order = get_stored_tab_order_ids_for_workspace(caller, workspace_id)?;
+    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let mut order = stored_tab_order(caller, workspace_id).await?;
     // Seed pre-existing resources before appending, including installations
     // predating persisted order. Never let a new tab precede those resources.
-    let contexts = filter_contexts_for_workspace(list_contexts(caller)?, workspace_id);
+    let contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
     let existing: Vec<_> = contexts
         .into_iter()
         .filter(|context| context.id != context_id)
@@ -2211,36 +2068,42 @@ fn append_context_to_workspace_order(
     if !order.contains(&context_id) {
         order.push(context_id);
     }
-    set_stored_tab_order_ids_for_workspace(states, caller, workspace_id, &order)?;
-    Ok(())
+    store_tab_order(states, caller, workspace_id, order).await
 }
 
-fn remove_context_from_all_workspace_orders(
-    states: &bmux_plugin::PluginStateRegistry,
-    caller: &(impl HostRuntimeApi + Sync),
+async fn remove_context_from_all_workspace_orders(
+    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    caller: &impl Host,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION.lock()?;
-    if let Some(mut orders) = arrangements::read(caller)? {
+    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let migrated = storage(caller, move |caller| {
+        let Some(mut orders) = arrangements::read(caller)? else {
+            return Ok(false);
+        };
         for order in orders.values_mut() {
             order.retain(|id| *id != context_id);
         }
         let mut state = arrangements::read_state(caller)?.ok_or("arrangement authority missing")?;
         state.pending.remove(&context_id);
         state.orders = orders;
-        return arrangements::write_state(caller, &state);
+        arrangements::write_state(caller, &state).map(|()| true)
+    })
+    .await?;
+    if migrated {
+        return Ok(());
     }
     let mut client = dispatch_client(caller);
-    let workspaces = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client),
-    )
-    .map_err(|error| error.to_string())?;
+    let workspaces =
+        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+            .await
+            .map_err(|error| error.to_string())?;
     for workspace in workspaces {
-        let mut order = get_stored_tab_order_ids_for_workspace(caller, workspace.id)?;
+        let mut order = stored_tab_order(caller, workspace.id).await?;
         let original_len = order.len();
         order.retain(|id| *id != context_id);
         if order.len() != original_len {
-            set_stored_tab_order_ids_for_workspace(states, caller, workspace.id, &order)?;
+            store_tab_order(states, caller, workspace.id, order).await?;
         }
     }
     Ok(())
@@ -2332,8 +2195,98 @@ fn remove_context_from_tab_order(
     Ok(())
 }
 
+/// Implement every manifest command through [`TabsPlugin::run_command`],
+/// which dispatches on the invocation's command name.
+macro_rules! tabs_command_handlers {
+    ($($name:ident),* $(,)?) => {
+        impl declaration::Commands for TabsPlugin {
+            $(
+                async fn $name(
+                    &self,
+                    cx: &author::Call,
+                    context: NativeCommandContext,
+                ) -> author::Result<i32> {
+                    self.run_command(cx, &context).await
+                }
+            )*
+        }
+    };
+}
+
+tabs_command_handlers!(
+    explain_spawn_directory,
+    new_tab,
+    rename_tab,
+    rename_tab_by_id,
+    list_tabs,
+    kill_tab,
+    kill_all_tabs,
+    switch_tab,
+    move_tab,
+    next_tab,
+    prev_tab,
+    last_tab,
+    goto_tab,
+    close_current_tab,
+    remove_from_view,
+    undo_remove_from_view,
+    open_tab,
+    add_tab_to_view,
+    list_views,
+    create_view,
+    switch_view,
+    rename_view,
+    delete_view,
+    set_default_view,
+    set_tab_label,
+    clear_tab_label,
+    reset_order,
+    focus_pane_in_direction,
+    split_pane,
+    resize_pane,
+    zoom_pane,
+    list_floating_panes,
+    create_floating_pane,
+    focus_floating_pane,
+    raise_floating_pane,
+    lower_floating_pane,
+    focus_next_floating_pane,
+    raise_active_floating_pane,
+    lower_active_floating_pane,
+    close_active_floating_pane,
+    move_floating_pane,
+    resize_floating_pane,
+    move_active_floating_pane,
+    resize_active_floating_pane,
+    set_floating_pane_z,
+    set_floating_pane_layer,
+    close_floating_pane,
+    close_active_pane,
+    restart_pane,
+);
+
+impl TabsPlugin {
+    /// Run one manifest command on this instance with the invocation's host
+    /// services; the selected-context outcome is recorded on `cx`.
+    async fn run_command(
+        &self,
+        cx: &author::Call,
+        context: &NativeCommandContext,
+    ) -> author::Result<i32> {
+        durable_storage::configure(&context.connection.data_dir).map_err(author::Error::failed)?;
+        let host = cx.require_host(&context.command)?.clone();
+        handle_command(self, cx, &host, context).await?;
+        Ok(EXIT_OK)
+    }
+}
+
 #[allow(clippy::too_many_lines)]
-fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result<(), String> {
+async fn handle_command(
+    plugin: &TabsPlugin,
+    cx: &author::Call,
+    caller: &impl Host,
+    context: &NativeCommandContext,
+) -> Result<(), String> {
     // Only emit confirmation text to stdout when invoked from a
     // standalone CLI (e.g. `bmux tab new`). When this plugin is
     // dispatched from an attach keybinding the host is rendering a
@@ -2343,8 +2296,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
     // correct there.
     let emit_to_stdout = context.invocation_source.is_cli();
     // Navigation walks the caller's personal view when it has one.
-    let personal_order =
-        |workspace| plugin.personal_order(context, context.caller_client_id, workspace);
+    let navigation = plugin.personal_navigation(context.caller_client_id);
     match context.command.as_str() {
         "explain-spawn-directory" => {
             let operation = option_value(&context.arguments, "operation")
@@ -2370,9 +2322,10 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 )),
                 _ => return Err("source-session and source-pane must be supplied together".into()),
             };
-            let report = cwd::explain(context, &operation, &policy, source, || {
-                resolve_session_id(context, None)
-            });
+            let report = cwd::explain(caller, &operation, &policy, source, || {
+                resolve_session_id(caller, None)
+            })
+            .await;
             if emit_to_stdout {
                 println!("{report}");
             }
@@ -2400,15 +2353,10 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 cwd::CwdSettings::parse(context.settings.as_ref())?.new_tab
             };
             let bound = plugin.attachments.bound_view(context.caller_client_id);
-            let ack = create_tab_with_policy(
-                context,
-                &plugin.runtime_state,
-                name,
-                &policy,
-                source,
-                bound,
-            )?;
-            record_selected_context_outcome(&ack);
+            let ack =
+                create_tab_with_policy(caller, &plugin.runtime_state, name, &policy, source, bound)
+                    .await?;
+            record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(context_id) = ack.id {
                 println!("created tab context: {context_id}");
             }
@@ -2416,7 +2364,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "rename-tab" => {
             if let Some(name) = option_value(&context.arguments, "name") {
-                let ack = rename_tab(context, &plugin.runtime_state, &name)?;
+                let ack = rename_tab(caller, &plugin.runtime_state, &name).await?;
                 if emit_to_stdout && let Some(context_id) = ack.id {
                     println!("renamed tab context: {context_id}");
                 }
@@ -2430,7 +2378,8 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             }
             // Resolve the target while this command's host route is live; the
             // prompt outlives the command and must not reuse its context.
-            let target = current_tab(context, &plugin.runtime_state)?
+            let target = current_tab(caller)
+                .await?
                 .ok_or_else(|| "no current tab to rename".to_string())?;
             spawn_rename_tab_prompt(target)?;
             Ok(())
@@ -2441,7 +2390,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             let id = Uuid::parse_str(&id).map_err(|error| format!("invalid --id: {error}"))?;
             let name = option_value(&context.arguments, "name")
                 .ok_or_else(|| "rename-tab-by-id requires --name".to_string())?;
-            let ack = rename_tab_by_id(context, &plugin.runtime_state, id, &name)?;
+            let ack = rename_tab_by_id(caller, &plugin.runtime_state, id, &name).await?;
             if emit_to_stdout && let Some(context_id) = ack.id {
                 println!("renamed tab context: {context_id}");
             }
@@ -2450,12 +2399,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         "list-tabs" => {
             let session_filter = option_value(&context.arguments, "session");
             let as_json = has_flag(&context.arguments, "json");
-            let tabs = list_tabs(
-                context,
-                &plugin.runtime_state,
-                session_filter.as_deref(),
-                ActiveMarking::Caller,
-            )?;
+            let tabs = list_tabs(caller, session_filter.as_deref(), ActiveMarking::Caller).await?;
             if !emit_to_stdout {
                 // Rendering list output is only meaningful from the
                 // CLI; attach keybindings don't have a useful surface
@@ -2486,7 +2430,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
             let selector = parse_selector(&target)?;
             let force_local = has_flag(&context.arguments, "force-local");
-            let closed_id = close_context(context, selector, force_local)?;
+            let closed_id = close_context(caller, selector, force_local).await?;
             if emit_to_stdout {
                 println!("killed tab context: {closed_id}");
             }
@@ -2494,7 +2438,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "kill-all-tabs" => {
             let force_local = has_flag(&context.arguments, "force-local");
-            let contexts = list_contexts(context)?;
+            let contexts = list_contexts(caller).await?;
             if contexts.is_empty() {
                 if emit_to_stdout {
                     println!("no tabs");
@@ -2503,10 +2447,11 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             }
             for context_summary in contexts {
                 let closed_id = close_context(
-                    context,
+                    caller,
                     context_selector_by_id(context_summary.id),
                     force_local,
-                )?;
+                )
+                .await?;
                 if emit_to_stdout {
                     println!("killed tab context: {closed_id}");
                 }
@@ -2518,16 +2463,17 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
             let selector = parse_selector(&target)?;
             let ack = switch_tab(
-                context,
+                caller,
                 &plugin.runtime_state,
                 selector,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
-            )?;
+            )
+            .await?;
             let context_id = ack
                 .id
                 .ok_or_else(|| "switch-tab did not return selected context id".to_string())?;
-            bmux_plugin_sdk::record_command_outcome_metadata(
+            cx.record_outcome(
                 COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
                 serde_json::json!(context_id),
             );
@@ -2549,12 +2495,13 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 .map_err(|error| format!("invalid target context id '{target}': {error}"))?;
             let placement = parse_tab_move_placement_arg(&placement)?;
             let ack = move_tab(
-                context,
+                caller,
                 &plugin.runtime_state,
                 source_id,
                 target_id,
                 placement,
-            )?;
+            )
+            .await?;
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("moved tab context: {id}");
             }
@@ -2562,14 +2509,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "next-tab" => {
             let ack = cycle_tab_in_order(
-                context,
+                caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Next,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
-                Some(&personal_order),
-            )?;
-            record_selected_context_outcome(&ack);
+                Some(&navigation),
+            )
+            .await?;
+            record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("next-tab selected context {id}");
             }
@@ -2577,14 +2525,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "prev-tab" => {
             let ack = cycle_tab_in_order(
-                context,
+                caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Previous,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
-                Some(&personal_order),
-            )?;
-            record_selected_context_outcome(&ack);
+                Some(&navigation),
+            )
+            .await?;
+            record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("prev-tab selected context {id}");
             }
@@ -2592,14 +2541,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "last-tab" => {
             let ack = cycle_tab_in_order(
-                context,
+                caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Last,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
-                Some(&personal_order),
-            )?;
-            record_selected_context_outcome(&ack);
+                Some(&navigation),
+            )
+            .await?;
+            record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("last-tab selected context {id}");
             }
@@ -2615,14 +2565,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 return Err("tab index must be 1 or greater".to_string());
             }
             let ack = goto_tab_in_order(
-                context,
+                caller,
                 &plugin.runtime_state,
                 index,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
-                Some(&personal_order),
-            )?;
-            record_selected_context_outcome(&ack);
+                Some(&navigation),
+            )
+            .await?;
+            record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("goto-tab {index} selected context {id}");
             }
@@ -2630,29 +2581,32 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "close-current-tab" => {
             let ack = close_current_tab_in_order(
-                context,
+                caller,
                 &plugin.runtime_state,
                 &plugin.last_selected_by_client,
                 context.caller_client_id,
                 context.settings.as_ref(),
-                Some(&personal_order),
-            )?;
+                Some(&navigation),
+            )
+            .await?;
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("closed current tab context {id}");
             }
             Ok(())
         }
         "remove-from-view" => {
-            let target = current_context(context)?
+            let target = current_context(caller)
+                .await?
                 .map(|tab| tab.id)
                 .ok_or_else(|| "no current tab to remove from the view".to_string())?;
             plugin
                 .personal_action(
-                    context,
+                    caller,
                     context.caller_client_id,
                     target,
                     PersonalAction::Remove,
                 )
+                .await
                 .map_err(|error| format!("remove-from-view failed: {error:?}"))?;
             if emit_to_stdout {
                 println!("removed tab context {target} from the view");
@@ -2661,7 +2615,8 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "undo-remove-from-view" => {
             let removal = plugin
-                .undo_removal(context, context.caller_client_id)
+                .undo_removal(caller, context.caller_client_id)
+                .await
                 .map_err(|error| match error {
                     personal_attachment::PersonalAttachmentError::InvalidReference => {
                         "the removed tab no longer exists".to_string()
@@ -2670,7 +2625,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                     other => format!("undo-remove-from-view failed: {other:?}"),
                 })?;
             if removal.was_selected {
-                bmux_plugin_sdk::record_command_outcome_metadata(
+                cx.record_outcome(
                     COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
                     serde_json::json!(removal.context_id),
                 );
@@ -2691,10 +2646,11 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 PersonalAction::Add
             };
             plugin
-                .personal_action(context, context.caller_client_id, target, action)
+                .personal_action(caller, context.caller_client_id, target, action)
+                .await
                 .map_err(|error| format!("{} failed: {error:?}", context.command))?;
             if action == PersonalAction::Open {
-                bmux_plugin_sdk::record_command_outcome_metadata(
+                cx.record_outcome(
                     COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
                     serde_json::json!(target),
                 );
@@ -2706,10 +2662,10 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         "list-views" | "create-view" | "switch-view" | "rename-view" | "delete-view"
         | "set-default-view" | "set-tab-label" | "clear-tab-label" => {
-            handle_view_command(plugin, context, emit_to_stdout)
+            handle_view_command(plugin, caller, context, emit_to_stdout).await
         }
         "reset-order" => {
-            let count = reset_tab_order(context, &plugin.runtime_state)?;
+            let count = reset_tab_order(caller, &plugin.runtime_state).await?;
             if emit_to_stdout {
                 println!("reset tab order; rebuilt {count} tabs");
             }
@@ -2717,8 +2673,8 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         }
         // ── Pane-level commands (promoted from service handlers) ──
         //
-        // Each of these dispatches to the same typed-service logic
-        // implemented in `invoke_service`, but via a command-style
+        // Each of these dispatches to the same logic the `tabs-commands`
+        // provider runs, but via a command-style
         // entry so keybindings can reach them through
         // `plugin:bmux.tabs:<name>`. The handlers forward to the
         // `HostRuntimeApi::pane_*` trait methods which ultimately
@@ -2736,7 +2692,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             let focus_dir = focus_direction_name(direction).ok_or_else(|| {
                 "direction must be left/right/up/down/next/prev (horizontal/vertical are split-only)".to_string()
             })?;
-            focus_pane(context, &plugin.runtime_state, None, None, focus_dir)?;
+            focus_pane(caller, &plugin.runtime_state, None, None, focus_dir).await?;
             Ok(())
         }
         "split-pane" => {
@@ -2765,14 +2721,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 cwd::CwdSettings::parse(context.settings.as_ref())?.new_pane
             };
             split_pane_with_policy(
-                context,
+                caller,
                 &plugin.runtime_state,
                 session.as_ref(),
                 target.as_ref(),
                 direction,
                 None,
                 &policy,
-            )?;
+            )
+            .await?;
             Ok(())
         }
         "resize-pane" => {
@@ -2781,17 +2738,17 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 Ok(PaneResizeDirection::Increase),
                 parse_pane_resize_direction_arg,
             )?;
-            resize_pane(context, None, None, direction, 1)?;
+            resize_pane(caller, None, None, direction, 1).await?;
             Ok(())
         }
         "zoom-pane" => {
-            zoom_pane(context, &plugin.runtime_state, None)?;
+            zoom_pane(caller, &plugin.runtime_state, None).await?;
             Ok(())
         }
         "create-floating-pane" => {
             let mut options = floating_pane_defaults(context.settings.as_ref())?;
             options.overlay_cli_arguments(&context.arguments)?;
-            let ack = create_floating_pane_command(context, options)?;
+            let ack = create_floating_pane_command(caller, options).await?;
             if emit_to_stdout {
                 println!("created floating pane: {}", ack.pane_id);
             }
@@ -2803,7 +2760,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                     Uuid::parse_str(&value).map_err(|_| format!("invalid session id '{value}'"))
                 })
                 .transpose()?;
-            let panes = list_floating_panes(context, session_id)?;
+            let panes = list_floating_panes(caller, session_id).await?;
             if emit_to_stdout {
                 for (session_id, pane) in panes {
                     println!(
@@ -2824,15 +2781,15 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             Ok(())
         }
         "focus-next-floating-pane" => {
-            focus_next_floating_pane(context, None)?;
+            focus_next_floating_pane(caller, None).await?;
             Ok(())
         }
         "raise-active-floating-pane" => {
-            mutate_active_floating_pane(context, None, "raise")?;
+            mutate_active_floating_pane(caller, None, "raise").await?;
             Ok(())
         }
         "lower-active-floating-pane" => {
-            mutate_active_floating_pane(context, None, "lower")?;
+            mutate_active_floating_pane(caller, None, "lower").await?;
             Ok(())
         }
         "move-active-floating-pane" => {
@@ -2843,7 +2800,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 .map(|value| parse_u16_arg(&value, "cells"))
                 .transpose()?
                 .unwrap_or(1);
-            move_active_floating_pane(context, None, direction, cells)?;
+            move_active_floating_pane(caller, None, direction, cells).await?;
             Ok(())
         }
         "resize-active-floating-pane" => {
@@ -2856,11 +2813,11 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
                 .map(|value| parse_u16_arg(&value, "cells"))
                 .transpose()?
                 .unwrap_or(1);
-            resize_active_floating_pane(context, None, direction, cells)?;
+            resize_active_floating_pane(caller, None, direction, cells).await?;
             Ok(())
         }
         "close-active-floating-pane" => {
-            mutate_active_floating_pane(context, None, "close")?;
+            mutate_active_floating_pane(caller, None, "close").await?;
             Ok(())
         }
         "focus-floating-pane"
@@ -2869,7 +2826,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
         | "close-floating-pane" => {
             let pane_id = parse_pane_id_argument(&context.arguments)?;
             let command = context.command.trim_end_matches("-floating-pane");
-            mutate_floating_pane_command(context, command, pane_id)?;
+            mutate_floating_pane_command(caller, command, pane_id).await?;
             Ok(())
         }
         "move-floating-pane" => {
@@ -2880,7 +2837,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             let origin_y = option_value(&context.arguments, "y")
                 .ok_or_else(|| "--y is required".to_string())
                 .and_then(|value| parse_u16_arg(&value, "y"))?;
-            move_floating_pane_command(context, pane_id, origin_x, origin_y)?;
+            move_floating_pane_command(caller, pane_id, origin_x, origin_y).await?;
             Ok(())
         }
         "resize-floating-pane" => {
@@ -2891,7 +2848,7 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             let height = option_value(&context.arguments, "h")
                 .ok_or_else(|| "--h is required".to_string())
                 .and_then(|value| parse_u16_arg(&value, "h"))?;
-            resize_floating_pane_command(context, pane_id, width, height)?;
+            resize_floating_pane_command(caller, pane_id, width, height).await?;
             Ok(())
         }
         "set-floating-pane-z" => {
@@ -2899,33 +2856,33 @@ fn handle_command(plugin: &TabsPlugin, context: &NativeCommandContext) -> Result
             let z = option_value(&context.arguments, "z")
                 .ok_or_else(|| "--z is required".to_string())
                 .and_then(|value| parse_i32_arg(&value, "z"))?;
-            set_floating_pane_z_command(context, pane_id, z)?;
+            set_floating_pane_z_command(caller, pane_id, z).await?;
             Ok(())
         }
         "set-floating-pane-layer" => {
             let pane_id = parse_pane_id_argument(&context.arguments)?;
             let layer = option_value(&context.arguments, "layer")
                 .ok_or_else(|| "--layer is required".to_string())?;
-            set_floating_pane_layer_command(context, pane_id, layer)?;
+            set_floating_pane_layer_command(caller, pane_id, layer).await?;
             Ok(())
         }
         "close-active-pane" => {
-            close_pane(context, &plugin.runtime_state, None, None)?;
+            close_pane(caller, &plugin.runtime_state, None, None).await?;
             Ok(())
         }
         "restart-pane" => {
             // Mirrors `close-active-pane`: the active pane of the
             // caller's selected session is the target.
-            restart_pane(context, &plugin.runtime_state, None, None)?;
+            restart_pane(caller, &plugin.runtime_state, None, None).await?;
             Ok(())
         }
         _ => Err(format!("unsupported command '{}'", context.command)),
     }
 }
 
-fn record_selected_context_outcome(ack: &TabAck) {
+fn record_selected_context_outcome(cx: &author::Call, ack: &TabAck) {
     if let Some(context_id) = ack.id.as_deref() {
-        bmux_plugin_sdk::record_command_outcome_metadata(
+        cx.record_outcome(
             COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY,
             serde_json::json!(context_id),
         );
@@ -2969,23 +2926,25 @@ fn view_command_error(
 }
 
 /// The caller owner's views, for name lookup.
-fn caller_views(
-    context: &NativeCommandContext,
+async fn caller_views(
+    caller: &impl Host,
 ) -> Result<Vec<tabs_personal_views::PersonalViewSummary>, String> {
-    personal_views::list_views_for_caller(context).map_err(|error| match error {
-        tabs_personal_views::PersonalViewError::NoPrincipal => {
-            "this client has no principal, so it has no tab views".to_string()
-        }
-        other => format!("listing tab views failed: {other:?}"),
-    })
+    personal_views::list_views_for_caller(caller)
+        .await
+        .map_err(|error| match error {
+            tabs_personal_views::PersonalViewError::NoPrincipal => {
+                "this client has no principal, so it has no tab views".to_string()
+            }
+            other => format!("listing tab views failed: {other:?}"),
+        })
 }
 
 /// A view named by id or by its exact name among the caller owner's views.
-fn resolve_view(context: &NativeCommandContext, selector: &str) -> Result<Uuid, String> {
+async fn resolve_view(caller: &impl Host, selector: &str) -> Result<Uuid, String> {
     if let Ok(id) = Uuid::parse_str(selector) {
         return Ok(id);
     }
-    let views = caller_views(context)?;
+    let views = caller_views(caller).await?;
     let mut matches = views.iter().filter(|view| view.name == selector);
     match (matches.next(), matches.next()) {
         (Some(view), None) => Ok(view.view_id),
@@ -2998,15 +2957,16 @@ fn resolve_view(context: &NativeCommandContext, selector: &str) -> Result<Uuid, 
 
 /// Refuse a name another of the caller owner's views already has, so views
 /// stay addressable by name.
-fn require_unused_view_name(
-    context: &NativeCommandContext,
+async fn require_unused_view_name(
+    caller: &impl Host,
     name: &str,
     except: Option<Uuid>,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("a tab view name must not be empty".into());
     }
-    if caller_views(context)?
+    if caller_views(caller)
+        .await?
         .iter()
         .any(|view| view.name == name && Some(view.view_id) != except)
     {
@@ -3019,8 +2979,9 @@ fn require_unused_view_name(
 /// view: the invoking attachment's bound view, or, for a caller without an
 /// attachment (the CLI), its owner's default view.
 #[allow(clippy::too_many_lines)] // One arm per view command keeps each rule beside its message.
-fn handle_view_command(
+async fn handle_view_command(
     plugin: &TabsPlugin,
+    caller: &impl Host,
     context: &NativeCommandContext,
     emit_to_stdout: bool,
 ) -> Result<(), String> {
@@ -3028,15 +2989,19 @@ fn handle_view_command(
     let attachments = &plugin.attachments;
     let command = context.command.as_str();
     let arguments = &context.arguments;
-    let view_option = option_value(arguments, "view")
-        .map(|selector| resolve_view(context, &selector))
-        .transpose()?;
+    let view_option = match option_value(arguments, "view") {
+        Some(selector) => Some(resolve_view(caller, &selector).await?),
+        None => None,
+    };
+    let scope = plugin.attachment_scope(caller);
+    let env = scope.env();
     match command {
         "list-views" => {
-            let views = caller_views(context)?;
+            let views = caller_views(caller).await?;
             // Reading never creates a binding or a default view.
-            let bound = plugin
-                .with_attachment_env(context, |env| attachments.current_binding(env, client))
+            let bound = attachments
+                .current_binding(&env, client)
+                .await
                 .ok()
                 .map(|binding| binding.view_id);
             if emit_to_stdout {
@@ -3059,12 +3024,11 @@ fn handle_view_command(
         "create-view" => {
             let name = positional_skipping(arguments, &["view"], 0)
                 .ok_or_else(|| "missing required NAME argument".to_string())?;
-            require_unused_view_name(context, &name, None)?;
+            require_unused_view_name(caller, &name, None).await?;
             let copy = has_flag(arguments, "copy");
-            let view = plugin
-                .with_attachment_env(context, |env| {
-                    attachments.create_view(env, client, &name, copy)
-                })
+            let view = attachments
+                .create_view(&env, client, &name, copy)
+                .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
                 println!("created tab view {} ({})", view.name, view.view_id);
@@ -3074,9 +3038,10 @@ fn handle_view_command(
         "switch-view" => {
             let selector = positional_skipping(arguments, &["view"], 0)
                 .ok_or_else(|| "missing required VIEW argument".to_string())?;
-            let view_id = resolve_view(context, &selector)?;
-            plugin
-                .with_attachment_env(context, |env| attachments.switch_view(env, client, view_id))
+            let view_id = resolve_view(caller, &selector).await?;
+            attachments
+                .switch_view(&env, client, view_id)
+                .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
                 println!("switched to tab view {view_id}");
@@ -3089,17 +3054,17 @@ fn handle_view_command(
             let target = match view_option {
                 Some(view) => view,
                 None => {
-                    plugin
-                        .with_attachment_env(context, |env| attachments.caller_view(env, client))
+                    attachments
+                        .caller_view(&env, client)
+                        .await
                         .map_err(|error| view_command_error(command, error, "invalid tab view"))?
                         .1
                 }
             };
-            require_unused_view_name(context, &name, Some(target))?;
-            plugin
-                .with_attachment_env(context, |env| {
-                    attachments.rename_view(env, client, Some(target), &name)
-                })
+            require_unused_view_name(caller, &name, Some(target)).await?;
+            attachments
+                .rename_view(&env, client, Some(target), &name)
+                .await
                 .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
             if emit_to_stdout {
                 println!("renamed tab view {target} to {name}");
@@ -3107,15 +3072,13 @@ fn handle_view_command(
             Ok(())
         }
         "delete-view" | "set-default-view" => {
-            let target = positional_skipping(arguments, &["view"], 0)
-                .map(|selector| resolve_view(context, &selector))
-                .transpose()?
-                .or(view_option);
+            let target = match positional_skipping(arguments, &["view"], 0) {
+                Some(selector) => Some(resolve_view(caller, &selector).await?),
+                None => view_option,
+            };
             if command == "delete-view" {
-                let default = plugin
-                    .with_attachment_env(context, |env| {
-                        attachments.delete_view(env, client, target)
-                    })
+                let default = attachments.delete_view(&env, client, target)
+                .await
                     .map_err(|error| {
                         view_command_error(
                             command,
@@ -3129,10 +3092,9 @@ fn handle_view_command(
                     );
                 }
             } else {
-                let ack = plugin
-                    .with_attachment_env(context, |env| {
-                        attachments.set_default_view(env, client, target)
-                    })
+                let ack = attachments
+                    .set_default_view(&env, client, target)
+                    .await
                     .map_err(|error| view_command_error(command, error, "invalid tab view"))?;
                 if emit_to_stdout {
                     println!("tab view {} is now the default", ack.view_id);
@@ -3152,14 +3114,14 @@ fn handle_view_command(
             let tab = match option_value(arguments, "tab") {
                 Some(tab) => Uuid::parse_str(&tab)
                     .map_err(|error| format!("invalid tab id '{tab}': {error}"))?,
-                None => current_context(context)?
+                None => current_context(caller)
+                    .await?
                     .map(|tab| tab.id)
                     .ok_or_else(|| "no current tab; pass --tab TAB_ID".to_string())?,
             };
-            plugin
-                .with_attachment_env(context, |env| {
-                    attachments.set_label(env, client, tab, label.as_deref())
-                })
+            attachments
+                .set_label(&env, client, tab, label.as_deref())
+                .await
                 .map_err(|error| {
                     view_command_error(command, error, "the tab is not in this tab view")
                 })?;
@@ -3190,17 +3152,13 @@ enum PersonalAction {
 
 /// Select `context_id` for the invoking client wherever it lives, switching
 /// workspace when needed, through the workspaces authority.
-fn activate_tab_anywhere(
-    caller: &(impl ServiceCaller + Sync),
-    context_id: Uuid,
-) -> Result<(), String> {
+async fn activate_tab_anywhere(caller: &impl Host, context_id: Uuid) -> Result<(), String> {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_activation_v1::client::activate_tab(
-            &mut client,
-            context_id,
-        ),
+    bmux_workspaces_plugin_api::workspaces_activation_v1::client::activate_tab(
+        &mut client,
+        context_id,
     )
+    .await
     .map_err(|error| typed_service_error("workspaces-activation-v1/activate-tab", error))?
     .map(|_| ())
     .map_err(|error| format!("activating the tab failed: {error:?}"))
@@ -3224,15 +3182,14 @@ fn context_workspace_id(context: &ContextSummary) -> Uuid {
     Uuid::parse_str(attribute).unwrap_or_else(|_| Uuid::nil())
 }
 
-fn workspace_names(caller: &(impl ServiceCaller + Sync)) -> BTreeMap<Uuid, String> {
+async fn workspace_names(caller: &impl Host) -> BTreeMap<Uuid, String> {
     let mut client = dispatch_client(caller);
-    bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client),
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(|workspace| (workspace.id, workspace.name))
-    .collect()
+    bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|workspace| (workspace.id, workspace.name))
+        .collect()
 }
 
 /// Which tab, if any, a tab listing marks `active`.
@@ -3246,14 +3203,13 @@ enum ActiveMarking {
     Unmarked,
 }
 
-fn list_tabs(
-    caller: &(impl HostRuntimeApi + Sync),
-    runtime_state: &TabRuntimeStateHandle,
+async fn list_tabs(
+    caller: &impl Host,
     session_filter: Option<&str>,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
-    let contexts = list_contexts(caller)?;
-    let contexts = order_contexts_for_navigation(caller, runtime_state, contexts)?;
+    let contexts = list_contexts(caller).await?;
+    let contexts = order_contexts_for_navigation(caller, contexts).await?;
     let selected = if let Some(filter) = session_filter {
         let selector = parse_selector(filter)?;
         contexts
@@ -3264,11 +3220,11 @@ fn list_tabs(
         contexts
     };
     let current_context = match marking {
-        ActiveMarking::Caller => caller_current_tab(caller, &selected)?,
+        ActiveMarking::Caller => caller_current_tab(caller, &selected).await?,
         ActiveMarking::Unmarked => None,
     };
 
-    let workspace_names = workspace_names(caller);
+    let workspace_names = workspace_names(caller).await;
     Ok(selected
         .into_iter()
         .enumerate()
@@ -3291,37 +3247,21 @@ fn list_tabs(
         .collect())
 }
 
-/// Publish the tab status on a blocking worker, off the observer's task.
-/// `false` when teardown already closed the worker's scope: the observer
-/// stops, as it does when cancelled.
-async fn publish_on_worker(
-    worker: &bmux_plugin_sdk::HostAsyncHandle,
-    shared: &TabsSharedState,
-    board: &Arc<Mutex<status::StatusBoard>>,
-) -> std::result::Result<bool, String> {
-    let shared = shared.clone();
-    let board = Arc::clone(board);
-    Ok(worker
-        .run_blocking(move || publish_tab_status(&shared, &board))
-        .await?
-        .is_some())
-}
-
 /// Follow pane signals and publish each tab's status once a second when it
-/// changed (`tabs-status`).
+/// changed (`tabs-status`). Without an in-process bus there is nothing to
+/// follow or publish to, and the observer is not started.
 fn spawn_status_observer(
-    async_handle: &bmux_plugin_sdk::HostAsyncHandle,
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
     shared: TabsSharedState,
     board: StatusBoardHandle,
-) -> std::result::Result<(), PluginCommandError> {
+) -> author::Result<()> {
     use bmux_pane_runtime_plugin_api::pane_runtime_events::{self, PaneEvent};
     use bmux_pane_runtime_plugin_api::pane_runtime_terminal_events::{self, TerminalEvent};
-    let worker = async_handle.clone();
-    async_handle
+    let Some(bus) = tab_events(&shared.runtime_state) else {
+        return Ok(());
+    };
+    tasks
         .spawn_background("tabs-status-observer", move |mut cancellation| async move {
-            let Some(bus) = tab_events(&shared.runtime_state) else {
-                return Ok(());
-            };
             let terminal_kind = pane_runtime_terminal_events::EVENT_KIND;
             let pane_kind = pane_runtime_events::EVENT_KIND;
             let agents_kind = bmux_agents_plugin_api::agent_states::STATE_KIND;
@@ -3338,8 +3278,7 @@ fn spawn_status_observer(
             let mut dirty = false;
             loop {
                 switchy_async::select! {
-                    // Deactivation writes what changed since the last write:
-                    // the task scope refuses blocking work once cancelled.
+                    // Deactivation writes what changed since the last write.
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<TerminalEvent>(&terminal_kind), if terminal.is_none() => {
                         terminal = ready.ok();
@@ -3365,9 +3304,7 @@ fn spawn_status_observer(
                             board.set_agents(&snapshot);
                         }
                         // Agent states change at their own pace: show them now.
-                        if !publish_on_worker(&worker, &shared, &board).await? {
-                            return Ok(());
-                        }
+                        publish_tab_status(&shared, &board).await;
                     }
                     // Events only say a pane may have changed: the status
                     // reads each pane's retained signals, so missing some
@@ -3392,19 +3329,15 @@ fn spawn_status_observer(
                     },
                     _ = refresh.tick(), if dirty => {
                         dirty = false;
-                        if !publish_on_worker(&worker, &shared, &board).await? {
-                            return Ok(());
-                        }
+                        publish_tab_status(&shared, &board).await;
                     }
                     _ = tick.tick() => {
-                        if !publish_on_worker(&worker, &shared, &board).await? {
-                            return Ok(());
-                        }
+                        publish_tab_status(&shared, &board).await;
                     }
                 }
             }
         })
-        .map_err(PluginCommandError::failed)
+        .map_err(author::Error::failed)
 }
 
 /// Whether the agents channel changed (`false` once it closed); pending
@@ -3423,11 +3356,10 @@ async fn agents_changed<T: Send + Sync>(
 /// also retires detached or disconnected attachments and picks up selection
 /// changes that announce no event.
 fn spawn_attachment_refresher(
-    async_handle: &bmux_plugin_sdk::HostAsyncHandle,
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
     shared: TabsSharedState,
-) -> std::result::Result<(), PluginCommandError> {
-    let worker = async_handle.clone();
-    async_handle
+) -> author::Result<()> {
+    tasks
         .spawn_background(
             "tabs-personal-attachments",
             move |mut cancellation| async move {
@@ -3439,52 +3371,25 @@ fn spawn_attachment_refresher(
                         _ = tick.tick() => {}
                         () = shared.attachments.woken() => {}
                     }
-                    let shared = shared.clone();
-                    // Teardown refused the step: a normal stop, as on cancellation.
-                    if worker
-                        .run_blocking(move || refresh_attachments(&shared))
-                        .await?
-                        .is_none()
-                    {
-                        return Ok(());
-                    }
+                    refresh_attachments(&shared).await;
                 }
             },
         )
-        .map_err(PluginCommandError::failed)
+        .map_err(author::Error::failed)
 }
 
-fn refresh_attachments(shared: &TabsSharedState) {
-    let failures = with_shared_attachment_env(shared, |env| shared.attachments.refresh(env));
-    for failure in failures {
+async fn refresh_attachments(shared: &TabsSharedState) {
+    let scope = AttachmentScope::new(&shared.caller, tab_states(&shared.runtime_state));
+    for failure in shared.attachments.refresh(&scope.env()).await {
         switchy_log::warn!(%failure, "personal view projection not delivered");
     }
-}
-
-/// The attachment environment of a background task (no invocation).
-fn with_shared_attachment_env<T>(
-    shared: &TabsSharedState,
-    operation: impl FnOnce(&personal_views::attachments::Env<'_, TypedServiceCaller>) -> T,
-) -> T {
-    let states = tab_states(&shared.runtime_state);
-    let sink = personal_views::attachments::host_wire_sink(&states);
-    let host = personal_views::attachments::RegistryHost(&states);
-    let selection = ContextsClientSelection(shared.caller.as_ref());
-    operation(&personal_views::attachments::Env {
-        caller: shared.caller.as_ref(),
-        states: Some(&states),
-        host: &host,
-        selection: &selection,
-        sink: sink.as_deref(),
-        now_ms: status::now_ms(),
-    })
 }
 
 /// Every tab with its session's panes, as the pane runtime lists them; an
 /// error when any part of the listing failed, so that a failed listing is
 /// never taken for tabs or panes that are gone.
-fn tab_panes(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<status::TabPanes>, String> {
-    let contexts = list_contexts(caller)?;
+async fn tab_panes(caller: &impl Host) -> Result<Vec<status::TabPanes>, String> {
+    let contexts = list_contexts(caller).await?;
     let mut sessions = std::collections::BTreeMap::new();
     let mut tabs = Vec::with_capacity(contexts.len());
     for context in contexts {
@@ -3498,7 +3403,8 @@ fn tab_panes(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<status::TabPane
         let panes = match sessions.entry(session_id) {
             std::collections::btree_map::Entry::Occupied(panes) => panes.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                list_panes(caller, Some(session_id))?
+                list_panes(caller, Some(session_id))
+                    .await?
                     .panes
                     .into_iter()
                     .map(|pane| status::PaneInfo {
@@ -3520,25 +3426,32 @@ fn tab_panes(caller: &(impl ServiceCaller + Sync)) -> Result<Vec<status::TabPane
 
 /// The attention book saved in this plugin's storage, or why it could not
 /// be read (to try again later).
-fn load_attention(caller: &(impl ServiceCaller + Sync)) -> Result<attention::Loaded, String> {
+async fn load_attention(caller: &impl Host) -> Result<attention::Loaded, String> {
     let key = bmux_plugin_sdk::StorageKey::new(attention::STORAGE_KEY)
         .map_err(|error| error.to_string())?;
-    caller
-        .storage_get(&bmux_plugin_sdk::StorageGetRequest::new(key))
-        .map(|response| attention::Loaded::from_bytes(response.value.as_deref()))
-        .map_err(|error| error.to_string())
+    storage(caller, move |caller| {
+        caller
+            .storage_get(&bmux_plugin_sdk::StorageGetRequest::new(key))
+            .map(|response| attention::Loaded::from_bytes(response.value.as_deref()))
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Save the attention book's `bytes` in this plugin's storage; returns
 /// whether it was saved (a failure is logged).
-fn save_attention(caller: &(impl ServiceCaller + Sync), bytes: Vec<u8>) -> bool {
-    let saved = bmux_plugin_sdk::StorageKey::new(attention::STORAGE_KEY)
-        .map_err(|error| error.to_string())
-        .and_then(|key| {
-            caller
-                .storage_set(&bmux_plugin_sdk::StorageSetRequest::new(key, bytes))
-                .map_err(|error| error.to_string())
-        });
+async fn save_attention(caller: &impl Host, bytes: Vec<u8>) -> bool {
+    let saved = match bmux_plugin_sdk::StorageKey::new(attention::STORAGE_KEY) {
+        Ok(key) => {
+            storage(caller, move |caller| {
+                caller
+                    .storage_set(&bmux_plugin_sdk::StorageSetRequest::new(key, bytes))
+                    .map_err(|error| error.to_string())
+            })
+            .await
+        }
+        Err(error) => Err(error.to_string()),
+    };
     if let Err(error) = &saved {
         switchy_log::warn!(%error, "tabs attention not saved; retrying");
     }
@@ -3547,8 +3460,8 @@ fn save_attention(caller: &(impl ServiceCaller + Sync), bytes: Vec<u8>) -> bool 
 
 /// Write the attention book when a write is due (or now, with `flush`),
 /// outside the board's lock.
-fn save_attention_if_due(
-    caller: &(impl ServiceCaller + Sync),
+async fn save_attention_if_due(
+    caller: &impl Host,
     board: &Mutex<status::StatusBoard>,
     now_ms: u64,
     flush: bool,
@@ -3560,7 +3473,7 @@ fn save_attention_if_due(
     else {
         return;
     };
-    let written = save_attention(caller, bytes.clone());
+    let written = save_attention(caller, bytes.clone()).await;
     if let Ok(mut board) = board.lock() {
         board.attention_written(bytes, written);
     }
@@ -3572,26 +3485,25 @@ fn save_attention_if_due(
 /// Without the clients plugin's presence, every client's selected tab
 /// counts (as before terminal focus was known); without the clients plugin
 /// at all, the current tab does.
-fn looked_at_tabs(caller: &(impl ServiceCaller + Sync)) -> std::collections::HashSet<Uuid> {
+async fn looked_at_tabs(caller: &impl Host) -> std::collections::HashSet<Uuid> {
     let mut client = dispatch_client(caller);
-    if let Ok(clients) = bmux_plugin::block_on_typed_dispatch(
-        bmux_clients_plugin_api::clients_presence_state_v1::client::list_presence(&mut client),
-    ) {
+    if let Ok(clients) =
+        bmux_clients_plugin_api::clients_presence_state_v1::client::list_presence(&mut client).await
+    {
         return clients
             .into_iter()
             .filter(|client| client.terminal_focused)
             .filter_map(|client| client.selected_context_id)
             .collect();
     }
-    if let Ok(clients) =
-        bmux_plugin::block_on_typed_dispatch(api_clients_state::client::list_clients(&mut client))
-    {
+    if let Ok(clients) = api_clients_state::client::list_clients(&mut client).await {
         return clients
             .into_iter()
             .filter_map(|client| client.selected_context_id)
             .collect();
     }
     current_context(caller)
+        .await
         .ok()
         .flatten()
         .map(|context| context.id)
@@ -3604,14 +3516,15 @@ static TAB_STATUS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// Read the saved attention book when the board has not yet; `None` when
 /// it has, or when reading failed (tried again on the next publish, and
 /// nothing is written until it is read).
-fn attention_to_load(
-    caller: &(impl ServiceCaller + Sync),
+async fn attention_to_load(
+    caller: &impl Host,
     board: &Mutex<status::StatusBoard>,
 ) -> Option<attention::Loaded> {
     if !board.lock().is_ok_and(|board| board.attention_unloaded()) {
         return None;
     }
     load_attention(caller)
+        .await
         .inspect_err(|error| switchy_log::warn!(%error, "tabs attention not loaded yet; retrying"))
         .ok()
         .inspect(|loaded| {
@@ -3621,11 +3534,11 @@ fn attention_to_load(
         })
 }
 
-fn publish_tab_status(shared: &TabsSharedState, board: &Mutex<status::StatusBoard>) {
-    let caller = shared.caller.as_ref();
+async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle) {
+    let caller = &shared.caller;
     // Everything the board needs from other plugins is read before it is
     // locked.
-    let tabs = match tab_panes(caller) {
+    let tabs = match tab_panes(caller).await {
         Ok(tabs) => tabs,
         Err(error) => {
             // Taking a failed listing for no tabs would forget them all.
@@ -3633,23 +3546,41 @@ fn publish_tab_status(shared: &TabsSharedState, board: &Mutex<status::StatusBoar
             return;
         }
     };
-    let signals = pane_signals(caller);
-    let looked_at = looked_at_tabs(caller);
-    let loaded = attention_to_load(caller, board);
+    let signals = pane_signals(caller).await;
+    let looked_at = looked_at_tabs(caller).await;
+    let loaded = attention_to_load(caller, board).await;
     let failed_clears =
         attention::FailedClears::parse(shared.settings.as_ref()).unwrap_or_default();
 
     let now_ms = status::now_ms();
-    let Ok(mut locked) = board.lock() else {
-        return;
+    // Building the statuses probes git in the focused panes' directories:
+    // child processes, on the blocking pool.
+    let built = {
+        let board = Arc::clone(board);
+        author::blocking("bmux.tabs.status", move || {
+            let mut locked = board.lock().ok()?;
+            if let Some(loaded) = loaded {
+                locked.load_attention(loaded);
+            }
+            locked.set_failed_clears(failed_clears);
+            locked.apply_signals(&signals, now_ms);
+            let statuses = locked.build(&tabs, &looked_at, now_ms, &mut status::git_status);
+            let bells = locked.changed_bells(&tabs);
+            let changed = locked.changed(&statuses);
+            drop(locked);
+            Some((statuses, bells, changed))
+        })
+        .await
     };
-    if let Some(loaded) = loaded {
-        locked.load_attention(loaded);
-    }
-    locked.set_failed_clears(failed_clears);
-    locked.apply_signals(&signals, now_ms);
-    let statuses = locked.build(&tabs, &looked_at, now_ms, &mut status::git_status);
-    if let Some(bells) = locked.changed_bells(&tabs)
+    let (statuses, bells, changed) = match built {
+        Ok(Some(built)) => built,
+        Ok(None) => return,
+        Err(error) => {
+            switchy_log::debug!(%error, "tabs status skipped");
+            return;
+        }
+    };
+    if let Some(bells) = bells
         && let Some(events) = tab_events(&shared.runtime_state)
     {
         let _ = events.publish_state(
@@ -3661,9 +3592,7 @@ fn publish_tab_status(shared: &TabsSharedState, board: &Mutex<status::StatusBoar
             },
         );
     }
-    let changed = locked.changed(&statuses);
-    drop(locked);
-    save_attention_if_due(caller, board, now_ms, false);
+    save_attention_if_due(caller, board, now_ms, false).await;
     if !changed {
         return;
     }
@@ -3701,11 +3630,8 @@ static TAB_LIST_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 ///
 /// The snapshot reaches every client, so no entry is marked `active`
 /// ([`ActiveMarking::Unmarked`]), whichever client triggered the publish.
-fn publish_tab_list_snapshot(
-    caller: &(impl HostRuntimeApi + Sync),
-    runtime_state: &TabRuntimeStateHandle,
-) {
-    let Ok(entries) = list_tabs(caller, runtime_state, None, ActiveMarking::Unmarked) else {
+async fn publish_tab_list_snapshot(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
+    let Ok(entries) = list_tabs(caller, None, ActiveMarking::Unmarked).await else {
         return;
     };
     publish_tab_list_entries(runtime_state, entries);
@@ -3743,31 +3669,33 @@ fn publish_tab_list_entries(runtime_state: &TabRuntimeStateHandle, entries: Vec<
 /// creation order should recreate their contexts after reset.
 ///
 /// Returns the count of contexts written to the new order.
-fn reset_tab_order(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn reset_tab_order(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
 ) -> Result<usize, String> {
-    let _mutation = TAB_ORDER_MUTATION.lock()?;
-    let contexts = list_contexts_in_active_workspace(caller)?;
+    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let contexts = list_contexts_in_active_workspace(caller).await?;
     let mut ids: Vec<Uuid> = contexts.iter().map(|context| context.id).collect();
     ids.sort_by_key(switchy_uuid::Uuid::as_u128);
-    set_stored_tab_order_ids_for_workspace(
+    let count = ids.len();
+    store_tab_order(
         &tab_states(runtime_state),
         caller,
-        active_workspace_id(caller),
-        &ids,
-    )?;
-    publish_tab_list_snapshot(caller, runtime_state);
-    Ok(ids.len())
+        active_workspace_id(caller).await,
+        ids,
+    )
+    .await?;
+    publish_tab_list_snapshot(caller, runtime_state).await;
+    Ok(count)
 }
 
-fn active_workspace_attribute(caller: &(impl ServiceCaller + Sync)) -> String {
+async fn active_workspace_attribute(caller: &impl Host) -> String {
     let mut client = dispatch_client(caller);
-    let workspace = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client),
-    )
-    .ok()
-    .flatten();
+    let workspace =
+        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
+            .await
+            .ok()
+            .flatten();
     workspace.map_or_else(
         || "default".to_string(),
         |workspace| {
@@ -3781,37 +3709,39 @@ fn active_workspace_attribute(caller: &(impl ServiceCaller + Sync)) -> String {
 }
 
 #[cfg(test)]
-fn create_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn create_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
 ) -> Result<TabAck, String> {
-    create_tab_with_settings(caller, runtime_state, name, None, None)
+    create_tab_with_settings(caller, runtime_state, name, None, None).await
 }
 
 /// The creating attachment's bound view, with the owner it was bound for.
 type BoundView = Option<(personal_views::Owner, Uuid)>;
 
-fn create_tab_with_settings(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn create_tab_with_settings(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
     settings: Option<&bmux_toml::Value>,
     bound: BoundView,
 ) -> Result<TabAck, String> {
     let policy = cwd::CwdSettings::parse(settings)?.new_tab;
-    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound)
+    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound).await
 }
 
-fn create_tab_with_policy(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn create_tab_with_policy(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
 ) -> Result<TabAck, String> {
-    create_tab_joining_view(caller, runtime_state, name, policy, source, bound).map(|(ack, _)| ack)
+    create_tab_joining_view(caller, runtime_state, name, policy, source, bound)
+        .await
+        .map(|(ack, _)| ack)
 }
 
 /// Create a tab, then add it to the creating attachment's bound view (or,
@@ -3821,40 +3751,40 @@ fn create_tab_with_policy(
 /// logged and returned beside the successful acknowledgement, never as a
 /// failed creation: the tab keeps running and stays discoverable. A retry of
 /// the view update finds the existing member instead of duplicating it.
-fn create_tab_joining_view(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn create_tab_joining_view(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
 ) -> Result<(TabAck, Result<personal_views::CreatedTabJoin, String>), String> {
-    let contexts = list_contexts_in_active_workspace(caller)?;
+    let contexts = list_contexts_in_active_workspace(caller).await?;
     seed_known_contexts(runtime_state, &contexts);
     let resolved_name = name.or_else(|| Some(next_default_tab_name_for_contexts(&contexts)));
     let mut attributes = BTreeMap::new();
-    attributes.insert("workspace".to_string(), active_workspace_attribute(caller));
+    attributes.insert(
+        "workspace".to_string(),
+        active_workspace_attribute(caller).await,
+    );
     let context = if *policy == cwd::DirectoryPolicy::RuntimeDefault {
-        create_context(caller, resolved_name, attributes)?
+        create_context(caller, resolved_name, attributes).await?
     } else {
         // Without a captured attachment-local pane, source-pane must take its
         // configured fallback, never borrow another attachment's global focus.
         let options = if let Some((session, pane)) = source {
-            cwd::resolve_split_options(caller, policy, session, Some(pane))?
+            cwd::resolve_split_options(caller, policy, session, Some(pane)).await?
         } else {
-            cwd::resolve_without_source(caller, policy, || resolve_session_id(caller, None))?
+            cwd::resolve_without_source(caller, policy, || resolve_session_id(caller, None)).await?
         };
         let mut client = dispatch_client(caller);
-        let ack = bmux_plugin::block_on_typed_dispatch(
-            bmux_contexts_plugin_api::contexts_spawn_v1::client::create_context(
-                &mut client,
-                resolved_name.clone(),
-                attributes.clone(),
-                bmux_contexts_plugin_api::contexts_spawn_v1::InitialShellOptions {
-                    cwd: options.cwd,
-                },
-            ),
+        let ack = bmux_contexts_plugin_api::contexts_spawn_v1::client::create_context(
+            &mut client,
+            resolved_name.clone(),
+            attributes.clone(),
+            bmux_contexts_plugin_api::contexts_spawn_v1::InitialShellOptions { cwd: options.cwd },
         )
+        .await
         .map_err(|error| typed_service_error("contexts-spawn-v1/create-context", error))?
         .map_err(|error| format!("fresh context creation failed: {error:?}"))?;
         ContextSummary {
@@ -3870,17 +3800,19 @@ fn create_tab_joining_view(
         caller,
         context_workspace_id(&context),
         context_id,
-    )?;
-    publish_tab_list_snapshot(caller, runtime_state);
+    )
+    .await?;
+    publish_tab_list_snapshot(caller, runtime_state).await;
     let joined = personal_views::join_created_tab_for_caller(
         caller,
-        &tab_states(runtime_state),
+        tab_states(runtime_state),
         context_id,
         context_workspace_id(&context),
         bound,
-    );
+    )
+    .await;
     if let Err(error) = &joined {
-        log_tab_rename_error(caller, format!("tab {context_id} created; {error}"));
+        log_tab_rename_error(caller, format!("tab {context_id} created; {error}")).await;
     }
     Ok((
         TabAck {
@@ -3899,44 +3831,46 @@ fn normalize_tab_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn rename_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn rename_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     name: &str,
 ) -> Result<TabAck, String> {
     let name = normalize_tab_name(name)?;
-    let contexts = list_contexts_in_active_workspace(caller)?;
-    let context_id = caller_current_tab(caller, &contexts)?
+    let contexts = list_contexts_in_active_workspace(caller).await?;
+    let context_id = caller_current_tab(caller, &contexts)
+        .await?
         .ok_or_else(|| "no current tab to rename".to_string())?;
-    rename_tab_context(caller, runtime_state, context_id, name)
+    rename_tab_context(caller, runtime_state, context_id, name).await
 }
 
 /// Rename a specific tab by id, regardless of which tab is current.
-fn rename_tab_by_id(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn rename_tab_by_id(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     id: Uuid,
     name: &str,
 ) -> Result<TabAck, String> {
     let name = normalize_tab_name(name)?;
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(caller).await?;
     if !contexts.iter().any(|context| context.id == id) {
         return Err(format!("unknown tab {id}"));
     }
-    rename_tab_context(caller, runtime_state, id, name)
+    rename_tab_context(caller, runtime_state, id, name).await
 }
 
 /// Shared rename tail: apply the context rename, refresh the local cache, and
 /// republish the tab list so subscribers (the attach tab bar) see the change.
-fn rename_tab_context(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn rename_tab_context(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     context_id: Uuid,
     name: String,
 ) -> Result<TabAck, String> {
-    let renamed_id = rename_context(caller, context_selector_by_id(context_id), name.clone())?;
+    let renamed_id =
+        rename_context(caller, context_selector_by_id(context_id), name.clone()).await?;
     cache_known_context(runtime_state, renamed_id, Some(name));
-    publish_tab_list_snapshot(caller, runtime_state);
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck {
         ok: true,
         id: Some(renamed_id.to_string()),
@@ -3944,11 +3878,9 @@ fn rename_tab_context(
 }
 
 /// The invoking client's current tab, as `(id, label)`.
-fn current_tab(
-    caller: &(impl HostRuntimeApi + Sync),
-    runtime_state: &TabRuntimeStateHandle,
-) -> Result<Option<(Uuid, String)>, String> {
-    list_tabs(caller, runtime_state, None, ActiveMarking::Caller)?
+async fn current_tab(caller: &impl Host) -> Result<Option<(Uuid, String)>, String> {
+    list_tabs(caller, None, ActiveMarking::Caller)
+        .await?
         .into_iter()
         .find(|tab| tab.active)
         .map(|tab| {
@@ -4012,12 +3944,19 @@ fn rename_tab_by_id_action(id: Uuid, name: &str) -> String {
     format!("plugin:bmux.tabs:rename-tab-by-id --id {id} --name {quoted}")
 }
 
-fn log_tab_rename_error(context: &impl HostRuntimeApi, message: String) {
-    let _ = context.log_write(&LogWriteRequest {
-        level: LogWriteLevel::Warn,
-        message,
-        target: Some("bmux.tabs".to_string()),
-    });
+/// Write a warning to the host log, on the blocking pool; a failed write is
+/// dropped.
+async fn log_tab_rename_error(caller: &impl Host, message: String) {
+    let _ = storage(caller, move |caller| {
+        caller
+            .log_write(&LogWriteRequest {
+                level: LogWriteLevel::Warn,
+                message,
+                target: Some("bmux.tabs".to_string()),
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await;
 }
 
 fn next_default_tab_name_for_contexts(contexts: &[ContextSummary]) -> String {
@@ -4034,36 +3973,36 @@ fn next_default_tab_name_for_contexts(contexts: &[ContextSummary]) -> String {
     }
 }
 
-fn kill_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn kill_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     selector: ContextSelector,
     force_local: bool,
 ) -> Result<TabAck, String> {
-    let context_id = close_context(caller, selector, force_local)?;
-    publish_tab_list_snapshot(caller, runtime_state);
+    let context_id = close_context(caller, selector, force_local).await?;
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck {
         ok: true,
         id: Some(context_id.to_string()),
     })
 }
 
-fn kill_all_tabs(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn kill_all_tabs(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     force_local: bool,
 ) -> Result<TabAck, String> {
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(caller).await?;
     for context in contexts {
-        close_context(caller, context_selector_by_id(context.id), force_local)?;
+        close_context(caller, context_selector_by_id(context.id), force_local).await?;
     }
-    publish_tab_list_snapshot(caller, runtime_state);
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck { ok: true, id: None })
 }
 
 #[allow(clippy::needless_pass_by_value)] // Plugin command dispatch passes owned selector from deserialized request
-fn switch_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn switch_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     selector: ContextSelector,
     last_selected_by_client: &LastSelectedByClient,
@@ -4071,9 +4010,9 @@ fn switch_tab(
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
-    let contexts = list_contexts_in_active_workspace(caller)?;
+    let contexts = list_contexts_in_active_workspace(caller).await?;
     let context_list_us = list_started.elapsed().as_micros();
-    let contexts = order_contexts_for_navigation(caller, runtime_state, contexts)?;
+    let contexts = order_contexts_for_navigation(caller, contexts).await?;
     switch_tab_with_contexts(
         caller,
         runtime_state,
@@ -4086,10 +4025,11 @@ fn switch_tab(
             total_started,
         },
     )
+    .await
 }
 
-fn switch_tab_with_contexts(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn switch_tab_with_contexts(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     selector: &ContextSelector,
     last_selected_by_client: &LastSelectedByClient,
@@ -4098,11 +4038,11 @@ fn switch_tab_with_contexts(
     timing: SwitchTabTiming,
 ) -> Result<TabAck, String> {
     let resolve_started = Instant::now();
-    let previous_context = caller_current_tab(caller, contexts)?;
+    let previous_context = caller_current_tab(caller, contexts).await?;
     let context_id = resolve_context_id_from_contexts(contexts, selector)?;
     let resolve_us = resolve_started.elapsed().as_micros();
     let select_started = Instant::now();
-    select_context(caller, context_selector_by_id(context_id))?;
+    select_context(caller, context_selector_by_id(context_id)).await?;
     let context_select_us = select_started.elapsed().as_micros();
     let remember_started = Instant::now();
     // Crossing a workspace boundary must not replace either workspace's
@@ -4121,7 +4061,7 @@ fn switch_tab_with_contexts(
     }
     let remember_us = remember_started.elapsed().as_micros();
     let publish_started = Instant::now();
-    publish_tab_list_snapshot(caller, runtime_state);
+    publish_tab_list_snapshot(caller, runtime_state).await;
     let publish_us = publish_started.elapsed().as_micros();
     emit_attach_phase_timing(&serde_json::json!({
         "phase": "tabs.switch_tab",
@@ -4141,8 +4081,8 @@ fn switch_tab_with_contexts(
     })
 }
 
-fn move_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn move_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     source: Uuid,
     target: Uuid,
@@ -4155,7 +4095,7 @@ fn move_tab(
         });
     }
 
-    let contexts = list_contexts_in_active_workspace(caller)?;
+    let contexts = list_contexts_in_active_workspace(caller).await?;
     let live_ids = contexts
         .iter()
         .map(|context| context.id)
@@ -4167,10 +4107,9 @@ fn move_tab(
         return Err(format!("target tab context not found: {target}"));
     }
 
-    let _mutation = TAB_ORDER_MUTATION.lock()?;
-    let mut order_ids =
-        get_stored_tab_order_ids_for_workspace(caller, active_workspace_id(caller))?;
-    for id in resolve_tab_order_ids(caller, runtime_state, &contexts)? {
+    let _mutation = TAB_ORDER_MUTATION.lock().await?;
+    let mut order_ids = stored_tab_order(caller, active_workspace_id(caller).await).await?;
+    for id in resolve_tab_order_ids(caller, &contexts).await? {
         if !order_ids.contains(&id) {
             order_ids.push(id);
         }
@@ -4188,13 +4127,14 @@ fn move_tab(
     };
     order_ids.insert(insert_index.min(order_ids.len()), source_id);
 
-    set_stored_tab_order_ids_for_workspace(
+    store_tab_order(
         &tab_states(runtime_state),
         caller,
-        active_workspace_id(caller),
-        &order_ids,
-    )?;
-    publish_tab_list_snapshot(caller, runtime_state);
+        active_workspace_id(caller).await,
+        order_ids,
+    )
+    .await?;
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck {
         ok: true,
         id: Some(source.to_string()),
@@ -4207,10 +4147,9 @@ struct SwitchTabTiming {
     total_started: Instant,
 }
 
-/// Where navigation finds the caller's personal tab order: given the active
-/// workspace, the context ids of the caller's view arrangement of it in view
-/// order, or `None` when personal order does not apply to this caller.
-type PersonalOrder<'a> = Option<&'a dyn Fn(Uuid) -> Result<Option<Vec<Uuid>>, String>>;
+/// Where navigation finds the caller's personal tab order
+/// ([`PersonalNavigation`]); `None` walks the shared canonical order.
+type PersonalOrder<'a> = Option<&'a PersonalNavigation<'a>>;
 
 /// The tabs navigation walks in the caller's active workspace, in order.
 ///
@@ -4219,19 +4158,18 @@ type PersonalOrder<'a> = Option<&'a dyn Fn(Uuid) -> Result<Option<Vec<Uuid>>, St
 /// not walked. Without one (no attachment or principal, or a caller acting
 /// for no client) they are every tab of the workspace in the shared
 /// canonical order.
-fn navigation_contexts(
-    caller: &(impl HostRuntimeApi + Sync),
-    runtime_state: &TabRuntimeStateHandle,
+async fn navigation_contexts(
+    caller: &impl Host,
     personal: PersonalOrder<'_>,
 ) -> Result<Vec<ContextSummary>, String> {
-    let workspace = active_workspace_id(caller);
-    let contexts = filter_contexts_for_workspace(list_contexts(caller)?, workspace);
-    let Some(order) = personal
-        .map(|order| order(workspace))
-        .transpose()?
-        .flatten()
-    else {
-        return order_contexts_for_navigation(caller, runtime_state, contexts);
+    let workspace = active_workspace_id(caller).await;
+    let contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace);
+    let order = match personal {
+        Some(navigation) => navigation.order(caller, workspace).await?,
+        None => None,
+    };
+    let Some(order) = order else {
+        return order_contexts_for_navigation(caller, contexts).await;
     };
     let mut by_id = contexts
         .into_iter()
@@ -4244,8 +4182,8 @@ fn navigation_contexts(
 }
 
 #[cfg(test)]
-fn cycle_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn cycle_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     direction: TabCycleDirection,
     last_selected_by_client: &LastSelectedByClient,
@@ -4259,6 +4197,7 @@ fn cycle_tab(
         caller_client_id,
         None,
     )
+    .await
 }
 
 /// `next-tab`, `prev-tab` and `last-tab` over the caller's navigation order
@@ -4266,8 +4205,8 @@ fn cycle_tab(
 /// (for example it was removed from the view), next selects the first tab
 /// and previous the last.
 #[allow(clippy::needless_pass_by_value)] // Plugin command dispatch passes owned direction from deserialized request
-fn cycle_tab_in_order(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn cycle_tab_in_order(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     direction: TabCycleDirection,
     last_selected_by_client: &LastSelectedByClient,
@@ -4276,10 +4215,10 @@ fn cycle_tab_in_order(
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, runtime_state, personal)?;
+    let contexts = navigation_contexts(caller, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     let resolve_started = Instant::now();
-    let selected = current_context(caller)?.map(|context| context.id);
+    let selected = current_context(caller).await?.map(|context| context.id);
     let current_index =
         selected.and_then(|current| contexts.iter().position(|context| context.id == current));
     // The caller's tab is outside the order (not in its view): next and
@@ -4340,11 +4279,12 @@ fn cycle_tab_in_order(
             total_started,
         },
     )
+    .await
 }
 
 #[cfg(test)]
-fn goto_tab_by_index(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn goto_tab_by_index(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
     last_selected_by_client: &LastSelectedByClient,
@@ -4358,12 +4298,13 @@ fn goto_tab_by_index(
         caller_client_id,
         None,
     )
+    .await
 }
 
 /// `goto-tab N`: the Nth tab (1-based) of the caller's navigation order
 /// ([`navigation_contexts`]).
-fn goto_tab_in_order(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn goto_tab_in_order(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
     last_selected_by_client: &LastSelectedByClient,
@@ -4375,7 +4316,7 @@ fn goto_tab_in_order(
         return Err("tab index must be 1 or greater".to_string());
     }
     let list_started = Instant::now();
-    let contexts = navigation_contexts(caller, runtime_state, personal)?;
+    let contexts = navigation_contexts(caller, personal).await?;
     let context_list_us = list_started.elapsed().as_micros();
     if contexts.is_empty() {
         return Err("no tabs available".to_string());
@@ -4401,6 +4342,7 @@ fn goto_tab_in_order(
             total_started,
         },
     )
+    .await
 }
 
 fn on_last_tab_closed_setting(settings: Option<&bmux_toml::Value>) -> Result<&'static str, String> {
@@ -4417,22 +4359,21 @@ fn on_last_tab_closed_setting(settings: Option<&bmux_toml::Value>) -> Result<&'s
     }
 }
 
-fn kill_active_workspace(caller: &(impl ServiceCaller + Sync)) -> Result<(), String> {
+async fn kill_active_workspace(caller: &impl Host) -> Result<(), String> {
     let mut client = dispatch_client(caller);
-    let current = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client),
+    let current =
+        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
+            .await
+            .map_err(|error| typed_service_error("workspaces-state/current-workspace", error))?
+            .ok_or_else(|| "no active workspace".to_string())?;
+    let result = bmux_workspaces_plugin_api::workspaces_commands::client::kill_workspace(
+        &mut client,
+        bmux_workspaces_plugin_api::workspaces_state::WorkspaceSelector {
+            id: Some(current.id),
+            name: None,
+        },
     )
-    .map_err(|error| typed_service_error("workspaces-state/current-workspace", error))?
-    .ok_or_else(|| "no active workspace".to_string())?;
-    let result = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_commands::client::kill_workspace(
-            &mut client,
-            bmux_workspaces_plugin_api::workspaces_state::WorkspaceSelector {
-                id: Some(current.id),
-                name: None,
-            },
-        ),
-    )
+    .await
     .map_err(|error| typed_service_error("workspaces-commands/kill-workspace", error))?;
     result
         .map(|_| ())
@@ -4440,8 +4381,8 @@ fn kill_active_workspace(caller: &(impl ServiceCaller + Sync)) -> Result<(), Str
 }
 
 #[cfg(test)]
-fn close_current_tab(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn close_current_tab(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
@@ -4455,6 +4396,7 @@ fn close_current_tab(
         settings,
         None,
     )
+    .await
 }
 
 /// `close-current-tab`: close the caller's tab for everyone, first moving the
@@ -4467,18 +4409,19 @@ fn close_current_tab(
 /// last tab of its workspace for everyone, never because it was the last tab
 /// of one personal view: `"delete"` (default) also kills the workspace,
 /// `"keep_empty"` keeps it.
-fn close_current_tab_in_order(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn close_current_tab_in_order(
+    caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
     settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
-    let workspace_tabs = list_contexts_in_active_workspace(caller)?;
-    let current_id = caller_current_tab(caller, &workspace_tabs)?
+    let workspace_tabs = list_contexts_in_active_workspace(caller).await?;
+    let current_id = caller_current_tab(caller, &workspace_tabs)
+        .await?
         .ok_or_else(|| "no current tab to close".to_string())?;
-    let contexts = navigation_contexts(caller, runtime_state, personal)?;
+    let contexts = navigation_contexts(caller, personal).await?;
     let fallback_id = contexts
         .iter()
         .position(|context| context.id == current_id)
@@ -4505,15 +4448,16 @@ fn close_current_tab_in_order(
                 context_list_us: 0,
                 total_started: Instant::now(),
             },
-        );
+        )
+        .await;
     }
 
-    close_context(caller, context_selector_by_id(current_id), false)?;
+    close_context(caller, context_selector_by_id(current_id), false).await?;
     if workspace_tabs.len() == 1 && on_last_tab_closed_setting(settings)? == "delete" {
-        kill_active_workspace(caller)?;
+        kill_active_workspace(caller).await?;
     }
 
-    publish_tab_list_snapshot(caller, runtime_state);
+    publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck {
         ok: true,
         id: Some(current_id.to_string()),
@@ -4541,11 +4485,12 @@ fn resolve_context_id_from_contexts(
 /// has no current tab, and the contexts plugin rejects the query instead of
 /// borrowing another client's selection. Broadcast listings never ask (see
 /// [`ActiveMarking::Unmarked`]).
-fn caller_current_tab(
-    caller: &(impl ServiceCaller + Sync),
+async fn caller_current_tab(
+    caller: &impl Host,
     contexts: &[ContextSummary],
 ) -> Result<Option<Uuid>, String> {
-    Ok(current_context(caller)?
+    Ok(current_context(caller)
+        .await?
         .map(|context| context.id)
         .filter(|id| contexts.iter().any(|context| context.id == *id)))
 }
@@ -4558,27 +4503,29 @@ fn caller_current_tab(
 /// never written) are left untouched, so the migration is idempotent and an
 /// interrupted run simply finishes on the next activation. Nothing reads these
 /// keys as authority any more; clearing them only drops stale data.
-fn retire_global_active_marker(caller: &impl HostRuntimeApi) -> Result<(), String> {
-    for key in [RETIRED_ACTIVE_TAB_KEY, RETIRED_PREVIOUS_TAB_KEY] {
-        let stored = caller
-            .storage_get(&StorageGetRequest::new(storage_key(key)))
-            .map_err(|error| error.to_string())?
-            .value;
-        if stored.is_some_and(|value| !value.is_empty()) {
-            caller
-                .storage_set(&StorageSetRequest::new(storage_key(key), Vec::new()))
-                .map_err(|error| error.to_string())?;
+async fn retire_global_active_marker(caller: &impl Host) -> Result<(), String> {
+    storage(caller, |caller| {
+        for key in [RETIRED_ACTIVE_TAB_KEY, RETIRED_PREVIOUS_TAB_KEY] {
+            let stored = caller
+                .storage_get(&StorageGetRequest::new(storage_key(key)))
+                .map_err(|error| error.to_string())?
+                .value;
+            if stored.is_some_and(|value| !value.is_empty()) {
+                caller
+                    .storage_set(&StorageSetRequest::new(storage_key(key), Vec::new()))
+                    .map_err(|error| error.to_string())?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
-fn order_contexts_for_navigation(
-    caller: &(impl HostRuntimeApi + Sync),
-    runtime_state: &TabRuntimeStateHandle,
+async fn order_contexts_for_navigation(
+    caller: &impl Host,
     contexts: Vec<ContextSummary>,
 ) -> Result<Vec<ContextSummary>, String> {
-    let order_ids = resolve_tab_order_ids(caller, runtime_state, &contexts)?;
+    let order_ids = resolve_tab_order_ids(caller, &contexts).await?;
     let mut by_id = contexts
         .into_iter()
         .map(|context| (context.id, context))
@@ -4589,9 +4536,8 @@ fn order_contexts_for_navigation(
         .collect())
 }
 
-fn resolve_tab_order_ids(
-    caller: &impl HostRuntimeApi,
-    _runtime_state: &TabRuntimeStateHandle,
+async fn resolve_tab_order_ids(
+    caller: &impl Host,
     contexts: &[ContextSummary],
 ) -> Result<Vec<Uuid>, String> {
     // A catalog can span workspaces. Never infer its authority from the first
@@ -4606,7 +4552,7 @@ fn resolve_tab_order_ids(
     let mut ordered = Vec::with_capacity(contexts.len());
     for (workspace_id, contexts) in workspaces {
         ordered.extend(project_tab_order_ids(
-            get_stored_tab_order_ids_for_workspace(caller, workspace_id)?,
+            stored_tab_order(caller, workspace_id).await?,
             &contexts,
         ));
     }
@@ -4669,6 +4615,28 @@ fn project_tab_order_ids(mut order_ids: Vec<Uuid>, contexts: &[ContextSummary]) 
 
 fn workspace_order_storage_key(workspace_id: Uuid) -> bmux_plugin_sdk::StorageKey {
     storage_key(&format!("tabs.order.{}", workspace_id.simple()))
+}
+
+/// A workspace's stored order, read on the blocking pool.
+async fn stored_tab_order(caller: &impl Host, workspace_id: Uuid) -> Result<Vec<Uuid>, String> {
+    storage(caller, move |caller| {
+        get_stored_tab_order_ids_for_workspace(caller, workspace_id)
+    })
+    .await
+}
+
+/// Store a workspace's order, written on the blocking pool.
+async fn store_tab_order(
+    states: &Arc<bmux_plugin::PluginStateRegistry>,
+    caller: &impl Host,
+    workspace_id: Uuid,
+    order_ids: Vec<Uuid>,
+) -> Result<(), String> {
+    let states = Arc::clone(states);
+    storage(caller, move |caller| {
+        set_stored_tab_order_ids_for_workspace(&states, caller, workspace_id, &order_ids)
+    })
+    .await
 }
 
 fn get_stored_tab_order_ids_for_workspace(
@@ -4776,697 +4744,15 @@ fn encode_stored_tab_order_lines(order_ids: &[Uuid]) -> Vec<u8> {
     text.into_bytes()
 }
 
-// ── Typed service handles ────────────────────────────────────────────
-//
-// The BPDL-generated `TabsCommandsService` and `TabsStateService`
-// traits are implemented on dedicated handle structs that carry an owned
-// `TypedServiceCaller`. The byte-encoded `invoke_service` path remains
-// for consumers that don't use typed dispatch; both paths share the
-// same underlying sync helpers and the same `LastSelectedByClient` map,
-// so behaviour is identical between routes.
-
-/// Shared state backing both the typed commands handle and the byte-
-/// encoded dispatch path.
+/// What the activation's background tasks share with the plugin: the
+/// activation's host services, its settings, and the runtime state and
+/// attachments providers use too.
 #[derive(Clone)]
 struct TabsSharedState {
     settings: Option<bmux_toml::Value>,
-    caller: Arc<TypedServiceCaller>,
-    last_selected_by_client: LastSelectedByClient,
+    caller: bmux_plugin_sdk::PluginHostServices,
     runtime_state: TabRuntimeStateHandle,
     attachments: AttachmentsHandle,
-}
-
-/// Typed implementation of [`TabsCommandsService`]. Wraps a
-/// [`TypedServiceCaller`] so trait methods can drive host calls
-/// directly without a per-call [`NativeServiceContext`].
-///
-/// The caller is captured at registration and the typed trait methods carry
-/// no invocation context, so this handle acts for no client: it has no
-/// current tab and records no per-client history. Client-scoped requests
-/// reach the byte path (`invoke_service`), which carries the invoking client.
-pub struct TabsCommandsHandle {
-    shared: TabsSharedState,
-}
-
-impl bmux_tabs_plugin_api::tabs_placement_v1::TabsPlacementV1Service for TabsCommandsHandle {
-    fn place_tab<'a>(
-        &'a self,
-        context_id: Uuid,
-        workspace_id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            place_tab(
-                self.shared.caller.as_ref(),
-                &self.shared.runtime_state,
-                context_id,
-                workspace_id,
-            )
-        })
-    }
-}
-
-impl TabsCommandsHandle {
-    const fn new(shared: TabsSharedState) -> Self {
-        Self { shared }
-    }
-}
-
-/// Typed implementation of [`TabsStateService`]. Reads live pane
-/// state through the same host runtime the byte path uses.
-pub struct TabsStateHandle {
-    shared: TabsSharedState,
-}
-
-impl TabsStateHandle {
-    const fn new(shared: TabsSharedState) -> Self {
-        Self { shared }
-    }
-}
-
-#[allow(clippy::needless_pass_by_value)] // Used as a fn-pointer in `.map_err(...)`; ref-taking would require closures.
-fn map_host_error<E: ToString>(err: E) -> PaneMutationError {
-    PaneMutationError::Failed {
-        reason: err.to_string(),
-    }
-}
-
-impl TabsCommandsService for TabsCommandsHandle {
-    fn focus_pane<'a>(
-        &'a self,
-        id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<(), FocusError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let target = Selector {
-                id: Some(id),
-                name: None,
-                index: None,
-            };
-            focus_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                None,
-                Some(&target),
-                "",
-            )
-            .map(|_| ())
-            .map_err(|error| FocusError::FocusDenied { reason: error })
-        })
-    }
-
-    fn close_pane<'a>(
-        &'a self,
-        id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Result<(), CloseError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let target = Selector {
-                id: Some(id),
-                name: None,
-                index: None,
-            };
-            close_pane(&*caller, &self.shared.runtime_state, None, Some(&target))
-                .map(|_| ())
-                .map_err(|error| CloseError::CloseDenied { reason: error })
-        })
-    }
-
-    fn focus_pane_by_selector<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            focus_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                Some(&target),
-                "",
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn close_pane_by_selector<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            close_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                Some(&target),
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn close_active_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            close_pane(&*caller, &self.shared.runtime_state, session.as_ref(), None)
-                .map(|response| PaneAck {
-                    ok: true,
-                    pane_id: Some(response.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn focus_pane_in_direction<'a>(
-        &'a self,
-        session: Option<Selector>,
-        direction: PaneDirection,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let Some(focus_dir) = focus_direction_name(direction) else {
-                return Err(PaneMutationError::InvalidArgument {
-                    reason: "direction must be left/right/up/down".into(),
-                });
-            };
-            focus_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                None,
-                focus_dir,
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn split_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Option<Selector>,
-        direction: PaneDirection,
-        ratio_pct: Option<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            split_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                target.as_ref(),
-                direction,
-                ratio_pct,
-                self.shared.settings.as_ref(),
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn launch_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Option<Selector>,
-        direction: PaneDirection,
-        name: Option<String>,
-        program: String,
-        args: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            launch_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                target.as_ref(),
-                LaunchPaneRequest {
-                    direction,
-                    name,
-                    program,
-                    args,
-                    cwd: None,
-                },
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn resize_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Option<Selector>,
-        direction: PaneResizeDirection,
-        cells: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            resize_pane(
-                &*caller,
-                session.as_ref(),
-                target.as_ref(),
-                direction,
-                cells,
-            )
-            .map(|_| PaneAck {
-                ok: true,
-                pane_id: None,
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn zoom_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneZoomAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            zoom_pane(&*caller, &self.shared.runtime_state, session.as_ref())
-                .map_err(map_host_error)
-        })
-    }
-
-    fn restart_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            restart_pane(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_ref(),
-                target.as_ref(),
-            )
-            .map(|response| PaneAck {
-                ok: true,
-                pane_id: Some(response.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "Generated BPDL trait uses geometry field names x/y/w/h/z."
-    )]
-    fn create_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Option<Selector>,
-        x: Option<u16>,
-        y: Option<u16>,
-        w: Option<u16>,
-        h: Option<u16>,
-        z: Option<i32>,
-        layer: Option<String>,
-        scope: Option<String>,
-        program: Option<String>,
-        args: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            create_floating_pane(
-                &*caller,
-                session.as_ref(),
-                target.as_ref(),
-                FloatingPaneCommandOptions {
-                    origin_x: x,
-                    origin_y: y,
-                    width: w,
-                    height: h,
-                    z_index: z,
-                    layer,
-                    scope,
-                    program,
-                    args,
-                },
-            )
-            .map(|ack| PaneAck {
-                ok: true,
-                pane_id: Some(ack.pane_id),
-            })
-            .map_err(map_host_error)
-        })
-    }
-
-    fn move_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-        x: u16,
-        y: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            move_floating_pane(&*caller, session.as_ref(), &target, x, y)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn resize_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-        w: u16,
-        h: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            resize_floating_pane(&*caller, session.as_ref(), &target, w, h)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn move_active_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        direction: FloatingPaneMoveDirection,
-        cells: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            move_active_floating_pane(&*caller, session.as_ref(), direction, cells)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn resize_active_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        direction: PaneResizeDirection,
-        cells: u16,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            resize_active_floating_pane(&*caller, session.as_ref(), direction, cells)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn focus_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_floating_pane(&*caller, session.as_ref(), &target, "focus")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn raise_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_floating_pane(&*caller, session.as_ref(), &target, "raise")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn lower_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_floating_pane(&*caller, session.as_ref(), &target, "lower")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn close_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_floating_pane(&*caller, session.as_ref(), &target, "close")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn focus_next_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            focus_next_floating_pane(&*caller, session.as_ref())
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn raise_active_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_active_floating_pane(&*caller, session.as_ref(), "raise")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn lower_active_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_active_floating_pane(&*caller, session.as_ref(), "lower")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn close_active_floating_pane<'a>(
-        &'a self,
-        session: Option<Selector>,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            mutate_active_floating_pane(&*caller, session.as_ref(), "close")
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn set_floating_pane_z<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-        z: i32,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            set_floating_pane_z(&*caller, session.as_ref(), &target, z)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn set_floating_pane_layer<'a>(
-        &'a self,
-        session: Option<Selector>,
-        target: Selector,
-        layer: String,
-    ) -> Pin<Box<dyn Future<Output = Result<PaneAck, PaneMutationError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            set_floating_pane_layer(&*caller, session.as_ref(), &target, layer)
-                .map(|ack| PaneAck {
-                    ok: true,
-                    pane_id: Some(ack.pane_id),
-                })
-                .map_err(map_host_error)
-        })
-    }
-
-    fn new_tab<'a>(
-        &'a self,
-        name: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            // This handle acts for no client, so the tab joins the
-            // default view of no one: it has no caller principal.
-            create_tab_with_settings(
-                &*caller,
-                &self.shared.runtime_state,
-                name,
-                self.shared.settings.as_ref(),
-                None,
-            )
-            .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn rename_tab<'a>(
-        &'a self,
-        name: String,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            rename_tab(&*caller, &self.shared.runtime_state, &name)
-                .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn rename_tab_by_id<'a>(
-        &'a self,
-        id: Uuid,
-        name: String,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            rename_tab_by_id(&*caller, &self.shared.runtime_state, id, &name)
-                .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn kill_tab<'a>(
-        &'a self,
-        target: String,
-        force_local: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let selector = parse_selector(&target).map_err(|reason| TabError::Failed { reason })?;
-            kill_tab(&*caller, &self.shared.runtime_state, selector, force_local)
-                .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn kill_all_tabs<'a>(
-        &'a self,
-        force_local: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            kill_all_tabs(&*caller, &self.shared.runtime_state, force_local)
-                .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn switch_tab<'a>(
-        &'a self,
-        target: String,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        let last_selected = self.shared.last_selected_by_client.clone();
-        Box::pin(async move {
-            let selector = parse_selector(&target).map_err(|reason| TabError::Failed { reason })?;
-            // This handle acts for no client (see `TabsCommandsHandle`), so
-            // the switch records no previous-tab history.
-            switch_tab(
-                &*caller,
-                &self.shared.runtime_state,
-                selector,
-                &last_selected,
-                None,
-            )
-            .map_err(|reason| TabError::Failed { reason })
-        })
-    }
-
-    fn move_tab<'a>(
-        &'a self,
-        source: Uuid,
-        target: Uuid,
-        placement: TabMovePlacement,
-    ) -> Pin<Box<dyn Future<Output = Result<TabAck, TabError>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            move_tab(
-                &*caller,
-                &self.shared.runtime_state,
-                source,
-                target,
-                placement,
-            )
-            .map_err(|reason| TabError::Failed { reason })
-        })
-    }
 }
 
 /// Read the zoomed pane for `session` from the pane-runtime plugin's
@@ -5488,14 +4774,14 @@ fn zoomed_pane_id_for_session(
     snapshot.entries.get(&session)?.zoomed_pane_id
 }
 
-fn list_catalog(caller: &(impl HostRuntimeApi + Sync)) -> Result<Vec<TabEntry>, String> {
-    let contexts = list_contexts(caller)?;
-    let active = current_context(caller)?.map(|context| context.id);
+async fn list_catalog(caller: &impl Host) -> Result<Vec<TabEntry>, String> {
+    let contexts = list_contexts(caller).await?;
+    let active = current_context(caller).await?.map(|context| context.id);
     let mut client = dispatch_client(caller);
-    let workspaces = bmux_plugin::block_on_typed_dispatch(
-        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client),
-    )
-    .map_err(|error| error.to_string())?;
+    let workspaces =
+        bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+            .await
+            .map_err(|error| error.to_string())?;
     let mut remaining: BTreeMap<_, _> = contexts
         .into_iter()
         .map(|context| (context.id, context))
@@ -5507,10 +4793,7 @@ fn list_catalog(caller: &(impl HostRuntimeApi + Sync)) -> Result<Vec<TabEntry>, 
             .filter(|context| context_workspace_id(context) == workspace.id)
             .cloned()
             .collect();
-        let ids = project_tab_order_ids(
-            get_stored_tab_order_ids_for_workspace(caller, workspace.id)?,
-            &candidates,
-        );
+        let ids = project_tab_order_ids(stored_tab_order(caller, workspace.id).await?, &candidates);
         for id in ids {
             if let Some(context) = remaining.remove(&id) {
                 ordered.push((context, workspace.name.clone()));
@@ -5538,128 +4821,13 @@ fn list_catalog(caller: &(impl HostRuntimeApi + Sync)) -> Result<Vec<TabEntry>, 
         .collect())
 }
 
-impl TabsCatalogV1Service for TabsStateHandle {
-    fn list_tabs<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<TabEntry>, String>> + Send + 'a>> {
-        Box::pin(async move { list_catalog(self.shared.caller.as_ref()) })
-    }
-}
-
-impl TabsStateService for TabsStateHandle {
-    fn pane_state<'a>(
-        &'a self,
-        _id: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<PaneState>> + Send + 'a>> {
-        // Pane-level state hasn't been wired yet; return `None` for now
-        // and revisit when the scene surfaces enough for the plugin to
-        // materialize a full `PaneState` without the host-runtime API
-        // exposing pane metadata.
-        Box::pin(async move { None })
-    }
-
-    fn focused_pane<'a>(
-        &'a self,
-        _session: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<Uuid>> + Send + 'a>> {
-        Box::pin(async move { None })
-    }
-
-    fn zoomed_pane<'a>(
-        &'a self,
-        session: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Option<Uuid>> + Send + 'a>> {
-        Box::pin(async move { zoomed_pane_id_for_session(&self.shared.runtime_state, session) })
-    }
-
-    fn list_panes<'a>(
-        &'a self,
-        session: Uuid,
-    ) -> Pin<Box<dyn Future<Output = Vec<PaneState>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let Ok(response) = list_panes(&*caller, Some(session)) else {
-                return Vec::new();
-            };
-            let zoomed_pane_id = zoomed_pane_id_for_session(&self.shared.runtime_state, session);
-            response
-                .panes
-                .into_iter()
-                .map(|pane| PaneState {
-                    id: pane.id,
-                    session_id: session,
-                    focused: pane.focused,
-                    zoomed: zoomed_pane_id == Some(pane.id),
-                    name: pane.name,
-                    status: tabs_state::PaneStatus::default(),
-                })
-                .collect()
-        })
-    }
-
-    fn list_floating_panes<'a>(
-        &'a self,
-        session: Option<Uuid>,
-    ) -> Pin<Box<dyn Future<Output = Vec<FloatingPaneState>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            let Ok(panes) = list_floating_panes(&*caller, session) else {
-                return Vec::new();
-            };
-            panes
-                .into_iter()
-                .map(|(session_id, pane)| FloatingPaneState {
-                    id: pane.id,
-                    pane_id: pane.pane_id,
-                    session_id,
-                    anchor_pane_id: pane.anchor_pane_id,
-                    context_id: pane.context_id,
-                    client_id: pane.client_id,
-                    x: pane.x,
-                    y: pane.y,
-                    w: pane.w,
-                    h: pane.h,
-                    z: pane.z,
-                    layer: pane.layer,
-                    scope: pane.scope,
-                    visible: pane.visible,
-                })
-                .collect()
-        })
-    }
-
-    fn list_tabs<'a>(
-        &'a self,
-        session: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Vec<TabEntry>> + Send + 'a>> {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move {
-            list_tabs(
-                &*caller,
-                &self.shared.runtime_state,
-                session.as_deref(),
-                ActiveMarking::Caller,
-            )
-            .unwrap_or_default()
-        })
-    }
-
-    fn active_tab_panes<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Result<ActiveTabPaneSet, ActiveTabPaneQueryError>> + Send + 'a>>
-    {
-        let caller = Arc::clone(&self.shared.caller);
-        Box::pin(async move { active_tab_panes(&*caller) })
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::needless_pass_by_value)] // Test helper; owned selector from deserialized request
-fn resolve_context_selector_id(
-    caller: &(impl HostRuntimeApi + Sync),
+async fn resolve_context_selector_id(
+    caller: &impl Host,
     selector: ContextSelector,
 ) -> Result<Uuid, String> {
-    let contexts = list_contexts(caller)?;
+    let contexts = list_contexts(caller).await?;
     resolve_context_id_from_contexts(&contexts, &selector)
 }
 
@@ -5776,154 +4944,31 @@ fn parse_pane_id_argument(arguments: &[String]) -> Result<Uuid, String> {
         .map_err(|_| format!("invalid pane id '{raw}'"))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ListTabsArgs {
-    session: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct NewTabArgs {
-    name: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct RenameTabArgs {
-    name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct RenameTabByIdArgs {
-    id: Uuid,
-    name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct KillTabArgs {
-    target: String,
-    force_local: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct KillAllTabsArgs {
-    force_local: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SwitchTabArgs {
-    target: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct MoveTabArgs {
-    source: Uuid,
-    target: Uuid,
-    placement: TabMovePlacement,
-}
-
-/// Byte-wire envelope for `tabs-commands/focus-pane`. The BPDL
-/// trait's `focus_pane(id: uuid)` parameters serialize as a JSON
-/// object with a single `id` field at the wire boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct FocusPaneArgs {
-    id: Uuid,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ClosePaneArgs {
-    id: Uuid,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct FocusPaneBySelectorArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    target: Selector,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ClosePaneBySelectorArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    target: Selector,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CloseActivePaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct FocusPaneInDirectionArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    direction: PaneDirection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SplitPaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    #[serde(default)]
-    target: Option<Selector>,
-    direction: PaneDirection,
-    #[serde(default)]
-    ratio_pct: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct LaunchPaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    #[serde(default)]
-    target: Option<Selector>,
-    direction: PaneDirection,
-    #[serde(default)]
-    name: Option<String>,
-    program: String,
-    #[serde(default)]
-    args: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ResizePaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    #[serde(default)]
-    target: Option<Selector>,
-    direction: PaneResizeDirection,
-    #[serde(default = "default_resize_cells")]
-    cells: u16,
-}
-
-const fn default_resize_cells() -> u16 {
-    1
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct MoveFloatingPaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    target: Selector,
-    x: u16,
-    y: u16,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ZoomPaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct RestartPaneArgs {
-    #[serde(default)]
-    session: Option<Selector>,
-    #[serde(default)]
-    target: Option<Selector>,
-}
-
 bmux_plugin_sdk::plugin!(TabsPlugin);
+
+/// Serve a fake's synchronous `call_service_raw` through the asynchronous
+/// route generated clients use: test fakes answer at once.
+#[cfg(test)]
+macro_rules! sync_test_service_route {
+    () => {
+        fn call_service_async(
+            &self,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
+            let response = bmux_plugin::ServiceCaller::call_service_raw(
+                self,
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            );
+            Box::pin(std::future::ready(response))
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use sync_test_service_route;
 
 // Compile-time guards: ensure the string literals used in `route_service!`
 // and the generated manifest stay in sync with the BPDL-declared interface ids.
@@ -5934,26 +4979,32 @@ bmux_plugin_sdk::plugin!(TabsPlugin);
 #[cfg(test)]
 #[test]
 fn interface_ids_match_bpdl_constants() {
-    assert_eq!(tabs_state::INTERFACE_ID.as_str(), "tabs-state");
-    assert_eq!(tabs_commands::INTERFACE_ID.as_str(), "tabs-commands");
     assert_eq!(
-        tabs_personal_views::INTERFACE_ID.as_str(),
+        bmux_tabs_plugin_api::tabs_state::INTERFACE_ID.as_str(),
+        "tabs-state"
+    );
+    assert_eq!(
+        bmux_tabs_plugin_api::tabs_commands::INTERFACE_ID.as_str(),
+        "tabs-commands"
+    );
+    assert_eq!(
+        bmux_tabs_plugin_api::tabs_personal_views::INTERFACE_ID.as_str(),
         "tabs-personal-views/v1"
     );
     assert_eq!(
-        personal_commands::INTERFACE_ID.as_str(),
+        bmux_tabs_plugin_api::tabs_personal_commands::INTERFACE_ID.as_str(),
         "tabs-personal-commands/v1"
     );
     assert_eq!(
-        personal_attachment::INTERFACE_ID.as_str(),
+        bmux_tabs_plugin_api::tabs_personal_attachment::INTERFACE_ID.as_str(),
         "tabs-personal-attachment/v1"
     );
     assert_eq!(
-        personal_actions::INTERFACE_ID.as_str(),
+        bmux_tabs_plugin_api::tabs_personal_actions::INTERFACE_ID.as_str(),
         "tabs-personal-actions/v1"
     );
     assert_eq!(
-        personal_labels::INTERFACE_ID.as_str(),
+        bmux_tabs_plugin_api::tabs_personal_labels::INTERFACE_ID.as_str(),
         "tabs-personal-labels/v1"
     );
 }
@@ -6013,6 +5064,26 @@ mod tests {
                 request.operation,
                 request.payload.to_vec(),
             )
+        }
+
+        // The test router answers at once; the asynchronous route generated
+        // clients use serves it the same way.
+        fn invoke_async(
+            &self,
+            _: &bmux_plugin_runtime::InvocationScope,
+            request: bmux_plugin_sdk::HostServiceOwnedRequest,
+        ) -> bmux_plugin_sdk::definition::PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>>
+        {
+            let response = (self.router)(
+                self.plugin,
+                self.caller,
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            );
+            Box::pin(std::future::ready(response))
         }
     }
 
@@ -6082,6 +5153,10 @@ mod tests {
         RegisteredService, ServiceKind, ServiceRequest, decode_service_message,
         encode_service_message,
     };
+    use bmux_tabs_plugin_api::tabs_commands::{self, PaneAck, PaneMutationError, TabError};
+    use bmux_tabs_plugin_api::tabs_personal_commands as personal_commands;
+    use bmux_tabs_plugin_api::tabs_state;
+    use serde::Deserialize;
     use std::sync::Mutex;
 
     #[derive(Debug, Clone)]
@@ -6434,7 +5509,20 @@ mod tests {
         }
     }
 
-    struct MockHost {
+    /// A shared mock host: generated-client calls and storage work hold
+    /// clones of it, so every clone records into the same state.
+    #[derive(Clone)]
+    struct MockHost(std::sync::Arc<MockHostState>);
+
+    impl std::ops::Deref for MockHost {
+        type Target = MockHostState;
+
+        fn deref(&self) -> &MockHostState {
+            &self.0
+        }
+    }
+
+    struct MockHostState {
         sessions: Vec<SessionSummary>,
         fail_create: bool,
         fail_kill: bool,
@@ -6452,7 +5540,7 @@ mod tests {
 
     impl MockHost {
         fn with_sessions(sessions: Vec<SessionSummary>) -> Self {
-            Self {
+            Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
@@ -6466,12 +5554,12 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
-            }
+            })
         }
 
         fn with_client_query_failure() -> Self {
             let sessions = sample_sessions();
-            Self {
+            Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
@@ -6485,12 +5573,12 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
-            }
+            })
         }
 
         fn with_failures(fail_create: bool, fail_kill: bool, _fail_pane_list: bool) -> Self {
             let sessions = sample_sessions();
-            Self {
+            Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
@@ -6504,11 +5592,17 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
-            }
+            })
+        }
+
+        fn from_state(state: MockHostState) -> Self {
+            Self(std::sync::Arc::new(state))
         }
     }
 
     impl ServiceCaller for MockHost {
+        crate::sync_test_service_route!();
+
         #[allow(
             clippy::too_many_lines,
             clippy::items_after_statements,
@@ -6942,46 +6036,46 @@ mod tests {
         TabRuntimeStateHandle::default()
     }
 
-    #[test]
-    fn ordering_reads_preserve_partial_restore_and_observe_durable_updates() {
+    #[switchy_async::test]
+    async fn ordering_reads_preserve_partial_restore_and_observe_durable_updates() {
         let sessions = sample_sessions_three();
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let runtime = runtime_state();
-        let contexts = list_contexts(&host).unwrap();
+
+        let contexts = list_contexts(&host).await.unwrap();
         let original: Vec<_> = sessions.iter().map(|session| session.id).collect();
         let storage_before = host.storage.lock().unwrap().clone();
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts[..1]).unwrap(),
+            resolve_tab_order_ids(&host, &contexts[..1]).await.unwrap(),
             vec![contexts[0].id]
         );
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &[]).unwrap(),
+            resolve_tab_order_ids(&host, &[]).await.unwrap(),
             [] as [switchy_uuid::Uuid; 0]
         );
         assert_eq!(*host.storage.lock().unwrap(), storage_before);
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts).unwrap(),
+            resolve_tab_order_ids(&host, &contexts).await.unwrap(),
             original
         );
         let reversed: Vec<_> = original.into_iter().rev().collect();
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             Uuid::nil(),
             &reversed,
         )
         .unwrap();
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts).unwrap(),
+            resolve_tab_order_ids(&host, &contexts).await.unwrap(),
             reversed
         );
     }
 
-    #[test]
-    fn ordering_is_workspace_scoped_even_with_shared_runtime_and_mru_input() {
+    #[switchy_async::test]
+    async fn ordering_is_workspace_scoped_even_with_shared_runtime_and_mru_input() {
         let host = MockHost::with_sessions(sample_sessions_three());
-        let mut contexts = list_contexts(&host).unwrap();
+        let mut contexts = list_contexts(&host).await.unwrap();
         let workspace = Uuid::from_u128(42);
         contexts[1]
             .attributes
@@ -6990,48 +6084,50 @@ mod tests {
         let second = contexts[1].id;
         let third = contexts[2].id;
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             Uuid::nil(),
             &[third, first],
         )
         .unwrap();
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             workspace,
             &[second],
         )
         .unwrap();
-        let runtime = runtime_state();
+
         contexts.reverse();
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts).unwrap(),
+            resolve_tab_order_ids(&host, &contexts).await.unwrap(),
             vec![third, first, second]
         );
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts[1..2]).unwrap(),
+            resolve_tab_order_ids(&host, &contexts[1..2]).await.unwrap(),
             vec![second]
         );
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime, &contexts).unwrap(),
+            resolve_tab_order_ids(&host, &contexts).await.unwrap(),
             vec![third, first, second]
         );
     }
 
-    #[test]
-    fn create_preserves_manual_order_across_restart() {
+    #[switchy_async::test]
+    async fn create_preserves_manual_order_across_restart() {
         let sessions = sample_sessions_three();
         let host = MockHost::with_sessions(sessions.clone());
         let ids: Vec<_> = sessions.iter().rev().map(|session| session.id).collect();
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             Uuid::nil(),
             &ids,
         )
         .unwrap();
-        let ack = create_tab(&host, &runtime_state(), Some("new".to_string())).unwrap();
+        let ack = create_tab(&host, &runtime_state(), Some("new".to_string()))
+            .await
+            .unwrap();
         let new_id = Uuid::parse_str(ack.id.as_deref().unwrap()).unwrap();
         let mut expected = ids;
         expected.push(new_id);
@@ -7047,7 +6143,12 @@ mod tests {
         let absent = Uuid::from_u128(999);
         let workspace = Uuid::from_u128(42);
         let orders = BTreeMap::from([(workspace, vec![absent]), (Uuid::nil(), vec![])]);
-        arrangements::write(&bmux_plugin::PluginStateRegistry::new(), &host, &orders).unwrap();
+        arrangements::write(
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
+            &host,
+            &orders,
+        )
+        .unwrap();
         set_stored_tab_order_ids(&host, &[Uuid::from_u128(1)]).unwrap();
         assert_eq!(
             get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).unwrap(),
@@ -7056,7 +6157,7 @@ mod tests {
         assert_eq!(arrangements::read(&host).unwrap(), Some(orders));
         let replacement = BTreeMap::from([(workspace, vec![Uuid::from_u128(1000), absent])]);
         arrangements::write(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             &replacement,
         )
@@ -7064,8 +6165,8 @@ mod tests {
         assert_eq!(arrangements::read(&host).unwrap(), Some(replacement));
     }
 
-    #[test]
-    fn pending_transfer_survives_order_mutation_and_snapshot_round_trip() {
+    #[switchy_async::test]
+    async fn pending_transfer_survives_order_mutation_and_snapshot_round_trip() {
         let host = MockHost::with_sessions(sample_sessions());
         let context = Uuid::from_u128(99);
         let workspace = Uuid::from_u128(42);
@@ -7075,7 +6176,7 @@ mod tests {
         };
         arrangements::write_state(&host, &state).unwrap();
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             Uuid::nil(),
             &[],
@@ -7085,28 +6186,31 @@ mod tests {
         assert_eq!(restored.pending, state.pending);
         assert_eq!(restored.orders[&workspace], vec![context]);
         // Missing resources during restore leave durable intent untouched.
-        recover_tab_placements(&bmux_plugin::PluginStateRegistry::new(), &host).unwrap();
+        recover_tab_placements(&Arc::new(bmux_plugin::PluginStateRegistry::new()), &host)
+            .await
+            .unwrap();
         assert_eq!(
             arrangements::read_state(&host).unwrap().unwrap().pending,
             state.pending
         );
     }
 
-    #[test]
-    fn canonical_close_removes_references_from_unlisted_workspaces() {
+    #[switchy_async::test]
+    async fn canonical_close_removes_references_from_unlisted_workspaces() {
         let host = MockHost::with_sessions(sample_sessions());
         let id = Uuid::from_u128(99);
         arrangements::write(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             &BTreeMap::from([(Uuid::from_u128(42), vec![id])]),
         )
         .unwrap();
         remove_context_from_all_workspace_orders(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             id,
         )
+        .await
         .unwrap();
         assert_eq!(
             arrangements::read(&host).unwrap().unwrap()[&Uuid::from_u128(42)],
@@ -7114,13 +6218,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn list_tabs_projects_sessions_and_marks_first_active() {
+    #[switchy_async::test]
+    async fn list_tabs_projects_sessions_and_marks_first_active() {
         let sessions = sample_sessions();
         let host = MockHost::with_sessions(sessions.clone());
-        let runtime_state = runtime_state();
+
         seed_tab_order(&host, &sessions);
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("list should succeed");
 
         assert_eq!(tabs.len(), 2);
@@ -7130,31 +6235,27 @@ mod tests {
         assert_eq!(tabs[1].name, "beta");
     }
 
-    #[test]
-    fn list_tabs_filters_by_session_selector() {
+    #[switchy_async::test]
+    async fn list_tabs_filters_by_session_selector() {
         let sessions = sample_sessions();
         let beta_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions);
-        let runtime_state = runtime_state();
 
-        let by_name = list_tabs(&host, &runtime_state, Some("beta"), ActiveMarking::Caller)
+        let by_name = list_tabs(&host, Some("beta"), ActiveMarking::Caller)
+            .await
             .expect("list by name should succeed");
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].name, "beta");
 
-        let by_id = list_tabs(
-            &host,
-            &runtime_state,
-            Some(&beta_id.to_string()),
-            ActiveMarking::Caller,
-        )
-        .expect("list by id should succeed");
+        let by_id = list_tabs(&host, Some(&beta_id.to_string()), ActiveMarking::Caller)
+            .await
+            .expect("list by id should succeed");
         assert_eq!(by_id.len(), 1);
         assert_eq!(by_id[0].id, beta_id.to_string());
     }
 
-    #[test]
-    fn rename_tab_by_id_targets_the_requested_tab() {
+    #[switchy_async::test]
+    async fn rename_tab_by_id_targets_the_requested_tab() {
         let sessions = sample_sessions_three();
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
@@ -7163,6 +6264,7 @@ mod tests {
         let target = sessions[2].id;
 
         let ack = rename_tab_by_id(&host, &runtime_state, target, "renamed")
+            .await
             .expect("rename by id should succeed");
 
         assert!(ack.ok);
@@ -7170,14 +6272,15 @@ mod tests {
         assert_eq!(renames.as_slice(), &[(target, "renamed".to_string())]);
     }
 
-    #[test]
-    fn rename_tab_by_id_rejects_unknown_tab() {
+    #[switchy_async::test]
+    async fn rename_tab_by_id_rejects_unknown_tab() {
         let sessions = sample_sessions();
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
         seed_tab_order(&host, &sessions);
 
         let error = rename_tab_by_id(&host, &runtime_state, Uuid::new_v4(), "nope")
+            .await
             .expect_err("unknown tab should fail");
 
         assert!(error.contains("unknown tab"), "{error}");
@@ -7187,8 +6290,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rename_tab_by_id_rejects_blank_names() {
+    #[switchy_async::test]
+    async fn rename_tab_by_id_rejects_blank_names() {
         let sessions = sample_sessions();
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
@@ -7196,20 +6299,22 @@ mod tests {
 
         for blank in ["", "   ", "\t"] {
             let error = rename_tab_by_id(&host, &runtime_state, sessions[0].id, blank)
+                .await
                 .expect_err("blank name should fail");
             assert!(error.contains("must not be empty"), "{error}");
         }
         assert!(host.renames.lock().expect("renames lock").is_empty());
     }
 
-    #[test]
-    fn rename_tab_by_id_trims_surrounding_whitespace() {
+    #[switchy_async::test]
+    async fn rename_tab_by_id_trims_surrounding_whitespace() {
         let sessions = sample_sessions();
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
         seed_tab_order(&host, &sessions);
 
         let _ = rename_tab_by_id(&host, &runtime_state, sessions[1].id, "  spaced  ")
+            .await
             .expect("rename should succeed");
 
         let renames = host.renames.lock().expect("renames lock").clone();
@@ -7219,22 +6324,24 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rename_tab_renames_the_current_tab() {
+    #[switchy_async::test]
+    async fn rename_tab_renames_the_current_tab() {
         let sessions = sample_sessions_three();
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
         seed_tab_order(&host, &sessions);
 
-        let _ = rename_tab(&host, &runtime_state, "current").expect("rename should succeed");
+        let _ = rename_tab(&host, &runtime_state, "current")
+            .await
+            .expect("rename should succeed");
 
         let renames = host.renames.lock().expect("renames lock").clone();
         assert_eq!(renames.len(), 1);
         assert_eq!(renames[0].1, "current");
     }
 
-    #[test]
-    fn list_tabs_uses_tab_prefix_for_unnamed_contexts() {
+    #[switchy_async::test]
+    async fn list_tabs_uses_tab_prefix_for_unnamed_contexts() {
         let sessions = vec![
             SessionSummary {
                 id: Uuid::new_v4(),
@@ -7248,36 +6355,42 @@ mod tests {
             },
         ];
         let host = MockHost::with_sessions(sessions.clone());
-        let runtime_state = runtime_state();
+
         seed_tab_order(&host, &sessions);
 
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("list should succeed");
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0].name, "tab-1");
         assert_eq!(tabs[1].name, "tab-2");
     }
 
-    #[test]
-    fn resolve_session_id_finds_name_and_id() {
+    #[switchy_async::test]
+    async fn resolve_session_id_finds_name_and_id() {
         let sessions = sample_sessions();
         let alpha_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
 
         let resolved_name = resolve_context_selector_id(&host, selector_by_name("alpha"))
+            .await
             .expect("resolve by name should succeed");
         assert_eq!(resolved_name, alpha_id);
 
         let resolved_id = resolve_context_selector_id(&host, context_selector_by_id(alpha_id))
+            .await
             .expect("resolve by id should succeed");
         assert_eq!(resolved_id, alpha_id);
     }
 
-    #[test]
-    fn explicit_invalid_pane_selector_never_becomes_active_target() {
+    #[switchy_async::test]
+    async fn explicit_invalid_pane_selector_never_becomes_active_target() {
         let host = MockHost::with_sessions(Vec::new());
         let session = Uuid::new_v4();
-        assert_eq!(resolve_target_pane_id(&host, session, None).unwrap(), None);
+        assert_eq!(
+            resolve_target_pane_id(&host, session, None).await.unwrap(),
+            None
+        );
         for selector in [
             Selector {
                 id: None,
@@ -7304,7 +6417,9 @@ mod tests {
             index: None,
         };
         assert_eq!(
-            resolve_target_pane_id(&host, session, Some(&empty)).unwrap(),
+            resolve_target_pane_id(&host, session, Some(&empty))
+                .await
+                .unwrap(),
             None
         );
         let legacy = Selector {
@@ -7313,17 +6428,21 @@ mod tests {
             index: Some(0),
         };
         assert_eq!(
-            resolve_target_pane_id(&host, session, Some(&legacy)).unwrap(),
+            resolve_target_pane_id(&host, session, Some(&legacy))
+                .await
+                .unwrap(),
             Some(id)
         );
         assert_eq!(
-            resolve_target_pane_id(&host, session, Some(&selector_by_id(id))).unwrap(),
+            resolve_target_pane_id(&host, session, Some(&selector_by_id(id)))
+                .await
+                .unwrap(),
             Some(id)
         );
     }
 
-    #[test]
-    fn directory_aware_split_requires_target_before_resolving_directory() {
+    #[switchy_async::test]
+    async fn directory_aware_split_requires_target_before_resolving_directory() {
         let host = MockHost::with_sessions(Vec::new());
         let session = selector_by_id(Uuid::new_v4());
         for policy in [
@@ -7341,6 +6460,7 @@ mod tests {
                 None,
                 &policy,
             )
+            .await
             .expect_err("missing attachment-local target must fail before service lookup");
             assert_eq!(
                 error,
@@ -7361,13 +6481,14 @@ mod tests {
         assert!(error.contains("must not be empty"));
     }
 
-    #[test]
-    fn create_tab_calls_session_create() {
+    #[switchy_async::test]
+    async fn create_tab_calls_session_create() {
         let sessions = sample_sessions();
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
         let runtime_state = runtime_state();
         let ack = create_tab(&host, &runtime_state, Some("dev".to_string()))
+            .await
             .expect("create should succeed");
         assert!(ack.ok);
         let created_id = ack.id.expect("create should return context id");
@@ -7384,14 +6505,16 @@ mod tests {
         assert_eq!(creates.as_slice(), &[Some("dev".to_string())]);
     }
 
-    #[test]
-    fn create_tab_seeds_current_context_before_new_context() {
+    #[switchy_async::test]
+    async fn create_tab_seeds_current_context_before_new_context() {
         let sessions = sample_sessions();
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
         let runtime_state = runtime_state();
 
-        let ack = create_tab(&host, &runtime_state, None).expect("create should succeed");
+        let ack = create_tab(&host, &runtime_state, None)
+            .await
+            .expect("create should succeed");
         let created_id =
             Uuid::parse_str(ack.id.as_deref().expect("create should return context id"))
                 .expect("created id should be uuid");
@@ -7401,7 +6524,8 @@ mod tests {
         assert!(persisted_order.contains(&first_id));
         assert_eq!(persisted_order.last(), Some(&created_id));
 
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
         let first_text = first_id.to_string();
@@ -7410,8 +6534,8 @@ mod tests {
         assert_eq!(ids.last(), Some(&created_text.as_str()));
     }
 
-    #[test]
-    fn create_tab_assigns_next_tab_name_when_name_is_missing() {
+    #[switchy_async::test]
+    async fn create_tab_assigns_next_tab_name_when_name_is_missing() {
         let sessions = vec![
             SessionSummary {
                 id: Uuid::new_v4(),
@@ -7427,7 +6551,9 @@ mod tests {
         let host = MockHost::with_sessions(sessions);
         let runtime_state = runtime_state();
 
-        let ack = create_tab(&host, &runtime_state, None).expect("create should succeed");
+        let ack = create_tab(&host, &runtime_state, None)
+            .await
+            .expect("create should succeed");
         assert!(ack.ok);
         assert!(ack.id.is_some());
         let creates: Vec<_> = host
@@ -7438,11 +6564,13 @@ mod tests {
         assert_eq!(creates.as_slice(), &[Some("tab-2".to_string())]);
     }
 
-    #[test]
-    fn kill_all_tabs_calls_kill_for_each_session() {
+    #[switchy_async::test]
+    async fn kill_all_tabs_calls_kill_for_each_session() {
         let host = MockHost::with_sessions(sample_sessions());
         let runtime_state = runtime_state();
-        let ack = kill_all_tabs(&host, &runtime_state, true).expect("kill all should succeed");
+        let ack = kill_all_tabs(&host, &runtime_state, true)
+            .await
+            .expect("kill all should succeed");
         assert!(ack.ok);
         let (kill_count, all_force) = {
             let kills = host.kills.lock().expect("kill log lock should succeed");
@@ -7452,8 +6580,8 @@ mod tests {
         assert!(all_force);
     }
 
-    #[test]
-    fn kill_tab_passes_selector_and_force_local() {
+    #[switchy_async::test]
+    async fn kill_tab_passes_selector_and_force_local() {
         let host = MockHost::with_sessions(sample_sessions());
         let target = host
             .sessions
@@ -7463,6 +6591,7 @@ mod tests {
 
         let runtime_state = runtime_state();
         let ack = kill_tab(&host, &runtime_state, context_selector_by_id(target), true)
+            .await
             .expect("kill should succeed");
         assert!(ack.ok);
         let target_text = target.to_string();
@@ -7481,8 +6610,8 @@ mod tests {
         assert!(first_force);
     }
 
-    #[test]
-    fn switch_tab_requires_target_context_to_exist() {
+    #[switchy_async::test]
+    async fn switch_tab_requires_target_context_to_exist() {
         let host = MockHost::with_sessions(sample_sessions());
         let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
@@ -7493,12 +6622,13 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect_err("switch should fail when context is missing");
         assert!(error.contains("not found"));
     }
 
-    #[test]
-    fn switch_tab_returns_selected_session_id() {
+    #[switchy_async::test]
+    async fn switch_tab_returns_selected_session_id() {
         let sessions = sample_sessions();
         let target_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions);
@@ -7512,6 +6642,7 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("switch should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
@@ -7525,8 +6656,8 @@ mod tests {
         assert_eq!(selects.as_slice(), &[target_id]);
     }
 
-    #[test]
-    fn switch_tab_succeeds_when_current_client_query_fails() {
+    #[switchy_async::test]
+    async fn switch_tab_succeeds_when_current_client_query_fails() {
         let host = MockHost::with_client_query_failure();
         let target_id = host
             .sessions
@@ -7543,14 +6674,15 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("switch should succeed even if current client query fails");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
     }
 
-    #[test]
-    fn next_tab_selects_second_session() {
+    #[switchy_async::test]
+    async fn next_tab_selects_second_session() {
         let sessions = sample_sessions();
         let target_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions.clone());
@@ -7565,14 +6697,15 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("next tab should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
     }
 
-    #[test]
-    fn prev_tab_selects_last_session() {
+    #[switchy_async::test]
+    async fn prev_tab_selects_last_session() {
         let sessions = vec![
             SessionSummary {
                 id: Uuid::new_v4(),
@@ -7603,14 +6736,15 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("previous tab should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
     }
 
-    #[test]
-    fn cycle_tab_follows_stable_order_when_mru_updates() {
+    #[switchy_async::test]
+    async fn cycle_tab_follows_stable_order_when_mru_updates() {
         let sessions = sample_sessions_three();
         let first_id = sessions[0].id;
         let second_id = sessions[1].id;
@@ -7627,6 +6761,7 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("next tab should succeed");
         let second_text = second_id.to_string();
         assert_eq!(next.id.as_deref(), Some(second_text.as_str()));
@@ -7638,6 +6773,7 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("second next tab should succeed");
         let third_text = third_id.to_string();
         assert_eq!(next_again.id.as_deref(), Some(third_text.as_str()));
@@ -7649,6 +6785,7 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("previous tab should succeed");
         assert_eq!(previous.id.as_deref(), Some(second_text.as_str()));
 
@@ -7663,8 +6800,8 @@ mod tests {
         assert_eq!(stored_order, vec![first_id, second_id, third_id]);
     }
 
-    #[test]
-    fn list_tabs_keeps_stable_order_after_switches() {
+    #[switchy_async::test]
+    async fn list_tabs_keeps_stable_order_after_switches() {
         let sessions = sample_sessions_three();
         let first_id = sessions[0].id;
         let second_id = sessions[1].id;
@@ -7681,9 +6818,11 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect("next tab should succeed");
 
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("list should succeed");
         assert_eq!(tabs.len(), 3);
         let tab_ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
@@ -7701,8 +6840,8 @@ mod tests {
         assert!(tabs.iter().any(|tab| tab.active && tab.id == second_text));
     }
 
-    #[test]
-    fn empty_tab_order_initializes_to_deterministic_order_not_mru() {
+    #[switchy_async::test]
+    async fn empty_tab_order_initializes_to_deterministic_order_not_mru() {
         let first_id = Uuid::from_u128(1);
         let second_id = Uuid::from_u128(2);
         let third_id = Uuid::from_u128(3);
@@ -7728,9 +6867,9 @@ mod tests {
             .mru_context_ids
             .lock()
             .expect("mru context lock should succeed") = vec![third_id, second_id, first_id];
-        let runtime_state = runtime_state();
 
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
         let first_text = first_id.to_string();
@@ -7757,7 +6896,8 @@ mod tests {
             .lock()
             .expect("mru context lock should succeed") = vec![second_id, third_id, first_id];
 
-        let tabs = list_tabs(&host, &runtime_state, None, ActiveMarking::Caller)
+        let tabs = list_tabs(&host, None, ActiveMarking::Caller)
+            .await
             .expect("second list should succeed");
         let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
         assert_eq!(
@@ -7770,8 +6910,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn last_tab_requires_alternate_session() {
+    #[switchy_async::test]
+    async fn last_tab_requires_alternate_session() {
         let sessions = vec![SessionSummary {
             id: Uuid::new_v4(),
             name: Some("solo".to_string()),
@@ -7787,12 +6927,13 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect_err("last tab should require alternate session");
         assert!(error.contains("no alternate tab"));
     }
 
-    #[test]
-    fn last_tab_selects_recorded_previous_session() {
+    #[switchy_async::test]
+    async fn last_tab_selects_recorded_previous_session() {
         let sessions = sample_sessions();
         let target_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
@@ -7807,6 +6948,7 @@ mod tests {
             &last_selected_by_client,
             client,
         )
+        .await
         .expect("next tab should succeed");
 
         let ack = cycle_tab(
@@ -7816,6 +6958,7 @@ mod tests {
             &last_selected_by_client,
             client,
         )
+        .await
         .expect("last tab should use remembered selection");
 
         assert!(ack.ok);
@@ -7823,8 +6966,8 @@ mod tests {
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
     }
 
-    #[test]
-    fn caller_less_switches_record_no_history_and_have_no_last_tab() {
+    #[switchy_async::test]
+    async fn caller_less_switches_record_no_history_and_have_no_last_tab() {
         let host = MockHost::with_sessions(sample_sessions());
         let history = LastSelectedByClient::default();
         let runtime_state = runtime_state();
@@ -7836,6 +6979,7 @@ mod tests {
             &history,
             None,
         )
+        .await
         .expect("a caller-less switch still switches");
         assert!(history.lock().unwrap().is_empty());
         let error = cycle_tab(
@@ -7845,12 +6989,13 @@ mod tests {
             &history,
             None,
         )
+        .await
         .expect_err("no client means no previous tab");
         assert!(error.contains("no previously active tab"));
     }
 
-    #[test]
-    fn last_tab_history_survives_workspace_round_trips() {
+    #[switchy_async::test]
+    async fn last_tab_history_survives_workspace_round_trips() {
         {
             let client = Uuid::new_v4();
             let client_id = Some(client);
@@ -7871,8 +7016,10 @@ mod tests {
 
             // Workspace selection uses the contexts service directly; it does
             // not run a tab navigation command.
-            let restore_workspace = |target| {
-                select_context(&host, context_selector_by_id(target)).unwrap();
+            let restore_workspace = async |target| {
+                select_context(&host, context_selector_by_id(target))
+                    .await
+                    .unwrap();
             };
             for (target, workspace_switch) in [
                 (ids[1], false),
@@ -7881,7 +7028,7 @@ mod tests {
                 (ids[1], true),
             ] {
                 if workspace_switch {
-                    restore_workspace(target);
+                    restore_workspace(target).await;
                 } else {
                     switch_tab(
                         &host,
@@ -7890,6 +7037,7 @@ mod tests {
                         &history,
                         client_id,
                     )
+                    .await
                     .unwrap();
                 }
             }
@@ -7901,10 +7049,11 @@ mod tests {
                     &history,
                     client_id,
                 )
+                .await
                 .unwrap();
                 assert_eq!(ack.id, Some(expected.to_string()));
             }
-            restore_workspace(ids[3]);
+            restore_workspace(ids[3]).await;
             let ack = cycle_tab(
                 &host,
                 &runtime,
@@ -7912,6 +7061,7 @@ mod tests {
                 &history,
                 client_id,
             )
+            .await
             .unwrap();
             assert_eq!(ack.id, Some(ids[2].to_string()));
 
@@ -7924,6 +7074,7 @@ mod tests {
                     &history,
                     Some(Uuid::new_v4())
                 )
+                .await
                 .is_err()
             );
 
@@ -7940,6 +7091,7 @@ mod tests {
                     &history,
                     client_id
                 )
+                .await
                 .is_err()
             );
             history
@@ -7954,40 +7106,44 @@ mod tests {
                     &history,
                     client_id
                 )
+                .await
                 .is_err()
             );
         }
     }
 
-    #[test]
-    fn create_tab_propagates_host_error() {
+    #[switchy_async::test]
+    async fn create_tab_propagates_host_error() {
         let host = MockHost::with_failures(true, false, false);
         let runtime_state = runtime_state();
         let error = create_tab(&host, &runtime_state, Some("dev".to_string()))
+            .await
             .expect_err("create should surface host failure");
         assert!(error.contains("mock create failure"), "error was: {error}");
     }
 
-    #[test]
-    fn kill_tab_propagates_host_error() {
+    #[switchy_async::test]
+    async fn kill_tab_propagates_host_error() {
         let host = MockHost::with_failures(false, true, false);
         let runtime_state = runtime_state();
         let error = kill_tab(&host, &runtime_state, selector_by_name("alpha"), false)
+            .await
             .expect_err("kill should surface host failure");
         assert!(error.contains("mock kill failure"));
     }
 
-    #[test]
-    fn kill_all_tabs_propagates_host_error() {
+    #[switchy_async::test]
+    async fn kill_all_tabs_propagates_host_error() {
         let host = MockHost::with_failures(false, true, false);
         let runtime_state = runtime_state();
         let error = kill_all_tabs(&host, &runtime_state, true)
+            .await
             .expect_err("kill all should fail on host error");
         assert!(error.contains("mock kill failure"));
     }
 
-    #[test]
-    fn switch_tab_propagates_context_select_error() {
+    #[switchy_async::test]
+    async fn switch_tab_propagates_context_select_error() {
         let host = MockHost::with_failures(false, true, false);
         let target = host
             .sessions
@@ -8003,19 +7159,20 @@ mod tests {
             &last_selected_by_client,
             None,
         )
+        .await
         .expect_err("switch should fail when select fails");
         assert!(error.contains("mock select failure"), "error was: {error}");
     }
 
-    #[test]
-    fn invoke_service_new_returns_ack_with_id() {
+    #[switchy_async::test]
+    async fn served_new_returns_ack_with_id() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "new-tab",
-            encode_service_message(&NewTabArgs {
+            encode_service_message(&tabs_commands::client::NewTabRequest {
                 name: Some("ok".to_string()),
             })
             .expect("request should encode"),
@@ -8023,7 +7180,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(
             response.error.is_none(),
             "unexpected error: {:?}",
@@ -8036,26 +7193,25 @@ mod tests {
         assert!(ack.id.is_some());
     }
 
-    #[test]
-    fn invoke_service_new_tab_directory_requires_spawn_service_without_legacy_fallback() {
+    #[switchy_async::test]
+    async fn served_new_tab_directory_requires_spawn_service_without_legacy_fallback() {
         let router = install_context_test_router(false, false);
-        let plugin = TabsPlugin::default();
-        let mut context = service_test_context(
+        let plugin = TabsPlugin::default().with_settings(Some(
+            bmux_toml::from_str("[cwd.new_tab]\nsource = 'path'\npath = '/execution/project'\n")
+                .unwrap(),
+        ));
+        let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "new-tab",
-            encode_service_message(&NewTabArgs {
+            encode_service_message(&tabs_commands::client::NewTabRequest {
                 name: Some("directory-aware".into()),
             })
             .unwrap(),
             "bmux.tabs.write",
             ServiceKind::Command,
         );
-        context.settings = Some(
-            bmux_toml::from_str("[cwd.new_tab]\nsource = 'path'\npath = '/execution/project'\n")
-                .unwrap(),
-        );
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(response.error.is_none(), "{:?}", response.error);
         let result: Result<TabAck, TabError> = decode_service_message(&response.payload).unwrap();
         assert!(
@@ -8063,15 +7219,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn invoke_service_new_surfaces_denied_error() {
+    #[switchy_async::test]
+    async fn served_new_surfaces_denied_error() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "new-tab",
-            encode_service_message(&NewTabArgs {
+            encode_service_message(&tabs_commands::client::NewTabRequest {
                 name: Some("deny".to_string()),
             })
             .expect("request should encode"),
@@ -8079,7 +7235,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(response.error.is_none());
         let result: Result<TabAck, TabError> =
             decode_service_message(&response.payload).expect("result should decode");
@@ -8089,15 +7245,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn invoke_service_switch_returns_ack_with_selected_id() {
+    #[switchy_async::test]
+    async fn served_switch_returns_ack_with_selected_id() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "switch-tab",
-            encode_service_message(&SwitchTabArgs {
+            encode_service_message(&tabs_commands::client::SwitchTabRequest {
                 target: "alpha".to_string(),
             })
             .expect("request should encode"),
@@ -8105,7 +7261,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(
             response.error.is_none(),
             "unexpected error: {:?}",
@@ -8308,14 +7464,16 @@ mod tests {
                     .to_vec();
                     let plugin = TabsPlugin::default();
                     plugin.runtime_state.lock().unwrap().events = Some(Arc::clone(events));
-                    let response = plugin.invoke_service(&service_test_context(
-                        Some(router),
-                        &interface_id,
-                        &operation,
-                        payload,
-                        &capability,
-                        ServiceKind::Command,
-                    ));
+                    let response = plugin
+                        .serve(service_test_context(
+                            Some(router),
+                            &interface_id,
+                            &operation,
+                            payload,
+                            &capability,
+                            ServiceKind::Command,
+                        ))
+                        .await;
                     assert!(response.error.is_none(), "{:?}", response.error);
                     ResponsePayload::ServiceInvoked {
                         payload: bmux_plugin_sdk::service_contract::encode_response(
@@ -8459,25 +7617,27 @@ mod tests {
     #[test]
     fn selected_context_ack_records_command_outcome_metadata() {
         let context_id = Uuid::from_u128(42);
-        bmux_plugin_sdk::begin_command_outcome_capture();
-        record_selected_context_outcome(&TabAck {
-            ok: true,
-            id: Some(context_id.to_string()),
-        });
+        let cx = author::Call::detached().with_outcome();
+        record_selected_context_outcome(
+            &cx,
+            &TabAck {
+                ok: true,
+                id: Some(context_id.to_string()),
+            },
+        );
 
-        let outcome = bmux_plugin_sdk::finish_command_outcome_capture();
+        let metadata = cx.outcome_metadata();
         let expected = context_id.to_string();
         assert_eq!(
-            outcome
-                .metadata
+            metadata
                 .get(COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY)
                 .and_then(serde_json::Value::as_str),
             Some(expected.as_str())
         );
     }
 
-    #[test]
-    fn invoke_service_rejects_invalid_payload() {
+    #[switchy_async::test]
+    async fn served_rejects_invalid_payload() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
@@ -8489,13 +7649,13 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         let error = response.error.expect("expected service error");
         assert_eq!(error.code, "invalid_request");
     }
 
-    #[test]
-    fn invoke_service_move_floating_pane_is_wired() {
+    #[switchy_async::test]
+    async fn served_move_floating_pane_is_wired() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
@@ -8507,7 +7667,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         let error = response.error.expect("expected invalid request");
         assert_eq!(error.code, "invalid_request");
     }
@@ -8517,15 +7677,15 @@ mod tests {
     /// does not serve `clients-state`, so session resolution fails and
     /// the error surfaces under the command's own `restart_failed` code —
     /// proof the request was dispatched instead of rejected up front.
-    #[test]
-    fn invoke_service_restart_pane_is_wired() {
+    #[switchy_async::test]
+    async fn served_restart_pane_is_wired() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "restart-pane",
-            encode_service_message(&RestartPaneArgs {
+            encode_service_message(&tabs_commands::client::RestartPaneRequest {
                 session: None,
                 target: None,
             })
@@ -8534,7 +7694,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(
             response.error.is_none(),
             "modeled failures must use the BPDL result"
@@ -8544,15 +7704,15 @@ mod tests {
         assert!(matches!(result, Err(PaneMutationError::Failed { .. })));
     }
 
-    #[test]
-    fn invoke_service_kill_surfaces_denied_error() {
+    #[switchy_async::test]
+    async fn served_kill_surfaces_denied_error() {
         let router = install_context_test_router(false, true);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
             Some(&router),
             "tabs-commands",
             "kill-tab",
-            encode_service_message(&KillTabArgs {
+            encode_service_message(&tabs_commands::client::KillTabRequest {
                 target: "deny".to_string(),
                 force_local: false,
             })
@@ -8561,7 +7721,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         assert!(response.error.is_none());
         let result: Result<TabAck, TabError> =
             decode_service_message(&response.payload).expect("result should decode");
@@ -8571,8 +7731,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn invoke_service_rejects_unsupported_operation() {
+    #[switchy_async::test]
+    async fn served_rejects_unsupported_operation() {
         let router = install_context_test_router(false, false);
         let plugin = TabsPlugin::default();
         let context = service_test_context(
@@ -8584,7 +7744,7 @@ mod tests {
             ServiceKind::Command,
         );
 
-        let response = plugin.invoke_service(&context);
+        let response = plugin.serve(context).await;
         let error = response
             .error
             .expect("expected unsupported operation error");
@@ -8616,8 +7776,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn goto_tab_by_index_selects_first_context() {
+    #[switchy_async::test]
+    async fn goto_tab_by_index_selects_first_context() {
         let sessions = sample_sessions();
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions.clone());
@@ -8626,14 +7786,15 @@ mod tests {
         let runtime_state = runtime_state();
 
         let ack = goto_tab_by_index(&host, &runtime_state, 1, &last_selected_by_client, None)
+            .await
             .expect("goto index 1 should succeed");
         assert!(ack.ok);
         let first_text = first_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(first_text.as_str()));
     }
 
-    #[test]
-    fn goto_tab_by_index_selects_second_context() {
+    #[switchy_async::test]
+    async fn goto_tab_by_index_selects_second_context() {
         let sessions = sample_sessions();
         let second_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions.clone());
@@ -8642,30 +7803,33 @@ mod tests {
         let runtime_state = runtime_state();
 
         let ack = goto_tab_by_index(&host, &runtime_state, 2, &last_selected_by_client, None)
+            .await
             .expect("goto index 2 should succeed");
         assert!(ack.ok);
         let second_text = second_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(second_text.as_str()));
     }
 
-    #[test]
-    fn goto_tab_by_index_rejects_zero() {
+    #[switchy_async::test]
+    async fn goto_tab_by_index_rejects_zero() {
         let host = MockHost::with_sessions(sample_sessions());
         let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
         let error = goto_tab_by_index(&host, &runtime_state, 0, &last_selected_by_client, None)
+            .await
             .expect_err("index 0 should fail");
         assert!(error.contains("1 or greater"));
     }
 
-    #[test]
-    fn goto_tab_by_index_rejects_out_of_range() {
+    #[switchy_async::test]
+    async fn goto_tab_by_index_rejects_out_of_range() {
         let host = MockHost::with_sessions(sample_sessions());
         let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
         let error = goto_tab_by_index(&host, &runtime_state, 99, &last_selected_by_client, None)
+            .await
             .expect_err("index 99 should fail");
         assert!(error.contains("out of range"));
     }
@@ -8687,8 +7851,8 @@ mod tests {
         assert!(on_last_tab_closed_setting(Some(&invalid)).is_err());
     }
 
-    #[test]
-    fn close_current_tab_closes_and_switches() {
+    #[switchy_async::test]
+    async fn close_current_tab_closes_and_switches() {
         let sessions = sample_sessions();
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
@@ -8696,6 +7860,7 @@ mod tests {
         let runtime_state = runtime_state();
 
         let ack = close_current_tab(&host, &runtime_state, &last_selected_by_client, None, None)
+            .await
             .expect("close current should succeed");
         assert!(ack.ok);
         let first_text = first_id.to_string();
@@ -8723,8 +7888,8 @@ mod tests {
         assert!(first_kill_matches);
     }
 
-    #[test]
-    fn navigation_walks_the_callers_personal_order_when_one_applies() {
+    #[switchy_async::test]
+    async fn navigation_walks_the_callers_personal_order_when_one_applies() {
         let sessions = sample_sessions_three();
         let (alpha, beta, gamma) = (sessions[0].id, sessions[1].id, sessions[2].id);
         let fresh = || {
@@ -8735,42 +7900,40 @@ mod tests {
         let selected = |ack: TabAck| Uuid::parse_str(&ack.id.unwrap()).unwrap();
         // The caller's view arranges gamma before alpha and leaves beta out;
         // the caller (the mock's selection) is on alpha.
-        let view = |_workspace: Uuid| -> Result<Option<Vec<Uuid>>, String> {
-            Ok(Some(vec![gamma, alpha]))
-        };
-        let shared = |_workspace: Uuid| -> Result<Option<Vec<Uuid>>, String> { Ok(None) };
+        let view = PersonalNavigation::Fixed(Ok(Some(vec![gamma, alpha])));
+        let shared = PersonalNavigation::Fixed(Ok(None));
         let history = LastSelectedByClient::default();
         let runtime = runtime_state();
-        let cycle = |direction, order: &dyn Fn(Uuid) -> Result<Option<Vec<Uuid>>, String>| {
+        let cycle = async |direction, order: &PersonalNavigation<'_>| {
             selected(
                 cycle_tab_in_order(&fresh(), &runtime, direction, &history, None, Some(order))
+                    .await
                     .unwrap(),
             )
         };
         assert_eq!(
-            cycle(TabCycleDirection::Next, &view),
+            cycle(TabCycleDirection::Next, &view).await,
             gamma,
             "wraps in view order"
         );
-        assert_eq!(cycle(TabCycleDirection::Previous, &view), gamma);
+        assert_eq!(cycle(TabCycleDirection::Previous, &view).await, gamma);
         assert_eq!(
-            cycle(TabCycleDirection::Next, &shared),
+            cycle(TabCycleDirection::Next, &shared).await,
             beta,
             "shared order"
         );
-        let goto = |index, order: &dyn Fn(Uuid) -> Result<Option<Vec<Uuid>>, String>| {
-            goto_tab_in_order(&fresh(), &runtime, index, &history, None, Some(order))
+        let goto = async |index, order: &PersonalNavigation<'_>| {
+            goto_tab_in_order(&fresh(), &runtime, index, &history, None, Some(order)).await
         };
-        assert_eq!(selected(goto(1, &view).unwrap()), gamma);
-        assert_eq!(selected(goto(2, &view).unwrap()), alpha);
-        assert!(goto(3, &view).is_err(), "beta is not in the view");
-        assert_eq!(selected(goto(3, &shared).unwrap()), gamma);
+        assert_eq!(selected(goto(1, &view).await.unwrap()), gamma);
+        assert_eq!(selected(goto(2, &view).await.unwrap()), alpha);
+        assert!(goto(3, &view).await.is_err(), "beta is not in the view");
+        assert_eq!(selected(goto(3, &shared).await.unwrap()), gamma);
 
         // A tab outside the view enters it at its ends.
-        let outside =
-            |_workspace: Uuid| -> Result<Option<Vec<Uuid>>, String> { Ok(Some(vec![beta, gamma])) };
-        assert_eq!(cycle(TabCycleDirection::Next, &outside), beta);
-        assert_eq!(cycle(TabCycleDirection::Previous, &outside), gamma);
+        let outside = PersonalNavigation::Fixed(Ok(Some(vec![beta, gamma])));
+        assert_eq!(cycle(TabCycleDirection::Next, &outside).await, beta);
+        assert_eq!(cycle(TabCycleDirection::Previous, &outside).await, gamma);
         let host = fresh();
         assert!(
             cycle_tab_in_order(
@@ -8781,14 +7944,16 @@ mod tests {
                 Some(Uuid::from_u128(1)),
                 Some(&outside),
             )
+            .await
             .is_err()
         );
 
         // Closing moves to the view neighbour (alpha is last: the previous
         // member), and the workspace survives because other tabs remain.
         let host = fresh();
-        let closed =
-            close_current_tab_in_order(&host, &runtime, &history, None, None, Some(&view)).unwrap();
+        let closed = close_current_tab_in_order(&host, &runtime, &history, None, None, Some(&view))
+            .await
+            .unwrap();
         assert_eq!(selected(closed), alpha);
         assert_eq!(*host.selected_session_id.lock().unwrap(), Some(gamma));
         let kills = host.kills.lock().unwrap();
@@ -8796,8 +7961,8 @@ mod tests {
         assert_eq!(kills[0].selector.id, Some(alpha));
     }
 
-    #[test]
-    fn move_tab_moves_source_before_target_and_persists_order() {
+    #[switchy_async::test]
+    async fn move_tab_moves_source_before_target_and_persists_order() {
         let sessions = sample_sessions_three();
         let first = sessions[0].id;
         let second = sessions[1].id;
@@ -8813,6 +7978,7 @@ mod tests {
             first,
             TabMovePlacement::Before,
         )
+        .await
         .expect("move should succeed");
 
         assert!(ack.ok);
@@ -8821,13 +7987,15 @@ mod tests {
             get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).expect("order readable");
         assert_eq!(order, vec![third, first, second]);
         assert_eq!(
-            resolve_tab_order_ids(&host, &runtime_state, &list_contexts(&host).unwrap()).unwrap(),
+            resolve_tab_order_ids(&host, &list_contexts(&host).await.unwrap())
+                .await
+                .unwrap(),
             order
         );
     }
 
-    #[test]
-    fn move_tab_moves_source_after_target_and_keeps_active_unchanged() {
+    #[switchy_async::test]
+    async fn move_tab_moves_source_after_target_and_keeps_active_unchanged() {
         let sessions = sample_sessions_three();
         let first = sessions[0].id;
         let second = sessions[1].id;
@@ -8835,22 +8003,27 @@ mod tests {
         let host = MockHost::with_sessions(sessions.clone());
         let runtime_state = runtime_state();
         seed_tab_order(&host, &sessions);
-        select_context(&host, context_selector_by_id(second)).expect("select second");
+        select_context(&host, context_selector_by_id(second))
+            .await
+            .expect("select second");
 
         move_tab(&host, &runtime_state, first, third, TabMovePlacement::After)
+            .await
             .expect("move should succeed");
 
         let order =
             get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).expect("order readable");
         assert_eq!(order, vec![second, third, first]);
         assert_eq!(
-            caller_current_tab(&host, &list_contexts(&host).unwrap()).expect("current readable"),
+            caller_current_tab(&host, &list_contexts(&host).await.unwrap())
+                .await
+                .expect("current readable"),
             Some(second)
         );
     }
 
-    #[test]
-    fn move_tab_same_source_and_target_is_noop() {
+    #[switchy_async::test]
+    async fn move_tab_same_source_and_target_is_noop() {
         let sessions = sample_sessions_three();
         let first = sessions[0].id;
         let host = MockHost::with_sessions(sessions.clone());
@@ -8858,6 +8031,7 @@ mod tests {
         seed_tab_order(&host, &sessions);
 
         move_tab(&host, &runtime_state, first, first, TabMovePlacement::After)
+            .await
             .expect("same source and target should succeed");
 
         let order = get_stored_tab_order_ids(&host).expect("order readable");
@@ -8870,8 +8044,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn move_tab_rejects_unknown_source_or_target() {
+    #[switchy_async::test]
+    async fn move_tab_rejects_unknown_source_or_target() {
         let sessions = sample_sessions();
         let first = sessions[0].id;
         let host = MockHost::with_sessions(sessions.clone());
@@ -8886,6 +8060,7 @@ mod tests {
             first,
             TabMovePlacement::Before,
         )
+        .await
         .expect_err("unknown source should fail");
         assert!(source_error.contains("source tab context not found"));
 
@@ -8896,74 +8071,64 @@ mod tests {
             unknown,
             TabMovePlacement::Before,
         )
+        .await
         .expect_err("unknown target should fail");
         assert!(target_error.contains("target tab context not found"));
     }
 
-    /// Verify that `register_typed_services` installs both typed
-    /// handles (`tabs-state` Query, `tabs-commands` Command) in
-    /// the registry and that they downcast to the generated BPDL
-    /// service trait objects.
-    #[test]
-    fn register_typed_services_installs_both_typed_handles() {
-        let plugin = TabsPlugin::default();
-        let mut registry = TypedServiceRegistry::new();
-        let empty_caps: Vec<String> = Vec::new();
-        let services: Vec<bmux_plugin_sdk::RegisteredService> = Vec::new();
-        let settings = std::collections::BTreeMap::new();
-        let host_metadata = bmux_plugin_sdk::HostMetadata {
-            product_name: "test".to_string(),
-            product_version: "0".to_string(),
-            plugin_api_version: bmux_plugin_sdk::CURRENT_PLUGIN_API_VERSION,
-            plugin_abi_version: bmux_plugin_sdk::CURRENT_PLUGIN_ABI_VERSION,
-        };
-        let host_connection = bmux_plugin_sdk::HostConnectionInfo {
-            config_dir: "/tmp".to_string(),
-            config_dir_candidates: vec!["/tmp".to_string()],
-            runtime_dir: "/tmp".to_string(),
-            data_dir: "/tmp".to_string(),
-            state_dir: "/tmp".to_string(),
-        };
-        let context = TypedServiceRegistrationContext {
-            host_service_port: None,
-            plugin_id: "bmux.tabs",
-            host_kernel_bridge: None,
-            required_capabilities: &empty_caps,
-            provided_capabilities: &empty_caps,
-            services: &services,
-            available_capabilities: &empty_caps,
-            enabled_plugins: &empty_caps,
-            plugin_search_roots: &empty_caps,
-            host: &host_metadata,
-            connection: &host_connection,
-            plugin_settings_map: &settings,
-        };
-        plugin.register_typed_services(&context, &mut registry);
+    /// The generated providers register direct bundled handles for
+    /// `tabs-state` and `tabs-commands`, reached through the generated
+    /// clients. A direct call carries no client.
+    #[switchy_async::test]
+    async fn generated_providers_register_direct_state_and_commands_clients() {
+        let plugin = Arc::new(TabsPlugin::default());
+        let mut registry = bmux_plugin_sdk::TypedServiceRegistry::new();
+        declaration::provides::tabs_state::v1::register(
+            Arc::clone(&plugin),
+            author::Call::detached(),
+            &mut registry,
+        )
+        .expect("register tabs-state");
+        declaration::provides::tabs_commands::v1::register(
+            plugin,
+            author::Call::detached(),
+            &mut registry,
+        )
+        .expect("register tabs-commands");
 
         let read_cap = HostScope::new("bmux.tabs.read").expect("read capability");
         let write_cap = HostScope::new("bmux.tabs.write").expect("write capability");
+        let state = tabs_state::v1::Client::<bmux_plugin_sdk::PluginHostServices>::from_handle(
+            registry
+                .get(
+                    &read_cap,
+                    ServiceKind::Query,
+                    tabs_state::INTERFACE_ID.as_str(),
+                )
+                .expect("state handle registered"),
+        )
+        .expect("direct tabs-state client");
+        assert_eq!(state.zoomed_pane(Uuid::nil()).await.unwrap(), None);
 
-        let state_handle = registry
-            .get(
-                &read_cap,
-                ServiceKind::Query,
-                tabs_state::INTERFACE_ID.as_str(),
+        let commands =
+            tabs_commands::v1::Client::<bmux_plugin_sdk::PluginHostServices>::from_handle(
+                registry
+                    .get(
+                        &write_cap,
+                        ServiceKind::Command,
+                        tabs_commands::INTERFACE_ID.as_str(),
+                    )
+                    .expect("commands handle registered"),
             )
-            .expect("state handle registered");
-        let _state = state_handle
-            .provider_as_trait::<dyn TabsStateService + Send + Sync>()
-            .expect("state handle downcasts to typed trait");
-
-        let commands_handle = registry
-            .get(
-                &write_cap,
-                ServiceKind::Command,
-                tabs_commands::INTERFACE_ID.as_str(),
-            )
-            .expect("commands handle registered");
-        let _commands = commands_handle
-            .provider_as_trait::<dyn TabsCommandsService + Send + Sync>()
-            .expect("commands handle downcasts to typed trait");
+            .expect("direct tabs-commands client");
+        // Direction validation answers before any host call.
+        assert!(matches!(
+            commands
+                .focus_pane_in_direction(None, PaneDirection::Horizontal)
+                .await
+                .unwrap(),
+            Err(PaneMutationError::InvalidArgument { .. })
+        ));
     }
 
     /// Simulates three `ContextEvent::Created` events arriving in
@@ -9033,7 +8198,7 @@ mod tests {
         assert_eq!(migrated, legacy);
 
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             Uuid::nil(),
             &migrated,
@@ -9053,14 +8218,14 @@ mod tests {
         let first_order = [Uuid::from_u128(10), Uuid::from_u128(11)];
         let second_order = [Uuid::from_u128(20)];
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             first_workspace,
             &first_order,
         )
         .expect("first workspace order should persist");
         set_stored_tab_order_ids_for_workspace(
-            &bmux_plugin::PluginStateRegistry::new(),
+            &Arc::new(bmux_plugin::PluginStateRegistry::new()),
             &host,
             second_workspace,
             &second_order,
@@ -9092,8 +8257,8 @@ mod tests {
         assert_eq!(order, vec![a, c]);
     }
 
-    #[test]
-    fn retiring_global_active_marker_clears_its_durable_mirror_idempotently() {
+    #[switchy_async::test]
+    async fn retiring_global_active_marker_clears_its_durable_mirror_idempotently() {
         let host = MockHost::with_sessions(Vec::new());
         let stale = Uuid::from_u128(42).to_string().into_bytes();
         for key in [RETIRED_ACTIVE_TAB_KEY, RETIRED_PREVIOUS_TAB_KEY] {
@@ -9107,19 +8272,26 @@ mod tests {
             .unwrap()
             .insert("tabs.unrelated".to_string(), stale.clone());
 
-        retire_global_active_marker(&host).expect("first migration");
-        retire_global_active_marker(&host).expect("repeat migration is a no-op");
+        retire_global_active_marker(&host)
+            .await
+            .expect("first migration");
+        retire_global_active_marker(&host)
+            .await
+            .expect("repeat migration is a no-op");
 
-        let storage = host.storage.lock().unwrap();
-        for key in [RETIRED_ACTIVE_TAB_KEY, RETIRED_PREVIOUS_TAB_KEY] {
-            assert_eq!(storage.get(key), Some(&Vec::new()), "{key} not cleared");
+        {
+            let storage = host.storage.lock().unwrap();
+            for key in [RETIRED_ACTIVE_TAB_KEY, RETIRED_PREVIOUS_TAB_KEY] {
+                assert_eq!(storage.get(key), Some(&Vec::new()), "{key} not cleared");
+            }
+            assert_eq!(storage.get("tabs.unrelated"), Some(&stale));
         }
-        assert_eq!(storage.get("tabs.unrelated"), Some(&stale));
-        drop(storage);
 
         // A fresh installation never writes the retired keys at all.
         let fresh = MockHost::with_sessions(Vec::new());
-        retire_global_active_marker(&fresh).expect("fresh migration");
+        retire_global_active_marker(&fresh)
+            .await
+            .expect("fresh migration");
         assert!(fresh.storage.lock().unwrap().is_empty());
     }
 
@@ -9183,30 +8355,25 @@ mod tests {
         (router, state)
     }
 
-    fn client_service_context(router: &InvocationTestHost, client: Uuid) -> NativeServiceContext {
-        let mut context = service_test_context(
-            Some(router),
-            "tabs-state",
-            "list-tabs",
-            Vec::new(),
-            "bmux.tabs.read",
-            ServiceKind::Query,
-        );
-        context.host_service_port = Some(router.port("bmux.tabs", Some(client)));
-        context.caller_client_id = Some(client);
-        context
+    /// Host services acting for `client`, as an invocation from it gets.
+    fn client_service_context(
+        router: &InvocationTestHost,
+        client: Uuid,
+    ) -> bmux_plugin_sdk::PluginHostServices {
+        router.port("bmux.tabs", Some(client))
     }
 
-    fn active_tab(context: &NativeServiceContext, runtime: &TabRuntimeStateHandle) -> Option<Uuid> {
-        list_tabs(context, runtime, None, ActiveMarking::Caller)
+    async fn active_tab(caller: &impl Host) -> Option<Uuid> {
+        list_tabs(caller, None, ActiveMarking::Caller)
+            .await
             .unwrap()
             .into_iter()
             .find(|tab| tab.active)
             .map(|tab| Uuid::parse_str(&tab.id).unwrap())
     }
 
-    #[test]
-    fn two_callers_each_resolve_and_act_on_their_own_current_tab() {
+    #[switchy_async::test]
+    async fn two_callers_each_resolve_and_act_on_their_own_current_tab() {
         let (router, state) = per_client_context_router();
         let a = Uuid::from_u128(0xA);
         let b = Uuid::from_u128(0xB);
@@ -9262,9 +8429,10 @@ mod tests {
             &history,
             Some(b),
         )
+        .await
         .unwrap();
-        assert_eq!(active_tab(&ctx_a, &runtime), Some(beta));
-        assert_eq!(active_tab(&ctx_b, &runtime), Some(alpha));
+        assert_eq!(active_tab(&ctx_a).await, Some(beta));
+        assert_eq!(active_tab(&ctx_b).await, Some(alpha));
 
         // The broadcast catalog has no single viewer, so it marks nothing.
         let (catalog, _) = events
@@ -9276,12 +8444,13 @@ mod tests {
         assert!(catalog.tabs.iter().all(|tab| !tab.active));
 
         // A renames its own tab, not the tab B touched last.
-        let renamed = rename_tab(&ctx_a, &runtime, "mine").unwrap();
+        let renamed = rename_tab(&ctx_a, &runtime, "mine").await.unwrap();
         assert_eq!(renamed.id, Some(beta.to_string()));
 
         // A cycles from its own tab.
-        let cycled =
-            cycle_tab(&ctx_a, &runtime, TabCycleDirection::Next, &history, Some(a)).unwrap();
+        let cycled = cycle_tab(&ctx_a, &runtime, TabCycleDirection::Next, &history, Some(a))
+            .await
+            .unwrap();
         assert_eq!(cycled.id, Some(alpha.to_string()));
         assert_eq!(selected(a), Some(alpha));
 
@@ -9293,8 +8462,11 @@ mod tests {
             &history,
             Some(b),
         )
+        .await
         .unwrap();
-        let closed = close_current_tab(&ctx_a, &runtime, &history, Some(a), None).unwrap();
+        let closed = close_current_tab(&ctx_a, &runtime, &history, Some(a), None)
+            .await
+            .unwrap();
         assert_eq!(closed.id, Some(alpha.to_string()));
         let remaining = state
             .read()
@@ -9305,7 +8477,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(remaining, vec![beta]);
         assert_eq!(selected(b), Some(beta));
-        assert_eq!(active_tab(&ctx_b, &runtime), Some(beta));
+        assert_eq!(active_tab(&ctx_b).await, Some(beta));
 
         // Last-tab history is per caller. A's latest entry comes from its own
         // close moving it alpha -> beta; B's from its own alpha -> beta.
@@ -9316,10 +8488,10 @@ mod tests {
 
     /// The status observer writes attention at most once per save interval
     /// and is stopped before deactivation, which writes what it had not.
-    #[test]
+    #[switchy_async::test]
     // TestServiceRouter requires the SDK's unboxed PluginError.
     #[allow(clippy::result_large_err)]
-    fn deactivation_writes_the_attention_the_observer_had_not_written() {
+    async fn deactivation_writes_the_attention_the_observer_had_not_written() {
         let storage = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
         let router = InvocationTestHost(checked_test_router({
             let storage = Arc::clone(&storage);
@@ -9352,17 +8524,11 @@ mod tests {
             assert_eq!(board.attention_to_save(now, false), None, "throttled");
         }
         *plugin.status_board.lock().unwrap() = Some(Arc::clone(&board));
-        let context = service_test_context(
-            Some(&router),
-            "tabs-state",
-            "list-tabs",
-            Vec::new(),
-            "bmux.tabs.read",
-            ServiceKind::Query,
-        );
-        let caller = TypedServiceCaller::from_service_context(&context);
 
-        plugin.flush_attention(&caller).unwrap();
+        plugin
+            .flush_attention(&router.port("bmux.tabs", None))
+            .await
+            .unwrap();
 
         assert!(
             storage.lock().unwrap().contains_key(attention::STORAGE_KEY),
@@ -9380,11 +8546,11 @@ mod tests {
     /// `clients-identity/v1.current-principal` call made on the invoking
     /// client's host port, so two clients of different principals reach
     /// different documents and a client without a principal reaches none.
-    #[test]
+    #[switchy_async::test]
     // TestServiceRouter requires the SDK's unboxed PluginError; the router,
     // the two clients and the call log read best as one scenario.
     #[allow(clippy::result_large_err, clippy::too_many_lines)]
-    fn personal_view_routes_resolve_the_owner_from_the_invoking_client() {
+    async fn personal_view_routes_resolve_the_owner_from_the_invoking_client() {
         use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
         use bmux_tabs_plugin_api::tabs_personal_views::{PersonalView, PersonalViewError};
         let storage = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
@@ -9435,29 +8601,32 @@ mod tests {
             })
         }));
         let plugin = TabsPlugin::default();
-        let invoke = |client: Option<Uuid>, interface: &str, operation: &str, payload: Vec<u8>| {
-            let (capability, kind) = if interface == "tabs-personal-commands/v1" {
-                ("bmux.tabs.write", ServiceKind::Command)
-            } else {
-                ("bmux.tabs.read", ServiceKind::Query)
+        let invoke =
+            async |client: Option<Uuid>, interface: &str, operation: &str, payload: Vec<u8>| {
+                let (capability, kind) = if interface == "tabs-personal-commands/v1" {
+                    ("bmux.tabs.write", ServiceKind::Command)
+                } else {
+                    ("bmux.tabs.read", ServiceKind::Query)
+                };
+                let mut context = service_test_context(
+                    Some(&router),
+                    interface,
+                    operation,
+                    payload,
+                    capability,
+                    kind,
+                );
+                context.host_service_port = Some(router.port("bmux.tabs", client));
+                context.caller_client_id = client;
+                let response = plugin.serve(context).await;
+                assert!(response.error.is_none(), "{:?}", response.error);
+                response.payload
             };
-            let mut context = service_test_context(
-                Some(&router),
-                interface,
-                operation,
-                payload,
-                capability,
-                kind,
-            );
-            context.host_service_port = Some(router.port("bmux.tabs", client));
-            context.caller_client_id = client;
-            let response = plugin.invoke_service(&context);
-            assert!(response.error.is_none(), "{:?}", response.error);
-            response.payload
-        };
-        let ensure =
-            |client: Option<Uuid>, mutation: u128| -> Result<PersonalAck, PersonalViewError> {
-                decode_service_message(&invoke(
+        let ensure = async |client: Option<Uuid>,
+                            mutation: u128|
+               -> Result<PersonalAck, PersonalViewError> {
+            decode_service_message(
+                &invoke(
                     client,
                     "tabs-personal-commands/v1",
                     "ensure-default",
@@ -9465,47 +8634,55 @@ mod tests {
                         mutation_id: Uuid::from_u128(mutation),
                     })
                     .unwrap(),
-                ))
-                .unwrap()
-            };
-        let default_view = |client: Option<Uuid>| -> Result<PersonalView, PersonalViewError> {
-            decode_service_message(&invoke(
-                client,
-                "tabs-personal-views/v1",
-                "default-view",
-                encode_service_message(&()).unwrap(),
-            ))
+                )
+                .await,
+            )
+            .unwrap()
+        };
+        let default_view = async |client: Option<Uuid>| -> Result<PersonalView, PersonalViewError> {
+            decode_service_message(
+                &invoke(
+                    client,
+                    "tabs-personal-views/v1",
+                    "default-view",
+                    encode_service_message(&()).unwrap(),
+                )
+                .await,
+            )
             .unwrap()
         };
 
-        let a = ensure(Some(Uuid::from_u128(0xC1)), 1).unwrap();
+        let a = ensure(Some(Uuid::from_u128(0xC1)), 1).await.unwrap();
         assert_eq!(
-            default_view(Some(Uuid::from_u128(0xC2))),
+            default_view(Some(Uuid::from_u128(0xC2))).await,
             Err(PersonalViewError::NotInitialized)
         );
-        let b = ensure(Some(Uuid::from_u128(0xC2)), 1).unwrap();
+        let b = ensure(Some(Uuid::from_u128(0xC2)), 1).await.unwrap();
         assert_ne!(a.view_id, b.view_id);
-        let view = default_view(Some(Uuid::from_u128(0xC1))).unwrap();
+        let view = default_view(Some(Uuid::from_u128(0xC1))).await.unwrap();
         assert_eq!(
             (view.view_id, view.owner),
             (a.view_id, Uuid::from_u128(0xA1))
         );
-        let get: Result<PersonalView, PersonalViewError> = decode_service_message(&invoke(
-            Some(Uuid::from_u128(0xC2)),
-            "tabs-personal-views/v1",
-            "get-view",
-            encode_service_message(&tabs_personal_views::client::GetViewRequest {
-                view_id: a.view_id,
-            })
-            .unwrap(),
-        ))
+        let get: Result<PersonalView, PersonalViewError> = decode_service_message(
+            &invoke(
+                Some(Uuid::from_u128(0xC2)),
+                "tabs-personal-views/v1",
+                "get-view",
+                encode_service_message(&tabs_personal_views::client::GetViewRequest {
+                    view_id: a.view_id,
+                })
+                .unwrap(),
+            )
+            .await,
+        )
         .unwrap();
         assert_eq!(get, Err(PersonalViewError::NotFound));
         // No client, or a client without a principal: no owner, no write.
         let before = storage.lock().unwrap().clone();
-        assert_eq!(ensure(None, 2), Err(PersonalViewError::NoPrincipal));
+        assert_eq!(ensure(None, 2).await, Err(PersonalViewError::NoPrincipal));
         assert_eq!(
-            ensure(Some(Uuid::from_u128(0xC3)), 2),
+            ensure(Some(Uuid::from_u128(0xC3)), 2).await,
             Err(PersonalViewError::NoPrincipal)
         );
         assert_eq!(*storage.lock().unwrap(), before);

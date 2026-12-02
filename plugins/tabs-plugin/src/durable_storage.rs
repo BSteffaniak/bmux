@@ -1,8 +1,15 @@
 //! Tabs arrangement transactions span read/modify/write, not just file publication.
+//!
+//! A transaction holds an in-process lock and the installation's file lock.
+//! Async operations hold it across their onward calls ([`ArrangementMutation::lock`]);
+//! synchronous storage bodies (snapshot participants, the personal view
+//! repository on the blocking pool) take the same lock blocking
+//! ([`ArrangementMutation::lock_blocking`]).
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use switchy_async::sync::{Mutex, MutexGuard};
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 const CONTRACT: &[u8] = b"bmux.tabs/arrangements-writer-v2\n";
@@ -36,6 +43,7 @@ fn validate_data_dir(data_dir: &str) -> Result<(), String> {
 
 /// Which on-disk writer contract a lock enforces: the contract file name and
 /// the exact bytes every compatible writer agrees on.
+#[derive(Clone, Copy)]
 struct WriterContract {
     file: &'static str,
     bytes: &'static [u8],
@@ -54,7 +62,7 @@ pub struct ArrangementMutation {
 impl ArrangementMutation {
     pub const fn new() -> Self {
         Self {
-            local: Mutex::new(()),
+            local: Mutex::const_new(()),
             name: "bmux.tabs.arrangements.lock",
             contract: ARRANGEMENTS_WRITER,
         }
@@ -62,7 +70,7 @@ impl ArrangementMutation {
 
     pub const fn transfer() -> Self {
         Self {
-            local: Mutex::new(()),
+            local: Mutex::const_new(()),
             name: "bmux.tabs.transfer.lock",
             contract: ARRANGEMENTS_WRITER,
         }
@@ -73,7 +81,7 @@ impl ArrangementMutation {
     /// evolve their format without touching the shared order's writers.
     pub const fn personal_views() -> Self {
         Self {
-            local: Mutex::new(()),
+            local: Mutex::const_new(()),
             name: "bmux.tabs.personal-views.lock",
             contract: WriterContract {
                 file: PERSONAL_VIEWS_CONTRACT_FILE,
@@ -82,25 +90,71 @@ impl ArrangementMutation {
         }
     }
 
-    pub fn lock(&self) -> Result<ArrangementGuard<'_>, String> {
-        let local = self.local.lock().map_err(|_| "tab order lock poisoned")?;
+    /// Take the transaction lock, waiting for the in-process holder without
+    /// blocking a runtime worker; the file lock is taken on the blocking pool.
+    pub async fn lock(&self) -> Result<ArrangementGuard<'_>, String> {
+        let local = self.local.lock().await;
         let Some(root) = ROOT.get() else {
-            // Unit tests use fake callers without activating an installation.
-            #[cfg(test)]
-            return Ok(ArrangementGuard {
-                _local: local,
-                _file: None,
-            });
-            #[cfg(not(test))]
-            return Err("tabs durable storage has not been activated".into());
+            return Self::unconfigured(local);
         };
-        let file = acquire_named(root, self.name, &self.contract, Duration::from_secs(2))?;
+        let (root, name, contract) = (root.clone(), self.name, self.contract);
+        let file = bmux_plugin_sdk::author::blocking(name, move || {
+            acquire_named(&root, name, &contract, LOCK_TIMEOUT)
+        })
+        .await
+        .map_err(|error| error.to_string())??;
         Ok(ArrangementGuard {
             _local: local,
             _file: Some(file),
         })
     }
+
+    /// Take the transaction lock from synchronous code, blocking the thread.
+    ///
+    /// Synchronous snapshot participants run on threads that may be inside
+    /// the host runtime, where waiting on the async mutex's blocking path is
+    /// refused, so the in-process holder is waited out by polling, as the
+    /// file lock already is.
+    pub fn lock_blocking(&self) -> Result<ArrangementGuard<'_>, String> {
+        let local = loop {
+            match self.local.try_lock() {
+                Ok(local) => break local,
+                Err(_) => std::thread::sleep(LOCK_POLL),
+            }
+        };
+        let Some(root) = ROOT.get() else {
+            return Self::unconfigured(local);
+        };
+        let file = acquire_named(root, self.name, &self.contract, LOCK_TIMEOUT)?;
+        Ok(ArrangementGuard {
+            _local: local,
+            _file: Some(file),
+        })
+    }
+
+    /// Unit tests use fake callers without activating an installation.
+    #[cfg(test)]
+    #[allow(clippy::unnecessary_wraps)] // The production build refuses instead.
+    const fn unconfigured(local: MutexGuard<'_, ()>) -> Result<ArrangementGuard<'_>, String> {
+        Ok(ArrangementGuard {
+            _local: local,
+            _file: None,
+        })
+    }
+
+    /// A production instance must activate its installation first.
+    #[cfg(not(test))]
+    fn unconfigured(local: MutexGuard<'_, ()>) -> Result<ArrangementGuard<'_>, String> {
+        drop(local);
+        Err("tabs durable storage has not been activated".into())
+    }
 }
+
+/// How often a synchronous waiter retries a held lock.
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// How long a transaction waits for another process's file lock.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct ArrangementGuard<'a> {
     _local: MutexGuard<'a, ()>,
@@ -136,7 +190,7 @@ fn acquire_named(
         match file.try_lock() {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(LOCK_POLL);
             }
             Err(error) => {
                 return Err(format!(

@@ -1,6 +1,6 @@
 use super::*;
 use crate::personal_views::tests::MemoryHost;
-use crate::personal_views::{CreatedTabJoin, join_created_tab_for_caller};
+use crate::personal_views::{CreatedTabJoin, LiveCatalog, Repository, join_created_tab_for_caller};
 use bmux_plugin_sdk::WireEventSinkError;
 
 const NOW: u64 = 1_000_000_000;
@@ -59,16 +59,16 @@ impl FakeHost {
 }
 
 impl ClientSelection for FakeHost {
-    fn select_for(&self, client: Uuid, context: Uuid) -> std::result::Result<(), String> {
+    fn select_for(&self, client: Uuid, context: Uuid) -> SelectionFuture<'_> {
         self.moved.lock().unwrap().push((client, Some(context)));
         self.select(client, context);
-        Ok(())
+        Box::pin(std::future::ready(Ok(())))
     }
 
-    fn clear_for(&self, client: Uuid) -> std::result::Result<(), String> {
+    fn clear_for(&self, client: Uuid) -> SelectionFuture<'_> {
         self.moved.lock().unwrap().push((client, None));
         self.selected.lock().unwrap().remove(&client);
-        Ok(())
+        Box::pin(std::future::ready(Ok(())))
     }
 }
 
@@ -220,8 +220,8 @@ impl Fixture {
         }
     }
 
-    fn refresh(&self) {
-        let failures = self.attachments.refresh(&self.env(&self.storage));
+    async fn refresh(&self) {
+        let failures = self.attachments.refresh(&self.env(&self.storage)).await;
         assert!(failures.is_empty(), "{failures:?}");
     }
 
@@ -235,7 +235,10 @@ impl Fixture {
                 owner,
                 Uuid::new_v4(),
                 command,
-                &LiveCatalog::new(&self.storage),
+                &LiveCatalog::new(
+                    &self.storage,
+                    Ok(self.storage.contexts.lock().unwrap().clone()),
+                ),
                 NOW,
             )
             .unwrap()
@@ -299,14 +302,14 @@ fn active(projection: &PersonalViewProjection) -> Vec<Uuid> {
         .collect()
 }
 
-#[test]
-fn attached_clients_bind_to_their_default_view_and_retire_on_detach_or_disconnect() {
+#[switchy_async::test]
+async fn attached_clients_bind_to_their_default_view_and_retire_on_detach_or_disconnect() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(2), Some(principal(2)), tab(2));
     // Attached without a principal: no views, so no binding or projection.
     fixture.host.attach(client(3), None, tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
 
     let mut published = fixture.sink.take();
     published.sort_by_key(|(recipient, _)| *recipient);
@@ -329,12 +332,12 @@ fn attached_clients_bind_to_their_default_view_and_retire_on_detach_or_disconnec
     assert_eq!(fixture.attachments.bound_view(Some(client(3))), None);
 
     // Nothing changed: nothing is republished.
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(fixture.sink.take(), []);
 
     // Detaching retires the binding and clears what was retained for it.
     fixture.host.detach(client(1));
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(fixture.attachments.bound_view(Some(client(1))), None);
     assert_eq!(
         *fixture.sink.cleared.lock().unwrap(),
@@ -344,7 +347,7 @@ fn attached_clients_bind_to_their_default_view_and_retire_on_detach_or_disconnec
 
     // A disconnected client is retired too; its retention is already gone.
     fixture.sink.disconnected.lock().unwrap().insert(client(2));
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(fixture.attachments.bound_view(Some(client(2))), None);
     assert_eq!(fixture.sink.cleared.lock().unwrap().len(), 1);
 
@@ -358,19 +361,19 @@ fn attached_clients_bind_to_their_default_view_and_retire_on_detach_or_disconnec
         },
     );
     fixture.host.attach(client(4), Some(principal(1)), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     let fresh = fixture.sink.only_to(client(4));
     assert_eq!(fresh.view_id, a_default.view_id);
     assert_eq!(names(&fresh), ["t1", "t2"]);
     assert_eq!(fresh.binding_revision, 2, "the selected member was derived");
 }
 
-#[test]
-fn projections_omit_dangling_and_moved_members_and_prefer_labels() {
+#[switchy_async::test]
+async fn projections_omit_dangling_and_moved_members_and_prefer_labels() {
     let fixture = Fixture::new(3);
     fixture.add_tab(tab(4), None, WS);
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     let view_id = fixture.sink.only_to(client(1)).view_id;
     let view = fixture.view(owner(1), view_id);
     fixture.apply(
@@ -386,7 +389,7 @@ fn projections_omit_dangling_and_moved_members_and_prefer_labels() {
     // and t3 now lives in another workspace.
     fixture.remove_tab(tab(1));
     fixture.move_tab_to(tab(3), OTHER_WS);
-    fixture.refresh();
+    fixture.refresh().await;
     let projection = fixture.sink.only_to(client(1));
     assert_eq!(
         members(&projection, WS),
@@ -405,13 +408,13 @@ fn projections_omit_dangling_and_moved_members_and_prefer_labels() {
     assert_eq!(projection.view_revision, view.revision + 1);
 }
 
-#[test]
-fn attachments_sharing_a_view_see_its_edits_with_their_own_active_tab() {
+#[switchy_async::test]
+async fn attachments_sharing_a_view_see_its_edits_with_their_own_active_tab() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(2), Some(principal(1)), tab(3));
     fixture.host.attach(client(3), Some(principal(2)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     let mut published = fixture.sink.take();
     published.sort_by_key(|(recipient, _)| *recipient);
     let view_id = published[0].1.view_id;
@@ -434,7 +437,7 @@ fn attachments_sharing_a_view_see_its_edits_with_their_own_active_tab() {
             before: Some(fixture.member(owner(1), view_id, tab(1))),
         },
     );
-    fixture.refresh();
+    fixture.refresh().await;
     let mut published = fixture.sink.take();
     published.sort_by_key(|(recipient, _)| *recipient);
     let recipients: Vec<_> = published.iter().map(|(recipient, _)| *recipient).collect();
@@ -447,13 +450,13 @@ fn attachments_sharing_a_view_see_its_edits_with_their_own_active_tab() {
 
     // A selection change republishes only to the attachment that moved.
     fixture.host.select(client(2), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     let projection = fixture.sink.only_to(client(2));
     assert_eq!(active(&projection), [tab(2)]);
 }
 
-#[test]
-fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
+#[switchy_async::test]
+async fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
     let fixture = Fixture::new(2);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     let work = id(0xBEEF);
@@ -472,6 +475,7 @@ fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
     let binding = fixture
         .attachments
         .current_binding(&env, Some(client(1)))
+        .await
         .unwrap();
     let default = fixture.repo().default_view(owner(1)).unwrap().view_id;
     assert_eq!(binding.view_id, default);
@@ -480,14 +484,16 @@ fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
     assert_eq!(
         fixture
             .attachments
-            .bind_view(&env, Some(client(1)), foreign, binding.revision),
+            .bind_view(&env, Some(client(1)), foreign, binding.revision)
+            .await,
         Err(PersonalAttachmentError::NotFound),
         "another owner's view is indistinguishable from an absent one"
     );
     assert_eq!(
         fixture
             .attachments
-            .bind_view(&env, Some(client(1)), work, binding.revision + 1),
+            .bind_view(&env, Some(client(1)), work, binding.revision + 1)
+            .await,
         Err(PersonalAttachmentError::RevisionConflict {
             current_revision: binding.revision
         })
@@ -495,6 +501,7 @@ fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
     let bound = fixture
         .attachments
         .bind_view(&env, Some(client(1)), work, binding.revision)
+        .await
         .unwrap();
     assert_eq!(bound.view_id, work);
     assert_eq!(bound.revision, binding.revision + 1);
@@ -502,7 +509,7 @@ fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
         fixture.attachments.bound_view(Some(client(1))),
         Some((owner(1), work))
     );
-    fixture.refresh();
+    fixture.refresh().await;
     let projection = fixture.sink.only_to(client(1));
     assert_eq!(projection.view_id, work);
     assert_eq!(projection.name, "work");
@@ -513,27 +520,29 @@ fn bind_view_accepts_only_the_callers_own_view_at_the_current_revision() {
     assert_eq!(
         fixture
             .attachments
-            .current_binding(&fixture.env(&b), Some(client(2))),
+            .current_binding(&fixture.env(&b), Some(client(2)))
+            .await,
         Err(PersonalAttachmentError::NoAttachment)
     );
     assert_eq!(
-        fixture.attachments.current_binding(&env, None),
+        fixture.attachments.current_binding(&env, None).await,
         Err(PersonalAttachmentError::NoAttachment)
     );
     let nobody = fixture.as_client(None);
     assert_eq!(
         fixture
             .attachments
-            .current_binding(&fixture.env(&nobody), Some(client(1))),
+            .current_binding(&fixture.env(&nobody), Some(client(1)))
+            .await,
         Err(PersonalAttachmentError::NoPrincipal)
     );
 }
 
-#[test]
-fn select_member_checks_membership_then_selects_through_the_tab_switch() {
+#[switchy_async::test]
+async fn select_member_checks_membership_then_selects_through_the_tab_switch() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     // Another owner's view of the same tabs.
     let foreign_view = fixture.apply(owner(2), &Command::EnsureDefault);
@@ -550,26 +559,29 @@ fn select_member_checks_membership_then_selects_through_the_tab_switch() {
     let binding = fixture
         .attachments
         .current_binding(&env, Some(client(1)))
+        .await
         .unwrap();
     let view_id = binding.view_id;
     let t2 = fixture.member(owner(1), view_id, tab(2));
     let t3 = fixture.member(owner(1), view_id, tab(3));
     let foreign = fixture.member(owner(2), foreign_view.view_id, tab(2));
-    let never = |_: Uuid| -> std::result::Result<(), String> {
+    let never = |_: Uuid| -> std::future::Ready<std::result::Result<(), String>> {
         panic!("a rejected member must not be selected")
     };
 
     assert_eq!(
         fixture
             .attachments
-            .select_member(&env, Some(client(1)), foreign, binding.revision, never),
+            .select_member(&env, Some(client(1)), foreign, binding.revision, never)
+            .await,
         Err(PersonalAttachmentError::InvalidReference),
         "another owner's member is not in this view"
     );
     assert_eq!(
         fixture
             .attachments
-            .select_member(&env, Some(client(1)), t2, binding.revision + 1, never),
+            .select_member(&env, Some(client(1)), t2, binding.revision + 1, never)
+            .await,
         Err(PersonalAttachmentError::RevisionConflict {
             current_revision: binding.revision
         })
@@ -578,16 +590,18 @@ fn select_member_checks_membership_then_selects_through_the_tab_switch() {
     assert_eq!(
         fixture
             .attachments
-            .select_member(&env, Some(client(1)), t3, binding.revision, never),
+            .select_member(&env, Some(client(1)), t3, binding.revision, never)
+            .await,
         Err(PersonalAttachmentError::InvalidReference),
         "a dangling member's tab is not live"
     );
     assert_eq!(
         fixture
             .attachments
-            .select_member(&env, Some(client(1)), t2, binding.revision, |_| Err(
-                "selection refused".into()
-            )),
+            .select_member(&env, Some(client(1)), t2, binding.revision, |_| {
+                std::future::ready(Err("selection refused".into()))
+            })
+            .await,
         Err(PersonalAttachmentError::Unavailable {
             reason: "selection refused".into()
         })
@@ -599,34 +613,38 @@ fn select_member_checks_membership_then_selects_through_the_tab_switch() {
         .select_member(&env, Some(client(1)), t2, binding.revision, |context| {
             selected.push(context);
             fixture.host.select(client(1), context);
-            Ok(())
+            std::future::ready(Ok(()))
         })
+        .await
         .unwrap();
     assert_eq!(selected, [tab(2)]);
     assert_eq!(after.selected_member, Some(t2));
     assert_eq!(after.revision, binding.revision + 1);
-    fixture.refresh();
+    fixture.refresh().await;
     let projection = fixture.sink.only_to(client(1));
     assert_eq!(active(&projection), [tab(2)]);
     assert_eq!(projection.binding_revision, after.revision);
 }
 
-#[test]
-fn oversized_projections_are_refused_and_never_truncated() {
+#[switchy_async::test]
+async fn oversized_projections_are_refused_and_never_truncated() {
     let fixture = Fixture::new(0);
     let long = "x".repeat(1024);
     for n in 1..=300 {
         fixture.add_tab(tab(n), Some(&long), WS);
     }
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
-    let failures = fixture.attachments.refresh(&fixture.env(&fixture.storage));
+    let failures = fixture
+        .attachments
+        .refresh(&fixture.env(&fixture.storage))
+        .await;
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].contains("delivery limit"), "{failures:?}");
     assert_eq!(fixture.sink.take(), []);
 }
 
-#[test]
-fn created_tabs_join_the_creating_attachments_bound_view() {
+#[switchy_async::test]
+async fn created_tabs_join_the_creating_attachments_bound_view() {
     let fixture = Fixture::new(1);
     let work = id(0xBEEF);
     let default = fixture.apply(owner(1), &Command::EnsureDefault).view_id;
@@ -648,7 +666,7 @@ fn created_tabs_join_the_creating_attachments_bound_view() {
             },
         );
     }
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
     let a = fixture.as_client(Some(1));
     let in_view = |view_id: Uuid, context: Uuid| {
         fixture
@@ -662,16 +680,22 @@ fn created_tabs_join_the_creating_attachments_bound_view() {
     // Bound to "work": the new tab joins it, not the default view.
     fixture.add_tab(tab(2), None, WS);
     let joined =
-        join_created_tab_for_caller(&a, &states, tab(2), WS, Some((owner(1), work))).unwrap();
+        join_created_tab_for_caller(&a, states.clone(), tab(2), WS, Some((owner(1), work)))
+            .await
+            .unwrap();
     assert!(matches!(joined, CreatedTabJoin::Joined { view_id, .. } if view_id == work));
     assert!(in_view(work, tab(2)) && !in_view(default, tab(2)));
 
     // An attachment-less caller (a CLI connection) joins the default view,
     // and so does a binding made for another owner.
     fixture.add_tab(tab(3), None, WS);
-    join_created_tab_for_caller(&a, &states, tab(3), WS, None).unwrap();
+    join_created_tab_for_caller(&a, states.clone(), tab(3), WS, None)
+        .await
+        .unwrap();
     fixture.add_tab(tab(4), None, WS);
-    join_created_tab_for_caller(&a, &states, tab(4), WS, Some((owner(2), work))).unwrap();
+    join_created_tab_for_caller(&a, states.clone(), tab(4), WS, Some((owner(2), work)))
+        .await
+        .unwrap();
     assert!(in_view(default, tab(3)) && in_view(default, tab(4)));
     assert!(!in_view(work, tab(3)) && !in_view(work, tab(4)));
 
@@ -685,30 +709,33 @@ fn created_tabs_join_the_creating_attachments_bound_view() {
         },
     );
     fixture.add_tab(tab(5), None, WS);
-    join_created_tab_for_caller(&a, &states, tab(5), WS, Some((owner(1), work))).unwrap();
+    join_created_tab_for_caller(&a, states.clone(), tab(5), WS, Some((owner(1), work)))
+        .await
+        .unwrap();
     assert!(in_view(default, tab(5)));
 }
 
-fn no_selection(_: Uuid) -> std::result::Result<(), String> {
+fn no_selection(_: Uuid) -> std::future::Ready<std::result::Result<(), String>> {
     panic!("this edit must not select a tab")
 }
 
-#[test]
-fn navigation_walks_each_callers_own_view_and_falls_back_without_one() {
+#[switchy_async::test]
+async fn navigation_walks_each_callers_own_view_and_falls_back_without_one() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(2), Some(principal(2)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     let a = fixture.as_client(Some(1));
     let b = fixture.as_client(Some(2));
-    let order = |caller: &MemoryHost, client: Option<Uuid>, workspace: Uuid| {
+    let order = async |caller: &MemoryHost, client: Option<Uuid>, workspace: Uuid| {
         fixture
             .attachments
             .navigation_order(&fixture.env(caller), client, workspace)
+            .await
             .unwrap()
     };
     let seeded = vec![tab(1), tab(2), tab(3)];
-    assert_eq!(order(&a, Some(client(1)), WS), Some(seeded.clone()));
+    assert_eq!(order(&a, Some(client(1)), WS).await, Some(seeded.clone()));
 
     // A's reorder changes only A's order.
     fixture
@@ -722,85 +749,95 @@ fn navigation_walks_each_callers_own_view_and_falls_back_without_one() {
             },
             no_selection,
         )
+        .await
         .unwrap();
     assert_eq!(
-        order(&a, Some(client(1)), WS),
+        order(&a, Some(client(1)), WS).await,
         Some(vec![tab(3), tab(1), tab(2)])
     );
-    assert_eq!(order(&b, Some(client(2)), WS), Some(seeded));
+    assert_eq!(order(&b, Some(client(2)), WS).await, Some(seeded));
 
     // An attached caller's first visit to a workspace seeds it.
     fixture.add_tab(tab(9), None, OTHER_WS);
-    assert_eq!(order(&a, Some(client(1)), OTHER_WS), Some(vec![tab(9)]));
+    assert_eq!(
+        order(&a, Some(client(1)), OTHER_WS).await,
+        Some(vec![tab(9)])
+    );
 
     // An unattached caller (a CLI command) walks its default view where it
     // already arranges the workspace, and falls back elsewhere.
     assert_eq!(
-        order(&a, Some(client(7)), WS),
+        order(&a, Some(client(7)), WS).await,
         Some(vec![tab(3), tab(1), tab(2)])
     );
     let fresh_ws = id(0x5_0002);
     fixture.add_tab(tab(8), None, fresh_ws);
-    assert_eq!(order(&a, Some(client(7)), fresh_ws), None);
+    assert_eq!(order(&a, Some(client(7)), fresh_ws).await, None);
     // No principal, or no client at all: the shared order applies.
-    assert_eq!(order(&fixture.as_client(None), Some(client(8)), WS), None);
-    assert_eq!(order(&a, None, WS), None);
+    assert_eq!(
+        order(&fixture.as_client(None), Some(client(8)), WS).await,
+        None
+    );
+    assert_eq!(order(&a, None, WS).await, None);
     // A principal that never had a view: nothing is created by navigating.
     let c = fixture.as_client(Some(3));
-    assert_eq!(order(&c, Some(client(9)), WS), None);
+    assert_eq!(order(&c, Some(client(9)), WS).await, None);
     assert_eq!(fixture.repo().list_views(owner(3)).unwrap().len(), 0);
 }
 
-#[test]
-fn tab_addressed_edits_change_only_the_bound_view_and_move_the_editor_off_a_removed_tab() {
+#[switchy_async::test]
+async fn tab_addressed_edits_change_only_the_bound_view_and_move_the_editor_off_a_removed_tab() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
-    let order = || {
+    let order = async || {
         fixture
             .attachments
             .navigation_order(&env, Some(client(1)), WS)
+            .await
             .unwrap()
             .unwrap()
     };
-    let edit = |context, edit, select: &mut Vec<Uuid>| {
+    let edit = async |context, edit, select: &mut Vec<Uuid>| {
         fixture
             .attachments
             .edit_view(&env, Some(client(1)), context, edit, |tab| {
                 select.push(tab);
                 fixture.host.select(client(1), tab);
-                Ok(())
+                std::future::ready(Ok(()))
             })
+            .await
     };
     let mut selected = Vec::new();
 
     // Removing the selected tab selects the next member; the tab lives on.
-    let removed = edit(tab(1), ViewEdit::Remove, &mut selected).unwrap();
+    let removed = edit(tab(1), ViewEdit::Remove, &mut selected).await.unwrap();
     assert_eq!(selected, [tab(2)]);
-    assert_eq!(order(), [tab(2), tab(3)]);
+    assert_eq!(order().await, [tab(2), tab(3)]);
     assert!(
         crate::list_contexts(&fixture.storage)
+            .await
             .unwrap()
             .iter()
             .any(|context| context.id == tab(1))
     );
     // Removing an absent tab changes nothing.
-    let again = edit(tab(1), ViewEdit::Remove, &mut selected).unwrap();
+    let again = edit(tab(1), ViewEdit::Remove, &mut selected).await.unwrap();
     assert_eq!(again.revision, removed.revision);
     assert_eq!(again.member_id, None);
     // The last member's neighbour is the previous one.
     fixture.host.select(client(1), tab(3));
     selected.clear();
-    edit(tab(3), ViewEdit::Remove, &mut selected).unwrap();
+    edit(tab(3), ViewEdit::Remove, &mut selected).await.unwrap();
     assert_eq!(selected, [tab(2)]);
-    assert_eq!(order(), [tab(2)]);
+    assert_eq!(order().await, [tab(2)]);
 
     // Adding appends once; a repeat is unchanged.
-    let added = edit(tab(1), ViewEdit::Add, &mut selected).unwrap();
-    assert_eq!(order(), [tab(2), tab(1)]);
-    let repeat = edit(tab(1), ViewEdit::Add, &mut selected).unwrap();
+    let added = edit(tab(1), ViewEdit::Add, &mut selected).await.unwrap();
+    assert_eq!(order().await, [tab(2), tab(1)]);
+    let repeat = edit(tab(1), ViewEdit::Add, &mut selected).await.unwrap();
     assert_eq!(
         (repeat.revision, repeat.member_id),
         (added.revision, added.member_id)
@@ -813,10 +850,13 @@ fn tab_addressed_edits_change_only_the_bound_view_and_move_the_editor_off_a_remo
         },
         &mut selected,
     )
+    .await
     .unwrap();
-    assert_eq!(order(), [tab(1), tab(2)]);
-    edit(tab(1), ViewEdit::Move { before: None }, &mut selected).unwrap();
-    assert_eq!(order(), [tab(2), tab(1)]);
+    assert_eq!(order().await, [tab(1), tab(2)]);
+    edit(tab(1), ViewEdit::Move { before: None }, &mut selected)
+        .await
+        .unwrap();
+    assert_eq!(order().await, [tab(2), tab(1)]);
     assert_eq!(
         edit(
             tab(1),
@@ -824,16 +864,17 @@ fn tab_addressed_edits_change_only_the_bound_view_and_move_the_editor_off_a_remo
                 before: Some(tab(3))
             },
             &mut selected
-        ),
+        )
+        .await,
         Err(PersonalAttachmentError::InvalidReference),
         "tab 3 is no longer in the view"
     );
     assert_eq!(
-        edit(tab(3), ViewEdit::Move { before: None }, &mut selected),
+        edit(tab(3), ViewEdit::Move { before: None }, &mut selected).await,
         Err(PersonalAttachmentError::InvalidReference)
     );
     assert_eq!(
-        edit(id(0xDEAD), ViewEdit::Add, &mut selected),
+        edit(id(0xDEAD), ViewEdit::Add, &mut selected).await,
         Err(PersonalAttachmentError::InvalidReference),
         "only live tabs can be added"
     );
@@ -841,20 +882,23 @@ fn tab_addressed_edits_change_only_the_bound_view_and_move_the_editor_off_a_remo
 
     // Only an attachment edits a bound view.
     assert_eq!(
-        fixture.attachments.edit_view(
-            &env,
-            Some(client(5)),
-            tab(1),
-            ViewEdit::Remove,
-            no_selection
-        ),
+        fixture
+            .attachments
+            .edit_view(
+                &env,
+                Some(client(5)),
+                tab(1),
+                ViewEdit::Remove,
+                no_selection
+            )
+            .await,
         Err(PersonalAttachmentError::NoAttachment)
     );
 }
 
 /// The projection most recently published to `client`, after a refresh.
-fn projection_for(fixture: &Fixture, client: Uuid) -> PersonalViewProjection {
-    fixture.refresh();
+async fn projection_for(fixture: &Fixture, client: Uuid) -> PersonalViewProjection {
+    fixture.refresh().await;
     fixture
         .sink
         .take()
@@ -865,8 +909,8 @@ fn projection_for(fixture: &Fixture, client: Uuid) -> PersonalViewProjection {
         .expect("a projection for the client")
 }
 
-#[test]
-fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_selection() {
+#[switchy_async::test]
+async fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_selection() {
     // Three tabs in a non-default workspace, so the held workspace shows.
     let fixture = Fixture::new(0);
     for n in 1..=3 {
@@ -877,18 +921,19 @@ fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_sele
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
     fixture.host.attach(client(2), Some(principal(1)), tab(2));
     fixture.host.attach(client(3), Some(principal(2)), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
-    let remove = |context, selected: &mut Vec<Uuid>| {
+    let remove = async |context, selected: &mut Vec<Uuid>| {
         fixture
             .attachments
             .edit_view(&env, Some(client(1)), context, ViewEdit::Remove, |tab| {
                 selected.push(tab);
                 fixture.host.select(client(1), tab);
-                Ok(())
+                std::future::ready(Ok(()))
             })
+            .await
             .unwrap()
     };
     let mut selected = Vec::new();
@@ -896,20 +941,20 @@ fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_sele
     // The invoker selects the next member itself; the other attachment of
     // the view is moved there through the selection authority; the other
     // owner's attachment is untouched.
-    remove(tab(2), &mut selected);
+    remove(tab(2), &mut selected).await;
     assert_eq!(selected, [tab(3)]);
     assert_eq!(fixture.host.take_moved(), [(client(2), Some(tab(3)))]);
     assert_eq!(fixture.host.selected_context(client(3)), Some(tab(2)));
 
     // The last member's neighbour is the previous one.
     selected.clear();
-    remove(tab(3), &mut selected);
+    remove(tab(3), &mut selected).await;
     assert_eq!(selected, [tab(1)]);
     assert_eq!(fixture.host.take_moved(), [(client(2), Some(tab(1)))]);
 
     // Removing the last live member leaves both with no selection.
     selected.clear();
-    remove(tab(1), &mut selected);
+    remove(tab(1), &mut selected).await;
     assert_eq!(selected, Vec::<Uuid>::new());
     assert_eq!(
         fixture.host.take_moved(),
@@ -917,6 +962,7 @@ fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_sele
     );
     // Removing a reference never terminates the tab.
     let live: Vec<Uuid> = crate::list_contexts(&fixture.storage)
+        .await
         .unwrap()
         .iter()
         .map(|context| context.id)
@@ -925,7 +971,7 @@ fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_sele
 
     // The emptied attachments keep showing that workspace, with the
     // invoker's last removal for undo; the other attachment has none.
-    fixture.refresh();
+    fixture.refresh().await;
     let published = fixture.sink.take();
     let latest = |client| {
         published
@@ -952,80 +998,91 @@ fn removal_moves_every_attachment_of_the_view_off_the_tab_and_empties_to_no_sele
     assert_eq!(second.last_removed, None);
 }
 
-#[test]
-fn undo_restores_the_last_removal_in_place_once_and_only_for_a_live_tab() {
+#[switchy_async::test]
+async fn undo_restores_the_last_removal_in_place_once_and_only_for_a_live_tab() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
-    let order = || {
+    let order = async || {
         fixture
             .attachments
             .navigation_order(&env, Some(client(1)), WS)
+            .await
             .unwrap()
             .unwrap()
     };
-    let remove = |context| {
+    let remove = async |context| {
         fixture
             .attachments
             .edit_view(&env, Some(client(1)), context, ViewEdit::Remove, |tab| {
                 fixture.host.select(client(1), tab);
-                Ok(())
+                std::future::ready(Ok(()))
             })
+            .await
             .unwrap()
     };
 
     // Nothing to undo yet.
     assert!(matches!(
-        fixture.attachments.undo_removal(&env, Some(client(1))),
+        fixture
+            .attachments
+            .undo_removal(&env, Some(client(1)))
+            .await,
         Err(PersonalAttachmentError::Unavailable { .. })
     ));
 
-    remove(tab(2));
-    assert_eq!(order(), [tab(1), tab(3)]);
+    remove(tab(2)).await;
+    assert_eq!(order().await, [tab(1), tab(3)]);
     let (removal, _) = fixture
         .attachments
         .undo_removal(&env, Some(client(1)))
+        .await
         .unwrap();
     // Back in its place, and it was the selected tab (the caller reselects).
-    assert_eq!(order(), [tab(1), tab(2), tab(3)]);
+    assert_eq!(order().await, [tab(1), tab(2), tab(3)]);
     assert_eq!((removal.context_id, removal.was_selected), (tab(2), true));
-    assert_eq!(projection_for(&fixture, client(1)).last_removed, None);
+    assert_eq!(projection_for(&fixture, client(1)).await.last_removed, None);
     // Only the last removal, once.
     assert!(
         fixture
             .attachments
             .undo_removal(&env, Some(client(1)))
+            .await
             .is_err()
     );
 
     // A removed tab that was not selected, then closed: undo refuses and
     // forgets it.
     fixture.host.select(client(1), tab(1));
-    remove(tab(3));
+    remove(tab(3)).await;
     fixture.remove_tab(tab(3));
     assert_eq!(
         fixture
             .attachments
             .undo_removal(&env, Some(client(1)))
+            .await
             .map(|_| ()),
         Err(PersonalAttachmentError::InvalidReference)
     );
     assert!(matches!(
-        fixture.attachments.undo_removal(&env, Some(client(1))),
+        fixture
+            .attachments
+            .undo_removal(&env, Some(client(1)))
+            .await,
         Err(PersonalAttachmentError::Unavailable { .. })
     ));
 }
 
-#[test]
-fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views() {
+#[switchy_async::test]
+async fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
     fixture.host.attach(client(2), Some(principal(1)), tab(2));
     fixture.host.attach(client(3), Some(principal(2)), tab(2));
     fixture.host.attach(client(4), Some(principal(2)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     // Owner 2 orders its view t2, t1, t3: its neighbour of t2 is t1.
     let b = fixture.repo().default_view(owner(2)).unwrap();
     fixture.apply(
@@ -1037,7 +1094,7 @@ fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views() {
             before: Some(fixture.member(owner(2), b.view_id, tab(1))),
         },
     );
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
 
     // The tab is closed for everyone. The contexts authority already moved
@@ -1048,7 +1105,8 @@ fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views() {
     fixture.host.selected.lock().unwrap().remove(&client(3));
     let failures = fixture
         .attachments
-        .reconcile_deleted(&fixture.env(&fixture.storage), tab(2));
+        .reconcile_deleted(&fixture.env(&fixture.storage), tab(2))
+        .await;
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(
         fixture.host.take_moved(),
@@ -1057,13 +1115,14 @@ fn deletion_moves_attachments_that_showed_the_tab_within_their_own_views() {
 
     // A deletion that leaves an attachment's arrangement without live tabs
     // leaves it with no selection; attachments on other tabs stay.
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     fixture.remove_tab(tab(1));
     fixture.remove_tab(tab(3));
     let failures = fixture
         .attachments
-        .reconcile_deleted(&fixture.env(&fixture.storage), tab(3));
+        .reconcile_deleted(&fixture.env(&fixture.storage), tab(3))
+        .await;
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(fixture.host.take_moved(), [(client(2), None)]);
 }
@@ -1078,12 +1137,12 @@ fn latest(published: &[(Uuid, PersonalViewProjection)], client: Uuid) -> Persona
         .expect("a projection for the client")
 }
 
-#[test]
-fn one_owner_keeps_independent_arrangements_in_two_views_on_two_attachments() {
+#[switchy_async::test]
+async fn one_owner_keeps_independent_arrangements_in_two_views_on_two_attachments() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(2), Some(principal(1)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     let default = fixture.sink.take()[0].1.view_id;
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
@@ -1092,6 +1151,7 @@ fn one_owner_keeps_independent_arrangements_in_two_views_on_two_attachments() {
     let work = fixture
         .attachments
         .create_view(&env, Some(client(1)), "work", true)
+        .await
         .unwrap();
     assert_eq!(work.name, "work");
     assert!(!work.is_default);
@@ -1109,9 +1169,12 @@ fn one_owner_keeps_independent_arrangements_in_two_views_on_two_attachments() {
     // Editing one view leaves the other alone.
     fixture
         .attachments
-        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| Ok(()))
+        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| {
+            std::future::ready(Ok(()))
+        })
+        .await
         .unwrap();
-    fixture.refresh();
+    fixture.refresh().await;
     let first = fixture.sink.only_to(client(1));
     assert_eq!(names(&first), ["t1", "t3"]);
     assert_eq!((first.name.as_str(), first.is_default), ("work", false));
@@ -1126,16 +1189,17 @@ fn one_owner_keeps_independent_arrangements_in_two_views_on_two_attachments() {
     fixture
         .attachments
         .switch_view(&env, Some(client(2)), work.view_id)
+        .await
         .unwrap();
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(names(&fixture.sink.only_to(client(2))), ["t1", "t3"]);
 }
 
-#[test]
-fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
+#[switchy_async::test]
+async fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
     let fixture = Fixture::new(2);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
@@ -1145,6 +1209,7 @@ fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
     let empty = fixture
         .attachments
         .create_view(&env, Some(client(1)), "scratch", false)
+        .await
         .unwrap();
     assert!(
         empty
@@ -1153,7 +1218,7 @@ fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
             .all(|arrangement| { arrangement.initialized && arrangement.members.is_empty() })
     );
     assert_eq!(fixture.host.take_moved(), [(client(1), None)]);
-    fixture.refresh();
+    fixture.refresh().await;
     let projection = fixture.sink.only_to(client(1));
     assert_eq!(projection.view_id, empty.view_id);
     assert_eq!(names(&projection), Vec::<String>::new());
@@ -1163,18 +1228,23 @@ fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
     fixture.host.select(client(1), tab(2));
     fixture
         .attachments
-        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Add, |_| Ok(()))
+        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Add, |_| {
+            std::future::ready(Ok(()))
+        })
+        .await
         .unwrap();
     let default = fixture.repo().default_view(owner(1)).unwrap().view_id;
     fixture
         .attachments
         .switch_view(&env, Some(client(1)), default)
+        .await
         .unwrap();
     assert_eq!(fixture.host.take_moved(), [], "t2 is in the default view");
     fixture.host.select(client(1), tab(1));
     fixture
         .attachments
         .switch_view(&env, Some(client(1)), empty.view_id)
+        .await
         .unwrap();
     assert_eq!(fixture.host.take_moved(), [(client(1), Some(tab(2)))]);
 
@@ -1185,35 +1255,39 @@ fn an_empty_view_starts_with_no_tabs_and_switching_moves_off_tabs_it_lacks() {
     assert_eq!(
         fixture
             .attachments
-            .switch_view(&other, Some(client(2)), empty.view_id),
+            .switch_view(&other, Some(client(2)), empty.view_id)
+            .await,
         Err(PersonalAttachmentError::NotFound)
     );
 }
 
-#[test]
-fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_default() {
+#[switchy_async::test]
+async fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_default() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
     fixture.host.attach(client(2), Some(principal(1)), tab(2));
-    fixture.refresh();
+    fixture.refresh().await;
     let default = fixture.sink.take()[0].1.view_id;
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
     let work = fixture
         .attachments
         .create_view(&env, Some(client(1)), "work", true)
+        .await
         .unwrap();
     fixture
         .attachments
         .switch_view(&env, Some(client(2)), work.view_id)
+        .await
         .unwrap();
     // Both attachments show t2, which the work view then drops.
     fixture
         .attachments
         .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |tab| {
             fixture.host.select(client(1), tab);
-            Ok(())
+            std::future::ready(Ok(()))
         })
+        .await
         .unwrap();
     fixture.host.take_moved();
 
@@ -1221,14 +1295,18 @@ fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_defaul
     assert_eq!(
         fixture
             .attachments
-            .delete_view(&env, Some(client(1)), Some(default)),
+            .delete_view(&env, Some(client(1)), Some(default))
+            .await,
         Err(PersonalAttachmentError::InvalidReference)
     );
 
     // Deleting the bound view rebinds both attachments to the default view,
     // with a fresh projection each; tabs are untouched.
     assert_eq!(
-        fixture.attachments.delete_view(&env, Some(client(1)), None),
+        fixture
+            .attachments
+            .delete_view(&env, Some(client(1)), None)
+            .await,
         Ok(default)
     );
     for n in [1, 2] {
@@ -1241,8 +1319,11 @@ fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_defaul
         fixture.repo().get_view(owner(1), work.view_id),
         Err(PersonalViewError::NotFound)
     );
-    assert_eq!(crate::list_contexts(&fixture.storage).unwrap().len(), 3);
-    fixture.refresh();
+    assert_eq!(
+        crate::list_contexts(&fixture.storage).await.unwrap().len(),
+        3
+    );
+    fixture.refresh().await;
     let published = fixture.sink.take();
     for n in [1, 2] {
         let projection = latest(&published, client(n));
@@ -1254,14 +1335,17 @@ fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_defaul
     let other = fixture
         .attachments
         .create_view(&env, None, "other", false)
+        .await
         .unwrap();
     fixture
         .attachments
         .rename_view(&env, None, Some(other.view_id), "renamed")
+        .await
         .unwrap();
     fixture
         .attachments
         .set_default_view(&env, None, Some(other.view_id))
+        .await
         .unwrap();
     let now_default = fixture.repo().default_view(owner(1)).unwrap();
     assert_eq!(
@@ -1270,30 +1354,32 @@ fn deleting_a_view_rebinds_its_attachments_to_the_default_and_refuses_the_defaul
     );
 }
 
-#[test]
-fn labels_rename_a_tab_for_one_view_only_and_clear_back_to_the_shared_name() {
+#[switchy_async::test]
+async fn labels_rename_a_tab_for_one_view_only_and_clear_back_to_the_shared_name() {
     let fixture = Fixture::new(2);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(2), Some(principal(2)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
     fixture
         .attachments
         .set_label(&env, Some(client(1)), tab(1), Some("  mine  "))
+        .await
         .unwrap();
     // Setting the label it has changes nothing.
     let before = fixture.repo().default_view(owner(1)).unwrap().revision;
     fixture
         .attachments
         .set_label(&env, Some(client(1)), tab(1), Some("mine"))
+        .await
         .unwrap();
     assert_eq!(
         fixture.repo().default_view(owner(1)).unwrap().revision,
         before
     );
-    fixture.refresh();
+    fixture.refresh().await;
     let published = fixture.sink.take();
     let mine = latest(&published, client(1));
     assert_eq!(names(&mine), ["mine", "t2"]);
@@ -1308,40 +1394,48 @@ fn labels_rename_a_tab_for_one_view_only_and_clear_back_to_the_shared_name() {
     // A tab outside the view cannot be labelled; a blank label clears.
     fixture
         .attachments
-        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| Ok(()))
+        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| {
+            std::future::ready(Ok(()))
+        })
+        .await
         .unwrap();
     assert_eq!(
         fixture
             .attachments
-            .set_label(&env, Some(client(1)), tab(2), Some("x")),
+            .set_label(&env, Some(client(1)), tab(2), Some("x"))
+            .await,
         Err(PersonalAttachmentError::InvalidReference)
     );
     fixture
         .attachments
         .set_label(&env, Some(client(1)), tab(1), Some(" "))
+        .await
         .unwrap();
-    fixture.refresh();
+    fixture.refresh().await;
     let cleared = fixture.sink.only_to(client(1));
     assert_eq!(names(&cleared), ["t1"]);
     assert_eq!(cleared.workspaces[0].members[0].label, None);
 }
 
-#[test]
-fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores() {
+#[switchy_async::test]
+async fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores() {
     let fixture = Fixture::new(2);
     fixture.add_tab(tab(3), Some("elsewhere"), OTHER_WS);
     fixture.host.attach(client(1), Some(principal(1)), tab(1));
     fixture.host.attach(client(9), Some(principal(2)), tab(3));
-    fixture.refresh();
+    fixture.refresh().await;
     let view_id = latest(&fixture.sink.take(), client(1)).view_id;
     let a = fixture.as_client(Some(1));
     let env = fixture.env(&a);
     // The follower's view lacks t2, and has never arranged OTHER_WS.
     fixture
         .attachments
-        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| Ok(()))
+        .edit_view(&env, Some(client(1)), tab(2), ViewEdit::Remove, |_| {
+            std::future::ready(Ok(()))
+        })
+        .await
         .unwrap();
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     let arranged = fixture.view(owner(1), view_id);
 
@@ -1353,7 +1447,7 @@ fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores
         .unwrap()
         .insert(client(1), client(9));
     fixture.host.select(client(1), tab(3));
-    fixture.refresh();
+    fixture.refresh().await;
     let following = fixture.sink.only_to(client(1));
     let follow = following.following.unwrap();
     assert_eq!(
@@ -1368,14 +1462,14 @@ fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores
     // decides what the follower shows; the view does not move it.
     fixture.host.select(client(1), tab(2));
     assert_eq!(
-        fixture.attachments.reconcile_deleted(&env, tab(2)),
+        fixture.attachments.reconcile_deleted(&env, tab(2)).await,
         Vec::<String>::new()
     );
     assert_eq!(fixture.host.take_moved(), []);
 
     // Ending the follow restores the follower's own selection.
     fixture.host.follows.lock().unwrap().clear();
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(fixture.host.take_moved(), [(client(1), Some(tab(1)))]);
     let restored = latest(&fixture.sink.take(), client(1));
     assert_eq!(restored.following, None);
@@ -1383,13 +1477,13 @@ fn following_shows_the_leaders_tab_without_changing_the_view_and_ending_restores
     assert_eq!(fixture.view(owner(1), view_id), arranged);
 }
 
-#[test]
-fn a_follower_whose_own_tab_leaves_its_view_returns_to_the_neighbour() {
+#[switchy_async::test]
+async fn a_follower_whose_own_tab_leaves_its_view_returns_to_the_neighbour() {
     let fixture = Fixture::new(3);
     fixture.host.attach(client(1), Some(principal(1)), tab(2));
     fixture.host.attach(client(2), Some(principal(1)), tab(2));
     fixture.host.attach(client(9), Some(principal(2)), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     fixture.sink.take();
     fixture
         .host
@@ -1398,7 +1492,7 @@ fn a_follower_whose_own_tab_leaves_its_view_returns_to_the_neighbour() {
         .unwrap()
         .insert(client(1), client(9));
     fixture.host.select(client(1), tab(1));
-    fixture.refresh();
+    fixture.refresh().await;
     // The other attachment of the view removes the tab the follower will
     // return to: the follower is not moved now, but returns to t3 later.
     let c = fixture.as_client(Some(1));
@@ -1407,11 +1501,12 @@ fn a_follower_whose_own_tab_leaves_its_view_returns_to_the_neighbour() {
         .attachments
         .edit_view(&env, Some(client(2)), tab(2), ViewEdit::Remove, |tab| {
             fixture.host.select(client(2), tab);
-            Ok(())
+            std::future::ready(Ok(()))
         })
+        .await
         .unwrap();
     assert_eq!(fixture.host.take_moved(), []);
     fixture.host.follows.lock().unwrap().clear();
-    fixture.refresh();
+    fixture.refresh().await;
     assert_eq!(fixture.host.take_moved(), [(client(1), Some(tab(3)))]);
 }

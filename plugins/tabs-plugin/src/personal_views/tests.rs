@@ -1,6 +1,7 @@
 use super::*;
 use bmux_contexts_plugin_api::contexts_commands;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
+use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::{ServiceKind, decode_service_message, encode_service_message};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -67,6 +68,8 @@ impl MemoryHost {
 }
 
 impl ServiceCaller for MemoryHost {
+    crate::sync_test_service_route!();
+
     fn call_service_raw(
         &self,
         _capability: &str,
@@ -367,29 +370,29 @@ fn owners_cannot_see_or_mutate_each_others_views() {
     assert_eq!(f.view(b, view).owner, b.0);
 }
 
-#[test]
-fn callers_without_a_principal_get_no_principal_and_write_nothing() {
+#[switchy_async::test]
+async fn callers_without_a_principal_get_no_principal_and_write_nothing() {
     let host = MemoryHost::new();
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
     let without = host.client(None);
     let nil = host.client(Some(Uuid::nil()));
     let mut unreachable = host.client(Some(id(1)));
     unreachable.identity_unreachable = true;
     for caller in [&without, &nil, &unreachable] {
         assert_eq!(
-            list_views_for_caller(caller),
+            list_views_for_caller(caller).await,
             Err(PersonalViewError::NoPrincipal)
         );
         assert_eq!(
-            default_view_for_caller(caller),
+            default_view_for_caller(caller).await,
             Err(PersonalViewError::NoPrincipal)
         );
         assert_eq!(
-            get_view_for_caller(caller, id(2)),
+            get_view_for_caller(caller, id(2)).await,
             Err(PersonalViewError::NoPrincipal)
         );
         assert_eq!(
-            apply_for_caller(caller, &states, id(3), &Command::EnsureDefault),
+            apply_for_caller(caller, states.clone(), id(3), Command::EnsureDefault).await,
             Err(PersonalViewError::NoPrincipal)
         );
     }
@@ -398,9 +401,17 @@ fn callers_without_a_principal_get_no_principal_and_write_nothing() {
 
     // A principal resolves to its own owner.
     let with = host.client(Some(id(0xA1)));
-    let ack = apply_for_caller(&with, &states, id(3), &Command::EnsureDefault).unwrap();
-    assert_eq!(default_view_for_caller(&with).unwrap().owner, id(0xA1));
-    assert_eq!(default_view_for_caller(&with).unwrap().view_id, ack.view_id);
+    let ack = apply_for_caller(&with, states.clone(), id(3), Command::EnsureDefault)
+        .await
+        .unwrap();
+    assert_eq!(
+        default_view_for_caller(&with).await.unwrap().owner,
+        id(0xA1)
+    );
+    assert_eq!(
+        default_view_for_caller(&with).await.unwrap().view_id,
+        ack.view_id
+    );
 }
 
 #[test]
@@ -1054,8 +1065,8 @@ fn the_default_view_cannot_be_deleted_until_another_is_default() {
     assert_eq!(f.repo().list_views(a).unwrap().len(), 1);
 }
 
-#[test]
-fn confirmed_deletion_prunes_every_owner_idempotently() {
+#[switchy_async::test]
+async fn confirmed_deletion_prunes_every_owner_idempotently() {
     let order = tabs(0..3);
     let f = Fixture::new(FakeCatalog::with_workspace(WS, &order));
     let (a, b) = (owner(1), owner(2));
@@ -1065,21 +1076,27 @@ fn confirmed_deletion_prunes_every_owner_idempotently() {
     let vb = f.initialize(b, &vb, WS);
     let untouched = owner(3);
     f.ensure_default(untouched);
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
 
-    assert_eq!(prune_deleted_context(&f.host, &states, order[1]), Ok(2));
+    assert_eq!(
+        prune_deleted_context(&f.host, states.clone(), order[1]).await,
+        Ok(2)
+    );
     assert_eq!(f.members(a, va.view_id, WS), vec![order[0], order[2]]);
     assert_eq!(f.members(b, vb.view_id, WS), vec![order[0], order[2]]);
     assert_eq!(f.view(a, va.view_id).revision, va.revision + 1);
     let stored = f.host.snapshot_storage();
-    assert_eq!(prune_deleted_context(&f.host, &states, order[1]), Ok(0));
+    assert_eq!(
+        prune_deleted_context(&f.host, states.clone(), order[1]).await,
+        Ok(0)
+    );
     assert_eq!(f.host.snapshot_storage(), stored);
     // A merely absent tab is not pruned: only confirmation removes it.
     assert_eq!(f.members(a, va.view_id, WS), vec![order[0], order[2]]);
 }
 
-#[test]
-fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
+#[switchy_async::test]
+async fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
     let f = Fixture::new(FakeCatalog::with_workspace(WS, &tabs(0..2)));
     let a = owner(1);
     // Crash between the index write and the document write.
@@ -1098,7 +1115,7 @@ fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
         Err(PersonalViewError::NotInitialized)
     );
     assert_eq!(
-        prune_deleted_context(&f.host, &PluginStateRegistry::new(), id(1)),
+        prune_deleted_context(&f.host, Arc::new(PluginStateRegistry::new()), id(1)).await,
         Ok(0)
     );
     assert_eq!(f.repo().snapshot_state().unwrap().documents.len(), 0);
@@ -1107,8 +1124,8 @@ fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
     assert_eq!(f.repo().default_view(a).unwrap().view_id, view.view_id);
 }
 
-#[test]
-fn a_document_missing_from_the_index_is_reindexed_by_its_next_commit() {
+#[switchy_async::test]
+async fn a_document_missing_from_the_index_is_reindexed_by_its_next_commit() {
     let order = tabs(0..2);
     let f = Fixture::new(FakeCatalog::with_workspace(WS, &order));
     let a = owner(1);
@@ -1123,9 +1140,12 @@ fn a_document_missing_from_the_index_is_reindexed_by_its_next_commit() {
         })
         .unwrap(),
     );
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
     // Until reindexed it is invisible to pruning, but still fully readable.
-    assert_eq!(prune_deleted_context(&f.host, &states, order[0]), Ok(0));
+    assert_eq!(
+        prune_deleted_context(&f.host, states.clone(), order[0]).await,
+        Ok(0)
+    );
     assert_eq!(f.members(a, view.view_id, WS), order);
     let view = f
         .apply(
@@ -1137,12 +1157,15 @@ fn a_document_missing_from_the_index_is_reindexed_by_its_next_commit() {
             },
         )
         .unwrap();
-    assert_eq!(prune_deleted_context(&f.host, &states, order[0]), Ok(1));
+    assert_eq!(
+        prune_deleted_context(&f.host, states.clone(), order[0]).await,
+        Ok(1)
+    );
     assert_eq!(f.members(a, view.view_id, WS), vec![order[1]]);
 }
 
-#[test]
-fn corrupt_or_unknown_state_is_reported_and_never_replaced() {
+#[switchy_async::test]
+async fn corrupt_or_unknown_state_is_reported_and_never_replaced() {
     let f = Fixture::new(FakeCatalog::default());
     let a = owner(1);
     let key = format!("tabs.personal.v1.{}", a.0);
@@ -1176,7 +1199,11 @@ fn corrupt_or_unknown_state_is_reported_and_never_replaced() {
         f.apply(b, &Command::EnsureDefault),
         Err(PersonalViewError::CorruptState { .. })
     ));
-    assert!(prune_deleted_context(&f.host, &PluginStateRegistry::new(), id(1)).is_err());
+    assert!(
+        prune_deleted_context(&f.host, Arc::new(PluginStateRegistry::new()), id(1))
+            .await
+            .is_err()
+    );
     f.host.put(
         "tabs.personal-index.v1",
         br#"{"schema_version":7,"owners":[]}"#.to_vec(),
@@ -1248,49 +1275,52 @@ fn snapshots_round_trip_absent_references_and_outcomes() {
     );
 }
 
-#[test]
-fn created_tabs_join_the_creators_default_view_once() {
+#[switchy_async::test]
+async fn created_tabs_join_the_creators_default_view_once() {
     let host = MemoryHost::new();
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
     let existing = tabs(0..2);
     for tab in &existing {
         host.add_context(*tab, None);
     }
     let a = host.client(Some(id(0xA1)));
-    let ensure = apply_for_caller(&a, &states, id(1), &Command::EnsureDefault).unwrap();
+    let ensure = apply_for_caller(&a, states.clone(), id(1), Command::EnsureDefault)
+        .await
+        .unwrap();
     let new_tab = id(0x7777);
     // Not yet arranged: the tab is picked up when the workspace is seeded.
     assert_eq!(
-        join_created_tab_for_caller(&a, &states, new_tab, Uuid::nil(), None),
+        join_created_tab_for_caller(&a, states.clone(), new_tab, Uuid::nil(), None).await,
         Ok(CreatedTabJoin::WorkspaceNotInitialized {
             view_id: ensure.view_id
         })
     );
     let view = apply_for_caller(
         &a,
-        &states,
+        states.clone(),
         id(2),
-        &Command::InitializeWorkspace {
+        Command::InitializeWorkspace {
             view_id: ensure.view_id,
             expected_revision: ensure.revision,
             workspace_id: Uuid::nil(),
         },
     )
+    .await
     .unwrap();
     let Ok(CreatedTabJoin::Joined { member_id, .. }) =
-        join_created_tab_for_caller(&a, &states, new_tab, Uuid::nil(), None)
+        join_created_tab_for_caller(&a, states.clone(), new_tab, Uuid::nil(), None).await
     else {
         panic!("tab should join the default view");
     };
     // A retry never duplicates the member.
     assert_eq!(
-        join_created_tab_for_caller(&a, &states, new_tab, Uuid::nil(), None),
+        join_created_tab_for_caller(&a, states.clone(), new_tab, Uuid::nil(), None).await,
         Ok(CreatedTabJoin::AlreadyMember {
             view_id: view.view_id,
             member_id
         })
     );
-    let members: Vec<_> = default_view_for_caller(&a).unwrap().workspaces[0]
+    let members: Vec<_> = default_view_for_caller(&a).await.unwrap().workspaces[0]
         .members
         .iter()
         .map(|member| member.context_id)
@@ -1298,39 +1328,50 @@ fn created_tabs_join_the_creators_default_view_once() {
     assert_eq!(members, vec![existing[0], existing[1], new_tab]);
     // No caller principal, no view.
     assert_eq!(
-        join_created_tab_for_caller(&host.client(None), &states, id(0x8888), Uuid::nil(), None),
+        join_created_tab_for_caller(
+            &host.client(None),
+            states.clone(),
+            id(0x8888),
+            Uuid::nil(),
+            None
+        )
+        .await,
         Ok(CreatedTabJoin::NoView)
     );
     // Another principal without views joins nothing.
     assert_eq!(
         join_created_tab_for_caller(
             &host.client(Some(id(0xB1))),
-            &states,
+            states.clone(),
             id(0x8888),
             Uuid::nil(),
             None
-        ),
+        )
+        .await,
         Ok(CreatedTabJoin::NoView)
     );
 }
 
-#[test]
-fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplicate() {
+#[switchy_async::test]
+async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplicate() {
     let host = MemoryHost::new();
     let runtime = crate::TabRuntimeStateHandle::default();
     let a = host.client(Some(id(0xA1)));
-    let states = PluginStateRegistry::new();
-    let ensure = apply_for_caller(&a, &states, id(1), &Command::EnsureDefault).unwrap();
+    let states = Arc::new(PluginStateRegistry::new());
+    let ensure = apply_for_caller(&a, states.clone(), id(1), Command::EnsureDefault)
+        .await
+        .unwrap();
     apply_for_caller(
         &a,
-        &states,
+        states.clone(),
         id(2),
-        &Command::InitializeWorkspace {
+        Command::InitializeWorkspace {
             view_id: ensure.view_id,
             expected_revision: ensure.revision,
             workspace_id: Uuid::nil(),
         },
     )
+    .await
     .unwrap();
 
     host.fail_sets(Some("tabs.personal.v1."));
@@ -1342,6 +1383,7 @@ fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplica
         None,
         None,
     )
+    .await
     .unwrap();
     assert!(ack.ok);
     assert!(joined.is_err(), "{joined:?}");
@@ -1355,7 +1397,7 @@ fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplica
             .any(|c| c.id == created)
     );
     assert_eq!(
-        default_view_for_caller(&a).unwrap().workspaces[0]
+        default_view_for_caller(&a).await.unwrap().workspaces[0]
             .members
             .len(),
         0
@@ -1363,16 +1405,16 @@ fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplica
 
     host.fail_sets(None);
     let Ok(CreatedTabJoin::Joined { member_id, .. }) =
-        join_created_tab_for_caller(&a, &states, created, Uuid::nil(), None)
+        join_created_tab_for_caller(&a, states.clone(), created, Uuid::nil(), None).await
     else {
         panic!("retry should join");
     };
     assert!(matches!(
-        join_created_tab_for_caller(&a, &states, created, Uuid::nil(), None),
+        join_created_tab_for_caller(&a, states.clone(), created, Uuid::nil(), None).await,
         Ok(CreatedTabJoin::AlreadyMember { member_id: again, .. }) if again == member_id
     ));
     assert_eq!(
-        default_view_for_caller(&a).unwrap().workspaces[0]
+        default_view_for_caller(&a).await.unwrap().workspaces[0]
             .members
             .len(),
         1
@@ -1387,10 +1429,11 @@ fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplica
         None,
         None,
     )
+    .await
     .unwrap();
     let second = Uuid::parse_str(ack.id.as_deref().unwrap()).unwrap();
     assert!(matches!(joined, Ok(CreatedTabJoin::Joined { .. })));
-    let members: Vec<_> = default_view_for_caller(&a).unwrap().workspaces[0]
+    let members: Vec<_> = default_view_for_caller(&a).await.unwrap().workspaces[0]
         .members
         .iter()
         .map(|member| member.context_id)
@@ -1406,20 +1449,21 @@ fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_duplica
         None,
         None,
     )
+    .await
     .unwrap();
     assert_eq!(joined, Ok(CreatedTabJoin::NoView));
     assert_eq!(
-        default_view_for_caller(&a).unwrap().workspaces[0]
+        default_view_for_caller(&a).await.unwrap().workspaces[0]
             .members
             .len(),
         2
     );
 }
 
-#[test]
-fn live_catalog_seeds_from_the_canonical_shared_order() {
+#[switchy_async::test]
+async fn live_catalog_seeds_from_the_canonical_shared_order() {
     let host = MemoryHost::new();
-    let states = PluginStateRegistry::new();
+    let states = Arc::new(PluginStateRegistry::new());
     let ws = id(0x5_0003);
     let live = tabs(0..3);
     for tab in &live {
@@ -1433,19 +1477,22 @@ fn live_catalog_seeds_from_the_canonical_shared_order() {
     };
     host.put("tabs.arrangements.v2", serde_json::to_vec(&state).unwrap());
     let a = host.client(Some(id(0xA1)));
-    let ensure = apply_for_caller(&a, &states, id(1), &Command::EnsureDefault).unwrap();
+    let ensure = apply_for_caller(&a, states.clone(), id(1), Command::EnsureDefault)
+        .await
+        .unwrap();
     apply_for_caller(
         &a,
-        &states,
+        states.clone(),
         id(2),
-        &Command::InitializeWorkspace {
+        Command::InitializeWorkspace {
             view_id: ensure.view_id,
             expected_revision: ensure.revision,
             workspace_id: ws,
         },
     )
+    .await
     .unwrap();
-    let members: Vec<_> = default_view_for_caller(&a).unwrap().workspaces[0]
+    let members: Vec<_> = default_view_for_caller(&a).await.unwrap().workspaces[0]
         .members
         .iter()
         .map(|member| member.context_id)

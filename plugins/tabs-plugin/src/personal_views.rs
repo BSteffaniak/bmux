@@ -55,11 +55,11 @@
 //! references to tabs that are not live (matching `arrangements.rs`), so a
 //! dangling id never becomes an interactive tab.
 use crate::durable_storage::ArrangementMutation;
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry, ServiceCaller, TypedServiceCaller};
+use bmux_contexts_plugin_api::contexts_state::ContextSummary;
+use bmux_plugin::{HostRuntimeApi, PluginStateRegistry};
 use bmux_plugin_sdk::{
-    NativeLifecycleContext, PluginEventKind, StatefulPlugin, StatefulPluginError,
-    StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest,
-    StorageSetRequest,
+    PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
+    StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
 };
 use bmux_snapshot_runtime::StatefulPluginRegistry;
 use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
@@ -68,6 +68,7 @@ use bmux_tabs_plugin_api::tabs_personal_views::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use switchy_uuid::Uuid;
 
 pub mod attachments;
@@ -145,11 +146,9 @@ pub enum OwnerResolution {
 /// the tabs instance to the clients instance, which never calls tabs, so it
 /// is an ordinary nested call. The host keeps the original invoking client on
 /// nested calls, so clients resolves the same caller tabs is serving.
-pub fn resolve_caller(caller: &(impl ServiceCaller + Sync)) -> OwnerResolution {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(caller);
-    match bmux_plugin::block_on_typed_dispatch(
-        bmux_clients_plugin_api::clients_identity::client::current_principal(&mut client),
-    ) {
+pub async fn resolve_caller(caller: &impl crate::Host) -> OwnerResolution {
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(caller);
+    match bmux_clients_plugin_api::clients_identity::client::current_principal(&mut client).await {
         Ok(Ok(principal)) => Owner::from_resolved_principal(principal.principal_id)
             .map_or(OwnerResolution::NoPrincipal, OwnerResolution::Owner),
         Ok(Err(_)) => OwnerResolution::NoPrincipal,
@@ -158,8 +157,8 @@ pub fn resolve_caller(caller: &(impl ServiceCaller + Sync)) -> OwnerResolution {
 }
 
 /// The invoking client's owner, or `no-principal`.
-pub fn resolve_caller_owner(caller: &(impl ServiceCaller + Sync)) -> Result<Owner> {
-    match resolve_caller(caller) {
+pub async fn resolve_caller_owner(caller: &impl crate::Host) -> Result<Owner> {
+    match resolve_caller(caller).await {
         OwnerResolution::Owner(owner) => Ok(owner),
         OwnerResolution::NoPrincipal | OwnerResolution::Unavailable(_) => {
             Err(PersonalViewError::NoPrincipal)
@@ -841,31 +840,28 @@ pub trait Catalog {
 }
 
 /// The production catalog: live contexts from the contexts plugin and the
-/// canonical order through the existing arrangement helpers. Contexts are
-/// listed at most once per mutation.
+/// canonical order through the existing arrangement helpers. The contexts are
+/// listed once, before the mutation's synchronous storage section; a failed
+/// listing is reported only when the mutation consults the catalog.
 pub struct LiveCatalog<'a, C: ?Sized> {
     caller: &'a C,
-    contexts: std::cell::OnceCell<Vec<bmux_contexts_plugin_api::contexts_state::ContextSummary>>,
+    contexts: std::result::Result<Vec<ContextSummary>, String>,
 }
 
-impl<'a, C: HostRuntimeApi + Sync> LiveCatalog<'a, C> {
-    pub const fn new(caller: &'a C) -> Self {
-        Self {
-            caller,
-            contexts: std::cell::OnceCell::new(),
-        }
+impl<'a, C: HostRuntimeApi> LiveCatalog<'a, C> {
+    pub const fn new(
+        caller: &'a C,
+        contexts: std::result::Result<Vec<ContextSummary>, String>,
+    ) -> Self {
+        Self { caller, contexts }
     }
 
-    fn contexts(&self) -> Result<&[bmux_contexts_plugin_api::contexts_state::ContextSummary]> {
-        if let Some(contexts) = self.contexts.get() {
-            return Ok(contexts);
-        }
-        let contexts = super::list_contexts(self.caller).map_err(unavailable)?;
-        Ok(self.contexts.get_or_init(|| contexts))
+    fn contexts(&self) -> Result<&[ContextSummary]> {
+        self.contexts.as_deref().map_err(unavailable)
     }
 }
 
-impl<C: HostRuntimeApi + Sync> Catalog for LiveCatalog<'_, C> {
+impl<C: HostRuntimeApi> Catalog for LiveCatalog<'_, C> {
     fn live_workspace_of(&self, context_id: Uuid) -> Result<Option<Uuid>> {
         Ok(self
             .contexts()?
@@ -1077,7 +1073,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         now_ms: u64,
     ) -> Result<PersonalAck> {
         let fingerprint = command.fingerprint()?;
-        let _guard = PERSONAL_VIEW_MUTATION.lock().map_err(unavailable)?;
+        let _guard = PERSONAL_VIEW_MUTATION
+            .lock_blocking()
+            .map_err(unavailable)?;
         let mut document = self.load_or_empty(owner)?;
         if let Some(outcome) = document
             .outcomes
@@ -1127,7 +1125,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         workspace_id: Uuid,
         bound: Option<Uuid>,
     ) -> Result<CreatedTabJoin> {
-        let _guard = PERSONAL_VIEW_MUTATION.lock().map_err(unavailable)?;
+        let _guard = PERSONAL_VIEW_MUTATION
+            .lock_blocking()
+            .map_err(unavailable)?;
         let Some(mut document) = self.load(owner)? else {
             return Ok(CreatedTabJoin::NoView);
         };
@@ -1171,7 +1171,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// listed with its error).
     pub fn prune_deleted_context(&self, context_id: Uuid) -> std::result::Result<usize, String> {
         let _guard = PERSONAL_VIEW_MUTATION
-            .lock()
+            .lock_blocking()
             .map_err(|error| format!("personal views unavailable: {error}"))?;
         let index = self
             .read_index()
@@ -1223,7 +1223,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     }
 
     fn snapshot_state(&self) -> Result<SnapshotState> {
-        let _guard = PERSONAL_VIEW_MUTATION.lock().map_err(unavailable)?;
+        let _guard = PERSONAL_VIEW_MUTATION
+            .lock_blocking()
+            .map_err(unavailable)?;
         let mut documents = Vec::new();
         for owner in self
             .read_index()?
@@ -1250,7 +1252,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .iter()
             .map(|document| Ok((Owner(document.owner), Self::encode(document)?)))
             .collect::<Result<Vec<_>>>()?;
-        let _guard = PERSONAL_VIEW_MUTATION.lock().map_err(unavailable)?;
+        let _guard = PERSONAL_VIEW_MUTATION
+            .lock_blocking()
+            .map_err(unavailable)?;
         let mut index = self.read_index()?;
         let previous = index.owners.clone();
         index
@@ -1302,44 +1306,96 @@ fn index_key() -> bmux_plugin_sdk::StorageKey {
 
 // ----- Caller-scoped service entry points -----
 
+/// Run repository work (synchronous storage under the personal views lock) on
+/// the host's blocking pool with its own handle to `caller`.
+///
+/// # Errors
+/// The blocking pool could not run `work`.
+pub async fn on_repository<H: crate::Host, T: Send + 'static>(
+    caller: &H,
+    states: Option<Arc<PluginStateRegistry>>,
+    work: impl FnOnce(&Repository<'_, H>) -> T + Send + 'static,
+) -> std::result::Result<T, String> {
+    let caller = caller.clone();
+    bmux_plugin_sdk::author::blocking("bmux.tabs.personal-views", move || {
+        work(&Repository::new(&caller, states.as_deref()))
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// `list-views` for the invoking client's owner.
-pub fn list_views_for_caller(
-    caller: &(impl HostRuntimeApi + Sync),
-) -> Result<Vec<PersonalViewSummary>> {
-    let owner = resolve_caller_owner(caller)?;
-    Repository::new(caller, None).list_views(owner)
+pub async fn list_views_for_caller(caller: &impl crate::Host) -> Result<Vec<PersonalViewSummary>> {
+    let owner = resolve_caller_owner(caller).await?;
+    on_repository(caller, None, move |repository| repository.list_views(owner))
+        .await
+        .map_err(unavailable)?
 }
 
 /// `get-view` for the invoking client's owner.
-pub fn get_view_for_caller(
-    caller: &(impl HostRuntimeApi + Sync),
-    view_id: Uuid,
-) -> Result<PersonalView> {
-    let owner = resolve_caller_owner(caller)?;
-    Repository::new(caller, None).get_view(owner, view_id)
+pub async fn get_view_for_caller(caller: &impl crate::Host, view_id: Uuid) -> Result<PersonalView> {
+    let owner = resolve_caller_owner(caller).await?;
+    on_repository(caller, None, move |repository| {
+        repository.get_view(owner, view_id)
+    })
+    .await
+    .map_err(unavailable)?
 }
 
 /// `default-view` for the invoking client's owner.
-pub fn default_view_for_caller(caller: &(impl HostRuntimeApi + Sync)) -> Result<PersonalView> {
-    let owner = resolve_caller_owner(caller)?;
-    Repository::new(caller, None).default_view(owner)
+pub async fn default_view_for_caller(caller: &impl crate::Host) -> Result<PersonalView> {
+    let owner = resolve_caller_owner(caller).await?;
+    on_repository(caller, None, move |repository| {
+        repository.default_view(owner)
+    })
+    .await
+    .map_err(unavailable)?
+}
+
+/// Apply `command` for `owner` against the live catalog: contexts are listed
+/// first, then the repository transaction runs on the blocking pool.
+///
+/// # Errors
+/// See [`Repository::apply`].
+pub async fn apply_for_owner<H: crate::Host>(
+    caller: &H,
+    states: Option<Arc<PluginStateRegistry>>,
+    owner: Owner,
+    mutation_id: Uuid,
+    command: Command,
+    now_ms: u64,
+) -> Result<PersonalAck> {
+    let contexts = super::list_contexts(caller).await;
+    on_repository(caller, states, move |repository| {
+        repository.apply(
+            owner,
+            mutation_id,
+            &command,
+            &LiveCatalog::new(repository.storage, contexts),
+            now_ms,
+        )
+    })
+    .await
+    .map_err(unavailable)?
 }
 
 /// One `tabs-personal-commands` operation for the invoking client's owner.
-pub fn apply_for_caller(
-    caller: &(impl HostRuntimeApi + Sync),
-    states: &PluginStateRegistry,
+pub async fn apply_for_caller(
+    caller: &impl crate::Host,
+    states: Arc<PluginStateRegistry>,
     mutation_id: Uuid,
-    command: &Command,
+    command: Command,
 ) -> Result<PersonalAck> {
-    let owner = resolve_caller_owner(caller)?;
-    Repository::new(caller, Some(states)).apply(
+    let owner = resolve_caller_owner(caller).await?;
+    apply_for_owner(
+        caller,
+        Some(states),
         owner,
         mutation_id,
         command,
-        &LiveCatalog::new(caller),
         super::status::now_ms(),
     )
+    .await
 }
 
 /// Creation hook: a tab created by a client with a principal joins that
@@ -1350,14 +1406,14 @@ pub fn apply_for_caller(
 ///
 /// # Errors
 /// The identity authority was unreachable, or the view update failed.
-pub fn join_created_tab_for_caller(
-    caller: &(impl HostRuntimeApi + Sync),
-    states: &PluginStateRegistry,
+pub async fn join_created_tab_for_caller(
+    caller: &impl crate::Host,
+    states: Arc<PluginStateRegistry>,
     context_id: Uuid,
     workspace_id: Uuid,
     bound: Option<(Owner, Uuid)>,
 ) -> std::result::Result<CreatedTabJoin, String> {
-    let owner = match resolve_caller(caller) {
+    let owner = match resolve_caller(caller).await {
         OwnerResolution::Owner(owner) => owner,
         OwnerResolution::NoPrincipal => return Ok(CreatedTabJoin::NoView),
         OwnerResolution::Unavailable(error) => {
@@ -1366,21 +1422,26 @@ pub fn join_created_tab_for_caller(
     };
     // A binding is honoured only for the owner it was made for.
     let bound = bound.and_then(|(bound_owner, view_id)| (bound_owner == owner).then_some(view_id));
-    Repository::new(caller, Some(states))
-        .join_created_tab(owner, context_id, workspace_id, bound)
-        .map_err(|error| format!("adding the new tab to its personal view failed: {error:?}"))
+    on_repository(caller, Some(states), move |repository| {
+        repository.join_created_tab(owner, context_id, workspace_id, bound)
+    })
+    .await?
+    .map_err(|error| format!("adding the new tab to its personal view failed: {error:?}"))
 }
 
 /// Remove a confirmed-deleted tab from every owner's views.
 ///
 /// # Errors
 /// See [`Repository::prune_deleted_context`].
-pub fn prune_deleted_context(
-    caller: &(impl HostRuntimeApi + ?Sized),
-    states: &PluginStateRegistry,
+pub async fn prune_deleted_context(
+    caller: &impl crate::Host,
+    states: Arc<PluginStateRegistry>,
     context_id: Uuid,
 ) -> std::result::Result<usize, String> {
-    Repository::new(caller, Some(states)).prune_deleted_context(context_id)
+    on_repository(caller, Some(states), move |repository| {
+        repository.prune_deleted_context(context_id)
+    })
+    .await?
 }
 
 // ----- Snapshot participant -----
@@ -1417,12 +1478,13 @@ fn decode_snapshot(snapshot: &StatefulPluginSnapshot) -> Result<SnapshotState> {
     Ok(state)
 }
 
-/// Register the `bmux.tabs/personal-views` snapshot participant.
+/// Register the `bmux.tabs/personal-views` snapshot participant, which reads
+/// and writes storage through the activation's host services.
 ///
 /// # Errors
 /// The stateful registry lock is poisoned.
 pub fn activate(
-    context: &NativeLifecycleContext,
+    host: bmux_plugin_sdk::PluginHostServices,
     states: &PluginStateRegistry,
 ) -> std::result::Result<(), String> {
     let stateful = bmux_snapshot_runtime::get_or_init_stateful_registry(
@@ -1434,14 +1496,12 @@ pub fn activate(
     stateful
         .write()
         .map_err(|_| "stateful registry lock poisoned")?
-        .push(StatefulPluginHandle::new(PersonalViews {
-            caller: TypedServiceCaller::from_lifecycle_context(context),
-        }));
+        .push(StatefulPluginHandle::new(PersonalViews { caller: host }));
     Ok(())
 }
 
 struct PersonalViews {
-    caller: TypedServiceCaller,
+    caller: bmux_plugin_sdk::PluginHostServices,
 }
 
 fn snapshot_failed(details: impl std::fmt::Debug) -> StatefulPluginError {

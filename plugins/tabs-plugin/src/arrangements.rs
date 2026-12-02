@@ -2,15 +2,15 @@
 //! Capture the owner storage, not a live-context projection: temporarily absent
 //! resources must survive export and partial restore.
 use super::{TAB_ORDER_MUTATION, parse_stored_tab_order_value};
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry, TypedServiceCaller};
+use bmux_plugin::{HostRuntimeApi, PluginStateRegistry};
 use bmux_plugin_sdk::{
-    NativeLifecycleContext, PluginEventKind, StatefulPlugin, StatefulPluginError,
-    StatefulPluginHandle, StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest,
-    StorageSetRequest,
+    PluginEventKind, PluginHostServices, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
+    StatefulPluginResult, StatefulPluginSnapshot, StorageGetRequest, StorageSetRequest,
 };
 use bmux_snapshot_runtime::StatefulPluginRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,17 +100,23 @@ pub fn write(
     Ok(())
 }
 
+/// Switch the installation to the arrangement authority on first activation
+/// and register the `bmux.tabs/arrangements` snapshot participant. A restored
+/// snapshot wakes `recovery`, which completes pending placements and
+/// republishes the tab list.
+///
+/// Synchronous storage and filesystem work: activation runs it on the
+/// blocking pool.
 pub fn activate(
-    context: &NativeLifecycleContext,
-    runtime_state: super::TabRuntimeStateHandle,
+    caller: PluginHostServices,
+    data_dir: &str,
+    registry: &PluginStateRegistry,
+    recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<(), String> {
-    let caller = TypedServiceCaller::from_lifecycle_context(context);
-    let registry = super::tab_states(&runtime_state);
     {
-        let _guard = TAB_ORDER_MUTATION.lock()?;
+        let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
         if read(&caller)?.is_none() {
-            let root =
-                std::path::Path::new(&context.connection.data_dir).join("plugin-storage/bmux.tabs");
+            let root = std::path::Path::new(data_dir).join("plugin-storage/bmux.tabs");
             let mut orders = BTreeMap::new();
             let mut legacy = None;
             if root.try_exists().map_err(|error| error.to_string())? {
@@ -142,7 +148,7 @@ pub fn activate(
             }
             // One commit switches authority. Old files remain untouched for
             // interruption recovery and are never consulted after this commit.
-            write(&registry, &caller, &orders)?;
+            write(registry, &caller, &orders)?;
         }
     }
     let stateful = bmux_snapshot_runtime::get_or_init_stateful_registry(
@@ -154,10 +160,7 @@ pub fn activate(
     stateful
         .write()
         .map_err(|_| "stateful registry lock poisoned")?
-        .push(StatefulPluginHandle::new(Arrangements {
-            caller,
-            runtime_state,
-        }));
+        .push(StatefulPluginHandle::new(Arrangements { caller, recovery }));
     Ok(())
 }
 
@@ -173,8 +176,10 @@ fn snapshot_state(snapshot: &StatefulPluginSnapshot) -> Result<State, String> {
 }
 
 struct Arrangements {
-    caller: TypedServiceCaller,
-    runtime_state: super::TabRuntimeStateHandle,
+    caller: PluginHostServices,
+    /// Wakes the catalog observer, which completes pending placements and
+    /// republishes the tab list.
+    recovery: Arc<switchy_async::sync::Notify>,
 }
 
 impl StatefulPlugin for Arrangements {
@@ -186,13 +191,12 @@ impl StatefulPlugin for Arrangements {
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        let _guard =
-            TAB_ORDER_MUTATION
-                .lock()
-                .map_err(|details| StatefulPluginError::SnapshotFailed {
-                    plugin: ID.as_str().into(),
-                    details,
-                })?;
+        let _guard = TAB_ORDER_MUTATION.lock_blocking().map_err(|details| {
+            StatefulPluginError::SnapshotFailed {
+                plugin: ID.as_str().into(),
+                details,
+            }
+        })?;
         let orders = read_state(&self.caller)
             .and_then(|value| value.ok_or_else(|| "arrangement authority missing".into()))
             .map_err(|details| StatefulPluginError::SnapshotFailed {
@@ -224,17 +228,17 @@ impl StatefulPlugin for Arrangements {
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         self.validate_snapshot(&snapshot)?;
         let restore = || -> Result<(), String> {
-            let guard = TAB_ORDER_MUTATION.lock()?;
-            write_state(&self.caller, &snapshot_state(&snapshot)?)?;
-            drop(guard);
-            super::recover_tab_placements(&super::tab_states(&self.runtime_state), &self.caller)?;
-            super::publish_tab_list_snapshot(&self.caller, &self.runtime_state);
-            Ok(())
+            let _guard = TAB_ORDER_MUTATION.lock_blocking()?;
+            write_state(&self.caller, &snapshot_state(&snapshot)?)
         };
         restore().map_err(|details| StatefulPluginError::RestoreFailed {
             plugin: ID.as_str().into(),
             details,
-        })
+        })?;
+        // Completing restored placements calls other plugins, which this
+        // synchronous participant cannot await: the catalog observer does it.
+        self.recovery.notify_one();
+        Ok(())
     }
 }
 

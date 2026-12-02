@@ -35,12 +35,10 @@
 //! against the last payload published to it. Bindings are retired, and their
 //! retained value cleared, when the client's attach stream ends or the sink
 //! reports the client disconnected.
-use super::{
-    Catalog, Command, LiveCatalog, Owner, OwnerResolution, PersonalViewError, Repository,
-    resolve_caller,
-};
+use super::{Command, Owner, OwnerResolution, PersonalViewError, resolve_caller};
+use crate::Host;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
-use bmux_plugin::{HostRuntimeApi, PluginStateRegistry};
+use bmux_plugin::PluginStateRegistry;
 use bmux_plugin_sdk::WireEventSink;
 use bmux_tabs_plugin_api::personal_view::{
     PersonalViewFollow, PersonalViewMember, PersonalViewProjection, PersonalViewRemoval,
@@ -50,7 +48,9 @@ use bmux_tabs_plugin_api::tabs_personal_attachment::{PersonalAttachmentError, Pe
 use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
 use bmux_tabs_plugin_api::tabs_personal_views::PersonalView;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 /// Largest encoded projection: the host retains at most 256 KiB per payload.
@@ -75,9 +75,9 @@ pub trait AttachmentHost: Send + Sync {
 }
 
 /// The production host: neutral state handles in the activation's registry.
-pub struct RegistryHost<'a>(pub &'a PluginStateRegistry);
+pub struct RegistryHost(pub Arc<PluginStateRegistry>);
 
-impl RegistryHost<'_> {
+impl RegistryHost {
     fn follow(&self) -> Option<bmux_client_state::FollowStateHandle> {
         self.0
             .get::<bmux_client_state::FollowStateHandle>()
@@ -85,7 +85,7 @@ impl RegistryHost<'_> {
     }
 }
 
-impl AttachmentHost for RegistryHost<'_> {
+impl AttachmentHost for RegistryHost {
     fn attached_clients(&self) -> Option<Vec<Uuid>> {
         let follow = self.follow()?;
         Some(
@@ -141,21 +141,25 @@ impl AttachmentHost for RegistryHost<'_> {
     }
 }
 
+/// A selection made on an attachment's behalf.
+pub type SelectionFuture<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send + 'a>>;
+
 /// Selection of attached clients on their behalf, through the selection
 /// authority (`contexts-client-selection-v1`): used when the tab an
 /// attachment shows leaves what it arranges.
-pub trait ClientSelection {
+pub trait ClientSelection: Send + Sync {
     /// Select `context` for `client`; its attach retargets to it.
     ///
     /// # Errors
     /// The selection authority refused or was unreachable.
-    fn select_for(&self, client: Uuid, context: Uuid) -> std::result::Result<(), String>;
+    fn select_for(&self, client: Uuid, context: Uuid) -> SelectionFuture<'_>;
     /// Leave `client` with no selection; its attach stays connected with no
     /// input target until something selects a tab for it.
     ///
     /// # Errors
     /// The selection authority refused or was unreachable.
-    fn clear_for(&self, client: Uuid) -> std::result::Result<(), String>;
+    fn clear_for(&self, client: Uuid) -> SelectionFuture<'_>;
 }
 
 /// The host wire sink published on an activation's registry, if any.
@@ -166,14 +170,72 @@ pub fn host_wire_sink(states: &PluginStateRegistry) -> Option<std::sync::Arc<dyn
 }
 
 /// Everything one binding operation or refresh reads and writes.
-pub struct Env<'a, C: ?Sized> {
+pub struct Env<'a, C> {
     /// Storage, live contexts and the canonical order.
     pub caller: &'a C,
-    pub states: Option<&'a PluginStateRegistry>,
+    pub states: Option<Arc<PluginStateRegistry>>,
     pub host: &'a dyn AttachmentHost,
     pub selection: &'a dyn ClientSelection,
     pub sink: Option<&'a dyn WireEventSink>,
     pub now_ms: u64,
+}
+
+/// Repository access from an operation: the repository's synchronous storage
+/// transactions run on the blocking pool, after the live contexts a mutation
+/// consults were listed.
+impl<C: Host> Env<'_, C> {
+    async fn repository<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&super::Repository<'_, C>) -> std::result::Result<T, PersonalViewError>
+        + Send
+        + 'static,
+    ) -> std::result::Result<T, PersonalViewError> {
+        super::on_repository(self.caller, self.states.clone(), work)
+            .await
+            .map_err(super::unavailable)?
+    }
+
+    async fn get_view(
+        &self,
+        owner: Owner,
+        view_id: Uuid,
+    ) -> std::result::Result<PersonalView, PersonalViewError> {
+        self.repository(move |repository| repository.get_view(owner, view_id))
+            .await
+    }
+
+    async fn default_view(
+        &self,
+        owner: Owner,
+    ) -> std::result::Result<PersonalView, PersonalViewError> {
+        self.repository(move |repository| repository.default_view(owner))
+            .await
+    }
+
+    /// The live contexts a mutation's catalog consults; a failed listing is
+    /// reported only when the mutation consults it.
+    async fn catalog(&self) -> std::result::Result<Vec<ContextSummary>, String> {
+        crate::list_contexts(self.caller).await
+    }
+
+    async fn apply(
+        &self,
+        owner: Owner,
+        command: Command,
+        catalog: &std::result::Result<Vec<ContextSummary>, String>,
+    ) -> std::result::Result<PersonalAck, PersonalViewError> {
+        let (catalog, now_ms) = (catalog.clone(), self.now_ms);
+        self.repository(move |repository| {
+            repository.apply(
+                owner,
+                Uuid::new_v4(),
+                &command,
+                &super::LiveCatalog::new(repository.storage, catalog),
+                now_ms,
+            )
+        })
+        .await
+    }
 }
 
 /// An attachment's last removal of a tab from its bound view, which
@@ -258,7 +320,8 @@ impl Binding {
 pub struct Attachments {
     bindings: Mutex<BTreeMap<Uuid, Binding>>,
     /// Serializes refreshes so publications for one client never reorder.
-    refresh: Mutex<()>,
+    /// Held across the refresh's onward calls.
+    refresh: switchy_async::sync::Mutex<()>,
     wake: switchy_async::sync::Notify,
 }
 
@@ -419,15 +482,11 @@ impl Attachments {
     }
 
     /// A fresh binding for `owner`: its default view, created when absent.
-    fn new_binding<C: HostRuntimeApi + Sync>(env: &Env<'_, C>, owner: Owner) -> Result<Binding> {
-        let ack = Repository::new(env.caller, env.states)
-            .apply(
-                owner,
-                Uuid::new_v4(),
-                &Command::EnsureDefault,
-                &LiveCatalog::new(env.caller),
-                env.now_ms,
-            )
+    async fn new_binding<C: Host>(env: &Env<'_, C>, owner: Owner) -> Result<Binding> {
+        let catalog = env.catalog().await;
+        let ack = env
+            .apply(owner, Command::EnsureDefault, &catalog)
+            .await
             .map_err(view_error)?;
         Ok(Binding {
             owner,
@@ -443,16 +502,11 @@ impl Attachments {
     }
 
     /// The client's binding, created for `owner` when it has none.
-    fn bind<C: HostRuntimeApi + Sync>(
-        &self,
-        env: &Env<'_, C>,
-        client: Uuid,
-        owner: Owner,
-    ) -> Result<Binding> {
+    async fn bind<C: Host>(&self, env: &Env<'_, C>, client: Uuid, owner: Owner) -> Result<Binding> {
         if let Some(binding) = self.binding(client)? {
             return Ok(binding);
         }
-        let fresh = Self::new_binding(env, owner)?;
+        let fresh = Self::new_binding(env, owner).await?;
         let binding = self
             .bindings
             .lock()
@@ -466,7 +520,7 @@ impl Attachments {
 
     /// The invoking attachment's binding, after resolving its owner from the
     /// invocation and refreshing its selected member.
-    fn invoking_binding<C: HostRuntimeApi + Sync>(
+    async fn invoking_binding<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
@@ -474,7 +528,7 @@ impl Attachments {
         let client = client
             .filter(|id| !id.is_nil())
             .ok_or(PersonalAttachmentError::NoAttachment)?;
-        let owner = match resolve_caller(env.caller) {
+        let owner = match resolve_caller(env.caller).await {
             OwnerResolution::Owner(owner) => owner,
             OwnerResolution::NoPrincipal => return Err(PersonalAttachmentError::NoPrincipal),
             OwnerResolution::Unavailable(reason) => return Err(unavailable(reason)),
@@ -482,21 +536,22 @@ impl Attachments {
         if self.binding(client)?.is_none() && !env.host.is_attached(client) {
             return Err(PersonalAttachmentError::NoAttachment);
         }
-        let binding = self.bind(env, client, owner)?;
+        let binding = self.bind(env, client, owner).await?;
         // The principal is fixed for a connection; a mismatch means the
         // binding is not this caller's.
         if binding.owner != owner {
             return Err(PersonalAttachmentError::NoPrincipal);
         }
-        let contexts = crate::list_contexts(env.caller).map_err(unavailable)?;
-        let repository = Repository::new(env.caller, env.states);
-        let view = match repository.get_view(owner, binding.view_id) {
+        let contexts = crate::list_contexts(env.caller)
+            .await
+            .map_err(unavailable)?;
+        let view = match env.get_view(owner, binding.view_id).await {
             Ok(view) => view,
             // The bound view was deleted: the attachment falls back to the
             // default view.
             Err(PersonalViewError::NotFound) => {
-                let view_id = Self::new_binding(env, owner)?.view_id;
-                repository.get_view(owner, view_id).map_err(view_error)?
+                let view_id = Self::new_binding(env, owner).await?.view_id;
+                env.get_view(owner, view_id).await.map_err(view_error)?
             }
             Err(error) => return Err(view_error(error)),
         };
@@ -543,12 +598,13 @@ impl Attachments {
     ///
     /// # Errors
     /// `no-attachment`, `no-principal`, or the repository failed.
-    pub fn current_binding<C: HostRuntimeApi + Sync>(
+    pub async fn current_binding<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
     ) -> Result<PersonalBinding> {
         self.invoking_binding(env, client)
+            .await
             .map(|(_, binding)| binding.to_wire())
     }
 
@@ -556,17 +612,17 @@ impl Attachments {
     ///
     /// # Errors
     /// `revision-conflict`, `not-found` for another owner's or an absent view.
-    pub fn bind_view<C: HostRuntimeApi + Sync>(
+    pub async fn bind_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         view_id: Uuid,
         expected_revision: u64,
     ) -> Result<PersonalBinding> {
-        let (client, binding) = self.invoking_binding(env, client)?;
+        let (client, binding) = self.invoking_binding(env, client).await?;
         check_revision(&binding, expected_revision)?;
-        Repository::new(env.caller, env.states)
-            .get_view(binding.owner, view_id)
+        env.get_view(binding.owner, view_id)
+            .await
             .map_err(view_error)?;
         let mut conflict = None;
         let binding = self.commit(client, &binding, |current| {
@@ -591,18 +647,19 @@ impl Attachments {
     /// # Errors
     /// `revision-conflict`, `invalid-reference`, or `unavailable` when the
     /// selection failed.
-    pub fn select_member<C: HostRuntimeApi + Sync>(
+    pub async fn select_member<C: Host, S: Future<Output = std::result::Result<(), String>>>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         member_id: Uuid,
         expected_revision: u64,
-        select: impl FnOnce(Uuid) -> std::result::Result<(), String>,
+        select: impl FnOnce(Uuid) -> S,
     ) -> Result<PersonalBinding> {
-        let (client, binding) = self.invoking_binding(env, client)?;
+        let (client, binding) = self.invoking_binding(env, client).await?;
         check_revision(&binding, expected_revision)?;
-        let view = Repository::new(env.caller, env.states)
+        let view = env
             .get_view(binding.owner, binding.view_id)
+            .await
             .map_err(view_error)?;
         let (arrangement, member) = view
             .workspaces
@@ -615,7 +672,9 @@ impl Attachments {
                     .map(|member| (arrangement.workspace_id, member.context_id))
             })
             .ok_or(PersonalAttachmentError::InvalidReference)?;
-        let contexts = crate::list_contexts(env.caller).map_err(unavailable)?;
+        let contexts = crate::list_contexts(env.caller)
+            .await
+            .map_err(unavailable)?;
         let live_workspace = contexts
             .iter()
             .find(|context| context.id == member)
@@ -629,7 +688,7 @@ impl Attachments {
         if live_workspace != arrangement || arrangement != active_workspace {
             return Err(PersonalAttachmentError::InvalidReference);
         }
-        select(member).map_err(unavailable)?;
+        select(member).await.map_err(unavailable)?;
         let binding = self.commit(client, &binding, |current| {
             if current.view_id == binding.view_id {
                 current.update(current.view_id, Some(member_id));
@@ -640,10 +699,8 @@ impl Attachments {
 
     /// Reconcile bindings with the attached clients and publish every
     /// changed projection to its own client. Returns what failed, per client.
-    pub fn refresh<C: HostRuntimeApi + Sync>(&self, env: &Env<'_, C>) -> Vec<String> {
-        let Ok(_refresh) = self.refresh.lock() else {
-            return vec!["attachment refresh lock poisoned".into()];
-        };
+    pub async fn refresh<C: Host>(&self, env: &Env<'_, C>) -> Vec<String> {
+        let _refresh = self.refresh.lock().await;
         let mut failures = Vec::new();
         let attached = env
             .host
@@ -666,7 +723,7 @@ impl Attachments {
             else {
                 continue;
             };
-            if let Err(error) = self.bind(env, *client, owner) {
+            if let Err(error) = self.bind(env, *client, owner).await {
                 failures.push(format!("binding {client}: {error:?}"));
             }
         }
@@ -677,7 +734,7 @@ impl Attachments {
         if clients.is_empty() {
             return failures;
         }
-        let contexts = match crate::list_contexts(env.caller) {
+        let contexts = match crate::list_contexts(env.caller).await {
             Ok(contexts) => contexts,
             Err(error) => {
                 failures.push(format!("listing tabs: {error}"));
@@ -685,10 +742,10 @@ impl Attachments {
             }
         };
         for client in clients {
-            if let Err(error) = self.track_follow(env, client, &contexts) {
+            if let Err(error) = self.track_follow(env, client, &contexts).await {
                 failures.push(format!("follow of {client}: {error}"));
             }
-            if let Err(error) = self.publish(env, client, &contexts) {
+            if let Err(error) = self.publish(env, client, &contexts).await {
                 failures.push(format!("projection for {client}: {error}"));
             }
         }
@@ -697,7 +754,7 @@ impl Attachments {
 
     /// Drop bindings whose client detached or disconnected, clearing what was
     /// retained for them.
-    fn retire<C: ?Sized>(&self, env: &Env<'_, C>, attached: Option<&BTreeSet<Uuid>>) {
+    fn retire<C: Host>(&self, env: &Env<'_, C>, attached: Option<&BTreeSet<Uuid>>) {
         let retired: Vec<Uuid> = {
             let Ok(mut bindings) = self.bindings.lock() else {
                 return;
@@ -730,7 +787,7 @@ impl Attachments {
     }
 
     /// Recompute one client's projection and publish it when it changed.
-    fn publish<C: HostRuntimeApi + Sync>(
+    async fn publish<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Uuid,
@@ -739,17 +796,17 @@ impl Attachments {
         let Some(binding) = self.binding(client).map_err(|error| format!("{error:?}"))? else {
             return Ok(());
         };
-        let repository = Repository::new(env.caller, env.states);
         let mut view_id = binding.view_id;
-        let mut view = match repository.get_view(binding.owner, view_id) {
+        let mut view = match env.get_view(binding.owner, view_id).await {
             Ok(view) => view,
             // The bound view was deleted: fall back to the default view.
             Err(PersonalViewError::NotFound) => {
                 view_id = Self::new_binding(env, binding.owner)
+                    .await
                     .map_err(|error| format!("{error:?}"))?
                     .view_id;
-                repository
-                    .get_view(binding.owner, view_id)
+                env.get_view(binding.owner, view_id)
+                    .await
                     .map_err(|error| format!("{error:?}"))?
             }
             Err(error) => return Err(format!("{error:?}")),
@@ -779,7 +836,7 @@ impl Attachments {
                 .iter()
                 .any(|arrangement| arrangement.workspace_id == active_workspace)
         {
-            view = Self::initialize(env, binding.owner, view, active_workspace)?;
+            view = Self::initialize(env, binding.owner, view, active_workspace).await?;
         }
         let member = selected_member_of(&view, active_workspace, selected);
         let mut updated = binding.clone();
@@ -824,29 +881,30 @@ impl Attachments {
     }
 
     /// Seed `workspace` in `view`, retrying once on a concurrent edit.
-    fn initialize<C: HostRuntimeApi + Sync>(
+    async fn initialize<C: Host>(
         env: &Env<'_, C>,
         owner: Owner,
         mut view: PersonalView,
         workspace: Uuid,
     ) -> std::result::Result<PersonalView, String> {
-        let repository = Repository::new(env.caller, env.states);
-        let catalog = LiveCatalog::new(env.caller);
+        let catalog = env.catalog().await;
         for _ in 0..2 {
-            match repository.apply(
-                owner,
-                Uuid::new_v4(),
-                &Command::InitializeWorkspace {
-                    view_id: view.view_id,
-                    expected_revision: view.revision,
-                    workspace_id: workspace,
-                },
-                &catalog as &dyn Catalog,
-                env.now_ms,
-            ) {
+            match env
+                .apply(
+                    owner,
+                    Command::InitializeWorkspace {
+                        view_id: view.view_id,
+                        expected_revision: view.revision,
+                        workspace_id: workspace,
+                    },
+                    &catalog,
+                )
+                .await
+            {
                 Ok(_) | Err(PersonalViewError::RevisionConflict { .. }) => {
-                    view = repository
+                    view = env
                         .get_view(owner, view.view_id)
+                        .await
                         .map_err(|error| format!("{error:?}"))?;
                     if view
                         .workspaces
@@ -895,7 +953,7 @@ impl Attachments {
     ///
     /// # Errors
     /// The view repository failed for a caller that has a view.
-    pub fn navigation_order<C: HostRuntimeApi + Sync>(
+    pub async fn navigation_order<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
@@ -905,10 +963,10 @@ impl Attachments {
             return Ok(None);
         };
         if self.binding(client)?.is_none() && !env.host.is_attached(client) {
-            let OwnerResolution::Owner(owner) = resolve_caller(env.caller) else {
+            let OwnerResolution::Owner(owner) = resolve_caller(env.caller).await else {
                 return Ok(None);
             };
-            return match Repository::new(env.caller, env.states).default_view(owner) {
+            return match env.default_view(owner).await {
                 Ok(view) => Ok(arrangement_order(&view, workspace)),
                 Err(
                     PersonalViewError::NotInitialized
@@ -918,27 +976,28 @@ impl Attachments {
                 Err(error) => Err(view_error(error)),
             };
         }
-        let (_, binding) = match self.invoking_binding(env, Some(client)) {
+        let (_, binding) = match self.invoking_binding(env, Some(client)).await {
             Ok(found) => found,
             Err(PersonalAttachmentError::NoAttachment | PersonalAttachmentError::NoPrincipal) => {
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        let view = self.arranged_view(env, &binding, workspace)?;
+        let view = self.arranged_view(env, &binding, workspace).await?;
         Ok(arrangement_order(&view, workspace))
     }
 
     /// The binding's view, with `workspace` seeded when it has no
     /// arrangement yet.
-    fn arranged_view<C: HostRuntimeApi + Sync>(
+    async fn arranged_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         binding: &Binding,
         workspace: Uuid,
     ) -> Result<PersonalView> {
-        let view = Repository::new(env.caller, env.states)
+        let view = env
             .get_view(binding.owner, binding.view_id)
+            .await
             .map_err(view_error)?;
         if view
             .workspaces
@@ -947,7 +1006,9 @@ impl Attachments {
         {
             return Ok(view);
         }
-        let view = Self::initialize(env, binding.owner, view, workspace).map_err(unavailable)?;
+        let view = Self::initialize(env, binding.owner, view, workspace)
+            .await
+            .map_err(unavailable)?;
         self.schedule();
         Ok(view)
     }
@@ -968,16 +1029,18 @@ impl Attachments {
     /// `no-attachment`, `no-principal`, `invalid-reference` (the tab is not
     /// live, or a moved tab or `before` is not a member of the tab's
     /// arrangement), or `unavailable`.
-    pub fn edit_view<C: HostRuntimeApi + Sync>(
+    pub async fn edit_view<C: Host, S: Future<Output = std::result::Result<(), String>>>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         context: Uuid,
         edit: ViewEdit,
-        select: impl FnOnce(Uuid) -> std::result::Result<(), String>,
+        select: impl FnOnce(Uuid) -> S,
     ) -> Result<PersonalAck> {
-        let (client, binding) = self.invoking_binding(env, client)?;
-        let contexts = crate::list_contexts(env.caller).map_err(unavailable)?;
+        let (client, binding) = self.invoking_binding(env, client).await?;
+        let contexts = crate::list_contexts(env.caller)
+            .await
+            .map_err(unavailable)?;
         let summary = contexts
             .iter()
             .find(|candidate| candidate.id == context)
@@ -988,10 +1051,9 @@ impl Attachments {
             .filter(|candidate| workspace_of(candidate) == workspace)
             .map(|candidate| candidate.id)
             .collect();
-        let repository = Repository::new(env.caller, env.states);
-        let catalog = LiveCatalog::new(env.caller);
+        let catalog = env.catalog().await;
         for _ in 0..4 {
-            let view = self.arranged_view(env, &binding, workspace)?;
+            let view = self.arranged_view(env, &binding, workspace).await?;
             let order = arrangement_order(&view, workspace).unwrap_or_default();
             let arranged = |tab: Uuid| {
                 view.workspaces
@@ -1029,13 +1091,7 @@ impl Attachments {
                 was_selected: env.host.selected_context(client) == Some(context),
                 removed_at_ms: env.now_ms,
             });
-            match repository.apply(
-                binding.owner,
-                Uuid::new_v4(),
-                &command,
-                &catalog as &dyn Catalog,
-                env.now_ms,
-            ) {
+            match env.apply(binding.owner, command, &catalog).await {
                 Ok(ack) => {
                     if let Some(removal) = removal {
                         self.with_binding(client, |current| {
@@ -1048,7 +1104,8 @@ impl Attachments {
                             removed: context,
                             neighbour: removal_neighbour(&order, &live, context),
                         };
-                        self.reselect_displaced(env, client, &removed, select)?;
+                        self.reselect_displaced(env, client, &removed, select)
+                            .await?;
                     }
                     self.schedule();
                     return Ok(ack);
@@ -1073,12 +1130,12 @@ impl Attachments {
     /// tab was removed: to the neighbour, or to no selection. The invoking
     /// attachment selects through `select`; a failure there is returned,
     /// failures for other attachments are logged.
-    fn reselect_displaced<C: HostRuntimeApi + Sync>(
+    async fn reselect_displaced<C: Host, S: Future<Output = std::result::Result<(), String>>>(
         &self,
         env: &Env<'_, C>,
         invoker: Uuid,
         displacement: &Displacement,
-        select: impl FnOnce(Uuid) -> std::result::Result<(), String>,
+        select: impl FnOnce(Uuid) -> S,
     ) -> Result<()> {
         let displaced: Vec<Uuid> = {
             let mut bindings = self
@@ -1110,7 +1167,7 @@ impl Attachments {
             } else {
                 None
             };
-            let result = self.move_displaced(env, client, displacement, own);
+            let result = self.move_displaced(env, client, displacement, own).await;
             match result {
                 Err(reason) if client == invoker => outcome = Err(unavailable(reason)),
                 Err(reason) => {
@@ -1125,34 +1182,30 @@ impl Attachments {
     /// Move one displaced attachment to the neighbour (through `own` when
     /// given), or leave it with no selection while it keeps showing the
     /// workspace.
-    fn move_displaced<C: ?Sized>(
+    async fn move_displaced<C: Host, S: Future<Output = std::result::Result<(), String>>>(
         &self,
         env: &Env<'_, C>,
         client: Uuid,
         displacement: &Displacement,
-        own: Option<impl FnOnce(Uuid) -> std::result::Result<(), String>>,
+        own: Option<impl FnOnce(Uuid) -> S>,
     ) -> std::result::Result<(), String> {
         if let Some(neighbour) = displacement.neighbour {
-            return own.map_or_else(
-                || env.selection.select_for(client, neighbour),
-                |select| select(neighbour),
-            );
+            return match own {
+                Some(select) => select(neighbour).await,
+                None => env.selection.select_for(client, neighbour).await,
+            };
         }
         self.with_binding(client, |binding| {
             binding.held_workspace = Some(displacement.workspace);
         });
-        env.selection.clear_for(client)
+        env.selection.clear_for(client).await
     }
 
     /// Before a deleted tab is pruned from the views: move every attachment
     /// that showed it to its neighbour in its own view, or leave it with no
     /// selection when that arrangement has no other live tab. An attachment
     /// already on another tab of its view stays there. Returns what failed.
-    pub fn reconcile_deleted<C: HostRuntimeApi + Sync>(
-        &self,
-        env: &Env<'_, C>,
-        deleted: Uuid,
-    ) -> Vec<String> {
+    pub async fn reconcile_deleted<C: Host>(&self, env: &Env<'_, C>, deleted: Uuid) -> Vec<String> {
         let bindings: Vec<(Uuid, Binding)> = match self.bindings.lock() {
             Ok(bindings) => bindings
                 .iter()
@@ -1163,14 +1216,13 @@ impl Attachments {
         if bindings.is_empty() {
             return Vec::new();
         }
-        let contexts = match crate::list_contexts(env.caller) {
+        let contexts = match crate::list_contexts(env.caller).await {
             Ok(contexts) => contexts,
             Err(error) => return vec![format!("listing tabs: {error}")],
         };
-        let repository = Repository::new(env.caller, env.states);
         let mut failures = Vec::new();
         for (client, binding) in bindings {
-            let Ok(view) = repository.get_view(binding.owner, binding.view_id) else {
+            let Ok(view) = env.get_view(binding.owner, binding.view_id).await else {
                 continue;
             };
             let Some((workspace, member)) = view.workspaces.iter().find_map(|arrangement| {
@@ -1234,12 +1286,15 @@ impl Attachments {
                 removed: deleted,
                 neighbour: removal_neighbour(&order, &live, deleted),
             };
-            if let Err(reason) = self.move_displaced(
-                env,
-                client,
-                &displacement,
-                None::<fn(Uuid) -> std::result::Result<(), String>>,
-            ) {
+            if let Err(reason) = self
+                .move_displaced(
+                    env,
+                    client,
+                    &displacement,
+                    None::<fn(Uuid) -> std::future::Ready<std::result::Result<(), String>>>,
+                )
+                .await
+            {
                 failures.push(format!(
                     "moving {client} off deleted tab {deleted}: {reason}"
                 ));
@@ -1258,12 +1313,12 @@ impl Attachments {
     /// `invalid-reference` when the tab no longer exists (the removal is
     /// forgotten), `unavailable` when there is nothing to undo in the bound
     /// view, or the edit failed.
-    pub fn undo_removal<C: HostRuntimeApi + Sync>(
+    pub async fn undo_removal<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
     ) -> Result<(Removal, PersonalAck)> {
-        let (client, binding) = self.invoking_binding(env, client)?;
+        let (client, binding) = self.invoking_binding(env, client).await?;
         let removal = binding
             .last_removed
             .filter(|removal| removal.view_id == binding.view_id)
@@ -1277,6 +1332,7 @@ impl Attachments {
             this.schedule();
         };
         let exists = crate::list_contexts(env.caller)
+            .await
             .map_err(unavailable)?
             .iter()
             .any(|context| context.id == removal.context_id);
@@ -1284,15 +1340,17 @@ impl Attachments {
             forget(self);
             return Err(PersonalAttachmentError::InvalidReference);
         }
-        let ack = self.edit_view(
-            env,
-            Some(client),
-            removal.context_id,
-            ViewEdit::Restore {
-                before: removal.before,
-            },
-            |_| Ok(()),
-        )?;
+        let ack = self
+            .edit_view(
+                env,
+                Some(client),
+                removal.context_id,
+                ViewEdit::Restore {
+                    before: removal.before,
+                },
+                |_| std::future::ready(Ok(())),
+            )
+            .await?;
         forget(self);
         Ok((removal, ack))
     }
@@ -1304,7 +1362,7 @@ impl Attachments {
     /// one, its own selection is remembered; when a follow begins, that
     /// selection is kept as what to restore; when the follow ends (stopped,
     /// or the leader left), it is restored.
-    fn track_follow<C: ?Sized>(
+    async fn track_follow<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Uuid,
@@ -1339,7 +1397,8 @@ impl Attachments {
             (Some(_), Some(_)) => {}
             (None, Some(follow)) => {
                 self.with_binding(client, |current| current.follow = None);
-                self.restore_after_follow(env, client, follow.restore, contexts)?;
+                self.restore_after_follow(env, client, follow.restore, contexts)
+                    .await?;
             }
             (None, None) => {
                 let own = selected.map_or_else(
@@ -1357,7 +1416,7 @@ impl Attachments {
     }
 
     /// Return a client whose follow ended to its own selection.
-    fn restore_after_follow<C: ?Sized>(
+    async fn restore_after_follow<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Uuid,
@@ -1368,13 +1427,13 @@ impl Attachments {
         match restore {
             Restore::Keep => Ok(()),
             Restore::Select { context, .. } if live(context) => {
-                env.selection.select_for(client, context)
+                env.selection.select_for(client, context).await
             }
             Restore::Select { workspace, .. } | Restore::Clear { workspace } => {
                 self.with_binding(client, |current| {
                     current.held_workspace = Some(workspace);
                 });
-                env.selection.clear_for(client)
+                env.selection.clear_for(client).await
             }
         }
     }
@@ -1389,7 +1448,7 @@ impl Attachments {
     ///
     /// # Errors
     /// `no-principal`, or the repository failed.
-    pub fn caller_view<C: HostRuntimeApi + Sync>(
+    pub async fn caller_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
@@ -1399,29 +1458,28 @@ impl Attachments {
                 && (self.binding(*id).ok().flatten().is_some() || env.host.is_attached(*id))
         });
         if let Some(client) = attached {
-            let (client, binding) = self.invoking_binding(env, Some(client))?;
+            let (client, binding) = self.invoking_binding(env, Some(client)).await?;
             return Ok((binding.owner, binding.view_id, Some(client)));
         }
-        let owner = match resolve_caller(env.caller) {
+        let owner = match resolve_caller(env.caller).await {
             OwnerResolution::Owner(owner) => owner,
             OwnerResolution::NoPrincipal => return Err(PersonalAttachmentError::NoPrincipal),
             OwnerResolution::Unavailable(reason) => return Err(unavailable(reason)),
         };
-        Ok((owner, Self::new_binding(env, owner)?.view_id, None))
+        Ok((owner, Self::new_binding(env, owner).await?.view_id, None))
     }
 
     /// Apply the command `build` makes from the current view, retrying when
     /// another attachment edited the view meanwhile.
-    fn apply_to_view<C: HostRuntimeApi + Sync>(
+    async fn apply_to_view<C: Host>(
         env: &Env<'_, C>,
         owner: Owner,
         view_id: Uuid,
         build: impl Fn(&PersonalView) -> Result<Option<Command>>,
     ) -> Result<PersonalAck> {
-        let repository = Repository::new(env.caller, env.states);
-        let catalog = LiveCatalog::new(env.caller);
+        let catalog = env.catalog().await;
         for _ in 0..4 {
-            let view = repository.get_view(owner, view_id).map_err(view_error)?;
+            let view = env.get_view(owner, view_id).await.map_err(view_error)?;
             let Some(command) = build(&view)? else {
                 return Ok(PersonalAck {
                     view_id,
@@ -1429,13 +1487,7 @@ impl Attachments {
                     member_id: None,
                 });
             };
-            match repository.apply(
-                owner,
-                Uuid::new_v4(),
-                &command,
-                &catalog as &dyn Catalog,
-                env.now_ms,
-            ) {
+            match env.apply(owner, command, &catalog).await {
                 Ok(ack) => return Ok(ack),
                 Err(PersonalViewError::RevisionConflict { .. }) => {}
                 Err(error) => return Err(view_error(error)),
@@ -1453,18 +1505,19 @@ impl Attachments {
     /// # Errors
     /// `no-principal`, or the repository refused (a limit, or the name is
     /// too long).
-    pub fn create_view<C: HostRuntimeApi + Sync>(
+    pub async fn create_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         name: &str,
         copy: bool,
     ) -> Result<PersonalView> {
-        let (owner, current, attached) = self.caller_view(env, client)?;
+        let (owner, current, attached) = self.caller_view(env, client).await?;
         let empty_workspaces = if copy {
             Vec::new()
         } else {
             let mut workspaces: Vec<Uuid> = crate::list_contexts(env.caller)
+                .await
                 .map_err(unavailable)?
                 .iter()
                 .map(workspace_of)
@@ -1474,43 +1527,42 @@ impl Attachments {
             workspaces
         };
         let view_id = Uuid::new_v4();
-        let repository = Repository::new(env.caller, env.states);
-        repository
-            .apply(
-                owner,
-                Uuid::new_v4(),
-                &Command::CreateViewFrom {
-                    view_id,
-                    name: name.to_string(),
-                    copy_from: copy.then_some(current),
-                    empty_workspaces,
-                },
-                &LiveCatalog::new(env.caller),
-                env.now_ms,
-            )
-            .map_err(view_error)?;
+        let catalog = env.catalog().await;
+        env.apply(
+            owner,
+            Command::CreateViewFrom {
+                view_id,
+                name: name.to_string(),
+                copy_from: copy.then_some(current),
+                empty_workspaces,
+            },
+            &catalog,
+        )
+        .await
+        .map_err(view_error)?;
         if let Some(client) = attached {
-            self.rebind(env, client, owner, view_id)?;
+            self.rebind(env, client, owner, view_id).await?;
         }
         self.schedule();
-        repository.get_view(owner, view_id).map_err(view_error)
+        env.get_view(owner, view_id).await.map_err(view_error)
     }
 
     /// Switch the invoking attachment to another view of its owner.
     ///
     /// # Errors
     /// `no-attachment`, `no-principal`, `not-found`, or `unavailable`.
-    pub fn switch_view<C: HostRuntimeApi + Sync>(
+    pub async fn switch_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         view_id: Uuid,
     ) -> Result<PersonalBinding> {
-        let (client, binding) = self.invoking_binding(env, client)?;
-        Repository::new(env.caller, env.states)
-            .get_view(binding.owner, view_id)
+        let (client, binding) = self.invoking_binding(env, client).await?;
+        env.get_view(binding.owner, view_id)
+            .await
             .map_err(view_error)?;
         self.rebind(env, client, binding.owner, view_id)
+            .await
             .map(|binding| binding.to_wire())
     }
 
@@ -1518,7 +1570,7 @@ impl Attachments {
     /// of that view: the selected tab when the view arranges it, else the
     /// first live tab of the view's arrangement of that workspace (seeded on
     /// first visit), else no selection. A following client is only rebound.
-    fn rebind<C: HostRuntimeApi + Sync>(
+    async fn rebind<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Uuid,
@@ -1535,7 +1587,9 @@ impl Attachments {
         if binding.owner != owner || binding.follow.is_some() {
             return Ok(binding);
         }
-        let contexts = crate::list_contexts(env.caller).map_err(unavailable)?;
+        let contexts = crate::list_contexts(env.caller)
+            .await
+            .map_err(unavailable)?;
         let selected = env
             .host
             .selected_context(client)
@@ -1544,7 +1598,7 @@ impl Attachments {
             .map(workspace_of)
             .or(binding.held_workspace)
             .unwrap_or_else(Uuid::nil);
-        let view = self.arranged_view(env, &binding, workspace)?;
+        let view = self.arranged_view(env, &binding, workspace).await?;
         let order = arrangement_order(&view, workspace).unwrap_or_default();
         if selected.is_some_and(|tab| order.contains(&tab.id)) {
             return Ok(binding);
@@ -1558,8 +1612,8 @@ impl Attachments {
             current.held_workspace = first.is_none().then_some(workspace);
         });
         let outcome = match (first, selected) {
-            (Some(tab), _) => env.selection.select_for(client, tab),
-            (None, Some(_)) => env.selection.clear_for(client),
+            (Some(tab), _) => env.selection.select_for(client, tab).await,
+            (None, Some(_)) => env.selection.clear_for(client).await,
             (None, None) => Ok(()),
         };
         outcome.map_err(unavailable)?;
@@ -1573,14 +1627,14 @@ impl Attachments {
     ///
     /// # Errors
     /// `no-principal`, `not-found`, or the repository refused.
-    pub fn rename_view<C: HostRuntimeApi + Sync>(
+    pub async fn rename_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         view_id: Option<Uuid>,
         name: &str,
     ) -> Result<PersonalAck> {
-        let (owner, current, _) = self.caller_view(env, client)?;
+        let (owner, current, _) = self.caller_view(env, client).await?;
         let view_id = view_id.unwrap_or(current);
         let ack = Self::apply_to_view(env, owner, view_id, |view| {
             Ok((view.name != name).then(|| Command::RenameView {
@@ -1588,7 +1642,8 @@ impl Attachments {
                 expected_revision: view.revision,
                 name: name.to_string(),
             }))
-        })?;
+        })
+        .await?;
         self.schedule();
         Ok(ack)
     }
@@ -1598,23 +1653,23 @@ impl Attachments {
     ///
     /// # Errors
     /// `no-principal`, `not-found`, or the repository refused.
-    pub fn set_default_view<C: HostRuntimeApi + Sync>(
+    pub async fn set_default_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         view_id: Option<Uuid>,
     ) -> Result<PersonalAck> {
-        let (owner, current, _) = self.caller_view(env, client)?;
-        let ack = Repository::new(env.caller, env.states)
+        let (owner, current, _) = self.caller_view(env, client).await?;
+        let catalog = env.catalog().await;
+        let ack = env
             .apply(
                 owner,
-                Uuid::new_v4(),
-                &Command::SetDefaultView {
+                Command::SetDefaultView {
                     view_id: view_id.unwrap_or(current),
                 },
-                &LiveCatalog::new(env.caller),
-                env.now_ms,
+                &catalog,
             )
+            .await
             .map_err(view_error)?;
         self.schedule();
         Ok(ack)
@@ -1629,13 +1684,13 @@ impl Attachments {
     /// # Errors
     /// `no-principal`, `not-found`, `invalid-reference` for the default view,
     /// or the repository refused.
-    pub fn delete_view<C: HostRuntimeApi + Sync>(
+    pub async fn delete_view<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
         view_id: Option<Uuid>,
     ) -> Result<Uuid> {
-        let (owner, current, _) = self.caller_view(env, client)?;
+        let (owner, current, _) = self.caller_view(env, client).await?;
         let view_id = view_id.unwrap_or(current);
         Self::apply_to_view(env, owner, view_id, |view| {
             if view.is_default {
@@ -1645,8 +1700,9 @@ impl Attachments {
                 view_id,
                 expected_revision: view.revision,
             }))
-        })?;
-        let default = Self::new_binding(env, owner)?.view_id;
+        })
+        .await?;
+        let default = Self::new_binding(env, owner).await?.view_id;
         let bound: Vec<Uuid> = self
             .bindings
             .lock()
@@ -1656,7 +1712,7 @@ impl Attachments {
             .map(|(client, _)| *client)
             .collect();
         for client in bound {
-            if let Err(error) = self.rebind(env, client, owner, default) {
+            if let Err(error) = self.rebind(env, client, owner, default).await {
                 switchy_log::warn!(%client, ?error, "rebinding after a view was deleted failed");
             }
         }
@@ -1670,7 +1726,7 @@ impl Attachments {
     /// # Errors
     /// `no-principal`, `invalid-reference` for a tab the view does not hold,
     /// or the repository refused (a label too long).
-    pub fn set_label<C: HostRuntimeApi + Sync>(
+    pub async fn set_label<C: Host>(
         &self,
         env: &Env<'_, C>,
         client: Option<Uuid>,
@@ -1681,7 +1737,7 @@ impl Attachments {
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .map(str::to_string);
-        let (owner, view_id, _) = self.caller_view(env, client)?;
+        let (owner, view_id, _) = self.caller_view(env, client).await?;
         let ack = Self::apply_to_view(env, owner, view_id, |view| {
             let member = view
                 .workspaces
@@ -1695,7 +1751,8 @@ impl Attachments {
                 member_id: member.member_id,
                 label: label.clone(),
             }))
-        })?;
+        })
+        .await?;
         self.schedule();
         Ok(ack)
     }

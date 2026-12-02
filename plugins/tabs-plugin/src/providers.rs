@@ -1,0 +1,1013 @@
+//! The tabs plugin's generated providers.
+//!
+//! Each body runs on the invocation that admitted it, with the caller the
+//! host attributed (`cx`): onward calls use the invocation's host services,
+//! and caller-scoped operations (the current tab, per-client history,
+//! personal views) act for `cx.caller_client_id()`. A bundled direct call
+//! carries the activation's host services and no client, so it acts for no
+//! client. Failures that are not part of an operation's typed result (a call
+//! without host services, a failed tab listing) are provider failures
+//! (`provider_failed`) with their messages.
+
+use super::{
+    ActiveMarking, FloatingPaneCommandOptions, LaunchPaneRequest, PersonalAction, TabsPlugin,
+    active_tab_panes, close_pane, create_floating_pane, create_tab_with_settings,
+    focus_direction_name, focus_next_floating_pane, focus_pane, kill_all_tabs, kill_tab,
+    launch_pane, list_catalog, list_floating_panes, list_panes, list_tabs,
+    move_active_floating_pane, move_floating_pane, move_tab, mutate_active_floating_pane,
+    mutate_floating_pane, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
+    resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane,
+    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, zoom_pane,
+    zoomed_pane_id_for_session,
+};
+use crate::declaration::provides::{
+    tabs_catalog_v1, tabs_commands, tabs_personal_actions, tabs_personal_attachment,
+    tabs_personal_commands, tabs_personal_labels, tabs_personal_views, tabs_placement_v1,
+    tabs_state,
+};
+use bmux_plugin_sdk::PluginHostServices;
+use bmux_plugin_sdk::author::{self, Call};
+use bmux_tabs_plugin_api::tabs_commands::{
+    CloseError, FloatingPaneMoveDirection, FocusError, PaneAck, PaneDirection, PaneMutationError,
+    PaneResizeDirection, PaneZoomAck, Selector, TabAck, TabError, TabMovePlacement,
+};
+use bmux_tabs_plugin_api::tabs_personal_attachment::{PersonalAttachmentError, PersonalBinding};
+use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
+use bmux_tabs_plugin_api::tabs_personal_views::{
+    PersonalView, PersonalViewError, PersonalViewSummary,
+};
+use bmux_tabs_plugin_api::tabs_state::{
+    ActiveTabPaneQueryError, ActiveTabPaneSet, FloatingPaneState, PaneState, TabEntry,
+};
+use switchy_uuid::Uuid;
+
+/// The invocation's host services, or an `unavailable` provider failure.
+fn host(cx: &Call, operation: &str) -> author::Result<PluginHostServices> {
+    cx.require_host(operation).cloned()
+}
+
+#[allow(clippy::needless_pass_by_value)] // Used as a fn-pointer in `.map_err(...)`.
+const fn mutation_failed(reason: String) -> PaneMutationError {
+    PaneMutationError::Failed { reason }
+}
+
+#[allow(clippy::needless_pass_by_value)] // Used as a fn-pointer in `.map_err(...)`.
+const fn tab_failed(reason: String) -> TabError {
+    TabError::Failed { reason }
+}
+
+const fn pane_ack(pane_id: Uuid) -> PaneAck {
+    PaneAck {
+        ok: true,
+        pane_id: Some(pane_id),
+    }
+}
+
+impl tabs_placement_v1::v1::TabsPlacementV1 for TabsPlugin {
+    async fn place_tab(
+        &self,
+        cx: &Call,
+        context_id: Uuid,
+        workspace_id: Uuid,
+    ) -> author::Result<Result<(), String>> {
+        let host = host(cx, "place-tab")?;
+        Ok(place_tab(&host, &self.runtime_state, context_id, workspace_id).await)
+    }
+}
+
+impl tabs_catalog_v1::v1::TabsCatalogV1 for TabsPlugin {
+    async fn list_tabs(&self, cx: &Call) -> author::Result<Result<Vec<TabEntry>, String>> {
+        let host = host(cx, "list-tabs")?;
+        Ok(list_catalog(&host).await)
+    }
+}
+
+impl tabs_state::v1::TabsState for TabsPlugin {
+    // Pane-level state is not materialized by the tabs plugin: the pane
+    // runtime owns it.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn pane_state(&self, _cx: &Call, _id: Uuid) -> author::Result<Option<PaneState>> {
+        Ok(None)
+    }
+
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn focused_pane(&self, _cx: &Call, _session: Uuid) -> author::Result<Option<Uuid>> {
+        Ok(None)
+    }
+
+    // Reads the pane runtime's retained focus state; nothing to await.
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn zoomed_pane(&self, _cx: &Call, session: Uuid) -> author::Result<Option<Uuid>> {
+        Ok(zoomed_pane_id_for_session(&self.runtime_state, session))
+    }
+
+    async fn list_panes(&self, cx: &Call, session: Uuid) -> author::Result<Vec<PaneState>> {
+        let host = host(cx, "list-panes")?;
+        let Ok(response) = list_panes(&host, Some(session)).await else {
+            return Ok(Vec::new());
+        };
+        let zoomed_pane_id = zoomed_pane_id_for_session(&self.runtime_state, session);
+        Ok(response
+            .panes
+            .into_iter()
+            .map(|pane| PaneState {
+                id: pane.id,
+                session_id: session,
+                focused: pane.focused,
+                zoomed: zoomed_pane_id == Some(pane.id),
+                name: pane.name,
+                status: bmux_tabs_plugin_api::tabs_state::PaneStatus::default(),
+            })
+            .collect())
+    }
+
+    async fn list_floating_panes(
+        &self,
+        cx: &Call,
+        session: Option<Uuid>,
+    ) -> author::Result<Vec<FloatingPaneState>> {
+        let host = host(cx, "list-floating-panes")?;
+        let Ok(panes) = list_floating_panes(&host, session).await else {
+            return Ok(Vec::new());
+        };
+        Ok(panes
+            .into_iter()
+            .map(|(session_id, pane)| FloatingPaneState {
+                id: pane.id,
+                pane_id: pane.pane_id,
+                session_id,
+                anchor_pane_id: pane.anchor_pane_id,
+                context_id: pane.context_id,
+                client_id: pane.client_id,
+                x: pane.x,
+                y: pane.y,
+                w: pane.w,
+                h: pane.h,
+                z: pane.z,
+                layer: pane.layer,
+                scope: pane.scope,
+                visible: pane.visible,
+            })
+            .collect())
+    }
+
+    async fn list_tabs(&self, cx: &Call, session: Option<String>) -> author::Result<Vec<TabEntry>> {
+        let host = host(cx, "list-tabs")?;
+        list_tabs(&host, session.as_deref(), ActiveMarking::Caller)
+            .await
+            .map_err(author::Error::failed)
+    }
+
+    async fn active_tab_panes(
+        &self,
+        cx: &Call,
+    ) -> author::Result<Result<ActiveTabPaneSet, ActiveTabPaneQueryError>> {
+        let host = host(cx, "active-tab-panes")?;
+        Ok(active_tab_panes(&host).await)
+    }
+}
+
+/// A pane-mutation outcome as its acknowledgement with the affected pane.
+fn acked<T>(
+    result: Result<T, String>,
+    pane_id: impl FnOnce(&T) -> Uuid,
+) -> Result<PaneAck, PaneMutationError> {
+    result
+        .map(|ack| pane_ack(pane_id(&ack)))
+        .map_err(mutation_failed)
+}
+
+fn floating_acked(
+    result: Result<bmux_pane_runtime_plugin_api::pane_runtime_commands::FloatingPaneAck, String>,
+) -> Result<PaneAck, PaneMutationError> {
+    acked(result, |ack| ack.pane_id)
+}
+
+fn pane_acked(
+    result: Result<bmux_pane_runtime_plugin_api::pane_runtime_commands::PaneAck, String>,
+) -> Result<PaneAck, PaneMutationError> {
+    acked(result, |ack| ack.pane_id)
+}
+
+type PaneResult = author::Result<Result<PaneAck, PaneMutationError>>;
+type TabResult = author::Result<Result<TabAck, TabError>>;
+
+impl tabs_commands::v1::TabsCommands for TabsPlugin {
+    async fn focus_pane(&self, cx: &Call, id: Uuid) -> author::Result<Result<(), FocusError>> {
+        let host = host(cx, "focus-pane")?;
+        let target = super::selector_by_id(id);
+        Ok(
+            focus_pane(&host, &self.runtime_state, None, Some(&target), "")
+                .await
+                .map(|_| ())
+                .map_err(|reason| FocusError::FocusDenied { reason }),
+        )
+    }
+
+    async fn close_pane(&self, cx: &Call, id: Uuid) -> author::Result<Result<(), CloseError>> {
+        let host = host(cx, "close-pane")?;
+        let target = super::selector_by_id(id);
+        Ok(close_pane(&host, &self.runtime_state, None, Some(&target))
+            .await
+            .map(|_| ())
+            .map_err(|reason| CloseError::CloseDenied { reason }))
+    }
+
+    async fn focus_pane_by_selector(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "focus-pane-by-selector")?;
+        Ok(pane_acked(
+            focus_pane(
+                &host,
+                &self.runtime_state,
+                session.as_ref(),
+                Some(&target),
+                "",
+            )
+            .await,
+        ))
+    }
+
+    async fn close_pane_by_selector(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "close-pane-by-selector")?;
+        Ok(pane_acked(
+            close_pane(&host, &self.runtime_state, session.as_ref(), Some(&target)).await,
+        ))
+    }
+
+    async fn close_active_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
+        let host = host(cx, "close-active-pane")?;
+        Ok(pane_acked(
+            close_pane(&host, &self.runtime_state, session.as_ref(), None).await,
+        ))
+    }
+
+    async fn focus_pane_in_direction(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        direction: PaneDirection,
+    ) -> PaneResult {
+        let Some(focus_dir) = focus_direction_name(direction) else {
+            return Ok(Err(PaneMutationError::InvalidArgument {
+                reason: "direction must be left/right/up/down".into(),
+            }));
+        };
+        let host = host(cx, "focus-pane-in-direction")?;
+        Ok(pane_acked(
+            focus_pane(
+                &host,
+                &self.runtime_state,
+                session.as_ref(),
+                None,
+                focus_dir,
+            )
+            .await,
+        ))
+    }
+
+    async fn split_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Option<Selector>,
+        direction: PaneDirection,
+        ratio_pct: Option<u32>,
+    ) -> PaneResult {
+        let host = host(cx, "split-pane")?;
+        Ok(pane_acked(
+            split_pane(
+                &host,
+                &self.runtime_state,
+                session.as_ref(),
+                target.as_ref(),
+                direction,
+                ratio_pct,
+                self.settings().as_ref(),
+            )
+            .await,
+        ))
+    }
+
+    async fn launch_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Option<Selector>,
+        direction: PaneDirection,
+        name: Option<String>,
+        program: String,
+        args: Vec<String>,
+    ) -> PaneResult {
+        let host = host(cx, "launch-pane")?;
+        Ok(pane_acked(
+            launch_pane(
+                &host,
+                &self.runtime_state,
+                session.as_ref(),
+                target.as_ref(),
+                LaunchPaneRequest {
+                    direction,
+                    name,
+                    program,
+                    args,
+                    cwd: None,
+                },
+            )
+            .await,
+        ))
+    }
+
+    async fn resize_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Option<Selector>,
+        direction: PaneResizeDirection,
+        cells: u16,
+    ) -> PaneResult {
+        let host = host(cx, "resize-pane")?;
+        Ok(
+            resize_pane(&host, session.as_ref(), target.as_ref(), direction, cells)
+                .await
+                .map(|_| PaneAck {
+                    ok: true,
+                    pane_id: None,
+                })
+                .map_err(mutation_failed),
+        )
+    }
+
+    async fn zoom_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+    ) -> author::Result<Result<PaneZoomAck, PaneMutationError>> {
+        let host = host(cx, "zoom-pane")?;
+        Ok(zoom_pane(&host, &self.runtime_state, session.as_ref())
+            .await
+            .map_err(mutation_failed))
+    }
+
+    async fn restart_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Option<Selector>,
+    ) -> PaneResult {
+        let host = host(cx, "restart-pane")?;
+        Ok(pane_acked(
+            restart_pane(
+                &host,
+                &self.runtime_state,
+                session.as_ref(),
+                target.as_ref(),
+            )
+            .await,
+        ))
+    }
+
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "Generated BPDL trait uses geometry field names x/y/w/h/z."
+    )]
+    async fn create_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Option<Selector>,
+        x: Option<u16>,
+        y: Option<u16>,
+        w: Option<u16>,
+        h: Option<u16>,
+        z: Option<i32>,
+        layer: Option<String>,
+        scope: Option<String>,
+        program: Option<String>,
+        args: Vec<String>,
+    ) -> PaneResult {
+        let host = host(cx, "create-floating-pane")?;
+        Ok(floating_acked(
+            create_floating_pane(
+                &host,
+                session.as_ref(),
+                target.as_ref(),
+                FloatingPaneCommandOptions {
+                    origin_x: x,
+                    origin_y: y,
+                    width: w,
+                    height: h,
+                    z_index: z,
+                    layer,
+                    scope,
+                    program,
+                    args,
+                },
+            )
+            .await,
+        ))
+    }
+
+    async fn move_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+        x: u16,
+        y: u16,
+    ) -> PaneResult {
+        let host = host(cx, "move-floating-pane")?;
+        Ok(floating_acked(
+            move_floating_pane(&host, session.as_ref(), &target, x, y).await,
+        ))
+    }
+
+    async fn resize_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+        w: u16,
+        h: u16,
+    ) -> PaneResult {
+        let host = host(cx, "resize-floating-pane")?;
+        Ok(floating_acked(
+            resize_floating_pane(&host, session.as_ref(), &target, w, h).await,
+        ))
+    }
+
+    async fn move_active_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        direction: FloatingPaneMoveDirection,
+        cells: u16,
+    ) -> PaneResult {
+        let host = host(cx, "move-active-floating-pane")?;
+        Ok(floating_acked(
+            move_active_floating_pane(&host, session.as_ref(), direction, cells).await,
+        ))
+    }
+
+    async fn resize_active_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        direction: PaneResizeDirection,
+        cells: u16,
+    ) -> PaneResult {
+        let host = host(cx, "resize-active-floating-pane")?;
+        Ok(floating_acked(
+            resize_active_floating_pane(&host, session.as_ref(), direction, cells).await,
+        ))
+    }
+
+    async fn focus_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "focus-floating-pane")?;
+        Ok(floating_acked(
+            mutate_floating_pane(&host, session.as_ref(), &target, "focus").await,
+        ))
+    }
+
+    async fn raise_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "raise-floating-pane")?;
+        Ok(floating_acked(
+            mutate_floating_pane(&host, session.as_ref(), &target, "raise").await,
+        ))
+    }
+
+    async fn lower_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "lower-floating-pane")?;
+        Ok(floating_acked(
+            mutate_floating_pane(&host, session.as_ref(), &target, "lower").await,
+        ))
+    }
+
+    async fn close_floating_pane(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+    ) -> PaneResult {
+        let host = host(cx, "close-floating-pane")?;
+        Ok(floating_acked(
+            mutate_floating_pane(&host, session.as_ref(), &target, "close").await,
+        ))
+    }
+
+    async fn focus_next_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
+        let host = host(cx, "focus-next-floating-pane")?;
+        Ok(floating_acked(
+            focus_next_floating_pane(&host, session.as_ref()).await,
+        ))
+    }
+
+    async fn raise_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
+        let host = host(cx, "raise-active-floating-pane")?;
+        Ok(floating_acked(
+            mutate_active_floating_pane(&host, session.as_ref(), "raise").await,
+        ))
+    }
+
+    async fn lower_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
+        let host = host(cx, "lower-active-floating-pane")?;
+        Ok(floating_acked(
+            mutate_active_floating_pane(&host, session.as_ref(), "lower").await,
+        ))
+    }
+
+    async fn close_active_floating_pane(&self, cx: &Call, session: Option<Selector>) -> PaneResult {
+        let host = host(cx, "close-active-floating-pane")?;
+        Ok(floating_acked(
+            mutate_active_floating_pane(&host, session.as_ref(), "close").await,
+        ))
+    }
+
+    async fn set_floating_pane_z(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+        z: i32,
+    ) -> PaneResult {
+        let host = host(cx, "set-floating-pane-z")?;
+        Ok(floating_acked(
+            set_floating_pane_z(&host, session.as_ref(), &target, z).await,
+        ))
+    }
+
+    async fn set_floating_pane_layer(
+        &self,
+        cx: &Call,
+        session: Option<Selector>,
+        target: Selector,
+        layer: String,
+    ) -> PaneResult {
+        let host = host(cx, "set-floating-pane-layer")?;
+        Ok(floating_acked(
+            set_floating_pane_layer(&host, session.as_ref(), &target, layer).await,
+        ))
+    }
+
+    async fn new_tab(&self, cx: &Call, name: Option<String>) -> TabResult {
+        let host = host(cx, "new-tab")?;
+        // The tab joins the creating attachment's bound view; a caller
+        // without a client joins none.
+        let bound = self.attachments.bound_view(cx.caller_client_id());
+        Ok(create_tab_with_settings(
+            &host,
+            &self.runtime_state,
+            name,
+            self.settings().as_ref(),
+            bound,
+        )
+        .await
+        .map_err(tab_failed))
+    }
+
+    async fn rename_tab(&self, cx: &Call, name: String) -> TabResult {
+        let host = host(cx, "rename-tab")?;
+        Ok(rename_tab(&host, &self.runtime_state, &name)
+            .await
+            .map_err(tab_failed))
+    }
+
+    async fn rename_tab_by_id(&self, cx: &Call, id: Uuid, name: String) -> TabResult {
+        let host = host(cx, "rename-tab-by-id")?;
+        Ok(rename_tab_by_id(&host, &self.runtime_state, id, &name)
+            .await
+            .map_err(tab_failed))
+    }
+
+    async fn kill_tab(&self, cx: &Call, target: String, force_local: bool) -> TabResult {
+        let host = host(cx, "kill-tab")?;
+        let selector = match parse_selector(&target) {
+            Ok(selector) => selector,
+            Err(reason) => return Ok(Err(tab_failed(reason))),
+        };
+        Ok(kill_tab(&host, &self.runtime_state, selector, force_local)
+            .await
+            .map_err(tab_failed))
+    }
+
+    async fn kill_all_tabs(&self, cx: &Call, force_local: bool) -> TabResult {
+        let host = host(cx, "kill-all-tabs")?;
+        Ok(kill_all_tabs(&host, &self.runtime_state, force_local)
+            .await
+            .map_err(tab_failed))
+    }
+
+    async fn switch_tab(&self, cx: &Call, target: String) -> TabResult {
+        let host = host(cx, "switch-tab")?;
+        let selector = match parse_selector(&target) {
+            Ok(selector) => selector,
+            Err(reason) => return Ok(Err(tab_failed(reason))),
+        };
+        // A caller without a client records no previous-tab history.
+        Ok(switch_tab(
+            &host,
+            &self.runtime_state,
+            selector,
+            &self.last_selected_by_client,
+            cx.caller_client_id(),
+        )
+        .await
+        .map_err(tab_failed))
+    }
+
+    async fn move_tab(
+        &self,
+        cx: &Call,
+        source: Uuid,
+        target: Uuid,
+        placement: TabMovePlacement,
+    ) -> TabResult {
+        let host = host(cx, "move-tab")?;
+        Ok(
+            move_tab(&host, &self.runtime_state, source, target, placement)
+                .await
+                .map_err(tab_failed),
+        )
+    }
+}
+
+type ViewResult<T> = author::Result<Result<T, PersonalViewError>>;
+
+impl tabs_personal_views::v1::TabsPersonalViews for TabsPlugin {
+    async fn list_views(&self, cx: &Call) -> ViewResult<Vec<PersonalViewSummary>> {
+        let host = host(cx, "list-views")?;
+        Ok(personal_views::list_views_for_caller(&host).await)
+    }
+
+    async fn get_view(&self, cx: &Call, view_id: Uuid) -> ViewResult<PersonalView> {
+        let host = host(cx, "get-view")?;
+        Ok(personal_views::get_view_for_caller(&host, view_id).await)
+    }
+
+    async fn default_view(&self, cx: &Call) -> ViewResult<PersonalView> {
+        let host = host(cx, "default-view")?;
+        Ok(personal_views::default_view_for_caller(&host).await)
+    }
+}
+
+impl TabsPlugin {
+    async fn personal(
+        &self,
+        cx: &Call,
+        operation: &str,
+        mutation_id: Uuid,
+        command: personal_views::Command,
+    ) -> ViewResult<PersonalAck> {
+        let host = host(cx, operation)?;
+        Ok(self.personal_command(&host, mutation_id, command).await)
+    }
+}
+
+impl tabs_personal_commands::v1::TabsPersonalCommands for TabsPlugin {
+    async fn ensure_default(&self, cx: &Call, mutation_id: Uuid) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "ensure-default",
+            mutation_id,
+            personal_views::Command::EnsureDefault,
+        )
+        .await
+    }
+
+    async fn create_view(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        name: String,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "create-view",
+            mutation_id,
+            personal_views::Command::CreateView { view_id, name },
+        )
+        .await
+    }
+
+    async fn rename_view(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        name: String,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "rename-view",
+            mutation_id,
+            personal_views::Command::RenameView {
+                view_id,
+                expected_revision,
+                name,
+            },
+        )
+        .await
+    }
+
+    async fn delete_view(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "delete-view",
+            mutation_id,
+            personal_views::Command::DeleteView {
+                view_id,
+                expected_revision,
+            },
+        )
+        .await
+    }
+
+    async fn set_default_view(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "set-default-view",
+            mutation_id,
+            personal_views::Command::SetDefaultView { view_id },
+        )
+        .await
+    }
+
+    async fn initialize_workspace(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        workspace_id: Uuid,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "initialize-workspace",
+            mutation_id,
+            personal_views::Command::InitializeWorkspace {
+                view_id,
+                expected_revision,
+                workspace_id,
+            },
+        )
+        .await
+    }
+
+    async fn add_tab(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        context_id: Uuid,
+        before: Option<Uuid>,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "add-tab",
+            mutation_id,
+            personal_views::Command::AddTab {
+                view_id,
+                expected_revision,
+                context_id,
+                before,
+            },
+        )
+        .await
+    }
+
+    async fn remove_tab(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        member_id: Uuid,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "remove-tab",
+            mutation_id,
+            personal_views::Command::RemoveTab {
+                view_id,
+                expected_revision,
+                member_id,
+            },
+        )
+        .await
+    }
+
+    async fn move_tab(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        member_id: Uuid,
+        before: Option<Uuid>,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "move-tab",
+            mutation_id,
+            personal_views::Command::MoveTab {
+                view_id,
+                expected_revision,
+                member_id,
+                before,
+            },
+        )
+        .await
+    }
+
+    async fn set_label(
+        &self,
+        cx: &Call,
+        mutation_id: Uuid,
+        view_id: Uuid,
+        expected_revision: u64,
+        member_id: Uuid,
+        label: Option<String>,
+    ) -> ViewResult<PersonalAck> {
+        self.personal(
+            cx,
+            "set-label",
+            mutation_id,
+            personal_views::Command::SetLabel {
+                view_id,
+                expected_revision,
+                member_id,
+                label,
+            },
+        )
+        .await
+    }
+}
+
+type AttachmentResult<T> = author::Result<Result<T, PersonalAttachmentError>>;
+
+impl tabs_personal_attachment::v1::TabsPersonalAttachment for TabsPlugin {
+    async fn current_binding(&self, cx: &Call) -> AttachmentResult<PersonalBinding> {
+        let host = host(cx, "current-binding")?;
+        let scope = self.attachment_scope(&host);
+        Ok(self
+            .attachments
+            .current_binding(&scope.env(), cx.caller_client_id())
+            .await)
+    }
+
+    async fn bind_view(
+        &self,
+        cx: &Call,
+        view_id: Uuid,
+        expected_binding_revision: u64,
+    ) -> AttachmentResult<PersonalBinding> {
+        let host = host(cx, "bind-view")?;
+        let scope = self.attachment_scope(&host);
+        Ok(self
+            .attachments
+            .bind_view(
+                &scope.env(),
+                cx.caller_client_id(),
+                view_id,
+                expected_binding_revision,
+            )
+            .await)
+    }
+
+    async fn select_member(
+        &self,
+        cx: &Call,
+        member_id: Uuid,
+        expected_binding_revision: u64,
+    ) -> AttachmentResult<PersonalBinding> {
+        let host = host(cx, "select-member")?;
+        let client = cx.caller_client_id();
+        let scope = self.attachment_scope(&host);
+        // The ordinary tab switch: contexts selection for this client, with
+        // its per-client history.
+        Ok(self
+            .attachments
+            .select_member(
+                &scope.env(),
+                client,
+                member_id,
+                expected_binding_revision,
+                |context_id| self.switch_for(&host, context_id, client),
+            )
+            .await)
+    }
+}
+
+impl tabs_personal_labels::v1::TabsPersonalLabels for TabsPlugin {
+    async fn set_label(
+        &self,
+        cx: &Call,
+        context_id: Uuid,
+        label: Option<String>,
+    ) -> AttachmentResult<PersonalAck> {
+        let host = host(cx, "set-label")?;
+        let scope = self.attachment_scope(&host);
+        Ok(self
+            .attachments
+            .set_label(
+                &scope.env(),
+                cx.caller_client_id(),
+                context_id,
+                label.as_deref(),
+            )
+            .await)
+    }
+}
+
+impl tabs_personal_actions::v1::TabsPersonalActions for TabsPlugin {
+    async fn add_tab(&self, cx: &Call, context_id: Uuid) -> AttachmentResult<PersonalAck> {
+        let host = host(cx, "add-tab")?;
+        Ok(self
+            .personal_action(
+                &host,
+                cx.caller_client_id(),
+                context_id,
+                PersonalAction::Add,
+            )
+            .await)
+    }
+
+    async fn open_tab(&self, cx: &Call, context_id: Uuid) -> AttachmentResult<PersonalAck> {
+        let host = host(cx, "open-tab")?;
+        Ok(self
+            .personal_action(
+                &host,
+                cx.caller_client_id(),
+                context_id,
+                PersonalAction::Open,
+            )
+            .await)
+    }
+
+    async fn remove_tab(&self, cx: &Call, context_id: Uuid) -> AttachmentResult<PersonalAck> {
+        let host = host(cx, "remove-tab")?;
+        Ok(self
+            .personal_action(
+                &host,
+                cx.caller_client_id(),
+                context_id,
+                PersonalAction::Remove,
+            )
+            .await)
+    }
+
+    async fn move_tab(
+        &self,
+        cx: &Call,
+        context_id: Uuid,
+        before: Option<Uuid>,
+    ) -> AttachmentResult<PersonalAck> {
+        let host = host(cx, "move-tab")?;
+        Ok(self
+            .personal_action(
+                &host,
+                cx.caller_client_id(),
+                context_id,
+                PersonalAction::Move { before },
+            )
+            .await)
+    }
+}
