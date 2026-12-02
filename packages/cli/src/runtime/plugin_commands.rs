@@ -1,8 +1,8 @@
+use bmux_cli_args::{Action, Arg, Command, Matches, PossibleValue, Value as _};
 use bmux_config::BmuxConfig;
 use bmux_error::{Context, Result, bail};
 use bmux_plugin::{PluginDeclaration, PluginRegistry};
 use bmux_plugin_sdk::{PluginCommand, PluginCommandArgument, PluginCommandArgumentKind};
-use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
@@ -249,11 +249,11 @@ impl PluginCommandRegistry {
         command: &PluginCommand,
         arguments: &[String],
     ) -> Result<Vec<String>> {
-        let clap_command = build_plugin_leaf_command(&command.name, command);
+        let leaf = build_plugin_leaf_command(&command.name, command);
         let mut argv = Vec::with_capacity(arguments.len() + 1);
         argv.push(command.name.clone());
         argv.extend(arguments.iter().cloned());
-        let matches = clap_command.try_get_matches_from(argv).with_context(|| {
+        let matches = leaf.try_get_matches_from(argv).with_context(|| {
             format!(
                 "invalid arguments for plugin command '{}': {}",
                 command.name,
@@ -261,7 +261,7 @@ impl PluginCommandRegistry {
             )
         })?;
 
-        // Trailing argv is caller-owned. Clap consumes `--`; reconstructing
+        // Trailing argv is caller-owned. Parsing consumes `--`; reconstructing
         // values loses that boundary and can reorder options.
         if command
             .arguments
@@ -276,13 +276,13 @@ impl PluginCommandRegistry {
 
     pub fn normalize_arguments_from_matches(
         command: &PluginCommand,
-        matches: &ArgMatches,
+        matches: &Matches,
     ) -> Vec<String> {
         let mut normalized = Vec::new();
         for argument in &command.arguments {
             // Read validated raw values: integer and static-host parsers do not
             // store Strings, and a retained host leaf can lack this argument ID.
-            let Ok(Some(values)) = matches.try_get_raw(&argument.name) else {
+            let Some(values) = matches.values(&argument.name) else {
                 continue;
             };
             let flag = argument
@@ -291,46 +291,45 @@ impl PluginCommandRegistry {
                 .map(|name| format!("--{name}"))
                 .or_else(|| argument.short.map(|name| format!("-{name}")));
             if matches!(argument.kind, PluginCommandArgumentKind::Boolean) {
-                if matches.try_get_one::<bool>(&argument.name).ok().flatten() == Some(&true) {
+                if matches.flag(&argument.name) {
                     normalized.extend(flag);
                 }
                 continue;
             }
             for raw in values {
                 normalized.extend(flag.iter().cloned());
-                let value = raw.to_string_lossy();
                 normalized.push(
                     argument
                         .choice_aliases
-                        .get(value.as_ref())
+                        .get(raw)
                         .cloned()
-                        .unwrap_or_else(|| value.into_owned()),
+                        .unwrap_or_else(|| raw.clone()),
                 );
             }
         }
         normalized
     }
 
-    /// Namespace ownership alone does not replace an existing static clap leaf.
+    /// Namespace ownership alone does not replace an existing static leaf.
     pub fn installs_leaf(&self, root: &Command, path: &[String], plugin_id: &str) -> bool {
-        !clap_path_exists(root, path)
+        !path_exists(root, path)
             || self
                 .owned_exact_paths
                 .get(path)
                 .is_some_and(|owner| owner == plugin_id)
     }
 
-    pub fn augment_clap_command(&self, root: Command) -> Result<Command> {
+    pub fn augment_command(&self, root: Command) -> Result<Command> {
         let retained: BTreeSet<_> = self
             .help
             .keys()
-            .filter(|path| clap_path_exists(&root, path))
+            .filter(|path| path_exists(&root, path))
             .cloned()
             .collect();
         let mut root = root;
         for command in &self.commands {
             for path in std::iter::once(&command.canonical_path).chain(command.aliases.iter()) {
-                if clap_path_exists(&root, path) {
+                if path_exists(&root, path) {
                     if self.owned_exact_paths.get(path) == Some(&command.plugin_id) {
                         replace_plugin_path(&mut root, path, &command.schema)?;
                     }
@@ -391,9 +390,7 @@ impl PluginCommandRegistry {
                     })
                 {
                     child = child.about(summary.clone());
-                } else if !retained.contains(path)
-                    && child.get_about().is_none()
-                    && child.has_subcommands()
+                } else if !retained.contains(path) && !child.has_about() && child.has_subcommands()
                 {
                     let auto_help = child.find_subcommand("help").is_none();
                     child = child
@@ -428,16 +425,6 @@ fn register_resolved_path_entry(
     );
 }
 
-pub fn selected_subcommand_path(matches: &ArgMatches) -> (Vec<String>, &ArgMatches) {
-    let mut path = Vec::new();
-    let mut current = matches;
-    while let Some((name, next)) = current.subcommand() {
-        path.push(name.to_string());
-        current = next;
-    }
-    (path, current)
-}
-
 fn insert_plugin_path(root: &mut Command, path: &[String], schema: &PluginCommand) -> Result<()> {
     if path.is_empty() {
         bail!("plugin command path cannot be empty");
@@ -460,7 +447,7 @@ fn insert_plugin_path(root: &mut Command, path: &[String], schema: &PluginComman
     }
     let child = root.find_subcommand_mut(head).with_context(|| {
         format!(
-            "missing clap namespace for plugin path '{}' after namespace creation",
+            "missing namespace for plugin path '{}' after namespace creation",
             path.join(" ")
         )
     })?;
@@ -508,7 +495,7 @@ fn build_plugin_leaf_command(name: &str, schema: &PluginCommand) -> Command {
         command = command.disable_help_flag(true);
     }
     for argument in &schema.arguments {
-        command = command.arg(build_clap_arg(argument));
+        command = command.arg(build_arg(argument));
     }
     command
 }
@@ -574,7 +561,7 @@ fn validate_argument_metadata(command: &PluginCommand) -> Result<()> {
     Ok(())
 }
 
-fn build_clap_arg(argument: &PluginCommandArgument) -> Arg {
+fn build_arg(argument: &PluginCommandArgument) -> Arg {
     let mut arg = Arg::new(argument.name.clone())
         .required(argument.required)
         .conflicts_with_all(argument.conflicts_with.iter().cloned());
@@ -582,13 +569,13 @@ fn build_clap_arg(argument: &PluginCommandArgument) -> Arg {
         arg = arg.index(position + 1);
     }
     if let Some(long) = &argument.long {
-        arg = arg.long(long.clone());
+        arg = arg.long_named(long.clone());
     }
     if let Some(short) = argument.short {
-        arg = arg.short(short);
+        arg = arg.short_named(short);
     }
     if let Some(summary) = &argument.summary {
-        arg = arg.help(summary);
+        arg = arg.help(summary.clone());
     }
     if let Some(value_name) = &argument.value_name {
         arg = arg.value_name(value_name.clone());
@@ -597,11 +584,11 @@ fn build_clap_arg(argument: &PluginCommandArgument) -> Arg {
         arg = arg.default_value(value.clone());
     }
     if argument.multiple {
-        arg = arg.action(ArgAction::Append);
+        arg = arg.action(Action::Append);
     } else if matches!(argument.kind, PluginCommandArgumentKind::Boolean) {
-        arg = arg.action(ArgAction::SetTrue);
+        arg = arg.action(Action::Flag);
     } else {
-        arg = arg.action(ArgAction::Set);
+        arg = arg.action(Action::Set);
     }
     if argument.trailing_var_arg {
         arg = arg.trailing_var_arg(true);
@@ -611,11 +598,11 @@ fn build_clap_arg(argument: &PluginCommandArgument) -> Arg {
     }
     match &argument.kind {
         PluginCommandArgumentKind::Integer => {
-            arg = arg.value_parser(clap::value_parser!(i64));
+            arg = i64::configure(arg);
         }
         PluginCommandArgumentKind::Choice => {
             let choices = argument.choice_values.iter().map(|value| {
-                clap::builder::PossibleValue::new(value.clone()).aliases(
+                PossibleValue::new(value.clone()).aliases(
                     argument
                         .choice_aliases
                         .iter()
@@ -623,7 +610,7 @@ fn build_clap_arg(argument: &PluginCommandArgument) -> Arg {
                         .map(|(alias, _)| alias.clone()),
                 )
             });
-            arg = arg.value_parser(clap::builder::PossibleValuesParser::new(choices));
+            arg = arg.possible_values(choices);
         }
         PluginCommandArgumentKind::String
         | PluginCommandArgumentKind::Boolean
@@ -664,7 +651,7 @@ fn validate_prefix_collision(
     Ok(())
 }
 
-fn clap_path_exists(root: &Command, path: &[String]) -> bool {
+fn path_exists(root: &Command, path: &[String]) -> bool {
     if path.is_empty() {
         return false;
     }
@@ -739,12 +726,12 @@ fn validate_plugin_owns_path(
 
 #[cfg(test)]
 mod tests {
-    use super::{PluginCommandRegistry, selected_subcommand_path, validate_argument_metadata};
+    use super::{PluginCommandRegistry, validate_argument_metadata};
+    use bmux_cli_args::{Command, Parser as _};
     use bmux_cli_schema::Cli;
     use bmux_config::BmuxConfig;
     use bmux_plugin::{PluginManifest, PluginRegistry};
     use bmux_plugin_sdk::{PluginCommand, PluginCommandArgument, PluginCommandArgumentKind};
-    use clap::{Command, CommandFactory};
     use std::path::Path;
 
     fn config_with_enabled(plugin_id: &str) -> BmuxConfig {
@@ -785,12 +772,12 @@ expose_in_cli = true
             Command::new("fixture").subcommand(Command::new("existing").about("Existing command"));
         let disabled = PluginCommandRegistry::build(&BmuxConfig::default(), &plugins)
             .unwrap()
-            .augment_clap_command(root.clone())
+            .augment_command(root.clone())
             .unwrap();
         assert!(disabled.find_subcommand("tools").is_none());
         let tree = PluginCommandRegistry::build(&config_with_enabled("example.fixture"), &plugins)
             .unwrap()
-            .augment_clap_command(root)
+            .augment_command(root)
             .unwrap();
         let render = |args: &[&str]| {
             tree.clone()
@@ -853,7 +840,7 @@ expose_in_cli = true
         let registry =
             dynamic_help_registry(r#"tools = { summary = "Generated namespace" }"#).unwrap();
         let root = Command::new("host").subcommand(Command::new("tools"));
-        let tree = registry.augment_clap_command(root).unwrap();
+        let tree = registry.augment_command(root).unwrap();
         assert!(tree.find_subcommand("tools").unwrap().get_about().is_none());
         assert!(tree.try_get_matches_from(["host", "tools"]).is_ok());
     }
@@ -895,21 +882,18 @@ minimum = "1.0"
         let registry =
             PluginCommandRegistry::build(&config_with_enabled("example.plugin"), &plugins).unwrap();
         let root = Command::new("bmux")
-            .arg(clap::Arg::new("runtime").long("runtime").global(true))
-            .subcommand(Command::new("existing").arg(clap::Arg::new("old").long("old")));
-        let extended = registry.augment_clap_command(root.clone()).unwrap();
+            .arg(bmux_cli_args::Arg::new("runtime").long().global(true))
+            .subcommand(Command::new("existing").arg(bmux_cli_args::Arg::new("old").long()));
+        let extended = registry.augment_command(root.clone()).unwrap();
         let matches = extended
             .try_get_matches_from(["bmux", "--runtime", "test", "existing", "--extended"])
             .unwrap();
-        assert_eq!(
-            matches.get_one::<String>("runtime").map(String::as_str),
-            Some("test")
-        );
+        assert_eq!(matches.value("runtime"), Some("test"));
         assert!(
             matches
                 .subcommand_matches("existing")
                 .unwrap()
-                .get_flag("extended")
+                .flag("extended")
         );
         // The core-only parsing route retains its untouched static grammar.
         assert!(
@@ -1021,7 +1005,7 @@ minimum = "1.0"
             .subcommand(Command::new("second"))
             .try_get_matches_from(["root", "second"])
             .expect("parse second leaf");
-        let (_, leaf) = selected_subcommand_path(&matches);
+        let (_, leaf) = matches.selected_path();
 
         assert_eq!(
             PluginCommandRegistry::normalize_arguments_from_matches(&command, leaf),
@@ -1151,7 +1135,7 @@ minimum = "1.0"
     }
 
     #[test]
-    fn augment_clap_command_creates_missing_namespace_roots() {
+    fn augment_command_creates_missing_namespace_roots() {
         let manifest = PluginManifest::from_toml_str(
             r#"
 id = "workspace.plugin"
@@ -1189,18 +1173,18 @@ minimum = "1.0"
             PluginCommandRegistry::build(&config_with_enabled("workspace.plugin"), &registry)
                 .expect("workspace command registry should build");
 
-        let clap = commands
-            .augment_clap_command(Command::new("bmux"))
+        let tree = commands
+            .augment_command(Command::new("bmux"))
             .expect("dynamic namespace should be created");
-        let matches = clap
+        let matches = tree
             .try_get_matches_from(["bmux", "item", "open"])
             .expect("dynamic namespace path should parse");
-        let (path, _) = super::selected_subcommand_path(&matches);
+        let (path, _) = matches.selected_path();
         assert_eq!(path, vec!["item".to_string(), "open".to_string()]);
     }
 
     #[test]
-    fn augment_clap_command_extends_existing_session_namespace() {
+    fn augment_command_extends_existing_session_namespace() {
         let manifest = PluginManifest::from_toml_str(
             r#"
 id = "policy.plugin"
@@ -1238,13 +1222,13 @@ minimum = "1.0"
             PluginCommandRegistry::build(&config_with_enabled("policy.plugin"), &registry)
                 .expect("policy command registry should build");
 
-        let clap = commands
-            .augment_clap_command(Cli::command())
+        let tree = commands
+            .augment_command(Cli::command())
             .expect("existing session namespace should be extended");
-        let matches = clap
+        let matches = tree
             .try_get_matches_from(["bmux", "session", "roles"])
             .expect("plugin session alias should parse under mixed namespace");
-        let (path, _) = super::selected_subcommand_path(&matches);
+        let (path, _) = matches.selected_path();
         assert_eq!(path, vec!["session".to_string(), "roles".to_string()]);
     }
 

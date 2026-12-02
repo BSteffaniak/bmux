@@ -1,16 +1,16 @@
+use bmux_cli_args::{Args as _, Parser as _, Value as _};
 use bmux_cli_schema::{Cli, LogLevel};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_error::{Context, Result};
 use bmux_plugin::PluginRegistry;
 use bmux_plugin_sdk::perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing};
-use clap::{CommandFactory, FromArgMatches};
 use std::sync::Arc;
 use std::time::Instant;
 use switchy_log::Level;
 
 use super::plugin_runtime::{RuntimeCommandState, build_runtime_command_state};
 use super::{
-    effective_enabled_plugins, install_enabled_client_adapters, plugin_commands,
+    effective_enabled_plugins, install_enabled_client_adapters,
     plugin_commands::PluginCommandRegistry, scan_available_plugins,
 };
 
@@ -98,11 +98,11 @@ pub(super) fn parse_runtime_cli(
     super::startup_future_marker("parse.after_config", 0);
     let config_us = config_started.elapsed().as_micros();
     // A broken plugin dependency graph must not strand the local installation.
-    // Require the explicit core-only switch and static Clap validation. Never
+    // Require the explicit core-only switch and static parser validation. Never
     // retry a plugin callback, synthesize a plugin registry, or invoke an
     // administration command without the normal selected host authority.
     if argv.iter().any(|arg| arg == "--core-builtins-only")
-        && let Ok(cli) = <Cli as clap::Parser>::try_parse_from(&argv)
+        && let Ok(cli) = Cli::try_parse_from(&argv)
         && cli.core_builtins_only
         && cli.target.is_none()
         && matches!(
@@ -303,9 +303,9 @@ pub(super) fn parse_runtime_cli_with_registry(
         ) {
             Ok(arguments) => arguments,
             Err(error) => {
-                if let Some(error) = error.downcast_ref::<clap::Error>() {
+                if let Some(error) = error.downcast_ref::<bmux_cli_args::Error>() {
                     return Ok(ParsedRuntimeCli::ImmediateExit {
-                        code: if error.use_stderr() { 2 } else { 0 },
+                        code: error.exit_code(),
                         output: error.to_string(),
                         stderr: error.use_stderr(),
                     });
@@ -339,42 +339,41 @@ pub(super) fn parse_runtime_cli_with_registry(
         }
     }
     let resolve_us = resolve_started.elapsed().as_micros();
-    super::startup_future_marker("parse.before_clap_command", 0);
-    let clap_augment_started = Instant::now();
-    // Clap derives arg order and subcommand order from one counter. A global
+    super::startup_future_marker("parse.before_command_tree", 0);
+    let augment_started = Instant::now();
+    // Declarations number arguments and subcommands from one counter. A global
     // declared after the subcommand field must remain after local options,
     // independent of how many commands are static in this build.
-    let clap_command = stable_trailing_globals(Cli::command());
+    let command = stable_trailing_globals(Cli::command());
     #[cfg(feature = "bench")]
-    let clap_command = clap_command.subcommand(
-        clap::Command::new("bench")
+    let command = command.subcommand(
+        bmux_cli_args::Command::new("bench")
             .about("Portable terminal benchmarks (also available as bmux-bench)")
             .disable_help_flag(true)
             .arg(
-                clap::Arg::new("arguments")
-                    .num_args(0..)
+                bmux_cli_args::Arg::new("arguments")
+                    .num_args(0, usize::MAX)
                     .trailing_var_arg(true)
                     .allow_hyphen_values(true),
             ),
     );
-    super::startup_future_marker("parse.after_clap_command", 0);
-    let clap_command = command_registry
-        .augment_clap_command(clap_command)
+    super::startup_future_marker("parse.after_command_tree", 0);
+    let command = command_registry
+        .augment_command(command)
         .context("failed augmenting CLI with plugin commands")?;
-    let clap_augment_us = clap_augment_started.elapsed().as_micros();
-    super::startup_future_marker("parse.before_clap_matches", 0);
-    let clap_parse_started = Instant::now();
-    let matches = match clap_command.try_get_matches_from(argv.iter().cloned()) {
+    let augment_us = augment_started.elapsed().as_micros();
+    super::startup_future_marker("parse.before_matches", 0);
+    let matches_started = Instant::now();
+    let matches = match command.try_get_matches_from(argv.iter().cloned()) {
         Ok(matches) => matches,
         Err(error) => {
             return Ok(match error.kind() {
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
-                    ParsedRuntimeCli::ImmediateExit {
-                        code: 0,
-                        output: error.to_string(),
-                        stderr: false,
-                    }
-                }
+                bmux_cli_args::ErrorKind::DisplayHelp
+                | bmux_cli_args::ErrorKind::DisplayVersion => ParsedRuntimeCli::ImmediateExit {
+                    code: 0,
+                    output: error.to_string(),
+                    stderr: false,
+                },
                 _ => ParsedRuntimeCli::ImmediateExit {
                     code: 2,
                     output: error.to_string(),
@@ -383,26 +382,28 @@ pub(super) fn parse_runtime_cli_with_registry(
             });
         }
     };
-    let clap_parse_us = clap_parse_started.elapsed().as_micros();
+    let matches_us = matches_started.elapsed().as_micros();
     emit_parse_with_registry_phase_timing(
         registry_us,
         resolve_us,
-        clap_augment_us,
-        clap_parse_us,
+        augment_us,
+        matches_us,
         total_started.elapsed().as_micros(),
     );
-    let verbose = matches.get_flag("verbose");
+    let verbose = matches.flag("verbose");
     let log_level = resolve_log_level(
         verbose,
-        matches.get_one::<LogLevel>("log_level").copied(),
+        matches
+            .value("log_level")
+            .and_then(|level| LogLevel::parse(level).ok()),
         std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
     );
-    let core_builtins_only = matches.get_flag("core_builtins_only");
+    let core_builtins_only = matches.flag("core_builtins_only");
     if !core_builtins_only {
-        let (path, leaf_matches) = plugin_commands::selected_subcommand_path(&matches);
+        let (path, leaf_matches) = matches.selected_path();
         if let Some(resolved) = command_registry.resolve_exact_path(&path) {
             // Existing host leaves can be proxied by plugins with a trailing
-            // argument contract. Their host ArgMatches do not contain that
+            // argument contract. Their host matches do not contain that
             // contract's IDs. Preserve the validated raw leaf arguments instead
             // of silently dropping flags after a leading global option.
             let arguments = leading_global_prefix_len(argv)
@@ -432,7 +433,7 @@ pub(super) fn parse_runtime_cli_with_registry(
                     |raw| raw.arguments,
                 );
             return Ok(ParsedRuntimeCli::Plugin {
-                target: matches.get_one::<String>("connection_target").cloned(),
+                target: matches.value("connection_target").map(ToOwned::to_owned),
                 log_level,
                 plugin_id: resolved.plugin_id,
                 command_name: resolved.command_name,
@@ -443,8 +444,8 @@ pub(super) fn parse_runtime_cli_with_registry(
         }
     }
 
-    let cli = Cli::from_arg_matches(&matches)
-        .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
+    let cli =
+        Cli::from_matches(&matches).map_err(|error| bmux_error::Error::msg(error.to_string()))?;
     Ok(ParsedRuntimeCli::BuiltIn {
         cli,
         log_level,
@@ -454,25 +455,25 @@ pub(super) fn parse_runtime_cli_with_registry(
     })
 }
 
-fn stable_trailing_globals(root: clap::Command) -> clap::Command {
+fn stable_trailing_globals(root: bmux_cli_args::Command) -> bmux_cli_args::Command {
     let Some(last_child) = root
         .get_subcommands()
-        .map(clap::Command::get_display_order)
+        .map(bmux_cli_args::Command::get_display_order)
         .max()
     else {
         return root;
     };
-    // Clap gives its generated --help flag order 999. Reserve the preceding
+    // The generated --help flag has order 999. Reserve the preceding
     // slots for trailing host globals, retaining their relative order.
     let mut trailing: Vec<_> = root
         .get_arguments()
-        .filter(|arg| arg.is_global_set() && arg.get_display_order() > last_child)
-        .map(|arg| (arg.get_display_order(), arg.get_id().clone()))
+        .filter(|arg| arg.is_global() && arg.get_display_order() > last_child)
+        .map(|arg| (arg.get_display_order(), arg.get_id().to_owned()))
         .collect();
     trailing.sort_unstable();
     let first = 999usize.saturating_sub(trailing.len());
     root.mut_args(|arg| {
-        if let Some(index) = trailing.iter().position(|(_, id)| id == arg.get_id()) {
+        if let Some(index) = trailing.iter().position(|(_, id)| *id == arg.get_id()) {
             arg.display_order(first + index)
         } else {
             arg
@@ -481,7 +482,7 @@ fn stable_trailing_globals(root: clap::Command) -> clap::Command {
 }
 
 /// Locate the selected path after validated leading host options. Unknown or
-/// variadic options deliberately retain the `ArgMatches` fallback.
+/// variadic options deliberately retain the matches fallback.
 fn leading_global_prefix_len(argv: &[std::ffi::OsString]) -> Option<usize> {
     let root = Cli::command();
     let mut index = 1;
@@ -501,17 +502,11 @@ fn leading_global_prefix_len(argv: &[std::ffi::OsString]) -> Option<usize> {
                     .get_short()
                     .is_some_and(|short| flag == format!("-{short}"))
         })?;
-        let arity = argument.get_num_args().unwrap_or_else(|| {
-            if argument.get_action().takes_values() {
-                clap::builder::ValueRange::new(1)
-            } else {
-                clap::builder::ValueRange::new(0)
-            }
-        });
-        if arity.min_values() != arity.max_values() || arity.max_values() > 1 {
+        let (min, max) = argument.value_count_range();
+        if min != max || max > 1 {
             return None;
         }
-        index += 1 + usize::from(!inline && arity.max_values() == 1);
+        index += 1 + usize::from(!inline && max == 1);
     }
     None
 }
@@ -664,15 +659,15 @@ multiple = true
 fn emit_parse_with_registry_phase_timing(
     registry_us: u128,
     resolve_us: u128,
-    clap_augment_us: u128,
-    clap_parse_us: u128,
+    augment_us: u128,
+    matches_us: u128,
     total_us: u128,
 ) {
     let payload = PhasePayload::new("parse_runtime_cli_with_registry")
         .field("command_registry_us", registry_us)
         .field("resolve_us", resolve_us)
-        .field("clap_augment_us", clap_augment_us)
-        .field("clap_parse_us", clap_parse_us)
+        .field("command_augment_us", augment_us)
+        .field("command_matches_us", matches_us)
         .field("total_us", total_us)
         .finish();
     emit_phase_timing(PhaseChannel::Plugin, &payload);

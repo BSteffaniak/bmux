@@ -2,151 +2,29 @@
 
 //! CLI argument definitions for bmux.
 //!
-//! This crate contains the clap derive structs and enums that define bmux's
-//! command-line interface. It has no runtime dependencies — only `clap`.
+//! This crate declares the structs and enums that define bmux's command-line
+//! interface with `bmux_cli_args`.
 //! The docs site uses this to auto-generate the CLI reference page.
 
-use clap::{Parser, Subcommand, ValueEnum};
-
-struct SubcommandBuilder {
-    augment: fn(clap::Command) -> clap::Command,
-    update: fn(clap::Command) -> clap::Command,
-    contains: fn(&str) -> bool,
-}
-
-fn subcommand_builder<T: Subcommand>() -> SubcommandBuilder {
-    SubcommandBuilder {
-        augment: T::augment_subcommands,
-        update: T::augment_subcommands_for_update,
-        contains: T::has_subcommand,
-    }
-}
-
-// Clap's derive emits all variant builders into one synchronous stack frame.
-// Debug builds measured 654 KiB for the root plus 840 KiB for a nested enum.
-// Keep each variant's generated construction in a separate function while
-// retaining the exact public enum, decoding, attributes, and command ordering.
-macro_rules! bounded_subcommands {
-    (pub enum $name:ident {
-        $( $(#[$attr:meta])* $variant:ident $( ( $tuple:ty => $binding:ident ) )? $( {
-            $( $(#[$field_attr:meta])* $field:ident : $ty:ty ),* $(,)?
-        } )? , )*
-    }) => {
-        #[derive(Clone, Debug)]
-        pub enum $name {
-            $( $variant $( ( $tuple ) )? $( {
-                $( $field: $ty, )*
-            } )? , )*
-        }
-
-        const _: () = {
-            #[derive(clap::Subcommand)]
-            enum Decoded {
-                $( $(#[$attr])* $variant $( ( $tuple ) )? $( {
-                    $( $(#[$field_attr])* $field: $ty, )*
-                } )? , )*
-            }
-            impl From<Decoded> for $name {
-                fn from(value: Decoded) -> Self {
-                    match value {
-                        $( Decoded::$variant $( ( $binding ) )?
-                            $( { $( $field, )* } )? =>
-                            Self::$variant $( ( $binding ) )?
-                            $( { $( $field, )* } )?, )*
-                    }
-                }
-            }
-            impl From<&$name> for Decoded {
-                fn from(value: &$name) -> Self {
-                    match value {
-                        $( $name::$variant $( ( $binding ) )?
-                            $( { $( $field, )* } )? =>
-                            Self::$variant $( ( $binding.clone() ) )?
-                            $( { $( $field: $field.clone(), )* } )?, )*
-                    }
-                }
-            }
-            impl clap::FromArgMatches for $name {
-                fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-                    Decoded::from_arg_matches(matches).map(Self::from)
-                }
-                fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-                    Decoded::from_arg_matches_mut(matches).map(Self::from)
-                }
-                fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-                    let mut decoded = Decoded::from(&*self);
-                    decoded.update_from_arg_matches(matches)?;
-                    *self = decoded.into();
-                    Ok(())
-                }
-                fn update_from_arg_matches_mut(&mut self, matches: &mut clap::ArgMatches) -> Result<(), clap::Error> {
-                    let mut decoded = Decoded::from(&*self);
-                    decoded.update_from_arg_matches_mut(matches)?;
-                    *self = decoded.into();
-                    Ok(())
-                }
-            }
-        };
-
-        impl $name {
-            fn command_builders() -> Vec<SubcommandBuilder> {
-                vec![$({
-                    #[derive(clap::Subcommand)]
-                    enum Single {
-                        $(#[$attr])* $variant $( ( $tuple ) )? $( {
-                            $( $(#[$field_attr])* $field: $ty, )*
-                        } )? ,
-                    }
-                    fn read_fields(value: &Single) {
-                        match value {
-                            Single::$variant $( ( $binding ) )? $( { $( $field, )* } )? => {
-                                $( let _ = $binding; )?
-                                $( $( let _ = $field; )* )?
-                            }
-                        }
-                    }
-                    // Construction-only mirror: keep its fields accounted for
-                    // without adding runtime decoding or suppressing lints.
-                    let _ = read_fields as fn(&Single);
-                    subcommand_builder::<Single>()
-                }),*]
-            }
-        }
-
-        impl clap::Subcommand for $name {
-            fn augment_subcommands(mut command: clap::Command) -> clap::Command {
-                for builder in Self::command_builders() {
-                    command = (builder.augment)(command);
-                }
-                command
-            }
-            fn augment_subcommands_for_update(mut command: clap::Command) -> clap::Command {
-                for builder in Self::command_builders() {
-                    command = (builder.update)(command);
-                }
-                command
-            }
-            fn has_subcommand(name: &str) -> bool {
-                Self::command_builders().iter().any(|builder| (builder.contains)(name))
-            }
-        }
-    };
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugRenderLogFormat {
     Text,
     Csv,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TraceFamily {
     Csi,
     Osc,
     Dcs,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogLevel {
     Error,
     Warn,
@@ -154,15 +32,19 @@ pub enum LogLevel {
     Debug,
     Trace,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingReplayMode {
     Watch,
     Interactive,
     Verify,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingEventKindArg {
     PaneInputRaw,
     PaneOutputRaw,
@@ -174,102 +56,130 @@ pub enum RecordingEventKindArg {
     RequestError,
     Custom,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingListSortArg {
     Started,
     Name,
     Events,
     Size,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingListOrderArg {
     Asc,
     Desc,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingListStatusArg {
     All,
     Active,
     Done,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingExportFormat {
     Gif,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingRenderMode {
     Font,
     Bitmap,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingPaletteSource {
     Auto,
     Recording,
     Terminal,
     Xterm,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorMode {
     Auto,
     On,
     Off,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorShape {
     Auto,
     Block,
     Bar,
     Underline,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorBlinkMode {
     Auto,
     On,
     Off,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorProfile {
     Auto,
     Ghostty,
     Generic,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorPaintMode {
     Auto,
     Invert,
     Fill,
     Outline,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordingCursorTextMode {
     Auto,
     SwapFgBg,
     ForceContrast,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SandboxEnvModeArg {
     Clean,
     Inherit,
     Hermetic,
 }
+}
 
-fn parse_runtime_name(value: &str) -> Result<String, String> {
+fn parse_runtime_name(value: &str) -> Result<String, bmux_cli_args::Rejection> {
+    let refuse = |reason: &str| Err(bmux_cli_args::Rejection::Reason(reason.to_string()));
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err("runtime name cannot be empty".to_string());
+        return refuse("runtime name cannot be empty");
     }
     if trimmed == "default" {
         return Ok(trimmed.to_string());
@@ -280,177 +190,147 @@ fn parse_runtime_name(value: &str) -> Result<String, String> {
     {
         return Ok(trimmed.to_string());
     }
-    Err("runtime name can only include letters, numbers, '-', '_' or '.'".to_string())
+    refuse("runtime name can only include letters, numbers, '-', '_' or '.'")
 }
 
-#[derive(Debug, Parser)]
-#[command(author, version, about, long_about = None)]
-#[command(name = "bmux")]
-#[command(about = "Server-backed terminal multiplexer CLI")]
+bmux_cli_args::args! {
+#[derive(Debug)]
 pub struct Cli {
     /// Merge an additional config file (highest precedence layer)
-    #[arg(long, global = true, value_name = "PATH")]
-    pub config: Option<String>,
+    pub config: Option<String> [.long().global(true).value_name("PATH")],
 
     /// Execute command against a configured target (local or remote)
-    #[arg(id = "connection_target", long = "target", global = true)]
-    pub target: Option<String>,
+    pub target: Option<String> [.id("connection_target").long_named("target").global(true)],
 
     /// Select named runtime instance (default: `default`)
-    #[arg(long, global = true, value_parser = parse_runtime_name)]
-    pub runtime: Option<String>,
+    pub runtime: Option<String> [.long().global(true).parse_with(parse_runtime_name)],
 
     /// Internal: bypass plugin command dispatch and use core handlers only
-    #[arg(long, hide = true, global = true)]
-    pub core_builtins_only: bool,
+    pub core_builtins_only: bool [.long().hide(true).global(true)],
 
-    #[command(subcommand)]
-    pub command: Option<Command>,
+    pub command: Option<Command> [subcommand],
 
     /// Enable verbose logging
-    #[arg(short, long)]
-    pub verbose: bool,
+    pub verbose: bool [.short().long()],
 
     /// Set log level for file logging
-    #[arg(long, global = true, value_enum)]
-    pub log_level: Option<LogLevel>,
+    pub log_level: Option<LogLevel> [.long().global(true)],
+}
 }
 
-bounded_subcommands! {
+impl bmux_cli_args::Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux")
+                .version(env!("CARGO_PKG_VERSION"))
+                .about("Server-backed terminal multiplexer CLI"),
+        )
+    }
+}
+
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum Command {
     /// Attach to a session by name or UUID
     Attach {
         /// Session name or UUID
-        target: Option<String>,
+        target: Option<String> [],
         /// Private output-only committed-frame channel for an owning local process
-        #[arg(long, hide = true, requires = "target", conflicts_with_all = ["follow", "global", "web", "web_only", "web_assets"])]
-        observer_socket: Option<std::path::PathBuf>,
-        #[arg(long, hide = true, requires = "observer_socket", default_value_t = 80)]
-        observer_cols: u16,
-        #[arg(long, hide = true, requires = "observer_socket", default_value_t = 24)]
-        observer_rows: u16,
+        observer_socket: Option<std::path::PathBuf> [.long().hide(true).requires("target").conflicts_with_all(["follow", "global", "web", "web_only", "web_assets"])],
+        observer_cols: u16 [.long().hide(true).requires("observer_socket").default_value("80")],
+        observer_rows: u16 [.long().hide(true).requires("observer_socket").default_value("24")],
         /// Mirror this terminal view read-only in a browser (assets are prepared lazily)
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long)]
-        web: bool,
+        web: bool [.hide(cfg!(not(feature = "web"))).long()],
         /// Advanced asset-directory override; also enables browser mirroring
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long, value_name = "ASSET_DIRECTORY")]
-        web_assets: Option<std::path::PathBuf>,
+        web_assets: Option<std::path::PathBuf> [.hide(cfg!(not(feature = "web"))).long().value_name("ASSET_DIRECTORY")],
         /// Listener IP (default 127.0.0.1); authentication is opt-in
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long)]
-        web_host: Option<std::net::IpAddr>,
+        web_host: Option<std::net::IpAddr> [.hide(cfg!(not(feature = "web"))).long()],
         /// Optional URL-display IP hint (not a request host restriction)
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long)]
-        web_public_host: Option<std::net::IpAddr>,
+        web_public_host: Option<std::net::IpAddr> [.hide(cfg!(not(feature = "web"))).long()],
         /// Restrict exact HTTP Host authorities, including ports (repeat or comma-separate)
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long, value_delimiter = ',')]
-        web_allowed_hosts: Option<Vec<String>>,
+        web_allowed_hosts: Option<Vec<String>> [.hide(cfg!(not(feature = "web"))).long().value_delimiter(',')],
         /// Browser port (default 8080); zero selects an ephemeral port
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long)]
-        web_port: Option<u16>,
+        web_port: Option<u16> [.hide(cfg!(not(feature = "web"))).long()],
         /// Browser access: none (default) or token (opt-in)
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long, value_parser = ["none", "token"])]
-        web_auth: Option<String>,
+        web_auth: Option<String> [.hide(cfg!(not(feature = "web"))).long().possible_values(["none", "token"].map(bmux_cli_args::PossibleValue::new))],
         /// Attach without terminal input/output; the first browser controls this view's viewport
-        #[cfg_attr(not(feature = "web"), arg(hide = true))]
-        #[arg(long)]
-        web_only: bool,
+        web_only: bool [.hide(cfg!(not(feature = "web"))).long()],
         /// Follow target client UUID and attach to its selected session
-        #[arg(long)]
-        follow: Option<String>,
+        follow: Option<String> [.long()],
         /// Keep following across target session switches (requires --follow)
-        #[arg(long, requires = "follow")]
-        global: bool,
-    },
+        global: bool [.long().requires("follow")],
+    } [],
     /// Server lifecycle and status tools
     Server {
-        #[command(subcommand)]
-        command: ServerCommand,
-    },
+        command: ServerCommand [subcommand],
+    } [],
     /// Logging diagnostics and utilities
     Logs {
-        #[command(subcommand)]
-        command: LogsCommand,
-    },
+        command: LogsCommand [subcommand],
+    } [],
     /// Configuration management and inspection
     Config {
-        #[command(subcommand)]
-        command: ConfigCommand,
-    },
+        command: ConfigCommand [subcommand],
+    } [],
     /// Run system-wide health checks
     Doctor {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Keymap tools and diagnostics
     Keymap {
-        #[command(subcommand)]
-        command: KeymapCommand,
-    },
+        command: KeymapCommand [subcommand],
+    } [],
     /// Terminal capability tools and diagnostics
     Terminal {
-        #[command(subcommand)]
-        command: TerminalCommand,
-    },
+        command: TerminalCommand [subcommand],
+    } [],
     /// Run bmux in an isolated ephemeral sandbox environment
     Sandbox {
-        #[command(subcommand)]
-        command: SandboxCommand,
-    },
+        command: SandboxCommand [subcommand],
+    } [],
     /// Manage bmux slots (multi-version installs).
     Slot {
-        #[command(subcommand)]
-        command: SlotCommand,
-    },
+        command: SlotCommand [subcommand],
+    } [],
     /// Alias for `bmux slot ...` (same subcommand tree; useful alongside the
     /// standalone `bmux-env` binary for symmetry).
     Env {
-        #[command(subcommand)]
-        command: SlotCommand,
-    },
+        command: SlotCommand [subcommand],
+    } [],
     /// Internal sshenv device-seal broker used by panes.
-    #[cfg_attr(not(feature = "device-seal"), command(hide = true))]
-    DeviceSealBroker,
-    #[command(external_subcommand)]
-    External(Vec<String> => external),
+    DeviceSealBroker [.hide(cfg!(not(feature = "device-seal")))],
+    External(Vec<String>) [external],
 }
 }
 
+bmux_cli_args::subcommands! {
 /// Slot-management commands.
 ///
 /// Both `bmux slot ...` and `bmux env ...` map to this enum; they are
 /// aliases for the same implementation.
-#[derive(Clone, Debug, Subcommand)]
+#[derive(Clone, Debug)]
 pub enum SlotCommand {
     /// List all declared slots and the presentational default.
     List {
         /// Output format.
-        #[arg(long, value_enum, default_value_t = SlotOutputFormat::Toml)]
-        format: SlotOutputFormat,
-    },
+        format: SlotOutputFormat [.long().default_value("toml")],
+    } [],
     /// Show one slot's full resolved detail.
     Show {
         /// Slot name. Defaults to the active slot.
-        name: Option<String>,
+        name: Option<String> [],
         /// Output format.
-        #[arg(long, value_enum, default_value_t = SlotOutputFormat::Toml)]
-        format: SlotOutputFormat,
-    },
+        format: SlotOutputFormat [.long().default_value("toml")],
+    } [],
     /// Print this slot's resolved paths (config/runtime/data/state/log).
     Paths {
         /// Slot name. Defaults to the active slot.
-        name: Option<String>,
-    },
+        name: Option<String> [],
+    } [],
     /// Validate the slot manifest: names, duplicate runtime dirs, binaries,
     /// per-slot configs.
-    Doctor,
+    Doctor [],
     /// Register a new slot.
     ///
     /// Writes to `~/.config/bmux/slots.toml` and places `bmux-<name>` into
@@ -462,76 +342,68 @@ pub enum SlotCommand {
     /// confirmation unless `--yes` is also passed.
     Install {
         /// Slot name (validates as `[A-Za-z0-9._-]+`, not reserved).
-        name: String,
+        name: String [],
         /// Path to the source `bmux` binary.
-        binary: String,
+        binary: String [],
         /// Disable base-config inheritance for this slot.
-        #[arg(long)]
-        no_inherit_base: bool,
+        no_inherit_base: bool [.long()],
         /// Symlink (default) or copy the binary into bin_dir.
-        #[arg(long, value_enum, default_value_t = SlotInstallMode::Symlink)]
-        mode: SlotInstallMode,
+        mode: SlotInstallMode [.long().default_value("symlink")],
         /// Destination bin dir for `bmux-<name>`. Defaults to ~/.local/bin
         /// (or `$BMUX_SLOTS_BIN_DIR`).
-        #[arg(long)]
-        bin_dir: Option<std::path::PathBuf>,
+        bin_dir: Option<std::path::PathBuf> [.long()],
         /// Output format for the printed block.
-        #[arg(long, value_enum, default_value_t = SlotOutputFormat::Toml)]
-        format: SlotOutputFormat,
+        format: SlotOutputFormat [.long().default_value("toml")],
         /// Do not modify disk; only print what would happen.
-        #[arg(long)]
-        dry_run: bool,
+        dry_run: bool [.long()],
         /// Replace an existing slot with the same name. Without this flag
         /// duplicates are refused (after an interactive prompt, if a TTY
         /// is attached).
-        #[arg(long)]
-        overwrite: bool,
+        overwrite: bool [.long()],
         /// Skip interactive confirmation prompts. When replacing an
         /// existing slot, `--overwrite` is still required.
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
+        yes: bool [.long().short_named('y')],
+    } [],
     /// Remove a slot from the manifest and delete its `bmux-<name>` binary.
     Uninstall {
         /// Slot name.
-        name: String,
+        name: String [],
         /// Also remove the slot's config/data/state/log dirs.
-        #[arg(long)]
-        purge: bool,
+        purge: bool [.long()],
         /// Destination bin dir the slot binary lives in.
-        #[arg(long)]
-        bin_dir: Option<std::path::PathBuf>,
-    },
+        bin_dir: Option<std::path::PathBuf> [.long()],
+    } [],
     /// Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`.
     Shell {
-        #[arg(long, value_enum, default_value_t = SlotShellKind::Auto)]
-        shell: SlotShellKind,
-    },
+        shell: SlotShellKind [.long().default_value("auto")],
+    } [],
     /// Run a command with a slot's env applied (re-execs via execvp).
     Exec {
         /// Slot name to activate.
-        slot: String,
+        slot: String [],
         /// Command and arguments.
-        #[arg(trailing_var_arg = true, required = true)]
-        argv: Vec<String>,
-    },
+        argv: Vec<String> [.trailing_var_arg(true).required(true)],
+    } [],
     /// Print the resolved env-var set as structured data.
     Print {
-        #[arg(long, value_enum, default_value_t = SlotPrintFormat::Shell)]
-        format: SlotPrintFormat,
-    },
+        format: SlotPrintFormat [.long().default_value("shell")],
+    } [],
+}
 }
 
+bmux_cli_args::value_enum! {
 /// Output format for slot subcommands that support structured output.
-#[derive(Debug, Copy, Clone, clap::ValueEnum)]
+#[derive(Debug, Copy, Clone)]
 pub enum SlotOutputFormat {
     Toml,
     Json,
     Nix,
 }
+}
 
+bmux_cli_args::value_enum! {
 /// Shell dialect for `bmux slot shell` / `bmux env shell`.
-#[derive(Debug, Copy, Clone, clap::ValueEnum)]
+#[derive(Debug, Copy, Clone)]
 pub enum SlotShellKind {
     Auto,
     Bash,
@@ -541,701 +413,559 @@ pub enum SlotShellKind {
     Powershell,
     Posix,
 }
+}
 
+bmux_cli_args::value_enum! {
 /// Output format for `bmux slot print` / `bmux env print`.
-#[derive(Debug, Copy, Clone, clap::ValueEnum)]
+#[derive(Debug, Copy, Clone)]
 pub enum SlotPrintFormat {
     Shell,
     Json,
     Nix,
     Fish,
 }
+}
 
+bmux_cli_args::value_enum! {
 /// Placement mode for the per-slot binary during install.
-#[derive(Debug, Copy, Clone, clap::ValueEnum)]
+#[derive(Debug, Copy, Clone)]
 pub enum SlotInstallMode {
     /// Symlink into the bin dir (default).
     Symlink,
     /// Copy into the bin dir.
     Copy,
 }
+}
 
-bounded_subcommands! {
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum SandboxCommand {
     /// Run bmux in a dev-friendly isolated sandbox using the invoked binary
     Dev {
         /// Snapshot normal settings while isolating all BMUX writable state
-        #[arg(long)]
-        inherit_config: bool,
+        inherit_config: bool [.long()],
         /// Path to bmux binary to execute (default: current executable)
-        #[arg(long)]
-        bmux_bin: Option<String>,
+        bmux_bin: Option<String> [.long()],
         /// Sandbox environment mode
-        #[arg(long, value_enum, default_value = "clean")]
-        env_mode: SandboxEnvModeArg,
+        env_mode: SandboxEnvModeArg [.long().default_value("clean")],
         /// Output sandbox metadata as JSON
-        #[arg(long)]
-        json: bool,
+        json: bool [.long()],
         /// Print fully resolved environment map before executing command
-        #[arg(long)]
-        print_env: bool,
+        print_env: bool [.long()],
         /// Kill sandbox command if it exceeds this timeout in seconds
-        #[arg(long)]
-        timeout: Option<u64>,
+        timeout: Option<u64> [.long()],
         /// Optional human-friendly sandbox label
-        #[arg(long)]
-        name: Option<String>,
+        name: Option<String> [.long()],
         /// Optional bmux arguments; defaults to interactive startup
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARGS"
-        )]
-        command: Vec<String>,
-    },
+        command: Vec<String> [.trailing_var_arg(true).allow_hyphen_values(true).value_name("ARGS")],
+    } [],
     /// Attach to a retained inherited-config sandbox
-    Attach { sandbox: String },
+    Attach { sandbox: String [] } [],
     /// Stop only a retained inherited-config sandbox's server
-    Stop { sandbox: String },
+    Stop { sandbox: String [] } [],
     /// Run bmux in an isolated ephemeral environment
     Run {
         /// Path to bmux binary to execute (default: current executable)
-        #[arg(long)]
-        bmux_bin: Option<String>,
+        bmux_bin: Option<String> [.long()],
         /// Sandbox environment mode
-        #[arg(long, value_enum, default_value = "clean")]
-        env_mode: SandboxEnvModeArg,
+        env_mode: SandboxEnvModeArg [.long().default_value("clean")],
         /// Keep sandbox directory after command exits
-        #[arg(long)]
-        keep: bool,
+        keep: bool [.long()],
         /// Output sandbox metadata as JSON
-        #[arg(long)]
-        json: bool,
+        json: bool [.long()],
         /// Print fully resolved environment map before executing command
-        #[arg(long)]
-        print_env: bool,
+        print_env: bool [.long()],
         /// Kill sandbox command if it exceeds this timeout in seconds
-        #[arg(long)]
-        timeout: Option<u64>,
+        timeout: Option<u64> [.long()],
         /// Optional human-friendly sandbox label
-        #[arg(long)]
-        name: Option<String>,
+        name: Option<String> [.long()],
         /// bmux arguments to execute inside sandbox (pass after --)
-        #[arg(
-            required = true,
-            num_args = 1..,
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARGS"
-        )]
-        command: Vec<String>,
-    },
+        command: Vec<String> [.required(true).num_args(1, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true).value_name("ARGS")],
+    } [],
     /// List known sandbox directories and runtime status
     List {
         /// Filter to matching status only
-        #[arg(long, value_enum, default_value = "all")]
-        status: SandboxStatusArg,
+        status: SandboxStatusArg [.long().default_value("all")],
         /// Filter to a sandbox source
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Maximum entries to show
-        #[arg(long, default_value_t = 20)]
-        limit: usize,
+        limit: usize [.long().default_value("20")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Show a summary of sandbox runtime and index health
     Status {
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Inspect a sandbox by id or absolute path
     Inspect {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: Option<String>,
+        sandbox: Option<String> [],
         /// Inspect the most recent sandbox
-        #[arg(long, conflicts_with_all = ["latest_failed", "sandbox"])]
-        latest: bool,
+        latest: bool [.long().conflicts_with_all(["latest_failed", "sandbox"])],
         /// Inspect the most recent failed sandbox
-        #[arg(long, conflicts_with_all = ["latest", "sandbox"])]
-        latest_failed: bool,
+        latest_failed: bool [.long().conflicts_with_all(["latest", "sandbox"])],
         /// Filter source when resolving --latest or --latest-failed
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Number of log lines to tail from sandbox logs
-        #[arg(long, default_value_t = 80)]
-        tail: usize,
+        tail: usize [.long().default_value("80")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Print sandbox log tail without full manifest output
     Tail {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: Option<String>,
+        sandbox: Option<String> [],
         /// Tail the most recent sandbox
-        #[arg(long, conflicts_with_all = ["latest_failed", "sandbox"])]
-        latest: bool,
+        latest: bool [.long().conflicts_with_all(["latest_failed", "sandbox"])],
         /// Tail the most recent failed sandbox
-        #[arg(long, conflicts_with_all = ["latest", "sandbox"])]
-        latest_failed: bool,
+        latest_failed: bool [.long().conflicts_with_all(["latest", "sandbox"])],
         /// Filter source when resolving --latest or --latest-failed
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Number of log lines to tail from sandbox logs
-        #[arg(long, default_value_t = 80)]
-        tail: usize,
+        tail: usize [.long().default_value("80")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Open sandbox paths and repro context quickly
     Open {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: Option<String>,
+        sandbox: Option<String> [],
         /// Open the most recent sandbox
-        #[arg(long, conflicts_with_all = ["latest_failed", "sandbox"])]
-        latest: bool,
+        latest: bool [.long().conflicts_with_all(["latest_failed", "sandbox"])],
         /// Open the most recent failed sandbox
-        #[arg(long, conflicts_with_all = ["latest", "sandbox"])]
-        latest_failed: bool,
+        latest_failed: bool [.long().conflicts_with_all(["latest", "sandbox"])],
         /// Filter source when resolving --latest or --latest-failed
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Rerun command from an existing sandbox manifest
     Rerun {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: Option<String>,
+        sandbox: Option<String> [],
         /// Rerun the most recent sandbox
-        #[arg(long, conflicts_with_all = ["latest_failed", "sandbox"])]
-        latest: bool,
+        latest: bool [.long().conflicts_with_all(["latest_failed", "sandbox"])],
         /// Rerun the most recent failed sandbox
-        #[arg(long, conflicts_with_all = ["latest", "sandbox"])]
-        latest_failed: bool,
+        latest_failed: bool [.long().conflicts_with_all(["latest", "sandbox"])],
         /// Filter source when resolving --latest or --latest-failed
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Override bmux binary path from manifest
-        #[arg(long)]
-        bmux_bin: Option<String>,
+        bmux_bin: Option<String> [.long()],
         /// Override sandbox environment mode from manifest
-        #[arg(long, value_enum)]
-        env_mode: Option<SandboxEnvModeArg>,
+        env_mode: Option<SandboxEnvModeArg> [.long()],
         /// Keep rerun sandbox directory after command exits
-        #[arg(long)]
-        keep: bool,
+        keep: bool [.long()],
         /// Output sandbox metadata as JSON
-        #[arg(long)]
-        json: bool,
+        json: bool [.long()],
         /// Print fully resolved environment map before executing command
-        #[arg(long)]
-        print_env: bool,
+        print_env: bool [.long()],
         /// Kill rerun command if it exceeds this timeout in seconds
-        #[arg(long)]
-        timeout: Option<u64>,
+        timeout: Option<u64> [.long()],
         /// Optional human-friendly sandbox label
-        #[arg(long)]
-        name: Option<String>,
-    },
+        name: Option<String> [.long()],
+    } [],
     /// One-shot sandbox failure triage summary
     Triage {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: Option<String>,
+        sandbox: Option<String> [],
         /// Triage the most recent sandbox
-        #[arg(long, conflicts_with_all = ["latest_failed", "sandbox"])]
-        latest: bool,
+        latest: bool [.long().conflicts_with_all(["latest_failed", "sandbox"])],
         /// Triage the most recent failed sandbox
-        #[arg(long, conflicts_with_all = ["latest", "sandbox"])]
-        latest_failed: bool,
+        latest_failed: bool [.long().conflicts_with_all(["latest", "sandbox"])],
         /// Filter source when resolving --latest or --latest-failed
-        #[arg(long, value_enum, default_value = "all")]
-        source: SandboxSourceArg,
+        source: SandboxSourceArg [.long().default_value("all")],
         /// Number of log lines to tail from sandbox logs
-        #[arg(long, default_value_t = 80)]
-        tail: usize,
+        tail: usize [.long().default_value("80")],
         /// Rerun command from selected sandbox manifest
-        #[arg(long)]
-        rerun: bool,
+        rerun: bool [.long()],
         /// Override bmux binary path from manifest for rerun
-        #[arg(long)]
-        bmux_bin: Option<String>,
+        bmux_bin: Option<String> [.long()],
         /// Override sandbox environment mode from manifest for rerun
-        #[arg(long, value_enum)]
-        env_mode: Option<SandboxEnvModeArg>,
+        env_mode: Option<SandboxEnvModeArg> [.long()],
         /// Keep rerun sandbox directory after command exits
-        #[arg(long)]
-        keep: bool,
+        keep: bool [.long()],
         /// Print fully resolved environment map before rerun command
-        #[arg(long)]
-        print_env: bool,
+        print_env: bool [.long()],
         /// Kill rerun command if it exceeds this timeout in seconds
-        #[arg(long)]
-        timeout: Option<u64>,
+        timeout: Option<u64> [.long()],
         /// Optional human-friendly sandbox label for rerun
-        #[arg(long)]
-        name: Option<String>,
+        name: Option<String> [.long()],
         /// Bundle selected sandbox diagnostics after triage
-        #[arg(long)]
-        bundle: bool,
+        bundle: bool [.long()],
         /// Optional output directory for triage bundle (default: ./sandbox-bundles)
-        #[arg(long, requires = "bundle")]
-        bundle_output: Option<String>,
+        bundle_output: Option<String> [.long().requires("bundle")],
         /// Fail triage when bundle verification reports unexpected extra artifacts
-        #[arg(long, requires = "bundle")]
-        bundle_strict_verify: bool,
+        bundle_strict_verify: bool [.long().requires("bundle")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Diagnose sandbox readiness and health checks
     Doctor {
         /// Optional sandbox id/path for targeted checks
-        #[arg(long)]
-        id: Option<String>,
+        id: Option<String> [.long()],
         /// Apply automatic sandbox repair actions
-        #[arg(long)]
-        fix: bool,
+        fix: bool [.long()],
         /// Preview repair actions without mutating state (requires --fix)
-        #[arg(long, requires = "fix")]
-        dry_run: bool,
+        dry_run: bool [.long().requires("fix")],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Bundle sandbox diagnostics and logs into a single directory
     Bundle {
         /// Sandbox id (bmux-sbx-...) or full path
-        sandbox: String,
+        sandbox: String [],
         /// Optional output directory path (default: ./sandbox-bundles)
-        #[arg(long)]
-        output: Option<String>,
+        output: Option<String> [.long()],
         /// Include environment/context snapshot in bundle
-        #[arg(long)]
-        include_env: bool,
+        include_env: bool [.long()],
         /// Include current sandbox index state in bundle
-        #[arg(long)]
-        include_index_state: bool,
+        include_index_state: bool [.long()],
         /// Include doctor checks snapshot in bundle
-        #[arg(long)]
-        include_doctor: bool,
+        include_doctor: bool [.long()],
         /// Verify generated bundle against recorded metadata
-        #[arg(long)]
-        verify: bool,
+        verify: bool [.long()],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Verify a sandbox bundle against its recorded metadata
     VerifyBundle {
         /// Bundle directory path
-        bundle_dir: String,
+        bundle_dir: String [],
         /// Fail when bundle contains unexpected extra artifacts
-        #[arg(long)]
-        strict: bool,
+        strict: bool [.long()],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Clean up sandbox temp directories from sandbox runs
     Cleanup {
         /// Only list orphaned dirs without deleting
-        #[arg(long)]
-        dry_run: bool,
+        dry_run: bool [.long()],
         /// Remove only failed/aborted sandboxes
-        #[arg(long, conflicts_with = "all_status")]
-        failed_only: bool,
+        failed_only: bool [.long().conflicts_with("all_status")],
         /// Include both failed and non-failed sandboxes
-        #[arg(long, conflicts_with = "failed_only")]
-        all_status: bool,
+        all_status: bool [.long().conflicts_with("failed_only")],
         /// Minimum age in seconds before sandbox is eligible for cleanup
-        #[arg(long)]
-        older_than: Option<u64>,
+        older_than: Option<u64> [.long()],
         /// Filter to a sandbox source
-        #[arg(long, value_enum)]
-        source: Option<SandboxSourceArg>,
+        source: Option<SandboxSourceArg> [.long()],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Opinionated cleanup defaults for day-to-day sandbox hygiene
     Clean {
         /// Only list orphaned dirs without deleting
-        #[arg(long)]
-        dry_run: bool,
+        dry_run: bool [.long()],
         /// Include both failed and non-failed sandboxes
-        #[arg(long)]
-        all_status: bool,
+        all_status: bool [.long()],
         /// Minimum age in seconds before sandbox is eligible for cleanup
-        #[arg(long)]
-        older_than: Option<u64>,
+        older_than: Option<u64> [.long()],
         /// Filter to a sandbox source
-        #[arg(long, value_enum)]
-        source: Option<SandboxSourceArg>,
+        source: Option<SandboxSourceArg> [.long()],
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Rebuild sandbox index from discovered sandbox manifests
     RebuildIndex {
         /// Output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
 }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SandboxStatusArg {
     Running,
     Stopped,
     Failed,
     All,
 }
+}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SandboxSourceArg {
     SandboxCli,
     Playbook,
     RecordingVerify,
     All,
 }
+}
 
-bounded_subcommands! {
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum ServerCommand {
     /// Start local bmux server
     Start {
         /// Run server in background daemon mode
-        #[arg(long)]
-        daemon: bool,
+        daemon: bool [.long()],
         /// Internal flag used by daemon launcher
-        #[arg(long, hide = true)]
-        foreground_internal: bool,
+        foreground_internal: bool [.long().hide(true)],
         /// Force-enable pane shell integration hooks for this server start
-        #[arg(long, conflicts_with = "no_pane_shell_integration")]
-        pane_shell_integration: bool,
+        pane_shell_integration: bool [.long().conflicts_with("no_pane_shell_integration")],
         /// Disable pane shell integration hooks for this server start
-        #[arg(long, conflicts_with = "pane_shell_integration")]
-        no_pane_shell_integration: bool,
+        no_pane_shell_integration: bool [.long().conflicts_with("pane_shell_integration")],
         /// Enable hidden rolling recording on server boot for this run
-        #[arg(long, conflicts_with = "no_rolling_recording")]
-        rolling_recording: bool,
+        rolling_recording: bool [.long().conflicts_with("no_rolling_recording")],
         /// Disable hidden rolling recording on server boot for this run
-        #[arg(
-            long,
-            conflicts_with = "rolling_recording",
-            conflicts_with_all = [
-                "rolling_window_secs",
-                "rolling_event_kind_all",
-                "rolling_event_kind",
-                "rolling_capture_input",
-                "no_rolling_capture_input",
-                "rolling_capture_output",
-                "no_rolling_capture_output",
-                "rolling_capture_events",
-                "no_rolling_capture_events",
-                "rolling_capture_protocol_replies",
-                "no_rolling_capture_protocol_replies",
-                "rolling_capture_images",
-                "no_rolling_capture_images"
-            ]
-        )]
-        no_rolling_recording: bool,
+        no_rolling_recording: bool [.long().conflicts_with("rolling_recording").conflicts_with_all([ "rolling_window_secs", "rolling_event_kind_all", "rolling_event_kind", "rolling_capture_input", "no_rolling_capture_input", "rolling_capture_output", "no_rolling_capture_output", "rolling_capture_events", "no_rolling_capture_events", "rolling_capture_protocol_replies", "no_rolling_capture_protocol_replies", "rolling_capture_images", "no_rolling_capture_images" ])],
         /// Override rolling recording window in seconds for this run
-        #[arg(long, value_name = "SECONDS", conflicts_with = "no_rolling_recording")]
-        rolling_window_secs: Option<u64>,
+        rolling_window_secs: Option<u64> [.long().value_name("SECONDS").conflicts_with("no_rolling_recording")],
         /// Enable all supported rolling event kinds
-        #[arg(long, conflicts_with = "rolling_event_kind")]
-        rolling_event_kind_all: bool,
+        rolling_event_kind_all: bool [.long().conflicts_with("rolling_event_kind")],
         /// Explicit rolling event kind allowlist (repeatable)
-        #[arg(long, value_enum, conflicts_with = "rolling_event_kind_all")]
-        rolling_event_kind: Vec<RecordingEventKindArg>,
+        rolling_event_kind: Vec<RecordingEventKindArg> [.long().conflicts_with("rolling_event_kind_all")],
         /// Override rolling capture of pane input bytes for this run
-        #[arg(long, conflicts_with = "no_rolling_capture_input")]
-        rolling_capture_input: bool,
+        rolling_capture_input: bool [.long().conflicts_with("no_rolling_capture_input")],
         /// Disable rolling capture of pane input bytes for this run
-        #[arg(long, conflicts_with = "rolling_capture_input")]
-        no_rolling_capture_input: bool,
+        no_rolling_capture_input: bool [.long().conflicts_with("rolling_capture_input")],
         /// Override rolling capture of pane output bytes for this run
-        #[arg(long, conflicts_with = "no_rolling_capture_output")]
-        rolling_capture_output: bool,
+        rolling_capture_output: bool [.long().conflicts_with("no_rolling_capture_output")],
         /// Disable rolling capture of pane output bytes for this run
-        #[arg(long, conflicts_with = "rolling_capture_output")]
-        no_rolling_capture_output: bool,
+        no_rolling_capture_output: bool [.long().conflicts_with("rolling_capture_output")],
         /// Override rolling capture of lifecycle/request/custom events for this run
-        #[arg(long, conflicts_with = "no_rolling_capture_events")]
-        rolling_capture_events: bool,
+        rolling_capture_events: bool [.long().conflicts_with("no_rolling_capture_events")],
         /// Disable rolling capture of lifecycle/request/custom events for this run
-        #[arg(long, conflicts_with = "rolling_capture_events")]
-        no_rolling_capture_events: bool,
+        no_rolling_capture_events: bool [.long().conflicts_with("rolling_capture_events")],
         /// Override rolling capture of protocol reply bytes for this run
-        #[arg(long, conflicts_with = "no_rolling_capture_protocol_replies")]
-        rolling_capture_protocol_replies: bool,
+        rolling_capture_protocol_replies: bool [.long().conflicts_with("no_rolling_capture_protocol_replies")],
         /// Disable rolling capture of protocol reply bytes for this run
-        #[arg(long, conflicts_with = "rolling_capture_protocol_replies")]
-        no_rolling_capture_protocol_replies: bool,
+        no_rolling_capture_protocol_replies: bool [.long().conflicts_with("rolling_capture_protocol_replies")],
         /// Override rolling capture of extracted pane images for this run
-        #[arg(long, conflicts_with = "no_rolling_capture_images")]
-        rolling_capture_images: bool,
+        rolling_capture_images: bool [.long().conflicts_with("no_rolling_capture_images")],
         /// Disable rolling capture of extracted pane images for this run
-        #[arg(long, conflicts_with = "rolling_capture_images")]
-        no_rolling_capture_images: bool,
-    },
+        no_rolling_capture_images: bool [.long().conflicts_with("rolling_capture_images")],
+    } [],
     /// Check server status
     Status {
         /// Print server status as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Show caller and server control principal identities
     WhoamiPrincipal {
         /// Print principal identity as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Request graceful server shutdown
-    Stop,
+    Stop [],
     /// Manage native per-user server login autostart
     Autostart {
-        #[command(subcommand)]
-        command: ServerAutostartCommand,
-    },
+        command: ServerAutostartCommand [subcommand],
+    } [],
 }
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum ServerAutostartCommand {
     /// Install or update native per-user login autostart
     Install {
         /// Enable autostart without starting the service immediately
-        #[arg(long)]
-        no_start: bool,
+        no_start: bool [.long()],
         /// Executable path to persist in the native service declaration
-        #[arg(long, value_name = "PATH")]
-        executable: Option<String>,
-    },
+        executable: Option<String> [.long().value_name("PATH")],
+    } [],
     /// Remove bmux-managed native per-user login autostart
-    Uninstall,
+    Uninstall [],
     /// Show native autostart declaration, manager, and server status
     Status {
         /// Print status as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Print the native service declaration without installing it
     Print {
         /// Executable path to render in the native service declaration
-        #[arg(long, value_name = "PATH")]
-        executable: Option<String>,
-    },
+        executable: Option<String> [.long().value_name("PATH")],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum KeymapCommand {
     /// Print compiled keymap and overlap diagnostics
     Doctor {
         /// Print diagnostics as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Explain effective action for a key chord
     Explain {
         /// Key chord to resolve (e.g. "ctrl+b n", "alt+h", "escape")
-        key: String,
+        key: String [],
         /// Resolve inside a specific modal mode id
-        #[arg(long)]
-        mode: Option<String>,
+        mode: Option<String> [.long()],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum LogsCommand {
     /// Print effective log file path
     Path {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Print effective runtime log level
     Level {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum ConfigCommand {
     /// Print the config file path
     Path {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Print the effective configuration
     Show {
         /// Print output as JSON instead of TOML
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Get a configuration value by dotted key path
     Get {
         /// Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
-        key: String,
+        key: String [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Set a configuration value in the config file
     Set {
         /// Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
-        key: String,
+        key: String [],
         /// Value to set (booleans, integers, and strings are auto-detected)
-        value: String,
-    },
+        value: String [],
+    } [],
     /// Manage composition profiles
     Profiles {
-        #[command(subcommand)]
-        command: ConfigProfilesCommand,
-    },
+        command: ConfigProfilesCommand [subcommand],
+    } [],
     /// Inspect scoped configuration resolution
     Scope {
-        #[command(subcommand)]
-        command: ConfigScopeCommand,
-    },
+        command: ConfigScopeCommand [subcommand],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum ConfigScopeCommand {
     /// Explain scoped source discovery and effective config
     Explain {
         /// Scope name to resolve, e.g. pane, new-pane, or global
-        #[arg(long, default_value = "pane")]
-        scope: String,
+        scope: String [.long().default_value("pane")],
         /// Cwd used for discovering local bmux.toml overlays
-        #[arg(long)]
-        cwd: Option<std::path::PathBuf>,
+        cwd: Option<std::path::PathBuf> [.long()],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum ConfigProfilesCommand {
     /// List known profile ids
     List {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Show one profile patch and inheritance metadata
     Show {
         /// Profile id
-        profile: String,
+        profile: String [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Show resolved active profile and effective layers
     Resolve {
         /// Optional forced profile id
-        profile: Option<String>,
+        profile: Option<String> [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Explain layer-by-layer composition changes
     Explain {
         /// Optional forced profile id
-        profile: Option<String>,
+        profile: Option<String> [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Set active profile in config file
     Switch {
         /// Profile id to activate
-        profile: String,
+        profile: String [],
         /// Preview changes without writing config
-        #[arg(long)]
-        dry_run: bool,
+        dry_run: bool [.long()],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Diff two resolved profile configurations
     Diff {
         /// From profile id
-        from: String,
+        from: String [],
         /// To profile id
-        to: String,
+        to: String [],
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Validate profile graph and layer rules
     Lint {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
     /// Evaluate auto-select rules in current environment
     Evaluate {
         /// Print output as JSON
-        #[arg(long)]
-        json: bool,
-    },
+        json: bool [.long()],
+    } [],
+}
 }
 
-#[derive(Clone, Debug, Subcommand)]
+bmux_cli_args::subcommands! {
+#[derive(Clone, Debug)]
 pub enum TerminalCommand {
     /// Show terminal capability profile used for panes
     Doctor {
         /// Print diagnostics as JSON
-        #[arg(long)]
-        json: bool,
+        json: bool [.long()],
         /// Include recent protocol trace events
-        #[arg(long)]
-        trace: bool,
+        trace: bool [.long()],
         /// Limit number of trace events shown
-        #[arg(long, default_value_t = 50)]
-        trace_limit: usize,
+        trace_limit: usize [.long().default_value("50")],
         /// Filter trace events by protocol family
-        #[arg(long, value_enum)]
-        trace_family: Option<TraceFamily>,
+        trace_family: Option<TraceFamily> [.long()],
         /// Filter trace events by pane id
-        #[arg(long)]
-        trace_pane: Option<u16>,
-    },
+        trace_pane: Option<u16> [.long()],
+    } [],
     /// Install bmux-256color terminfo entry
     InstallTerminfo {
         /// Proceed without interactive confirmation
-        #[arg(long)]
-        yes: bool,
+        yes: bool [.long()],
         /// Check installability/status without installing
-        #[arg(long)]
-        check: bool,
-    },
+        check: bool [.long()],
+    } [],
+}
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn device_seal_help_matches_build() {
-        use clap::CommandFactory;
+        use bmux_cli_args::Parser as _;
         assert_eq!(
             super::Cli::command()
-                .render_long_help()
-                .to_string()
+                .render_help_at(&[], true)
+                .expect("root help")
                 .contains("device-seal-broker"),
             cfg!(feature = "device-seal")
         );
@@ -1243,14 +973,16 @@ mod tests {
 
     #[test]
     fn web_help_matches_build() {
-        use clap::CommandFactory;
-        let mut cli = super::Cli::command();
-        let help = cli
-            .find_subcommand_mut("attach")
-            .expect("attach subcommand")
-            .render_long_help()
-            .to_string();
-        for flag in ["Mirror this terminal view", "--web-only", "--web-assets", "--web-port"] {
+        use bmux_cli_args::Parser as _;
+        let help = super::Cli::command()
+            .render_help_at(&["attach"], true)
+            .expect("attach subcommand");
+        for flag in [
+            "Mirror this terminal view",
+            "--web-only",
+            "--web-assets",
+            "--web-port",
+        ] {
             assert_eq!(help.contains(flag), cfg!(feature = "web"), "{flag}");
         }
     }
@@ -1262,10 +994,9 @@ mod tests {
             std::thread::Builder::new()
                 .stack_size(1024 * 1024)
                 .spawn(|| {
-                    use clap::{CommandFactory, Parser};
-                    super::Cli::command().debug_assert();
+                    use bmux_cli_args::Parser;
                     let error = super::Cli::try_parse_from(["bmux", "--version"]).unwrap_err();
-                    assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+                    assert_eq!(error.kind(), bmux_cli_args::ErrorKind::DisplayVersion);
                     assert!(
                         super::Cli::try_parse_from([
                             "bmux",
@@ -1304,7 +1035,7 @@ mod tests {
         RecordingEventKindArg, SandboxCommand, SandboxEnvModeArg, SandboxSourceArg,
         SandboxStatusArg, ServerAutostartCommand, ServerCommand, TerminalCommand, TraceFamily,
     };
-    use clap::Parser;
+    use bmux_cli_args::Parser;
 
     #[test]
     fn parses_keymap_doctor_subcommand() {

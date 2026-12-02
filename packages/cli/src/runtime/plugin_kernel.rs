@@ -11,7 +11,7 @@ use bmux_plugin_sdk::{
     ServiceRequest, decode_service_message, encode_service_message,
 };
 use bmux_server::{BmuxServer, ServiceInvokeContext};
-use clap::Parser;
+use bmux_cli_args::Parser as _;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;

@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["command-line-utilities"]
-description = "CLI argument definitions for bmux (clap derive structs, no runtime dependencies)"
+description = "CLI argument definitions for bmux"
 edition     = { workspace = true }
 keywords    = ["bmux", "cli", "schema"]
 license     = { workspace = true }
@@ -11,9 +11,9 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "help", "std", "usage"] }
+bmux_cli_args = { workspace = true }
 
 [features]
-device-seal = []
-web = []
-fail-on-warnings = []
+device-seal      = []
+fail-on-warnings = ["bmux_cli_args/fail-on-warnings"]
+web              = []

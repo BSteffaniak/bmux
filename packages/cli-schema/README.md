@@ -4,29 +4,27 @@ CLI argument definitions for bmux.
 
 ## Overview
 
-Contains all clap derive structs and enums that define bmux's command-line
-interface. Intentionally has no runtime dependencies beyond `clap`, so the docs
-site can import it to auto-generate the CLI reference page without pulling in
-the entire bmux runtime.
+Declares the structs and enums that define bmux's command-line interface with
+`bmux_cli_args`. Its only dependency is that crate, so the docs site can import
+it to generate the CLI reference page without pulling in the bmux runtime.
 
 ## Features
 
 - Complete CLI tree definition (all subcommands, flags, arguments)
 - Value enums for structured CLI inputs (log levels, recording formats, etc.)
-- Zero runtime dependencies -- only `clap` derive
 - Shared between the binary crate and the docs site
 
 ## Core Types
 
-- **`BmuxCli`**: Root clap `Parser` struct
-- **`Commands`**: Top-level subcommand enum (`server`, `session`, `attach`, `plugin`, `recording`, etc.)
-- Value enums: `LogLevel`, `RecordingExportFormat`, `RecordingRenderMode`, `RecordingProfileArg`, etc.
+- **`Cli`**: Root command line (`bmux_cli_args::Parser`)
+- **`Command`**: Top-level subcommand enum (`attach`, `server`, `config`, `sandbox`, etc.)
+- Value enums: `LogLevel`, `SlotOutputFormat`, `SandboxSourceArg`, etc.
 
 ## Usage
 
 ```rust
-use bmux_cli_schema::BmuxCli;
-use clap::Parser;
+use bmux_cli_args::Parser;
+use bmux_cli_schema::Cli;
 
-let cli = BmuxCli::parse();
+let cli = Cli::parse();
 ```

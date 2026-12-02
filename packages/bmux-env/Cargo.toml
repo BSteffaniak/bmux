@@ -19,13 +19,16 @@ name = "bmux-env"
 path = "src/main.rs"
 
 [dependencies]
-bmux_error = { workspace = true }
-bmux_slots = { workspace = true }
-clap       = { workspace = true, features = ["derive", "help", "std", "usage"] }
-serde_json = { workspace = true }
+bmux_cli_args = { workspace = true }
+bmux_error    = { workspace = true }
+bmux_slots    = { workspace = true }
+serde_json    = { workspace = true }
 
 [dev-dependencies]
 switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
-fail-on-warnings = ["bmux_slots/fail-on-warnings"]
+fail-on-warnings = [
+    "bmux_cli_args/fail-on-warnings",
+    "bmux_slots/fail-on-warnings",
+]

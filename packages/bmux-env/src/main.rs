@@ -8,96 +8,94 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use bmux_cli_args::Parser;
 use bmux_env::{
     InstallMode, InstallOutcome, InstallParams, PrintFormat, ShellKind, SlotOutputFormat,
     UninstallOutcome, cmd_exec, cmd_install, cmd_print, cmd_shell, cmd_slot_doctor, cmd_slot_list,
     cmd_slot_paths, cmd_slot_show, cmd_uninstall,
 };
-use clap::{Parser, Subcommand, ValueEnum};
 
-/// Pure-printer PATH / env helper for bmux slot installs.
-#[derive(Parser, Debug)]
-#[command(name = "bmux-env", version, about, long_about = None)]
+bmux_cli_args::args! {
+#[derive(Debug)]
 struct Cli {
-    #[command(subcommand)]
-    command: Command,
+    command: Command [subcommand],
+}
 }
 
-#[derive(Subcommand, Debug)]
+impl Parser for Cli {
+    fn command() -> bmux_cli_args::Command {
+        <Self as bmux_cli_args::Args>::augment_args(
+            bmux_cli_args::Command::new("bmux-env")
+                .version(env!("CARGO_PKG_VERSION"))
+                .about(env!("CARGO_PKG_DESCRIPTION")),
+        )
+    }
+}
+
+bmux_cli_args::subcommands! {
+#[derive(Debug)]
 enum Command {
     /// Print shell code that prepends `$BMUX_SLOTS_BIN_DIR` to `PATH`.
     Shell {
-        #[arg(long, value_enum, default_value_t = ShellKindArg::Auto)]
-        shell: ShellKindArg,
-    },
+        shell: ShellKindArg [.long().default_value("auto")],
+    } [],
     /// Run a command with a slot's env applied (re-execs via execvp).
     Exec {
-        slot: String,
-        #[arg(trailing_var_arg = true, required = true)]
-        argv: Vec<String>,
-    },
+        slot: String [],
+        argv: Vec<String> [.trailing_var_arg(true).required(true)],
+    } [],
     /// Print the resolved env-var set as structured data.
     Print {
-        #[arg(long, value_enum, default_value_t = PrintFormatArg::Shell)]
-        format: PrintFormatArg,
-    },
+        format: PrintFormatArg [.long().default_value("shell")],
+    } [],
     /// List all declared slots.
     List {
-        #[arg(long, value_enum, default_value_t = SlotOutputFormatArg::Toml)]
-        format: SlotOutputFormatArg,
-    },
+        format: SlotOutputFormatArg [.long().default_value("toml")],
+    } [],
     /// Show a single slot's detail.
     Show {
-        name: Option<String>,
-        #[arg(long, value_enum, default_value_t = SlotOutputFormatArg::Toml)]
-        format: SlotOutputFormatArg,
-    },
+        name: Option<String> [],
+        format: SlotOutputFormatArg [.long().default_value("toml")],
+    } [],
     /// Print a slot's resolved paths.
-    Paths { name: Option<String> },
+    Paths { name: Option<String> [] } [],
     /// Validate the slot manifest.
-    Doctor,
+    Doctor [],
     /// Install a new slot (writes to the manifest unless it is read-only).
     Install {
         /// New slot name.
-        name: String,
+        name: String [],
         /// Path to the source `bmux` binary.
-        binary: PathBuf,
+        binary: PathBuf [],
         /// Disable base-config inheritance for this slot.
-        #[arg(long)]
-        no_inherit_base: bool,
+        no_inherit_base: bool [.long()],
         /// Symlink the binary (default) or copy it.
-        #[arg(long, value_enum, default_value_t = InstallModeArg::Symlink)]
-        mode: InstallModeArg,
+        mode: InstallModeArg [.long().default_value("symlink")],
         /// Destination bin dir for `bmux-<slot>`. Defaults to ~/.local/bin.
-        #[arg(long)]
-        bin_dir: Option<PathBuf>,
+        bin_dir: Option<PathBuf> [.long()],
         /// Output format for the printed block.
-        #[arg(long, value_enum, default_value_t = SlotOutputFormatArg::Toml)]
-        format: SlotOutputFormatArg,
+        format: SlotOutputFormatArg [.long().default_value("toml")],
         /// Do not modify disk; just print what would happen.
-        #[arg(long)]
-        dry_run: bool,
+        dry_run: bool [.long()],
         /// Replace an existing slot with the same name.
-        #[arg(long)]
-        overwrite: bool,
+        overwrite: bool [.long()],
         /// Skip interactive confirmation prompts. Requires `--overwrite`
         /// when a slot with the same name already exists.
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
+        yes: bool [.long().short_named('y')],
+    } [],
     /// Uninstall a slot.
     Uninstall {
-        name: String,
+        name: String [],
         /// Also remove the slot's config/data/state/log dirs.
-        #[arg(long)]
-        purge: bool,
+        purge: bool [.long()],
         /// Destination bin dir the slot binary lives in.
-        #[arg(long)]
-        bin_dir: Option<PathBuf>,
-    },
+        bin_dir: Option<PathBuf> [.long()],
+    } [],
+}
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Copy, Clone, Debug)]
 enum ShellKindArg {
     Auto,
     Bash,
@@ -106,6 +104,7 @@ enum ShellKindArg {
     Nushell,
     Powershell,
     Posix,
+}
 }
 
 impl From<ShellKindArg> for ShellKind {
@@ -122,12 +121,14 @@ impl From<ShellKindArg> for ShellKind {
     }
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Copy, Clone, Debug)]
 enum PrintFormatArg {
     Shell,
     Json,
     Nix,
     Fish,
+}
 }
 
 impl From<PrintFormatArg> for PrintFormat {
@@ -141,11 +142,13 @@ impl From<PrintFormatArg> for PrintFormat {
     }
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Copy, Clone, Debug)]
 enum SlotOutputFormatArg {
     Toml,
     Json,
     Nix,
+}
 }
 
 impl From<SlotOutputFormatArg> for SlotOutputFormat {
@@ -158,10 +161,12 @@ impl From<SlotOutputFormatArg> for SlotOutputFormat {
     }
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+bmux_cli_args::value_enum! {
+#[derive(Copy, Clone, Debug)]
 enum InstallModeArg {
     Symlink,
     Copy,
+}
 }
 
 impl From<InstallModeArg> for InstallMode {
@@ -180,8 +185,7 @@ mod cli_pin_tests;
 /// the text printed instead of running.
 #[cfg(test)]
 fn parse_outcome<'a>(argv: impl Iterator<Item = &'a str>) -> Result<Cli, (u8, String)> {
-    Cli::try_parse_from(argv)
-        .map_err(|error| (if error.use_stderr() { 2 } else { 0 }, error.to_string()))
+    Cli::try_parse_from(argv).map_err(|error| (error.exit_code(), error.to_string()))
 }
 
 fn main() -> ExitCode {

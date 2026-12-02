@@ -102,14 +102,14 @@ pub(super) fn validate_configured_plugins(config: &BmuxConfig, paths: &ConfigPat
 /// # Errors
 /// Returns an error for inconsistent plugin declarations or command ownership.
 #[cfg(feature = "docs-test")]
-pub fn bundled_cli_command_for_docs() -> Result<clap::Command> {
-    use clap::CommandFactory;
+pub fn bundled_cli_command_for_docs() -> Result<bmux_cli_args::Command> {
+    use bmux_cli_args::Parser as _;
     let mut registry = PluginRegistry::new();
     let mut config = BmuxConfig::default();
     register_selected_bundled_plugins(&mut registry, &config.plugins.sources)?;
     config.plugins.enabled = effective_enabled_plugins(&config, &registry);
     PluginCommandRegistry::build(&config, &registry)?
-        .augment_clap_command(bmux_cli_schema::Cli::command())
+        .augment_command(bmux_cli_schema::Cli::command())
 }
 
 /// The bundled plugin registry and the default configuration that enables it,
@@ -3450,7 +3450,7 @@ pub(super) async fn run_external_plugin_command(args: &[String]) -> Result<u8> {
         match PluginCommandRegistry::validate_arguments(&resolved.schema, &resolved.arguments) {
             Ok(arguments) => arguments,
             Err(error) => {
-                if let Some(error) = error.downcast_ref::<clap::Error>() {
+                if let Some(error) = error.downcast_ref::<bmux_cli_args::Error>() {
                     error.print()?;
                     return Ok(if error.use_stderr() { 2 } else { 0 });
                 }

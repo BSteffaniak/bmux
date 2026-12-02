@@ -71,6 +71,14 @@ impl Matches {
             .map(|(name, matches)| (name.as_str(), matches))
     }
 
+    /// The matches of the selected subcommand when it is `name`.
+    #[must_use]
+    pub fn subcommand_matches(&self, name: &str) -> Option<&Self> {
+        self.subcommand()
+            .filter(|(selected, _)| *selected == name)
+            .map(|(_, matches)| matches)
+    }
+
     /// The path of selected subcommands and the innermost matches.
     #[must_use]
     pub fn selected_path(&self) -> (Vec<String>, &Self) {
