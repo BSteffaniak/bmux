@@ -188,6 +188,13 @@ impl BundledExecutableArtifact {
     }
 
     /// Whether the observed file is unchanged since observation.
+    ///
+    /// A changed status-change time counts as a change unless the file lost a
+    /// link since observation: a rebuild that renames a new executable over
+    /// this path (or over one of its hard links) unlinks the observed file,
+    /// which updates its status-change time without touching its bytes. Size
+    /// and modification time must still match, so the only write this accepts
+    /// is one that restores the modification time and coincides with an unlink.
     fn unchanged(&self) -> std::io::Result<bool> {
         let current = self.file.metadata()?;
         let same = current.len() == self.observed.len()
@@ -195,8 +202,9 @@ impl BundledExecutableArtifact {
         #[cfg(unix)]
         let same = same && {
             use std::os::unix::fs::MetadataExt as _;
-            current.ctime() == self.observed.ctime()
-                && current.ctime_nsec() == self.observed.ctime_nsec()
+            let status_unchanged = current.ctime() == self.observed.ctime()
+                && current.ctime_nsec() == self.observed.ctime_nsec();
+            status_unchanged || current.nlink() < self.observed.nlink()
         };
         Ok(same)
     }
@@ -4922,6 +4930,30 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         std::fs::write(&path, b"rewritten in place").unwrap();
         assert!(rewritten.identity().is_err());
+    }
+
+    /// Replacing one hard link of the observed executable (as per-build
+    /// stable copies do) leaves the observed bytes nameable.
+    #[cfg(unix)]
+    #[test]
+    fn bundled_owner_identity_survives_replacing_one_hard_link() {
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = directory.path().join("executable");
+        let link = directory.path().join("linked");
+        std::fs::write(&path, b"linked executable").unwrap();
+        std::fs::hard_link(&path, &link).unwrap();
+        let owner = BundledExecutableCache::default();
+        let observed = owner
+            .observe_with(|| BundledExecutableArtifact::capture(&link))
+            .unwrap();
+
+        let rebuilt_path = directory.path().join("rebuilt");
+        std::fs::write(&rebuilt_path, b"rebuilt executable").unwrap();
+        std::fs::rename(&rebuilt_path, &path).unwrap();
+        assert_eq!(
+            observed.identity().unwrap(),
+            hex_digest(&switchy_digest::sha256(b"linked executable"))
+        );
     }
 
     #[test]
