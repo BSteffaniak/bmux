@@ -4,8 +4,10 @@
 //! keep their ABI-mandated periodic repoll; unknown bits stay rejected.
 use super::activation_parity_tests::{Recorder, lifecycle_context, metadata, selected_execution};
 use super::*;
+use bmux_plugin_runtime::PluginInstanceId;
 use bmux_plugin_sdk::definition::{
-    PluginDefinition, PluginFuture, PluginInstance, PluginLifecycleContext, PluginResult,
+    PluginCreateContext, PluginDefinition, PluginFuture, PluginInstance, PluginLifecycleContext,
+    PluginResult,
 };
 use std::time::{Duration, Instant};
 
@@ -38,7 +40,50 @@ async fn completed_elsewhere(delay: Duration) {
 
 const DELAY: Duration = Duration::from_millis(60);
 
-struct Delayed;
+/// Released by [`release_held`]: what the `held` operation waits for.
+static HELD: Mutex<(bool, Option<Waker>)> = Mutex::new((false, None));
+
+fn release_held() {
+    let waker = {
+        let mut held = HELD.lock().unwrap();
+        held.0 = true;
+        held.1.take()
+    };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+async fn held_until_released() {
+    std::future::poll_fn(|cx| {
+        let mut held = HELD.lock().unwrap();
+        if held.0 {
+            Poll::Ready(())
+        } else {
+            held.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Hold this call's callback entry across `body`, as generated async
+/// provider bodies do.
+async fn within_entry(call: &PluginCallContext, instance: PluginInstanceId, body: impl Future) {
+    let execution = call
+        .callback_execution
+        .as_ref()
+        .expect("native operation projects its callback authority");
+    let entry = execution
+        .enter_adapter_entry(instance)
+        .expect("callback entry");
+    body.await;
+    drop(entry);
+}
+
+struct Delayed {
+    instance: PluginInstanceId,
+}
 impl PluginInstance for Delayed {
     fn activate(&self, _: PluginLifecycleContext) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async {
@@ -67,6 +112,10 @@ impl PluginInstance for Delayed {
                     })
                     .await;
                 }
+                // Suspends while holding its callback entry.
+                "entered" => within_entry(&call, self.instance, completed_elsewhere(DELAY)).await,
+                // Holds its callback entry until the test releases it.
+                "held" => within_entry(&call, self.instance, held_until_released()).await,
                 _ => completed_elsewhere(DELAY).await,
             }
             Ok(contract.into_bytes())
@@ -75,8 +124,10 @@ impl PluginInstance for Delayed {
 }
 
 fn definition() -> PluginDefinition {
-    PluginDefinition::new(metadata(), |_| {
-        Ok(Arc::new(Delayed) as Arc<dyn PluginInstance>)
+    PluginDefinition::new(metadata(), |context: PluginCreateContext| {
+        Ok(Arc::new(Delayed {
+            instance: context.instance,
+        }) as Arc<dyn PluginInstance>)
     })
 }
 
@@ -375,4 +426,86 @@ async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
     assert!(matches!(outcome, NativeOutcome::Bytes(_)));
     execution.acknowledge(id).await.unwrap();
     retire_static(execution).await;
+}
+
+/// Start `contract` on a native execution under a root callback binding, so
+/// the guest projects the operation's callback authority.
+fn entered_extension(execution: &Arc<LoadedExecution>, contract: &str) -> u64 {
+    let invocation = execution.begin_invocation_scope().unwrap();
+    let binding = execution
+        .bind_root_callback(invocation, bmux_plugin_sdk::ServiceCancellation::new())
+        .unwrap();
+    execution
+        .begin_with_callback_dispatch(
+            NativeOperation::Extension {
+                invocation_id: PluginInvocationId::new(),
+                contract: contract.into(),
+                payload: vec![],
+            },
+            binding,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+/// Observe one operation through its waker.
+///
+/// Fails, rather than spinning, when it is woken far more often than it can
+/// progress.
+async fn observe_bounded(execution: &LoadedExecution, id: u64) -> NativeOutcome {
+    let signal = OperationSignal::new();
+    let waker = signal.waker();
+    for _ in 0..64 {
+        if let Poll::Ready(outcome) = execution
+            .poll(id, &mut Context::from_waker(&waker))
+            .unwrap()
+        {
+            return outcome;
+        }
+        // Test guard only: a lost wake fails instead of hanging the suite.
+        switchy_async::time::timeout(Duration::from_secs(10), signal.wait())
+            .await
+            .expect("the operation is woken")
+            .unwrap();
+    }
+    panic!("operation {id} was woken repeatedly without progressing");
+}
+
+/// A native operation that suspends while holding its callback entry (as
+/// every generated async provider body does) completes from its own wake.
+///
+/// Another operation's live entry does not hold back its settlement either.
+/// Before, the guest wrapped any pending future whose instance still had a
+/// live entry in a terminal drain and never polled it again.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_operation_suspended_inside_its_entry_completes() {
+    let artifact = load(&native::WAKE).unwrap();
+    let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
+    activate(&execution).await;
+    let held = entered_extension(&execution, "held");
+    let signal = OperationSignal::new();
+    let waker = signal.waker();
+    assert!(
+        execution
+            .poll(held, &mut Context::from_waker(&waker))
+            .unwrap()
+            .is_pending()
+    );
+    let entered = entered_extension(&execution, "entered");
+    let outcome = observe_bounded(&execution, entered).await;
+    assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"entered"));
+    execution.acknowledge(entered).await.unwrap();
+    // The held operation still holds its entry; releasing it completes it.
+    assert!(
+        execution
+            .poll(held, &mut Context::from_waker(&waker))
+            .unwrap()
+            .is_pending()
+    );
+    release_held();
+    let outcome = observe_bounded(&execution, held).await;
+    assert!(matches!(outcome, NativeOutcome::Bytes(bytes) if bytes == b"held"));
+    execution.acknowledge(held).await.unwrap();
+    retire(execution).await;
 }

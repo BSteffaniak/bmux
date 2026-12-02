@@ -1,7 +1,7 @@
-use bmux_error::{Context, Result};
 use bmux_cli_schema::Cli;
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_error::{Context, Result};
 use bmux_ipc::InvokeServiceKind;
 use bmux_plugin::PluginRegistry;
 use bmux_plugin_sdk::{
@@ -348,15 +348,16 @@ fn call_host_kernel_via_client(connection: &HostConnectionInfo, payload: &[u8]) 
         let mut client = BmuxClient::connect_with_paths(&paths, &request_name).await?;
         client.request_raw(request.clone()).await
     };
-    let response: bmux_ipc::Response = if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-        switchy_async::task::block_in_place(|| handle.block_on(run()))
-    } else {
-        let runtime = switchy_async::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("failed creating kernel bridge runtime")?;
-        runtime.block_on(run())
-    }?;
+    let response: bmux_ipc::Response =
+        if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+            switchy_async::task::block_in_place(|| handle.block_on(run()))
+        } else {
+            let runtime = switchy_async::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("failed creating kernel bridge runtime")?;
+            runtime.block_on(run())
+        }?;
     bmux_ipc::encode(&response).context("failed encoding kernel bridge response payload")
 }
 
@@ -373,15 +374,16 @@ fn call_host_kernel_via_factory(factory: &KernelClientFactory, payload: &[u8]) -
             .await
             .context("remote kernel bridge request failed")
     };
-    let response: bmux_ipc::Response = if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-        switchy_async::task::block_in_place(|| handle.block_on(run()))
-    } else {
-        let runtime = switchy_async::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("failed creating kernel bridge runtime")?;
-        runtime.block_on(run())
-    }?;
+    let response: bmux_ipc::Response =
+        if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
+            switchy_async::task::block_in_place(|| handle.block_on(run()))
+        } else {
+            let runtime = switchy_async::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("failed creating kernel bridge runtime")?;
+            runtime.block_on(run())
+        }?;
     bmux_ipc::encode(&response).context("failed encoding kernel bridge response payload")
 }
 
@@ -476,7 +478,10 @@ impl CommandDispatchRequest {
 
     /// Consume the sole request owner into the queue. Its destructor cannot run
     /// on this stack after a successful handoff; rejection drops that same owner.
-    fn enqueue(mut self, sender: &switchy_async::sync::mpsc::BoundedSender<Self>) -> bmux_plugin_sdk::Result<()> {
+    fn enqueue(
+        mut self,
+        sender: &switchy_async::sync::mpsc::BoundedSender<Self>,
+    ) -> bmux_plugin_sdk::Result<()> {
         {
             let mut scopes = self
                 .scopes
@@ -907,7 +912,9 @@ impl HostCallbackExecutor {
                 // runtime without a timer.
                 let slots = self.slots.clone();
                 runtime
-                    .spawn(async move { switchy_async::time::timeout(wait, slots.acquire_owned()).await })
+                    .spawn(async move {
+                        switchy_async::time::timeout(wait, slots.acquire_owned()).await
+                    })
                     .await
                     .map_err(|_| {
                         unavailable(
@@ -2153,8 +2160,6 @@ pub(super) fn register_plugin_service_handlers(
             let connection = command_connection_info.clone();
             let command_instances = Arc::clone(&command_instances);
             async move {
-                let _kernel_context_guard = enter_service_kernel_context(invoke_context.clone());
-                let _host_kernel_connection_guard = enter_host_kernel_connection(connection);
                 let checked = bmux_plugin_sdk::service_contract::is_checked(&payload);
                 let payload = if checked {
                     bmux_plugin_sdk::service_contract::decode_for(
@@ -2175,13 +2180,32 @@ pub(super) fn register_plugin_service_handlers(
                 // The server authenticated this invocation; the command's host
                 // services dispatch through exactly this context rather than
                 // a cached lifecycle authority or ambient kernel context.
-                let execution = super::plugin_runtime::run_plugin_command_with_service_authority(
-                    &command_state,
-                    &request,
-                    Some(invoke_context.client_id().0),
-                    AuthenticatedServiceInvocation::new(invoke_context.clone()),
-                    &command_instances,
-                )?;
+                //
+                // The command is observed synchronously, so it runs on the
+                // bounded host callback executor (as provider calls do), never
+                // on this runtime worker: a blocked worker cannot run the work
+                // the command waits for, such as the host tasks a dynamic
+                // plugin's host calls spawn from it.
+                let authority = AuthenticatedServiceInvocation::new(invoke_context.clone());
+                let client = invoke_context.client_id().0;
+                let execution = AuthenticatedServiceInvocation::dispatch_host_callback(
+                    switchy_async::runtime::Handle::current(),
+                    move || {
+                        let _kernel_context_guard = enter_service_kernel_context(invoke_context);
+                        let _host_kernel_connection_guard =
+                            enter_host_kernel_connection(connection);
+                        Ok(
+                            super::plugin_runtime::run_plugin_command_with_service_authority(
+                                &command_state,
+                                &request,
+                                Some(client),
+                                authority,
+                                &command_instances,
+                            ),
+                        )
+                    },
+                )
+                .await??;
                 let response = if execution.status == 0 {
                     PluginCliCommandResponse::new(execution.status)
                 } else {

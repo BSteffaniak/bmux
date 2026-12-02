@@ -8,9 +8,10 @@
 //! dispatcher only through the plug-rt activation services the loader serves
 //! (`bmux_plugin::activation_ports`). The playbook's own process (which runs
 //! the attach and its caller-process commands) selects the dylib in its
-//! config; the sandbox server does too, except for a dual-role plugin's
-//! backend library, which only the attach host loads (see `attach_only`).
-//! The same playbooks run bundled in `playbook_integration.rs`.
+//! config; the sandbox server does too, so a backend library also serves the
+//! server's provider calls, unless a test keeps the server on the bundled
+//! plugin (see `attach_only`). The same playbooks run bundled in
+//! `playbook_integration.rs`.
 #![cfg(unix)]
 #[path = "support/packaging.rs"]
 mod packaging;
@@ -136,12 +137,11 @@ fn dynamic_tabs_rename_through_the_attachments_ports() {
         &[Dylib {
             plugin_id: "bmux.tabs",
             crate_dir: "plugins/tabs-plugin",
-            component: "backend",
             // The attachment keeps this library as its instance for the
-            // command whose prompt outlives it. The server stays bundled: a
-            // backend dylib in a real server never completes its first
-            // provider call (the same at 7ad034f81, before these ports).
-            attach_only: true,
+            // command whose prompt outlives it; the server serves the tab
+            // bar's provider calls from its own copy.
+            component: "backend",
+            attach_only: false,
         }],
     );
     assert!(pass, "a dynamic tabs rename should apply: {json:#}");
@@ -157,11 +157,13 @@ fn dynamic_theme_picker_previews_restores_and_commits() {
         &[Dylib {
             plugin_id: "bmux.theme",
             crate_dir: "plugins/theme-plugin",
-            component: "backend",
             // The attachment keeps this library as its instance for the
-            // command whose prompt outlives it. The server stays bundled: a
-            // backend dylib in a real server never completes its first
-            // provider call (the same at 7ad034f81, before these ports).
+            // command whose prompt outlives it, and its picker reaches the
+            // server through the command's captured async route. The server
+            // stays bundled: with this library in the server too, every
+            // picker step passes but the server's teardown then fails to
+            // deactivate it (native status 4 or 5).
+            component: "backend",
             attach_only: true,
         }],
     );

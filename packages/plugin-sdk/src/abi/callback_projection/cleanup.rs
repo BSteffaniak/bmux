@@ -98,6 +98,25 @@ impl Executor {
     /// Each pass retries only recorded cleanup identities. BUSY consumes none.
     /// Reentrant drain rejects without holding locks over ABI callbacks.
     pub(in crate::abi) fn drain(&self) -> Result<(), AbiStatus> {
+        self.drain_matching(|_| true)
+    }
+    /// Drain as [`Self::drain`] does, but report only the cleanup of the
+    /// callbacks projected for the operation that owns `ports`.
+    ///
+    /// Other operations' owners are retried and released when possible, and
+    /// a live entry of another operation does not hold this one back.
+    pub(in crate::abi) fn drain_operation(
+        &self,
+        ports: Option<&Arc<InvocationPorts>>,
+    ) -> Result<(), AbiStatus> {
+        let Some(ports) = ports else {
+            // Without ports no callbacks were projected for the operation.
+            let _ = self.drain();
+            return Ok(());
+        };
+        self.drain_matching(|owner| std::ptr::eq(owner.operation.as_ptr(), Arc::as_ptr(ports)))
+    }
+    fn drain_matching(&self, reported: impl Fn(&Authority) -> bool) -> Result<(), AbiStatus> {
         if self
             .draining
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -105,11 +124,11 @@ impl Executor {
         {
             return Err(BUSY);
         }
-        let result = self.drain_owners();
+        let result = self.drain_owners(&reported);
         self.draining.store(false, Ordering::Release);
         result
     }
-    fn drain_owners(&self) -> Result<(), AbiStatus> {
+    fn drain_owners(&self, reported: &impl Fn(&Authority) -> bool) -> Result<(), AbiStatus> {
         if !self.open_failures.lock().map_err(|_| PANICKED)?.is_empty() {
             return Err(PANICKED);
         }
@@ -119,7 +138,9 @@ impl Executor {
             // Registry+snapshot only means no observer/job/guard retains owner.
             let drained = owner.drain();
             if let Err(status) = drained {
-                failure = Some(status);
+                if reported(&owner) {
+                    failure = Some(status);
+                }
                 continue;
             }
             if Arc::strong_count(&owner) != 2 {
@@ -127,7 +148,9 @@ impl Executor {
             }
             let status = unsafe { (owner.table.release)(owner.table.handle) };
             if status != OK {
-                failure = Some(status);
+                if reported(&owner) {
+                    failure = Some(status);
+                }
                 continue;
             }
             self.owners

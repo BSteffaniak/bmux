@@ -692,7 +692,7 @@ impl NativeAdapter {
         };
         // Register before inspecting state so a concurrent release cannot be
         // missed between a BUSY/drain observation and this registration.
-        let registration = host_wake::ProgressRegistration::new(&waker);
+        let registration = host_wake::ProgressRegistration::new(&waker, (id, operation_id));
         let (status, awaits_progress) =
             unsafe { self.read_polled(id, operation_id, output, capacity, length, &waker) };
         if !awaits_progress {
@@ -962,18 +962,32 @@ fn drain_terminal(
     operation: &Operation,
     terminal: OperationState,
 ) -> OperationState {
-    if let Err(status) = instance.callback_executor.drain() {
-        return if status == BUSY {
-            OperationState::Draining(Box::new(terminal))
-        } else {
-            OperationState::Failed(status)
-        };
-    }
+    // A suspended author future owns its own wake, and callback cleanup never
+    // gates polling it again: an async body holds its callback entry across
+    // its awaits, so waiting for that entry (or any other operation's) to
+    // drain before polling the future would stall it forever.
     if !matches!(
         &terminal,
         OperationState::Ready(_) | OperationState::Failed(_)
     ) {
         return terminal;
+    }
+    // A lifecycle operation settles once every callback of the instance has
+    // drained; any other operation once its own have. Another operation's
+    // live entry (a provider suspended in its body) never holds it back.
+    let drained = if operation.lifecycle.is_some() {
+        instance.callback_executor.drain()
+    } else {
+        instance
+            .callback_executor
+            .drain_operation(operation.ports.as_ref())
+    };
+    if let Err(status) = drained {
+        return if status == BUSY {
+            OperationState::Draining(Box::new(terminal))
+        } else {
+            OperationState::Failed(status)
+        };
     }
     if operation.lifecycle == Some(false) {
         let retained = match instance.lifecycle.lock() {

@@ -211,15 +211,32 @@ pub(crate) unsafe fn guest_waker(pointer: *const NativeHostWakerV1) -> Result<Wa
 /// terminal drain. Any release of a concurrent poll, callback admission, entry
 /// lease or cancellation subscription wakes them to retry; spurious wakes are
 /// permitted, lost wakes are not (registration precedes the retried check).
-static PROGRESS: Mutex<Vec<(u64, Waker)>> = Mutex::new(Vec::new());
+///
+/// Each reader (instance and operation) keeps only its latest registration:
+/// a retried read replaces the waker of the one before it, so a reader's own
+/// notification never wakes it again into a busy loop.
+static PROGRESS: Mutex<Vec<Progress>> = Mutex::new(Vec::new());
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+struct Progress {
+    token: u64,
+    reader: (u64, u64),
+    waker: Waker,
+}
 
 pub(crate) struct ProgressRegistration(u64);
 impl ProgressRegistration {
-    pub(crate) fn new(waker: &Waker) -> Self {
+    /// Register `waker` for `reader` (an instance and operation id),
+    /// replacing that reader's earlier registration.
+    pub(crate) fn new(waker: &Waker, reader: (u64, u64)) -> Self {
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut waiters) = PROGRESS.lock() {
-            waiters.push((token, waker.clone()));
+            waiters.retain(|waiter| waiter.reader != reader);
+            waiters.push(Progress {
+                token,
+                reader,
+                waker: waker.clone(),
+            });
         }
         Self(token)
     }
@@ -227,7 +244,7 @@ impl ProgressRegistration {
     /// or the outcome is terminal): withdraw without waking.
     pub(crate) fn withdraw(&self) {
         if let Ok(mut waiters) = PROGRESS.lock() {
-            waiters.retain(|(token, _)| *token != self.0);
+            waiters.retain(|waiter| waiter.token != self.0);
         }
     }
     pub(crate) const fn token(&self) -> u64 {
@@ -244,13 +261,13 @@ pub(crate) fn notify_progress_except(own: u64) {
         |_| Vec::new(),
         |mut waiters| {
             let (keep, wake): (Vec<_>, Vec<_>) =
-                waiters.drain(..).partition(|(token, _)| *token == own);
+                waiters.drain(..).partition(|waiter| waiter.token == own);
             *waiters = keep;
             wake
         },
     );
-    for (_, waker) in woken {
-        waker.wake();
+    for waiter in woken {
+        waiter.waker.wake();
     }
 }
 
@@ -310,8 +327,8 @@ mod tests {
         // PROGRESS is process-global; other tests may notify concurrently, so
         // assert only facts that a concurrent notification cannot change.
         let other_count = Arc::new(Count(AtomicUsize::new(0)));
-        let own = ProgressRegistration::new(&Waker::noop().clone());
-        let _other = ProgressRegistration::new(&Waker::from(other_count.clone()));
+        let own = ProgressRegistration::new(&Waker::noop().clone(), (u64::MAX, 1));
+        let _other = ProgressRegistration::new(&Waker::from(other_count.clone()), (u64::MAX, 2));
         notify_progress_except(own.token());
         assert_eq!(other_count.0.load(Ordering::SeqCst), 1);
         own.withdraw();
@@ -320,7 +337,28 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|(token, _)| *token != own.token())
+                .all(|waiter| waiter.token != own.token())
+        );
+    }
+
+    /// A reader that retries replaces its earlier registration: notifying
+    /// progress after its latest read never wakes the reader through the one
+    /// before it.
+    #[test]
+    fn retried_reader_replaces_its_registration() {
+        let earlier = Arc::new(Count(AtomicUsize::new(0)));
+        let reader = (u64::MAX - 1, 7);
+        let _first = ProgressRegistration::new(&Waker::from(earlier.clone()), reader);
+        let latest = ProgressRegistration::new(&Waker::noop().clone(), reader);
+        notify_progress_except(latest.token());
+        assert_eq!(earlier.0.load(Ordering::SeqCst), 0);
+        latest.withdraw();
+        assert!(
+            PROGRESS
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|waiter| waiter.reader != reader)
         );
     }
 
