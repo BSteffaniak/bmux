@@ -188,3 +188,27 @@ async fn raw_guard_cannot_reach_component_executor_author() {
     drop(owner);
     executor.retired().unwrap();
 }
+
+/// A projection the plugin's own state keeps after its operation ended
+/// blocks ordinary retirement, but not the destruction of a deactivated
+/// instance: its host authority is released while the plugin still holds
+/// the handle. A projection with a live entry is never released this way.
+#[test]
+fn deactivated_destruction_releases_projections_the_plugin_retains() {
+    let host = Host::default();
+    let executor = Executor::default();
+    let retained = owner(&host, &executor);
+    assert!(matches!(executor.retired(), Err(BUSY)));
+    assert_eq!(host.releases.load(Ordering::SeqCst), 0);
+    executor.retired_after_deactivation().unwrap();
+    assert_eq!(host.releases.load(Ordering::SeqCst), 1);
+    assert!(executor.owners.lock().unwrap().is_empty());
+    drop(retained);
+
+    let entered = Host::default();
+    let executor = Executor::default();
+    let owner = owner(&entered, &executor);
+    *owner.entry.lock().unwrap() = Some(EntryRecord::pending());
+    assert!(matches!(executor.retired_after_deactivation(), Err(BUSY)));
+    assert_eq!(entered.releases.load(Ordering::SeqCst), 0);
+}

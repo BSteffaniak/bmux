@@ -9,9 +9,8 @@
 //! (`bmux_plugin::activation_ports`). The playbook's own process (which runs
 //! the attach and its caller-process commands) selects the dylib in its
 //! config; the sandbox server does too, so a backend library also serves the
-//! server's provider calls, unless a test keeps the server on the bundled
-//! plugin (see `attach_only`). The same playbooks run bundled in
-//! `playbook_integration.rs`.
+//! server's provider calls and must deactivate cleanly when the server stops.
+//! The same playbooks run bundled in `playbook_integration.rs`.
 #![cfg(unix)]
 #[path = "support/packaging.rs"]
 mod packaging;
@@ -40,9 +39,6 @@ struct Dylib {
     plugin_id: &'static str,
     crate_dir: &'static str,
     component: &'static str,
-    /// Select the dylib only in the attach host (the playbook's process),
-    /// leaving the server on the bundled plugin.
-    attach_only: bool,
 }
 
 /// Run `fixture` with its sandbox config extended by a dynamic source for
@@ -60,7 +56,6 @@ fn run_with_dylibs(fixture: &str, dylibs: &[Dylib]) -> (serde_json::Value, bool)
     let config_path =
         workspace_root().join(config_line.trim_start_matches("@sandbox-config ").trim());
     let mut config = std::fs::read_to_string(&config_path).expect("read sandbox config");
-    let mut client_config = config.clone();
     for dylib in dylibs {
         let library = packaging::package_plugin_component(
             &workspace_root().join(dylib.crate_dir).join("Cargo.toml"),
@@ -80,18 +75,14 @@ fn run_with_dylibs(fixture: &str, dylibs: &[Dylib]) -> (serde_json::Value, bool)
             dylib.plugin_id,
             manifest.display().to_string()
         );
-        client_config.push_str(&source);
-        if !dylib.attach_only {
-            config.push_str(&source);
-        }
+        config.push_str(&source);
     }
     let sandbox_config = root.path().join("sandbox.toml");
     std::fs::write(&sandbox_config, &config).expect("write sandbox config");
     // Caller-process commands (the attach's kept instances among them) run
     // in the playbook's own process, which reads its own config: give it the
     // plugin sources and settings too.
-    std::fs::write(root.path().join("config/bmux.toml"), &client_config)
-        .expect("write client config");
+    std::fs::write(root.path().join("config/bmux.toml"), &config).expect("write client config");
     let playbook = root.path().join(fixture);
     std::fs::write(
         &playbook,
@@ -141,7 +132,6 @@ fn dynamic_tabs_rename_through_the_attachments_ports() {
             // command whose prompt outlives it; the server serves the tab
             // bar's provider calls from its own copy.
             component: "backend",
-            attach_only: false,
         }],
     );
     assert!(pass, "a dynamic tabs rename should apply: {json:#}");
@@ -156,12 +146,11 @@ fn dynamic_theme_picker_previews_restores_and_commits() {
             crate_dir: "plugins/theme-plugin",
             // The attachment keeps this library as its instance for the
             // command whose prompt outlives it, and its picker reaches the
-            // server through the command's captured async route. The server
-            // stays bundled: with this library in the server too, every
-            // picker step passes but the server's teardown then fails to
-            // deactivate it (native status 4 or 5).
+            // server, which serves it from its own copy, through the
+            // command's captured async route. The server's copy keeps the
+            // host services of the attachment's first call in its state and
+            // must still deactivate cleanly when the server stops.
             component: "backend",
-            attach_only: true,
         }],
     );
     assert!(pass, "the dynamic theme picker should work: {json:#}");
@@ -175,7 +164,6 @@ fn dynamic_finder_switches_tabs() {
             plugin_id: "bmux.finder",
             crate_dir: "plugins/finder-plugin",
             component: "frontend",
-            attach_only: false,
         }],
     );
     assert!(pass, "the dynamic finder should work: {json:#}");
@@ -189,7 +177,6 @@ fn dynamic_command_palette_dispatches_its_selection() {
             plugin_id: "bmux.command_palette",
             crate_dir: "plugins/command-palette-plugin",
             component: "frontend",
-            attach_only: false,
         }],
     );
     assert!(
@@ -206,7 +193,6 @@ fn dynamic_prompted_action_dispatches_its_form() {
             plugin_id: "bmux.prompted_actions",
             crate_dir: "plugins/prompted-actions-plugin",
             component: "frontend",
-            attach_only: false,
         }],
     );
     assert!(

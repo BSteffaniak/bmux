@@ -168,4 +168,48 @@ impl Executor {
         }
         Ok(())
     }
+
+    /// [`Self::retired`] for destroying an instance that deactivated and
+    /// holds no operation.
+    ///
+    /// The plugin's own state may still hold the host services of an
+    /// operation that ended (a provider that remembers a caller's services,
+    /// say). Such a projection keeps its cleanup owner registered, and only
+    /// dropping the plugin's state, which destruction does after this check,
+    /// would let it go: waiting for it can never succeed. Every owner that is
+    /// idle (its operation ended, no entry, no cancellation subscription, no
+    /// job running) has its host authority released here instead. The
+    /// plugin may keep the handle; any later use is refused by the host,
+    /// which no longer knows the authority, as a bundled plugin's retained
+    /// services are refused once their invocation closed.
+    pub(in crate::abi) fn retired_after_deactivation(&self) -> Result<(), AbiStatus> {
+        self.drain()?;
+        if self.jobs.load(Ordering::Acquire) == 0 {
+            self.release_detached()?;
+        }
+        self.retired()
+    }
+
+    fn release_detached(&self) -> Result<(), AbiStatus> {
+        let owners = self.owners.lock().map_err(|_| PANICKED)?.clone();
+        for owner in owners {
+            if owner.operation.strong_count() != 0
+                || owner.uncertain.load(Ordering::Acquire)
+                || owner.entry.lock().map_err(|_| PANICKED)?.is_some()
+                || !owner.subscriptions.lock().map_err(|_| PANICKED)?.is_empty()
+            {
+                continue;
+            }
+            let status = unsafe { (owner.table.release)(owner.table.handle) };
+            if status != OK {
+                return Err(status);
+            }
+            self.owners
+                .lock()
+                .map_err(|_| PANICKED)?
+                .retain(|item| !Arc::ptr_eq(item, &owner));
+            self.owner_slots.fetch_sub(1, Ordering::AcqRel);
+        }
+        Ok(())
+    }
 }

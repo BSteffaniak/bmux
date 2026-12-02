@@ -438,10 +438,26 @@ impl NativeAdapter {
         OK
     }
     pub fn destroy(&self, id: u64) -> AbiStatus {
-        if let Ok(instance) = self.instance(id)
-            && let Err(status) = instance.callback_executor.retired()
-        {
-            return status;
+        if let Ok(instance) = self.instance(id) {
+            // Only a deactivated instance without operations releases the
+            // callback authority its own state still holds; anything else
+            // is refused below exactly as before.
+            let idle = instance
+                .operations
+                .lock()
+                .is_ok_and(|operations| operations.is_empty())
+                && instance
+                    .lifecycle
+                    .lock()
+                    .is_ok_and(|lifecycle| lifecycle.phase == 0);
+            let retired = if idle {
+                instance.callback_executor.retired_after_deactivation()
+            } else {
+                instance.callback_executor.retired()
+            };
+            if let Err(status) = retired {
+                return status;
+            }
         }
         let Ok(mut instances) = self.instances.lock() else {
             return PANICKED;
