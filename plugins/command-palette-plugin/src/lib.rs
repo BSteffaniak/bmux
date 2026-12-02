@@ -14,7 +14,6 @@ use bmux_keybind::{
     BindableActionArgument, RuntimeAction, action_to_config_name, bindable_action_catalog,
     parse_action,
 };
-mod activation_ports;
 
 use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -30,7 +29,7 @@ use switchy_log::{debug, warn};
 
 #[derive(Default)]
 pub struct CommandPalettePlugin {
-    binding: activation_ports::Binding,
+    binding: bmux_plugin::activation_ports::ActivationPorts,
     task: std::sync::Mutex<Option<rt::JoinHandle<()>>>,
 }
 
@@ -53,7 +52,7 @@ impl CommandPalettePlugin {
         actions: action_dispatch::ActionDispatchPort,
     ) -> Self {
         Self {
-            binding: activation_ports::Binding::fixed(prompt, actions),
+            binding: bmux_plugin::activation_ports::ActivationPorts::fixed(prompt, actions),
             task: std::sync::Mutex::default(),
         }
     }
@@ -621,13 +620,16 @@ pub fn plugin_definition_with_activation_ports(
     + Sync
     + 'static,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
-    let bind: activation_ports::Binder = std::sync::Arc::new(bind);
+    let bind: bmux_plugin::activation_ports::Binder = std::sync::Arc::new(bind);
     bmux_plugin_sdk::author::definition::<CommandPalettePlugin>(
         crate::declaration::PLUGIN_MANIFEST,
         crate::declaration::SERVICE_CONTRACTS,
         move |scope| {
             Ok(CommandPalettePlugin {
-                binding: activation_ports::Binding::deferred(scope.clone(), bind.clone()),
+                binding: bmux_plugin::activation_ports::ActivationPorts::deferred(
+                    scope.clone(),
+                    bind.clone(),
+                ),
                 task: std::sync::Mutex::default(),
             })
         },
@@ -659,13 +661,43 @@ pub fn plugin_definition_with_ports(
 bmux_plugin_sdk::plugin!(
     CommandPalettePlugin,
     create = |scope| Ok(CommandPalettePlugin {
-        binding: activation_ports::Binding::from_activation(scope.clone()),
+        binding: bmux_plugin::activation_ports::ActivationPorts::from_activation(scope.clone()),
         task: std::sync::Mutex::default(),
     })
 );
 
 #[cfg(test)]
 mod tests {
+    #[switchy_async::test]
+    async fn author_factory_does_not_bind_until_activation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let definition = super::plugin_definition_with_activation_ports(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Err(bmux_plugin_sdk::PluginCommandError::unavailable(
+                "selected test host has no frontend",
+            ))
+        });
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        let scope = bmux_plugin_sdk::definition::PluginCreateContext {
+            cli_command: None,
+            runtime_scope: owner.runtime_id(),
+            instance: owner.instance_id(),
+            role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
+        };
+        let plugin = definition.create(scope.clone()).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let lifecycle = bmux_plugin::activation_ports::lifecycle_context(scope, owner.id());
+        assert!(plugin.activate(lifecycle).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     use super::{
         PaletteEntry, PaletteEntryKind, argument_form, arguments_from_form,
         bindable_action_key_hint, collect_command_arguments, plugin_action_string,
@@ -1042,7 +1074,10 @@ mod tests {
         };
         plugin
             .binding
-            .activate(&super::activation_ports::lifecycle(scope, owner.id()))
+            .activate(&bmux_plugin::activation_ports::lifecycle_context(
+                scope,
+                owner.id(),
+            ))
             .unwrap();
 
         let cx = bmux_plugin_sdk::author::Call::default();

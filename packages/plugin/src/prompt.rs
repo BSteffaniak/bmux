@@ -32,7 +32,7 @@ pub struct PromptHostRequest {
 
 // ── Error ────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PromptSubmitError {
     HostUnavailable,
     HostDisconnected,
@@ -189,12 +189,31 @@ pub fn request_with_events(
     submit_with_events(request)
 }
 
+/// The activation service a dynamic plugin's [`PromptPort`] reaches over
+/// plug-rt (see [`crate::activation_ports`]).
+pub const PROMPT_SERVICE: &str = "bmux.prompt";
+
+/// Event frames one remote prompt may leave undelivered.
+const REMOTE_EVENT_WINDOW: u32 = 64;
+
 /// Explicit bounded frontend prompt port. Keep one port/inbox per activation;
 /// clones share only that owner's channel, never a process-global host slot.
+///
+/// In process the port holds the activation's channel. Inside a dynamic
+/// plugin it names the activation's plug-rt scope, and the host serves the
+/// same channel to it ([`crate::activation_ports`]); both behave alike.
 #[derive(Clone)]
-pub struct PromptPort {
-    owner: bmux_plugin_runtime::ActivationScope,
-    sender: mpsc::BoundedSender<ScopedPromptRequest>,
+pub struct PromptPort(PromptRoute);
+
+#[derive(Clone)]
+enum PromptRoute {
+    Local {
+        owner: bmux_plugin_runtime::ActivationScope,
+        sender: mpsc::BoundedSender<ScopedPromptRequest>,
+    },
+    Remote {
+        scope: u64,
+    },
 }
 
 pub struct PromptInbox {
@@ -254,12 +273,21 @@ impl PromptPort {
             .map_err(|_| PromptSubmitError::OwnerClosed)?;
         let (sender, receiver) = mpsc::channel(capacity);
         Ok((
-            Self {
+            Self(PromptRoute::Local {
                 owner: owner.clone(),
                 sender,
-            },
+            }),
             PromptInbox { owner, receiver },
         ))
+    }
+
+    /// The prompt port the host serves the activation of plug-rt instance
+    /// scope `scope`, inside a dynamic plugin. `None` when this image is not
+    /// a dynamic plugin or the host bound that activation no prompt port.
+    #[must_use]
+    pub fn remote(scope: u64) -> Option<Self> {
+        bmux_plugin_runtime::rt::services::scope_service_provided(scope, PROMPT_SERVICE)
+            .then_some(Self(PromptRoute::Remote { scope }))
     }
 
     ///
@@ -283,12 +311,15 @@ impl PromptPort {
         events: Option<mpsc::BoundedSender<PromptEvent>>,
     ) -> Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
         validate_prompt_size(&request)?;
-        let _admission = self
-            .owner
+        let (owner, sender) = match &self.0 {
+            PromptRoute::Local { owner, sender } => (owner, sender),
+            PromptRoute::Remote { scope } => return submit_remote(*scope, &request, events),
+        };
+        let _admission = owner
             .try_admit()
             .map_err(|_| PromptSubmitError::OwnerClosed)?;
         let (response, receiver) = oneshot::channel();
-        self.sender
+        sender
             .try_send(ScopedPromptRequest {
                 request,
                 response,
@@ -310,11 +341,127 @@ impl PromptPort {
         request: PromptRequest,
     ) -> Result<PromptResponse, PromptSubmitError> {
         let response = self.submit(request)?;
+        let PromptRoute::Local { owner, .. } = &self.0 else {
+            // The host closes a remote call with its scope.
+            return response
+                .await
+                .map_err(|_| PromptSubmitError::HostDisconnected);
+        };
         switchy_async::select! {
-            _ = self.owner.cancelled() => Err(PromptSubmitError::OwnerClosed),
+            _ = owner.cancelled() => Err(PromptSubmitError::OwnerClosed),
             response = response => response.map_err(|_| PromptSubmitError::HostDisconnected),
         }
     }
+}
+
+const fn refusal(status: bmux_plugin_runtime::rt::abi::RtStatus) -> PromptSubmitError {
+    match status {
+        bmux_plugin_runtime::rt::abi::RT_CLOSED => PromptSubmitError::OwnerClosed,
+        bmux_plugin_runtime::rt::abi::RT_UNSUPPORTED => PromptSubmitError::HostUnavailable,
+        _ => PromptSubmitError::HostDisconnected,
+    }
+}
+
+/// Open one prompt on the host's port for `scope` and forward its events and
+/// answer from a plug-rt task of that scope. Dropping the returned receiver
+/// cancels the prompt on the host.
+fn submit_remote(
+    scope: u64,
+    request: &PromptRequest,
+    events: Option<mpsc::BoundedSender<PromptEvent>>,
+) -> Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
+    use bmux_plugin_runtime::rt::{self, services::StreamItem};
+    let bytes = serde_json::to_vec(request).map_err(|_| PromptSubmitError::TooLarge)?;
+    let mut call =
+        rt::services::open_scope_service(scope, PROMPT_SERVICE, &bytes, REMOTE_EVENT_WINDOW)
+            .ok_or(PromptSubmitError::HostUnavailable)?;
+    if let Some(refused) = call.refused() {
+        return Err(refusal(refused.0));
+    }
+    let (mut response_tx, response_rx) = oneshot::channel();
+    let _scope = rt::enter_instance(scope);
+    drop(rt::spawn_named("bmux-prompt-remote", async move {
+        loop {
+            let item = switchy_async::select! {
+                () = response_tx.closed() => return,
+                item = call.next() => item,
+            };
+            match item {
+                Ok(StreamItem::Event(frame)) => {
+                    if let (Some(events), Ok(event)) =
+                        (&events, serde_json::from_slice::<PromptEvent>(&frame))
+                    {
+                        // Backpressure reaches the host through the credit window.
+                        let _ = events.send(event).await;
+                    }
+                }
+                Ok(StreamItem::Terminal(outcome)) => {
+                    match serde_json::from_slice::<Result<PromptResponse, PromptSubmitError>>(
+                        &outcome,
+                    ) {
+                        Ok(Ok(response)) => {
+                            let _ = response_tx.send(response);
+                        }
+                        Ok(Err(error)) => switchy_log::warn!(%error, "prompt refused by host"),
+                        Err(error) => switchy_log::warn!(%error, "undecodable prompt outcome"),
+                    }
+                    return;
+                }
+                Err(error) => {
+                    switchy_log::warn!(%error, "prompt call closed by host");
+                    return;
+                }
+            }
+        }
+    }));
+    Ok(response_rx)
+}
+
+/// Serve one remote prompt call on the activation's local `port`: event
+/// frames as the prompt emits them, then the encoded answer or refusal.
+pub(crate) fn serve_remote(
+    port: &PromptPort,
+    request: &[u8],
+    frames: bmux_plugin_runtime::rt::services::StreamEvents,
+) -> bmux_plugin_runtime::rt::services::ServiceOutcome {
+    let encode = |outcome: Result<PromptResponse, PromptSubmitError>| {
+        serde_json::to_vec(&outcome).unwrap_or_default()
+    };
+    let started = serde_json::from_slice::<PromptRequest>(request)
+        .map_err(|_| PromptSubmitError::TooLarge)
+        .and_then(|request| {
+            let (event_tx, event_rx) = mpsc::channel(REMOTE_EVENT_WINDOW as usize);
+            port.submit_with_events(request, Some(event_tx))
+                .map(|response| (response, event_rx))
+        });
+    let (mut response, mut event_rx) = match started {
+        Ok(started) => started,
+        Err(error) => {
+            let bytes = encode(Err(error));
+            return Box::pin(async move { bytes });
+        }
+    };
+    let forward = move |event: PromptEvent| {
+        if let Ok(frame) = serde_json::to_vec(&event)
+            && let Err(refused) = frames.push(frame)
+        {
+            switchy_log::debug!(%refused, "remote prompt event not delivered");
+        }
+    };
+    Box::pin(async move {
+        let answer = loop {
+            switchy_async::select! {
+                biased;
+                Some(event) = event_rx.recv() => forward(event),
+                answer = &mut response => break answer,
+            }
+        };
+        // Events the prompt emitted before answering precede the answer.
+        while let Ok(event) = event_rx.try_recv() {
+            forward(event);
+        }
+        encode(answer.map_err(|_| PromptSubmitError::HostDisconnected))
+    })
 }
 
 impl PromptInbox {

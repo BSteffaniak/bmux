@@ -226,7 +226,9 @@ async fn failing_binder_rejects_activation_before_author_entry() {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dynamic_artifact_is_refused_an_activation_binder() {
+async fn dynamic_artifact_without_plug_rt_is_refused_an_activation_binder() {
+    // A plug-rt library receives the binder's frontend ports as activation
+    // services; one loaded without plug-rt has nothing to carry them.
     // SAFETY: the descriptor is this test binary's own in-process adapter,
     // owned by the process handle for the artifact's whole lifetime.
     let artifact = unsafe {
@@ -248,6 +250,6 @@ async fn dynamic_artifact_is_refused_an_activation_binder() {
         ))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("cannot cross the native ABI"), "{error}");
+    assert!(error.contains("no plug-rt table"), "{error}");
     execution.destroy().await.unwrap();
 }

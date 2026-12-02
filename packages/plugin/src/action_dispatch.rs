@@ -18,7 +18,7 @@ pub use bmux_plugin_sdk::action_dispatch::ActionDispatchRequest;
 
 // ── Error ────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ActionDispatchError {
     HostUnavailable,
     HostDisconnected,
@@ -104,11 +104,27 @@ pub fn dispatch(action: impl Into<String>) -> Result<(), ActionDispatchError> {
         .map_err(|_| ActionDispatchError::HostDisconnected)
 }
 
+/// The activation service a dynamic plugin's [`ActionDispatchPort`] reaches
+/// over plug-rt (see [`crate::activation_ports`]).
+pub const ACTION_DISPATCH_SERVICE: &str = "bmux.action-dispatch";
+
 /// Explicit activation-owned action channel. No singleton is consulted.
+///
+/// In process the port holds the activation's channel. Inside a dynamic
+/// plugin it names the activation's plug-rt scope, and the host serves the
+/// same channel to it ([`crate::activation_ports`]).
 #[derive(Clone)]
-pub struct ActionDispatchPort {
-    owner: bmux_plugin_runtime::ActivationScope,
-    sender: mpsc::BoundedSender<ActionDispatchRequest>,
+pub struct ActionDispatchPort(ActionRoute);
+
+#[derive(Clone)]
+enum ActionRoute {
+    Local {
+        owner: bmux_plugin_runtime::ActivationScope,
+        sender: mpsc::BoundedSender<ActionDispatchRequest>,
+    },
+    Remote {
+        scope: u64,
+    },
 }
 
 pub struct ActionDispatchInbox {
@@ -135,12 +151,21 @@ impl ActionDispatchPort {
             .map_err(|_| ActionDispatchError::OwnerClosed)?;
         let (sender, receiver) = mpsc::channel(capacity);
         Ok((
-            Self {
+            Self(ActionRoute::Local {
                 owner: owner.clone(),
                 sender,
-            },
+            }),
             ActionDispatchInbox { owner, receiver },
         ))
+    }
+
+    /// The action port the host serves the activation of plug-rt instance
+    /// scope `scope`, inside a dynamic plugin. `None` when this image is not
+    /// a dynamic plugin or the host bound that activation no action port.
+    #[must_use]
+    pub fn remote(scope: u64) -> Option<Self> {
+        bmux_plugin_runtime::rt::services::scope_service_provided(scope, ACTION_DISPATCH_SERVICE)
+            .then_some(Self(ActionRoute::Remote { scope }))
     }
 
     ///
@@ -152,15 +177,61 @@ impl ActionDispatchPort {
         if request.action.len() > 64 * 1024 {
             return Err(ActionDispatchError::TooLarge);
         }
-        let _admission = self
-            .owner
+        let (owner, sender) = match &self.0 {
+            ActionRoute::Local { owner, sender } => (owner, sender),
+            ActionRoute::Remote { scope } => return dispatch_remote(*scope, &request.action),
+        };
+        let _admission = owner
             .try_admit()
             .map_err(|_| ActionDispatchError::OwnerClosed)?;
-        self.sender.try_send(request).map_err(|error| match error {
+        sender.try_send(request).map_err(|error| match error {
             mpsc::error::TrySendError::Full(_) => ActionDispatchError::Full,
             mpsc::error::TrySendError::Closed(_) => ActionDispatchError::HostDisconnected,
         })
     }
+}
+
+/// Dispatch on the host's port for `scope`. The host dispatches while it
+/// opens the call; its outcome is reported from a plug-rt task of the scope.
+fn dispatch_remote(scope: u64, action: &str) -> Result<(), ActionDispatchError> {
+    use bmux_plugin_runtime::rt::{self, abi, services::StreamItem};
+    let mut call =
+        rt::services::open_scope_service(scope, ACTION_DISPATCH_SERVICE, action.as_bytes(), 1)
+            .ok_or(ActionDispatchError::HostUnavailable)?;
+    if let Some(refused) = call.refused() {
+        return Err(match refused.0 {
+            abi::RT_CLOSED => ActionDispatchError::OwnerClosed,
+            abi::RT_UNSUPPORTED => ActionDispatchError::HostUnavailable,
+            _ => ActionDispatchError::HostDisconnected,
+        });
+    }
+    let _scope = rt::enter_instance(scope);
+    drop(rt::spawn_named("bmux-action-dispatch-remote", async move {
+        let outcome = match call.next().await {
+            Ok(StreamItem::Terminal(outcome)) => {
+                serde_json::from_slice::<Result<(), ActionDispatchError>>(&outcome)
+                    .unwrap_or(Err(ActionDispatchError::HostDisconnected))
+            }
+            Ok(StreamItem::Event(_)) | Err(_) => Err(ActionDispatchError::HostDisconnected),
+        };
+        if let Err(error) = outcome {
+            switchy_log::warn!(%error, "action dispatch refused by host");
+        }
+    }));
+    Ok(())
+}
+
+/// Serve one remote dispatch on the activation's local `port`: the action is
+/// dispatched now, and the outcome encodes the result.
+pub(crate) fn serve_remote(
+    port: &ActionDispatchPort,
+    request: &[u8],
+) -> bmux_plugin_runtime::rt::services::ServiceOutcome {
+    let result = std::str::from_utf8(request)
+        .map_err(|_| ActionDispatchError::TooLarge)
+        .and_then(|action| port.dispatch(action));
+    let bytes = serde_json::to_vec(&result).unwrap_or_default();
+    Box::pin(async move { bytes })
 }
 
 impl ActionDispatchInbox {

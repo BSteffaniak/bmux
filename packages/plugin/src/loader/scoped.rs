@@ -1000,17 +1000,22 @@ impl LoadedExecution {
     /// Register a trusted host activation binder before activation begins.
     ///
     /// Activation capabilities are live in-process values; they cannot cross
-    /// the native ABI. A dynamic artifact is therefore refused here, explicitly,
-    /// rather than activated without the capability its host meant to supply.
+    /// the native ABI. A dynamic artifact receives the ones plug-rt carries,
+    /// the activation's frontend prompt and action ports, as activation
+    /// services of its scope ([`crate::activation_ports`]); any other value
+    /// the binder offers is not supplied to it, and a component that needs
+    /// one fails its activation explicitly.
     ///
     /// # Errors
-    /// Rejects dynamic artifacts and binding after activation has begun.
+    /// Rejects binding after activation has begun, and a dynamic artifact
+    /// loaded without plug-rt.
     pub fn bind_activation_binder(&self, binder: Arc<ActivationBinder>) -> Result<()> {
         let _control = self.control()?;
-        if matches!(self.backend, ExecutionBackend::Dynamic { .. }) {
+        if let ExecutionBackend::Dynamic { artifact, .. } = &self.backend
+            && artifact.plug_rt.is_none()
+        {
             return Err(failure(
-                "host activation capabilities are in-process values and cannot cross the native ABI; \
-                 a dynamic artifact cannot be bound to this host's activation binder",
+                "dynamic artifact has no plug-rt table to carry its activation capabilities",
             ));
         }
         if self
@@ -1102,6 +1107,12 @@ impl LoadedExecution {
         let capabilities = bmux_plugin_sdk::definition::ActivationCapabilities::default();
         for binder in binders {
             binder(activation, &capabilities)?;
+        }
+        if let ExecutionBackend::Dynamic { artifact, handle } = &self.backend
+            && let Some(plug_rt) = artifact.plug_rt
+        {
+            // Owned by this activation's scope: released when it is unbound.
+            crate::activation_ports::serve_dynamic(plug_rt, *handle, &capabilities);
         }
         Ok(capabilities)
     }

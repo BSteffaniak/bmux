@@ -1262,6 +1262,10 @@ fn validate_required_path_claim(
 /// Server deployment does not activate frontend-only code. The full registry
 /// remains available to attach/command selection; explicit wrong-role requests
 /// fail instead of substituting another implementation or component.
+///
+/// A `plugins.sources` entry only selects which implementation a host loads,
+/// so a frontend-only plugin's dynamic source (the attach host's frontend
+/// library, in a config the server shares) is not a server startup request.
 pub(super) fn backend_enabled_plugins(
     config: &BmuxConfig,
     registry: &PluginRegistry,
@@ -1275,7 +1279,7 @@ pub(super) fn backend_enabled_plugins(
                 .contains(&bmux_plugin_sdk::definition::ComponentRole::Backend)
         {
             bmux_error::ensure!(
-                !config.plugins.sources.contains_key(&id) && !config.plugins.enabled.contains(&id),
+                !config.plugins.enabled.contains(&id),
                 "plugin '{id}' was explicitly selected for server startup but does not export Backend; deploy its Frontend component in the attach host"
             );
             continue;
@@ -4047,6 +4051,17 @@ enabled_by_default = false
             Vec::<String>::new()
         );
         assert!(registry.get("example.frontend").is_some());
+        // Selecting the frontend's implementation is not a server request.
+        config.plugins.sources.insert(
+            "example.frontend".into(),
+            bmux_config::PluginSourceConfig::Dynamic {
+                manifest: "frontend/plugin.toml".into(),
+            },
+        );
+        assert_eq!(
+            backend_enabled_plugins(&config, &registry).unwrap(),
+            Vec::<String>::new()
+        );
         config.plugins.enabled.push("example.frontend".into());
         assert!(
             backend_enabled_plugins(&config, &registry)

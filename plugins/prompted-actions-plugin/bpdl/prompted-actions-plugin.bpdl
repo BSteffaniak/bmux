@@ -13,9 +13,6 @@ component {
     name "bmux Prompted Actions";
     roles frontend;
     execution native-fast;
-    // The attach host hands it prompt and action ports as in-process
-    // activation capabilities, which a dynamic library cannot receive.
-    bundled-only "needs the attach host's in-process prompt and action ports";
 }
 
 cli-command run "Execute a prompted action sequence by name" {

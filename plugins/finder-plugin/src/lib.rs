@@ -10,8 +10,6 @@ pub mod declaration {
     }
 }
 
-mod activation_ports;
-
 use bmux_contexts_plugin_api::contexts_visits_v1;
 use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -34,7 +32,7 @@ const DEFAULT_ENTRY_FORMAT: &str = "{workspace}/{tab}";
 
 #[derive(Default)]
 pub struct FinderPlugin {
-    binding: activation_ports::Binding,
+    binding: bmux_plugin::activation_ports::ActivationPorts,
     tasks: FinderTasks,
 }
 
@@ -75,7 +73,7 @@ impl FinderPlugin {
         actions: action_dispatch::ActionDispatchPort,
     ) -> Self {
         Self {
-            binding: activation_ports::Binding::fixed(prompt, actions),
+            binding: bmux_plugin::activation_ports::ActivationPorts::fixed(prompt, actions),
             tasks: FinderTasks::default(),
         }
     }
@@ -861,13 +859,16 @@ pub fn plugin_definition_with_activation_ports(
     + Sync
     + 'static,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
-    let bind: activation_ports::Binder = std::sync::Arc::new(bind);
+    let bind: bmux_plugin::activation_ports::Binder = std::sync::Arc::new(bind);
     bmux_plugin_sdk::author::definition::<FinderPlugin>(
         crate::declaration::PLUGIN_MANIFEST,
         crate::declaration::SERVICE_CONTRACTS,
         move |scope| {
             Ok(FinderPlugin {
-                binding: activation_ports::Binding::deferred(scope.clone(), bind.clone()),
+                binding: bmux_plugin::activation_ports::ActivationPorts::deferred(
+                    scope.clone(),
+                    bind.clone(),
+                ),
                 tasks: FinderTasks::default(),
             })
         },
@@ -899,13 +900,43 @@ pub fn plugin_definition_with_ports(
 bmux_plugin_sdk::plugin!(
     FinderPlugin,
     create = |scope| Ok(FinderPlugin {
-        binding: activation_ports::Binding::from_activation(scope.clone()),
+        binding: bmux_plugin::activation_ports::ActivationPorts::from_activation(scope.clone()),
         tasks: FinderTasks::default(),
     })
 );
 
 #[cfg(test)]
 mod tests {
+    #[switchy_async::test]
+    async fn author_factory_does_not_bind_until_activation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let definition = super::plugin_definition_with_activation_ports(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Err(bmux_plugin_sdk::PluginCommandError::unavailable(
+                "selected test host has no frontend",
+            ))
+        });
+        let instance = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::default(),
+        );
+        let owner = instance
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        let scope = bmux_plugin_sdk::definition::PluginCreateContext {
+            cli_command: None,
+            runtime_scope: owner.runtime_id(),
+            instance: owner.instance_id(),
+            role: bmux_plugin_sdk::definition::ComponentRole::Frontend,
+        };
+        let plugin = definition.create(scope.clone()).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let lifecycle = bmux_plugin::activation_ports::lifecycle_context(scope, owner.id());
+        assert!(plugin.activate(lifecycle).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     use super::*;
 
     #[switchy_async::test]
@@ -1017,7 +1048,10 @@ mod tests {
         };
         plugin
             .binding
-            .activate(&activation_ports::lifecycle(scope, owner.id()))
+            .activate(&bmux_plugin::activation_ports::lifecycle_context(
+                scope,
+                owner.id(),
+            ))
             .unwrap();
         let cx = Call::default();
         let context = |command: &str| NativeCommandContext {

@@ -19,10 +19,12 @@
 //! so it is never mistaken for the plugin's server-side backend.
 //!
 //! Activation-binder capabilities are live in-process values. A dynamic
-//! library is still kept, with the owner's event bus but without them: a
-//! component that needs one fails its activation explicitly ("not supplied
-//! by host"), and one that does not (a dual-role plugin packaged as a
-//! dylib) works with the host's lifetime. Process-packaged plugins cannot be
+//! library is kept too, with the owner's event bus, and receives the
+//! frontend prompt and action ports as plug-rt activation services
+//! (`bmux_plugin::activation_ports`), so its prompts and actions reach this
+//! host exactly as a bundled plugin's do. Other binder values are not
+//! supplied to it: a component that needs one fails its activation
+//! explicitly ("not supplied by host"). Process-packaged plugins cannot be
 //! host-owned and are refused explicitly.
 #[cfg(test)]
 #[path = "owned_frontends_tests.rs"]
@@ -98,18 +100,16 @@ impl OwnedFrontends {
         let definitions = super::standalone_provider_definitions(state)?;
         let loaded = super::load_kept_component(plugin, state, &definitions, role)
             .with_context(|| format!("failed loading host-owned plugin '{id}'"))?;
-        // In-process values cannot cross the native ABI; a dynamic library
-        // activates without them (see the module documentation).
-        if !loaded.is_dynamic() {
-            loaded
-                .bind_activation_binder(self.binder.clone())
-                .with_context(|| {
-                    format!(
-                        "plugin '{id}' cannot receive this host's activation capabilities \
-                         (a process-packaged plugin cannot be host-owned)"
-                    )
-                })?;
-        }
+        // A dynamic library receives the frontend ports over plug-rt (see
+        // the module documentation).
+        loaded
+            .bind_activation_binder(self.binder.clone())
+            .with_context(|| {
+                format!(
+                    "plugin '{id}' cannot receive this host's activation capabilities \
+                     (a process-packaged plugin cannot be host-owned)"
+                )
+            })?;
         if let Some(handles) = &self.host_handles {
             loaded
                 .bind_host_handles(&handles.events, &handles.states)

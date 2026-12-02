@@ -459,6 +459,32 @@ to their listener's or child's grant.
 plugin opens UDP sockets itself (Iroh owns its own sockets and runtime, see
 Known gaps). Windows named pipes are not proxied either.
 
+## Prompts and runtime actions
+
+A frontend opens prompts and dispatches runtime actions only through the
+`PromptPort` and `ActionDispatchPort` its host minted for the current
+activation; there is no process-global prompt host. Keep them with
+`bmux_plugin::activation_ports::ActivationPorts` (bind in `activate`,
+`close` and `drained` in `deactivate`, read with `ports()`), or take them
+once with `activation_ports::take(cx.lifecycle())`.
+
+The same author code works bundled and as a dylib. In process the host
+offers the ports as activation capabilities. A dynamic library cannot
+receive live channels, so the loader serves the same ports as plug-rt
+activation services of the instance's scope (`ScopeServices`,
+`scope_service_open`), and the plugin's ports call them: a prompt's events
+and answer come back under a credit window, dropping the answer receiver
+cancels the prompt on the host, and the scope's teardown releases both
+ports.
+
+Only hosts that run frontends supply ports: an attachment, to the instances
+it keeps (every frontend-only plugin, and a dual-role plugin's frontend for
+a `host-instance` command, or the one component its dynamic library
+exports). An activation that binds ports is that kept instance. Work that awaits
+a prompt outlives the command
+that opened it, so such a command declares `host-instance` and its plugin
+declares a frontend role; a command-local instance gets no ports.
+
 ## Streaming service calls
 
 A BPDL operation with `emits T` streams: the provider gets a
@@ -602,12 +628,6 @@ component roles from the same package.
   its own UDP sockets and spawns onto the Tokio runtime of the image it runs
   in, which a dylib does not have. Proxied sockets do not help unless Iroh is
   given a custom transport; they stay `bundled_only`.
-- Attach frontends that prompt and dispatch actions (command palette,
-  prompted actions, finder) cannot load as dylibs: the attach host hands
-  them its `PromptPort` and `ActionDispatchPort` as in-process activation
-  capabilities, which are never serialized, so a dylib activation finds
-  none. Their code runs on plug-rt; they stay `bundled_only` until plug-rt
-  carries prompts and action dispatch across the boundary.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

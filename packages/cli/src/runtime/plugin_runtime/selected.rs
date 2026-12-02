@@ -729,12 +729,6 @@ impl ProductionPlugin {
         }
     }
 
-    /// Whether this instance is a dynamic library: native execution outside
-    /// this binary, which in-process activation values cannot reach.
-    pub(in crate::runtime) fn is_dynamic(&self) -> bool {
-        matches!(&self.backend, Backend::Scoped(execution) if !execution.is_in_process())
-    }
-
     /// Register a trusted host activation binder before this instance activates.
     pub(in crate::runtime) fn bind_activation_binder(
         &self,
