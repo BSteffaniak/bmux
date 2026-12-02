@@ -2188,11 +2188,11 @@ use super::render::{
 };
 use super::scrollback_modes::{cached_mode, set_cached_mode_debounced, set_runtime_mode};
 use super::state::{
-    AttachDirtyFlags, AttachDirtySource, AttachEventAction, AttachExitReason,
-    AttachInputHookCapture, AttachMouseFloatingDrag, AttachMouseResizeAxisDrag,
-    AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner, AttachScrollbackCursor,
-    AttachScrollbackPosition, AttachUiEffect, AttachUiMode, AttachUiReduction, AttachViewState,
-    PaneRenderBuffer, PaneScrollbackView, ScrollbackPin,
+    ATTACH_RESIZE_BURST_CADENCE, AttachDirtyFlags, AttachDirtySource, AttachEventAction,
+    AttachExitReason, AttachInputHookCapture, AttachMouseFloatingDrag, AttachMouseResizeAxisDrag,
+    AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner, AttachResizePacer,
+    AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect, AttachUiMode,
+    AttachUiReduction, AttachViewState, PaneRenderBuffer, PaneScrollbackView, ScrollbackPin,
 };
 use super::tui_surface::{buffer_render_ops, component_theme, surface_buffer};
 use crate::connection::CliAttachEndpointConnector;
@@ -5107,7 +5107,10 @@ async fn run_native_provider_session<T: AttachTerminal>(
         .map_err(|error| bmux_error::err!("attach provider viewport failed: {error}"))?;
     ensure_provider_ack("viewport", &ack)?;
 
+    let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
+    let mut deferred_event: Option<Event> = None;
     let ended = loop {
+        let resize_flush_deadline = resize_pacer.next_flush_deadline();
         switchy_async::select! {
             biased;
             event = session.next_event() => {
@@ -5152,7 +5155,43 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     break event_end;
                 }
             }
-            event = terminal.next_event() => {
+            // Armed only while a throttled resize burst has an unapplied trailing size.
+            () = async {
+                match resize_flush_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(pending) = resize_pacer.flush_if_due(Instant::now()) {
+                    command_sequence = command_sequence.saturating_add(1);
+                    let mut burst = ProviderInputBurst::default();
+                    if let Err(error) = apply_native_provider_resize(
+                        session,
+                        &mut controls,
+                        command_sequence,
+                        pending.cols,
+                        pending.rows,
+                        &mut burst,
+                    )
+                    .await
+                        && let Some(exit_reason) = native_provider_request_failure(&error)
+                    {
+                        break NativeSessionEnd::Finished(AttachRunOutcome {
+                            status_code: 0,
+                            exit_reason,
+                            resume: None,
+                            attached_session_id: None,
+                        });
+                    }
+                }
+            }
+            event = async {
+                if let Some(event) = deferred_event.take() {
+                    Ok(Some(event))
+                } else {
+                    terminal.next_event().await
+                }
+            } => {
                 // Input already waiting behind this event (keys typed while the last send was
                 // in flight, or a burst written at once) goes to the provider in one send, so a
                 // slow provider round trip is paid per burst rather than per key.
@@ -5162,6 +5201,72 @@ async fn run_native_provider_session<T: AttachTerminal>(
                 let mut exit = loop {
                     let Some(event) = next else {
                         break Some(AttachExitReason::Quit);
+                    };
+                    let now = Instant::now();
+                    let event = if let Event::Resize(mut columns, mut rows) = event {
+                        // Coalesce consecutive immediately-ready resizes before pacing.
+                        let mut stream_closed = false;
+                        for _ in 0..MAX_PROVIDER_INPUT_BURST {
+                            match switchy_async::future::FutureExt::now_or_never(
+                                terminal.next_event(),
+                            ) {
+                                Some(Ok(Some(Event::Resize(next_cols, next_rows)))) => {
+                                    columns = next_cols;
+                                    rows = next_rows;
+                                }
+                                Some(Ok(Some(other))) => {
+                                    deferred_event = Some(other);
+                                    break;
+                                }
+                                Some(Ok(None)) => {
+                                    stream_closed = true;
+                                    break;
+                                }
+                                Some(Err(error)) => return Err(error),
+                                None => break,
+                            }
+                        }
+                        if stream_closed {
+                            break Some(AttachExitReason::Quit);
+                        }
+                        let Some(ready) = resize_pacer.record_resize(
+                            columns,
+                            rows,
+                            TerminalGeometry {
+                                cols: columns,
+                                rows,
+                            },
+                            now,
+                        ) else {
+                            if let Some(other) = deferred_event.take() {
+                                next = Some(other);
+                                drained += 1;
+                                if drained >= MAX_PROVIDER_INPUT_BURST {
+                                    break None;
+                                }
+                                continue;
+                            }
+                            break None;
+                        };
+                        Event::Resize(ready.cols, ready.rows)
+                    } else {
+                        if let Some(pending) = resize_pacer.flush_now(now) {
+                            command_sequence = command_sequence.saturating_add(1);
+                            if let Err(error) = apply_native_provider_resize(
+                                session,
+                                &mut controls,
+                                command_sequence,
+                                pending.cols,
+                                pending.rows,
+                                &mut burst,
+                            )
+                            .await
+                                && let Some(exit_reason) = native_provider_request_failure(&error)
+                            {
+                                break Some(exit_reason);
+                            }
+                        }
+                        event
                     };
                     command_sequence = command_sequence.saturating_add(1);
                     match handle_native_provider_terminal_event(
@@ -5188,6 +5293,10 @@ async fn run_native_provider_session<T: AttachTerminal>(
                     drained += 1;
                     if burst.provider_changed || drained >= MAX_PROVIDER_INPUT_BURST {
                         break None;
+                    }
+                    if let Some(other) = deferred_event.take() {
+                        next = Some(other);
+                        continue;
                     }
                     match switchy_async::future::FutureExt::now_or_never(terminal.next_event()) {
                         Some(event) => next = event?,
@@ -5400,6 +5509,32 @@ fn focused_provider_stream_for_scene(
         .cloned()
 }
 
+async fn apply_native_provider_resize(
+    session: &mut dyn AttachSession,
+    controls: &mut AttachControlValidator,
+    command_sequence: u64,
+    columns: u16,
+    rows: u16,
+    burst: &mut ProviderInputBurst,
+) -> Result<()> {
+    settle_input_before_provider_change(session, burst).await?;
+    let viewport = AttachProviderViewport {
+        command_sequence,
+        columns,
+        rows,
+        pixel_width: None,
+        pixel_height: None,
+    };
+    controls
+        .validate_viewport(&viewport)
+        .map_err(bmux_error::Error::from)?;
+    let ack = session
+        .update_viewport(viewport)
+        .await
+        .map_err(bmux_error::Error::from)?;
+    ensure_provider_ack("viewport", &ack)
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // One event must share validated stream, scene, protocol, and control state.
 async fn handle_native_provider_terminal_event(
     session: &mut dyn AttachSession,
@@ -5416,22 +5551,8 @@ async fn handle_native_provider_terminal_event(
 ) -> Result<bool> {
     match event {
         Event::Resize(columns, rows) => {
-            settle_input_before_provider_change(session, burst).await?;
-            let viewport = AttachProviderViewport {
-                command_sequence,
-                columns,
-                rows,
-                pixel_width: None,
-                pixel_height: None,
-            };
-            controls
-                .validate_viewport(&viewport)
-                .map_err(bmux_error::Error::from)?;
-            let ack = session
-                .update_viewport(viewport)
-                .await
-                .map_err(bmux_error::Error::from)?;
-            ensure_provider_ack("viewport", &ack)?;
+            apply_native_provider_resize(session, controls, command_sequence, columns, rows, burst)
+                .await?;
         }
         Event::Paste(text) => {
             queue_native_provider_input(
@@ -6780,6 +6901,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // Each pass is one connection to the server: a lost one is reconnected in
     // place (see `reconnect`) and the attach loop resumes on the new one.
     'connection: loop {
+    let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
+    let mut deferred_host_event: Option<AttachHostEvent> = None;
     'attach_loop: loop {
         if view_state.prompt.discard_cancelled_scoped() {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
@@ -6798,6 +6921,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let output_backlogged = terminal.output_backlogged();
         let resync_due = view_state.link.resync_due();
         let status_expires = view_state.transient_status_until;
+        let resize_flush_deadline = resize_pacer.next_flush_deadline();
+        let mouse_resize_flush_deadline = attach_mouse_resize_drag_flush_deadline(&view_state);
         let capture_deadline = if observer_capture_pending {
             view_state
                 .observer
@@ -6807,6 +6932,68 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None
         };
         switchy_async::select! {
+            // Armed only while a throttled window resize burst has an unapplied trailing size.
+            () = async {
+                match resize_flush_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(pending) = resize_pacer.flush_if_due(SystemAttachClock.now()) {
+                    let terminal_event = AttachTerminalEvent::from_terminal(
+                        Event::Resize(pending.cols, pending.rows),
+                        pending.received_at,
+                        pending.geometry,
+                    );
+                    perf_window.record_wake(AttachWakeSource::Terminal);
+                    display_capture.record_resize(pending.cols, pending.rows);
+                    if let Some(control) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                        handle_attach_loop_event(
+                            AttachLoopEvent::Terminal(terminal_event),
+                            &mut client,
+                            &mut attach_input_processor,
+                            follow_target_id,
+                            Some(self_client_id),
+                            global,
+                            &attach_help_lines,
+                            &mut view_state,
+                            &mut display_capture,
+                            kernel_client_factory.as_ref(),
+                        )
+                        .await
+                    ) {
+                        match control {
+                            AttachLoopControl::Continue => {}
+                            AttachLoopControl::Break(reason) => {
+                                exit_reason = reason;
+                                break 'attach_loop;
+                            }
+                        }
+                    }
+                }
+            }
+            // Armed only while a throttled pane-border drag has an unapplied pending delta.
+            () = async {
+                match mouse_resize_flush_deadline {
+                    Some(deadline) => switchy_async::time::sleep_until(deadline.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = SystemAttachClock.now();
+                let effects = flush_pending_attach_mouse_resize_drag(&mut view_state, now);
+                if !effects.is_empty() {
+                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                        execute_attach_ui_effects(
+                            &mut client,
+                            &mut view_state,
+                            effects,
+                            kernel_client_factory.as_ref(),
+                            now,
+                        )
+                        .await
+                    );
+                }
+            }
             _ = producer_barrier_tick.tick() => {
                 let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
                     sync_input_producer_barriers(
@@ -6945,7 +7132,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             }
 
             // Terminal input (keyboard, mouse, resize) via async EventStream.
-            terminal_result = terminal.next_event(), if producer_fences.is_empty() => {
+            terminal_result = async {
+                if let Some(event) = deferred_host_event.take() {
+                    Ok(Some(event))
+                } else {
+                    terminal.next_event().await
+                }
+            }, if producer_fences.is_empty() => {
                 'host_input: {
                 let Some(result) = terminal_result? else {
                     // A closed output-only viewport is an explicit detach,
@@ -6995,6 +7188,38 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     event => event,
                 };
                 let result = match result {
+                    AttachHostEvent::Terminal(Event::Resize(mut cols, mut rows)) => {
+                        // Coalesce consecutive immediately-ready terminal resizes to the latest
+                        // geometry before pacing or issuing resize IPC.
+                        for _ in 0..256 {
+                            match switchy_async::future::FutureExt::now_or_never(
+                                terminal.next_event(),
+                            ) {
+                                Some(Ok(Some(AttachHostEvent::Terminal(Event::Resize(
+                                    next_cols,
+                                    next_rows,
+                                ))))) => {
+                                    cols = next_cols;
+                                    rows = next_rows;
+                                }
+                                Some(Ok(Some(other))) => {
+                                    deferred_host_event = Some(other);
+                                    break;
+                                }
+                                Some(Ok(None)) => {
+                                    exit_reason = if terminal.presentation_only() {
+                                        AttachExitReason::Detached
+                                    } else {
+                                        AttachExitReason::StreamClosed
+                                    };
+                                    break 'attach_loop;
+                                }
+                                Some(Err(error)) => return Err(error),
+                                None => break,
+                            }
+                        }
+                        Event::Resize(cols, rows)
+                    }
                     AttachHostEvent::Terminal(event) => event,
                     AttachHostEvent::Native(NativeAttachEvent::PasteFromClipboard) => {
                         let Some(event) = native_clipboard_paste(&mut view_state) else {
@@ -7014,6 +7239,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         if Some(viewport_generation) != terminal.viewport_generation() {
                             break 'host_input;
                         }
+                        resize_pacer.clear();
                         clear_native_preedit(&mut view_state);
                         view_state.mouse.last_position = None;
                         view_state.mouse.clear_pointer_gestures();
@@ -7077,8 +7303,48 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         event
                     }
                 };
+                let now = SystemAttachClock.now();
+                let geometry = terminal.geometry();
+                let (result, received_at, event_geometry) = if let Event::Resize(cols, rows) = result {
+                    let Some(ready) = resize_pacer.record_resize(cols, rows, geometry, now) else {
+                        break 'host_input;
+                    };
+                    (Event::Resize(ready.cols, ready.rows), ready.received_at, ready.geometry)
+                } else {
+                    if let Some(pending) = resize_pacer.flush_now(now) {
+                        let pending_event = AttachTerminalEvent::from_terminal(
+                            Event::Resize(pending.cols, pending.rows),
+                            pending.received_at,
+                            pending.geometry,
+                        );
+                        display_capture.record_resize(pending.cols, pending.rows);
+                        if let Some(AttachLoopControl::Break(reason)) = attach_try!(
+                            'attach_loop,
+                            view_state,
+                            exit_reason,
+                            AttachOp::Action,
+                            handle_attach_loop_event(
+                                AttachLoopEvent::Terminal(pending_event),
+                                &mut client,
+                                &mut attach_input_processor,
+                                follow_target_id,
+                                Some(self_client_id),
+                                global,
+                                &attach_help_lines,
+                                &mut view_state,
+                                &mut display_capture,
+                                kernel_client_factory.as_ref(),
+                            )
+                            .await
+                        ) {
+                            exit_reason = reason;
+                            break 'attach_loop;
+                        }
+                    }
+                    (result, now, geometry)
+                };
                 let terminal_event = AttachTerminalEvent::from_terminal(result,
-                    SystemAttachClock.now(), terminal.geometry());
+                    received_at, event_geometry);
                 perf_window.record_wake(AttachWakeSource::Terminal);
 
                 if let Some(TerminalInputEvent::Resize { cols, rows }) = &terminal_event.normalized {
@@ -7426,10 +7692,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
 
         // Admission has already revoked old pointer/output authority. Do not
         // fetch, compose, or synchronously deliver more old-geometry frames
-        // while the queued resize is waiting to update the producer. In
-        // particular, unrelated server damage must not delay resize recovery
-        // with repeated expensive rejected presentations.
-        if terminal.viewport_update_pending() {
+        // while a queued or burst-coalesced resize is waiting to update the
+        // producer. In particular, unrelated server damage must not delay
+        // resize recovery with repeated expensive rejected presentations.
+        if terminal.viewport_update_pending() || resize_pacer.has_pending() {
             // A deferred-capture deadline may already be due. Disarm it while
             // waiting for geometry so it cannot turn this gate into a busy loop.
             observer_capture_pending = false;
@@ -18396,7 +18662,8 @@ pub fn reduce_attach_mouse_resize_event(
                 return AttachUiReduction::consumed();
             }
             let throttle = Duration::from_millis(view_state.mouse.config.resize_drag_throttle_ms);
-            if !throttle.is_zero() && now.duration_since(drag.last_applied_at) < throttle {
+            if !throttle.is_zero() && now.saturating_duration_since(drag.last_applied_at) < throttle
+            {
                 view_state.mouse.resize_drag = Some(drag);
                 return AttachUiReduction::consumed();
             }
@@ -18429,6 +18696,42 @@ pub fn reduce_attach_mouse_resize_event(
             }
         }
     }
+}
+
+/// Returns the trailing-edge flush deadline for an active pane-border resize
+/// drag when a throttled delta is pending, or `None` when idle or up to date.
+#[must_use]
+pub fn attach_mouse_resize_drag_flush_deadline(view_state: &AttachViewState) -> Option<Instant> {
+    let drag = view_state.mouse.resize_drag.as_ref()?;
+    if !attach_mouse_resize_drag_has_pending_delta(drag) {
+        return None;
+    }
+    let throttle = Duration::from_millis(view_state.mouse.config.resize_drag_throttle_ms);
+    Some(drag.last_applied_at + throttle)
+}
+
+/// Flushes any throttled pending pane-border resize delta once the throttle
+/// window has elapsed by `now`.
+pub fn flush_pending_attach_mouse_resize_drag(
+    view_state: &mut AttachViewState,
+    now: Instant,
+) -> Vec<AttachUiEffect> {
+    let Some(mut drag) = view_state.mouse.resize_drag else {
+        return Vec::new();
+    };
+    if !attach_mouse_resize_drag_has_pending_delta(&drag) {
+        return Vec::new();
+    }
+    let throttle = Duration::from_millis(view_state.mouse.config.resize_drag_throttle_ms);
+    if !throttle.is_zero() && now.saturating_duration_since(drag.last_applied_at) < throttle {
+        return Vec::new();
+    }
+    let effects = resize_effects_for_drag_delta(&mut drag);
+    if !effects.is_empty() {
+        drag.last_applied_at = now;
+    }
+    view_state.mouse.resize_drag = Some(drag);
+    effects
 }
 
 fn attach_mouse_resize_drag_has_pending_delta(drag: &AttachMouseResizeDrag) -> bool {
@@ -27964,6 +28267,333 @@ mod tests {
         assert!(attach_mouse_resize_drag_has_pending_delta(&drag));
         drag.last_column = drag.latest_column;
         assert!(!attach_mouse_resize_drag_has_pending_delta(&drag));
+    }
+
+    #[test]
+    fn resize_pacer_applies_isolated_resize_immediately_with_no_deadline() {
+        let mut pacer = AttachResizePacer::new(Duration::from_millis(16));
+        let t0 = Instant::now();
+        let first = pacer
+            .record_resize(
+                100,
+                30,
+                TerminalGeometry {
+                    cols: 100,
+                    rows: 30,
+                },
+                t0,
+            )
+            .expect("isolated first resize must apply immediately");
+        assert_eq!(first.cols, 100);
+        assert_eq!(first.rows, 30);
+        assert!(!pacer.has_pending());
+        assert_eq!(pacer.next_flush_deadline(), None);
+
+        // Another isolated resize after cadence also applies immediately.
+        let t1 = t0 + Duration::from_millis(50);
+        let second = pacer
+            .record_resize(
+                120,
+                40,
+                TerminalGeometry {
+                    cols: 120,
+                    rows: 40,
+                },
+                t1,
+            )
+            .expect("isolated resize after cadence must apply immediately");
+        assert_eq!(second.cols, 120);
+        assert_eq!(second.rows, 40);
+        assert!(!pacer.has_pending());
+        assert_eq!(pacer.next_flush_deadline(), None);
+    }
+
+    #[test]
+    fn resize_pacer_coalesces_burst_to_latest_and_flushes_on_trailing_edge() {
+        let cadence = Duration::from_millis(16);
+        let mut pacer = AttachResizePacer::new(cadence);
+        let t0 = Instant::now();
+
+        // First resize in burst applies immediately.
+        let first = pacer
+            .record_resize(
+                101,
+                30,
+                TerminalGeometry {
+                    cols: 101,
+                    rows: 30,
+                },
+                t0,
+            )
+            .expect("first resize applies immediately");
+        assert_eq!((first.cols, first.rows), (101, 30));
+
+        // Rapid 200 Hz drag burst within 16ms window coalesces to latest size.
+        for (offset_ms, cols) in [(5, 102), (10, 103), (15, 104)] {
+            assert!(
+                pacer
+                    .record_resize(
+                        cols,
+                        30,
+                        TerminalGeometry { cols, rows: 30 },
+                        t0 + Duration::from_millis(offset_ms),
+                    )
+                    .is_none(),
+                "intermediate resize at +{offset_ms}ms should coalesce"
+            );
+            assert!(pacer.has_pending());
+            assert_eq!(pacer.next_flush_deadline(), Some(t0 + cadence));
+        }
+
+        // Before deadline, flush_if_due returns None.
+        assert!(pacer.flush_if_due(t0 + Duration::from_millis(15)).is_none());
+
+        // At deadline, trailing-edge flush applies exact latest size (104, 30).
+        let flushed = pacer
+            .flush_if_due(t0 + cadence)
+            .expect("trailing-edge flush must fire at deadline");
+        assert_eq!((flushed.cols, flushed.rows), (104, 30));
+        assert_eq!(
+            flushed.geometry,
+            TerminalGeometry {
+                cols: 104,
+                rows: 30
+            }
+        );
+        assert!(!pacer.has_pending());
+        assert_eq!(pacer.next_flush_deadline(), None);
+
+        // Final burst event after flush settles on next trailing edge.
+        assert!(
+            pacer
+                .record_resize(
+                    108,
+                    32,
+                    TerminalGeometry {
+                        cols: 108,
+                        rows: 32
+                    },
+                    t0 + Duration::from_millis(20),
+                )
+                .is_none()
+        );
+        let settled = pacer
+            .flush_if_due(t0 + Duration::from_millis(32))
+            .expect("final trailing-edge flush must apply exact settled geometry");
+        assert_eq!((settled.cols, settled.rows), (108, 32));
+        assert!(!pacer.has_pending());
+    }
+
+    #[test]
+    fn resize_pacer_flush_now_drains_pending_before_non_resize_input() {
+        let mut pacer = AttachResizePacer::new(Duration::from_millis(16));
+        let t0 = Instant::now();
+        assert!(
+            pacer
+                .record_resize(
+                    100,
+                    30,
+                    TerminalGeometry {
+                        cols: 100,
+                        rows: 30
+                    },
+                    t0
+                )
+                .is_some()
+        );
+        assert!(
+            pacer
+                .record_resize(
+                    115,
+                    35,
+                    TerminalGeometry {
+                        cols: 115,
+                        rows: 35
+                    },
+                    t0 + Duration::from_millis(4),
+                )
+                .is_none()
+        );
+        let flushed = pacer
+            .flush_now(t0 + Duration::from_millis(6))
+            .expect("flush_now must drain pending resize immediately");
+        assert_eq!((flushed.cols, flushed.rows), (115, 35));
+        assert!(!pacer.has_pending());
+        assert_eq!(pacer.next_flush_deadline(), None);
+    }
+
+    #[test]
+    fn mouse_resize_drag_trailing_edge_flush_applies_throttled_delta_after_throttle() {
+        let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: Uuid::new_v4(),
+            context_id: None,
+            can_write: true,
+        });
+        view_state.mouse.config.resize_borders = true;
+        view_state.mouse.config.resize_drag_throttle_ms = 32;
+
+        let left_pane = Uuid::new_v4();
+        let right_pane = Uuid::new_v4();
+        let t0 = Instant::now();
+        view_state.mouse.resize_drag = Some(AttachMouseResizeDrag {
+            horizontal: Some(AttachMouseResizeAxisDrag {
+                positive_target_pane_id: left_pane,
+                positive_direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Right,
+                negative_target_pane_id: right_pane,
+                negative_direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Left,
+            }),
+            vertical: None,
+            last_column: 10,
+            last_row: 4,
+            latest_column: 10,
+            latest_row: 4,
+            last_applied_at: t0.checked_sub(Duration::from_millis(32)).unwrap_or(t0),
+        });
+        assert_eq!(attach_mouse_resize_drag_flush_deadline(&view_state), None);
+
+        // First drag applies immediately.
+        let drag1 = reduce_attach_mouse_resize_event(
+            &mut view_state,
+            TerminalMouseEvent {
+                phase: TerminalMousePhase::Drag,
+                button: Some(TerminalMouseButton::Left),
+                col: 12,
+                row: 4,
+                modifiers: TerminalModifiers::default(),
+            },
+            t0,
+        );
+        assert_eq!(
+            drag1.effects,
+            vec![AttachUiEffect::Resize {
+                pane_id: left_pane,
+                direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Right,
+                cells: 2,
+            }]
+        );
+        assert_eq!(attach_mouse_resize_drag_flush_deadline(&view_state), None);
+
+        // Rapid follow-up drags within 32ms throttle are suppressed, arming the trailing-edge deadline.
+        let drag2 = reduce_attach_mouse_resize_event(
+            &mut view_state,
+            TerminalMouseEvent {
+                phase: TerminalMousePhase::Drag,
+                button: Some(TerminalMouseButton::Left),
+                col: 15,
+                row: 4,
+                modifiers: TerminalModifiers::default(),
+            },
+            t0 + Duration::from_millis(10),
+        );
+        assert!(drag2.consumed);
+        assert_eq!(drag2.effects, Vec::<AttachUiEffect>::new());
+        assert_eq!(
+            attach_mouse_resize_drag_flush_deadline(&view_state),
+            Some(t0 + Duration::from_millis(32))
+        );
+
+        // Before throttle expires, flush yields nothing.
+        assert_eq!(
+            flush_pending_attach_mouse_resize_drag(&mut view_state, t0 + Duration::from_millis(20)),
+            Vec::<AttachUiEffect>::new()
+        );
+
+        // Once throttle expires, trailing-edge flush applies the exact remaining 3-cell delta.
+        let flushed =
+            flush_pending_attach_mouse_resize_drag(&mut view_state, t0 + Duration::from_millis(32));
+        assert_eq!(
+            flushed,
+            vec![AttachUiEffect::Resize {
+                pane_id: left_pane,
+                direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Right,
+                cells: 3,
+            }]
+        );
+        assert_eq!(attach_mouse_resize_drag_flush_deadline(&view_state), None);
+
+        // Subsequent mouse-up at same position emits no duplicate resize.
+        let up = reduce_attach_mouse_resize_event(
+            &mut view_state,
+            TerminalMouseEvent {
+                phase: TerminalMousePhase::Up,
+                button: Some(TerminalMouseButton::Left),
+                col: 15,
+                row: 4,
+                modifiers: TerminalModifiers::default(),
+            },
+            t0 + Duration::from_millis(40),
+        );
+        assert!(up.consumed);
+        assert_eq!(up.effects, Vec::<AttachUiEffect>::new());
+        assert!(view_state.mouse.resize_drag.is_none());
+    }
+
+    #[test]
+    fn mouse_resize_drag_mouse_up_flushes_throttled_delta_immediately_without_waiting() {
+        let mut view_state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: Uuid::new_v4(),
+            context_id: None,
+            can_write: true,
+        });
+        view_state.mouse.config.resize_borders = true;
+        view_state.mouse.config.resize_drag_throttle_ms = 32;
+
+        let left_pane = Uuid::new_v4();
+        let right_pane = Uuid::new_v4();
+        let t0 = Instant::now();
+        view_state.mouse.resize_drag = Some(AttachMouseResizeDrag {
+            horizontal: Some(AttachMouseResizeAxisDrag {
+                positive_target_pane_id: left_pane,
+                positive_direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Right,
+                negative_target_pane_id: right_pane,
+                negative_direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Left,
+            }),
+            vertical: None,
+            last_column: 10,
+            last_row: 4,
+            latest_column: 10,
+            latest_row: 4,
+            last_applied_at: t0,
+        });
+
+        // Drag within throttle is suppressed.
+        let drag = reduce_attach_mouse_resize_event(
+            &mut view_state,
+            TerminalMouseEvent {
+                phase: TerminalMousePhase::Drag,
+                button: Some(TerminalMouseButton::Left),
+                col: 13,
+                row: 4,
+                modifiers: TerminalModifiers::default(),
+            },
+            t0 + Duration::from_millis(5),
+        );
+        assert_eq!(drag.effects, Vec::<AttachUiEffect>::new());
+        assert!(attach_mouse_resize_drag_flush_deadline(&view_state).is_some());
+
+        // Mouse-up 3ms later (still within throttle) flushes exact final position immediately.
+        let up = reduce_attach_mouse_resize_event(
+            &mut view_state,
+            TerminalMouseEvent {
+                phase: TerminalMousePhase::Up,
+                button: Some(TerminalMouseButton::Left),
+                col: 14,
+                row: 4,
+                modifiers: TerminalModifiers::default(),
+            },
+            t0 + Duration::from_millis(8),
+        );
+        assert!(up.consumed);
+        assert_eq!(
+            up.effects,
+            vec![AttachUiEffect::Resize {
+                pane_id: left_pane,
+                direction: bmux_tabs_plugin_api::tabs_commands::PaneResizeDirection::Right,
+                cells: 4,
+            }]
+        );
+        assert!(view_state.mouse.resize_drag.is_none());
+        assert_eq!(attach_mouse_resize_drag_flush_deadline(&view_state), None);
     }
 
     #[test]

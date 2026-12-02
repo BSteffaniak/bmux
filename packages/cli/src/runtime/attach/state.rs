@@ -1042,6 +1042,111 @@ pub struct AttachMouseResizeAxisDrag {
     pub negative_direction: PaneResizeDirection,
 }
 
+/// Minimum interval between applied window resizes during a continuous resize
+/// burst (~60 Hz). An isolated resize applies immediately with zero added
+/// latency; subsequent resizes within the cadence window coalesce to the latest
+/// geometry and flush on the trailing edge.
+pub const ATTACH_RESIZE_BURST_CADENCE: Duration = Duration::from_millis(16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingAttachResize {
+    pub cols: u16,
+    pub rows: u16,
+    pub geometry: super::input::TerminalGeometry,
+    pub received_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachResizePacer {
+    cadence: Duration,
+    last_applied_at: Option<Instant>,
+    pending: Option<PendingAttachResize>,
+}
+
+impl AttachResizePacer {
+    #[must_use]
+    pub const fn new(cadence: Duration) -> Self {
+        Self {
+            cadence,
+            last_applied_at: None,
+            pending: None,
+        }
+    }
+
+    /// Record an incoming resize event at `now`.
+    ///
+    /// Returns `Some(resize)` immediately when no cadence window is active
+    /// (first resize or after at least `cadence` has elapsed since the last
+    /// applied resize), guaranteeing zero added latency for isolated resizes.
+    /// Otherwise coalesces into the pending slot (keeping only the latest
+    /// geometry) and returns `None` until [`Self::flush_if_due`] or
+    /// [`Self::flush_now`] drains it.
+    pub fn record_resize(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        geometry: super::input::TerminalGeometry,
+        now: Instant,
+    ) -> Option<PendingAttachResize> {
+        let resize = PendingAttachResize {
+            cols,
+            rows,
+            geometry,
+            received_at: now,
+        };
+        let due = self.cadence.is_zero()
+            || self
+                .last_applied_at
+                .is_none_or(|last| now.saturating_duration_since(last) >= self.cadence);
+        if due {
+            self.pending = None;
+            self.last_applied_at = Some(now);
+            Some(resize)
+        } else {
+            self.pending = Some(resize);
+            None
+        }
+    }
+
+    /// Deadline when a pending coalesced resize should flush, or `None` when
+    /// idle (no pending resize).
+    #[must_use]
+    pub fn next_flush_deadline(&self) -> Option<Instant> {
+        let pending = self.pending.as_ref()?;
+        Some(
+            self.last_applied_at
+                .map_or(pending.received_at, |last| last + self.cadence),
+        )
+    }
+
+    #[must_use]
+    pub const fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Flush the pending resize if the cadence window has elapsed by `now`.
+    pub fn flush_if_due(&mut self, now: Instant) -> Option<PendingAttachResize> {
+        let deadline = self.next_flush_deadline()?;
+        if now < deadline {
+            return None;
+        }
+        self.flush_now(now)
+    }
+
+    /// Immediately flush any pending resize (e.g., before processing
+    /// non-resize input that depends on current viewport geometry).
+    pub fn flush_now(&mut self, now: Instant) -> Option<PendingAttachResize> {
+        let pending = self.pending.take()?;
+        self.last_applied_at = Some(now);
+        Some(pending)
+    }
+
+    /// Discard any pending resize (e.g., on native viewport suspend).
+    pub const fn clear(&mut self) {
+        self.pending = None;
+    }
+}
+
 impl AttachViewState {
     /// Bind the explicitly authorized observer to this view, never a global registry.
     pub fn set_observer(&mut self, publisher: super::observer::AttachObserverPublisher) {
