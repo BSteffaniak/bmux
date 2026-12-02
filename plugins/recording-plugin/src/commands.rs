@@ -797,11 +797,10 @@ fn run_cut(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> 
     let export_fps = args.u32_option("export-fps")?;
     let name = normalize_recording_name(args.option("name").as_deref())?;
     let without_input = args.has_flag("without-input");
-    let completed_job =
-        queue_cut_generated_and_wait(context, window, name, export_fps, without_input)?;
-    let recording_path = completed_job.recording_path.as_deref().unwrap_or("-");
-    let export_path = completed_job.export_output_path.as_deref();
-    match completed_job.status {
+    let job = queue_cut_generated_and_wait(context, window, name, export_fps, without_input)?;
+    let recording_path = job.recording_path.as_deref().unwrap_or("-");
+    let export_path = job.export_output_path.as_deref();
+    match job.status {
         recording_types::RecordingJobStatus::Completed => {
             if let Some(output) = export_path {
                 println!("recording GIF exported: {output}");
@@ -809,20 +808,26 @@ fn run_cut(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> 
             println!("recording cut created: {recording_path}");
             Ok(0)
         }
-        recording_types::RecordingJobStatus::Failed if completed_job.recording_id.is_some() => {
-            let reason = completed_job
-                .error
-                .as_deref()
-                .unwrap_or("recording export failed");
+        recording_types::RecordingJobStatus::Failed if job.recording_id.is_some() => {
+            let reason = job.error.as_deref().unwrap_or("recording export failed");
             eprintln!("bmux warning: recording cut created but export failed: {reason}");
             println!("recording cut created: {recording_path}");
             Ok(0)
         }
         recording_types::RecordingJobStatus::Failed => {
-            let reason = completed_job
+            let reason = job
                 .error
                 .unwrap_or_else(|| "recording cut failed".to_string());
             Err(bmux_error::Error::msg(reason))
+        }
+        _ if job.recording_id.is_some() => {
+            println!("recording cut created: {recording_path}");
+            if let Some(output) = export_path {
+                println!("recording GIF export continues in the background: {output}");
+            } else {
+                println!("recording GIF export continues in the background");
+            }
+            Ok(0)
         }
         other => Err(bmux_error::err!(
             "recording cut job ended unexpectedly with status {other:?}"
@@ -859,7 +864,7 @@ fn queue_cut_generated_and_wait(
     without_input: bool,
 ) -> Result<recording_types::RecordingJob> {
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let mut last_job = bmux_plugin::block_on_typed_dispatch(recording_commands::client::queue_cut(
+    let job = bmux_plugin::block_on_typed_dispatch(recording_commands::client::queue_cut(
         &mut client,
         window.last_seconds,
         name,
@@ -869,22 +874,65 @@ fn queue_cut_generated_and_wait(
         Some(without_input),
     ))
     .map_err(|error| bmux_error::err!("recording queue-cut dispatch failed: {error}"))?;
-    println!("recording cut queued: {}", last_job.id);
-    while !matches!(
-        last_job.status,
-        recording_types::RecordingJobStatus::Completed
-            | recording_types::RecordingJobStatus::Failed
-    ) {
-        std::thread::sleep(Duration::from_millis(100));
-        let job_id = last_job.id;
-        last_job = bmux_plugin::block_on_typed_dispatch(recording_state::client::job_status(
+    println!("recording cut queued: {}", job.id);
+    wait_for_cut_job(job, CUT_POLL_INTERVAL, CUT_WAIT_TIMEOUT, |job_id| {
+        bmux_plugin::block_on_typed_dispatch(recording_state::client::job_status(
             &mut client,
             job_id,
         ))
-        .map_err(|error| bmux_error::err!("recording job-status dispatch failed: {error}"))?
-        .ok_or_else(|| bmux_error::err!("recording job disappeared: {job_id}"))?;
+        .map_err(|error| bmux_error::err!("recording job-status dispatch failed: {error}"))
+    })
+}
+
+/// Interval between `recording cut` job-status polls.
+const CUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Upper bound on how long `recording cut` waits for the recording to be created.
+///
+/// Only the cut itself is awaited; an auto-export keeps running on the server after
+/// the command returns.
+const CUT_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Whether the CLI has what it needs from a cut job.
+///
+/// The cut is done once the job carries its recording or reaches a terminal status.
+/// GIF auto-export runs afterwards on the server and can take far longer than the
+/// cut, so the command reports the recording instead of blocking on the export.
+const fn cut_job_settled(job: &recording_types::RecordingJob) -> bool {
+    job.recording_id.is_some()
+        || matches!(
+            job.status,
+            recording_types::RecordingJobStatus::Completed
+                | recording_types::RecordingJobStatus::Failed
+        )
+}
+
+/// Poll `fetch` until the cut job settles, failing explicitly if the job disappears
+/// or `timeout` elapses first.
+fn wait_for_cut_job(
+    mut job: recording_types::RecordingJob,
+    poll_interval: Duration,
+    timeout: Duration,
+    mut fetch: impl FnMut(Uuid) -> Result<Option<recording_types::RecordingJob>>,
+) -> Result<recording_types::RecordingJob> {
+    let started = std::time::Instant::now();
+    while !cut_job_settled(&job) {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            bmux_error::bail!(
+                "timed out after {}s waiting for recording cut job {} (last status {:?}); \
+                 it may still finish on the server, see `bmux recording list`",
+                timeout.as_secs(),
+                job.id,
+                job.status
+            );
+        }
+        std::thread::sleep(poll_interval.min(timeout.saturating_sub(elapsed)));
+        let job_id = job.id;
+        job = fetch(job_id)?
+            .ok_or_else(|| bmux_error::err!("recording job disappeared: {job_id}"))?;
     }
-    Ok(last_job)
+    Ok(job)
 }
 
 fn run_prune(
@@ -1922,4 +1970,117 @@ fn expected_output_bytes(events: &[RecordingEventEnvelope], min_mono_ns: Option<
         }
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use recording_types::{RecordingJob, RecordingJobKind, RecordingJobStatus};
+
+    fn job(id: Uuid, status: RecordingJobStatus) -> RecordingJob {
+        RecordingJob {
+            id,
+            kind: RecordingJobKind::Cut,
+            status,
+            recording_id: None,
+            recording_path: None,
+            export_output_path: None,
+            error: None,
+        }
+    }
+
+    fn with_recording(mut job: RecordingJob) -> RecordingJob {
+        job.recording_id = Some(Uuid::new_v4());
+        job.recording_path = Some("/recordings/cut".to_string());
+        job
+    }
+
+    #[test]
+    fn cut_wait_returns_once_recording_exists_while_export_keeps_running() {
+        let id = Uuid::new_v4();
+        let mut server = vec![
+            job(id, RecordingJobStatus::Cutting),
+            with_recording(job(id, RecordingJobStatus::CutCompleted)),
+        ]
+        .into_iter();
+        let mut polls = 0;
+        let settled = wait_for_cut_job(
+            job(id, RecordingJobStatus::Queued),
+            Duration::ZERO,
+            Duration::from_secs(5),
+            |job_id| {
+                assert_eq!(job_id, id);
+                polls += 1;
+                // After the cut the server reports the export as running indefinitely.
+                Ok(Some(server.next().unwrap_or_else(|| {
+                    let mut exporting = with_recording(job(id, RecordingJobStatus::Exporting));
+                    exporting.export_output_path = Some("/gifs/cut.gif".to_string());
+                    exporting
+                })))
+            },
+        )
+        .expect("cut wait should settle on the created recording");
+        assert_eq!(settled.status, RecordingJobStatus::CutCompleted);
+        assert!(settled.recording_id.is_some());
+        assert_eq!(polls, 2);
+    }
+
+    #[test]
+    fn cut_wait_settles_when_first_observed_status_is_exporting() {
+        let id = Uuid::new_v4();
+        let settled = wait_for_cut_job(
+            job(id, RecordingJobStatus::Queued),
+            Duration::ZERO,
+            Duration::from_secs(5),
+            |_| Ok(Some(with_recording(job(id, RecordingJobStatus::Exporting)))),
+        )
+        .expect("an exporting job already has its recording");
+        assert_eq!(settled.status, RecordingJobStatus::Exporting);
+    }
+
+    #[test]
+    fn cut_wait_reports_cut_failure() {
+        let id = Uuid::new_v4();
+        let settled = wait_for_cut_job(
+            job(id, RecordingJobStatus::Queued),
+            Duration::ZERO,
+            Duration::from_secs(5),
+            |_| {
+                let mut failed = job(id, RecordingJobStatus::Failed);
+                failed.error = Some("no rolling data".to_string());
+                Ok(Some(failed))
+            },
+        )
+        .expect("a failed job is settled");
+        assert_eq!(settled.status, RecordingJobStatus::Failed);
+        assert!(settled.recording_id.is_none());
+    }
+
+    #[test]
+    fn cut_wait_times_out_instead_of_polling_forever() {
+        let id = Uuid::new_v4();
+        let error = wait_for_cut_job(
+            job(id, RecordingJobStatus::Queued),
+            Duration::from_millis(1),
+            Duration::from_millis(20),
+            |_| Ok(Some(job(id, RecordingJobStatus::Cutting))),
+        )
+        .expect_err("a cut that never produces a recording must time out");
+        let message = error.to_string();
+        assert!(message.contains("timed out"), "{message}");
+        assert!(message.contains(&id.to_string()), "{message}");
+    }
+
+    #[test]
+    fn cut_wait_fails_when_job_disappears() {
+        let id = Uuid::new_v4();
+        let error = wait_for_cut_job(
+            job(id, RecordingJobStatus::Queued),
+            Duration::ZERO,
+            Duration::from_secs(5),
+            |_| Ok(None),
+        )
+        .expect_err("a vanished job is an explicit failure");
+        assert!(error.to_string().contains("disappeared"), "{error}");
+    }
 }
