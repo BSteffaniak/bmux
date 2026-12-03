@@ -173,6 +173,7 @@ impl PermissionsPlugin {
             "permissions-state" => permissions_state::v1::dispatch(self, call, context).await,
             "permissions-commands" => permissions_commands::v1::dispatch(self, call, context).await,
             "remote-role-commands" => remote_role_commands::v1::dispatch(self, call, context).await,
+            "peer-role-commands" => peer_role_commands::v1::dispatch(self, call, context).await,
             "remote-role-state" => remote_role_state::v1::dispatch(self, call, context).await,
             "session-policy-state" => session_policy_state::v1::dispatch(self, call, context).await,
             "session-policy-commands" => {
@@ -1879,4 +1880,146 @@ fn remote_roles_may_select_their_own_view_but_view_only_never_writes() {
     assert!(evaluate_remote_role_action("writer", "pane.resize").allowed);
     // Local observers keep their session policy.
     assert!(!evaluate_role_action("observer", "session.select").allowed);
+}
+
+#[switchy_async::test]
+async fn peer_grants_come_only_from_host_plugins_and_never_override_the_owner() {
+    use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
+    use bmux_plugin::StreamOrigin;
+    use bmux_plugin_sdk::RouteAccess;
+    let origin = Arc::new(Mutex::new(StreamOrigin::HostInternal));
+    let router = install_authorization_router(Arc::clone(&origin));
+    let plugin = PermissionsPlugin::default();
+    let authorizer = plugin.remote.authorizer();
+    let data_dir = service_test_data_dir();
+    let peer = Uuid::new_v4();
+    let owned = Uuid::new_v4();
+    let call = |operation: &str, principal_id: Uuid| {
+        let payload = if operation == "grant-peer-role" {
+            encode_service_message(
+                &bmux_permissions_plugin_api::peer_role_commands::client::GrantPeerRoleRequest {
+                    principal_id,
+                },
+            )
+        } else {
+            encode_service_message(
+                &bmux_permissions_plugin_api::peer_role_commands::client::ClearPeerRoleRequest {
+                    principal_id,
+                },
+            )
+        }
+        .unwrap();
+        service_test_context(
+            &router,
+            "peer-role-commands",
+            operation,
+            payload,
+            "bmux.permissions.write",
+            ServiceKind::Command,
+            &data_dir,
+        )
+    };
+    let set_owner = |principal_id: Uuid, role: RemoteRole| {
+        service_test_context(
+            &router,
+            "remote-role-commands",
+            "set-remote-role",
+            encode_service_message(
+                &bmux_permissions_plugin_api::remote_role_commands::client::SetRemoteRoleRequest {
+                    principal_id,
+                    role,
+                },
+            )
+            .unwrap(),
+            "bmux.permissions.write",
+            ServiceKind::Command,
+            &data_dir,
+        )
+    };
+
+    // A remote stream can never grant.
+    *origin.lock().unwrap() = StreamOrigin::Admitted {
+        subject_id: peer,
+        connection_id: Uuid::new_v4(),
+    };
+    assert!(
+        plugin
+            .serve(&call("grant-peer-role", peer))
+            .await
+            .error
+            .is_some()
+    );
+    assert!(!authorizer.allows(peer, RouteAccess::Observe));
+
+    // A host plugin grants the full role and clears it again.
+    *origin.lock().unwrap() = StreamOrigin::HostInternal;
+    assert!(
+        plugin
+            .serve(&call("grant-peer-role", peer))
+            .await
+            .error
+            .is_none()
+    );
+    assert!(authorizer.allows(peer, RouteAccess::Manage));
+    assert!(
+        plugin
+            .serve(&call("clear-peer-role", peer))
+            .await
+            .error
+            .is_none()
+    );
+    assert!(!authorizer.allows(peer, RouteAccess::Observe));
+
+    // The owner's role is neither replaced by a peer grant nor cleared by a peer clear.
+    *origin.lock().unwrap() = StreamOrigin::Local;
+    assert!(
+        plugin
+            .serve(&set_owner(owned, RemoteRole::ViewOnly))
+            .await
+            .error
+            .is_none()
+    );
+    *origin.lock().unwrap() = StreamOrigin::HostInternal;
+    assert!(
+        plugin
+            .serve(&call("grant-peer-role", owned))
+            .await
+            .error
+            .is_none()
+    );
+    assert!(!authorizer.allows(owned, RouteAccess::Input));
+    assert!(
+        plugin
+            .serve(&call("clear-peer-role", owned))
+            .await
+            .error
+            .is_none()
+    );
+    assert!(authorizer.allows(owned, RouteAccess::Observe));
+
+    // An owner decision about a peer makes the role the owner's.
+    assert!(
+        plugin
+            .serve(&call("grant-peer-role", peer))
+            .await
+            .error
+            .is_none()
+    );
+    *origin.lock().unwrap() = StreamOrigin::Local;
+    assert!(
+        plugin
+            .serve(&set_owner(peer, RemoteRole::ViewOnly))
+            .await
+            .error
+            .is_none()
+    );
+    *origin.lock().unwrap() = StreamOrigin::HostInternal;
+    assert!(
+        plugin
+            .serve(&call("clear-peer-role", peer))
+            .await
+            .error
+            .is_none()
+    );
+    assert!(authorizer.allows(peer, RouteAccess::Observe));
 }

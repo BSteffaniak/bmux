@@ -31,8 +31,8 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, TypedDispatchClient};
 use declaration::provides::{
-    permissions_commands, permissions_state, remote_role_commands, remote_role_state,
-    session_policy_commands, session_policy_state,
+    peer_role_commands, permissions_commands, permissions_state, remote_role_commands,
+    remote_role_state, session_policy_commands, session_policy_state,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -169,6 +169,7 @@ impl Plugin for PermissionsPlugin {
         d.provide::<dyn permissions_state::v1::PermissionsState>()
             .provide::<dyn permissions_commands::v1::PermissionsCommands>()
             .provide::<dyn remote_role_commands::v1::RemoteRoleCommands>()
+            .provide::<dyn peer_role_commands::v1::PeerRoleCommands>()
             .provide::<dyn remote_role_state::v1::RemoteRoleState>()
             .provide::<dyn session_policy_state::v1::SessionPolicyState>()
             .provide::<dyn session_policy_commands::v1::SessionPolicyCommands>()
@@ -301,6 +302,46 @@ impl remote_role_commands::v1::RemoteRoleCommands for PermissionsPlugin {
     ) -> author::Result<RemoteRoleAck> {
         self.change_remote_role(cx, "clear-remote-role", principal_id, None)
             .await
+    }
+}
+
+impl peer_role_commands::v1::PeerRoleCommands for PermissionsPlugin {
+    async fn grant_peer_role(
+        &self,
+        cx: &Call,
+        principal_id: Uuid,
+    ) -> author::Result<RemoteRoleAck> {
+        let host = cx.require_host("grant-peer-role")?;
+        require_local_or_internal(host)
+            .await
+            .map_err(author::Error::failed)?;
+        let remote = Arc::clone(&self.remote);
+        on_host(host, "permissions-grant-peer-role", move |host| {
+            remote.grant_peer(host, principal_id)
+        })
+        .await
+        .and_then(|result| result)
+        .map_err(author::Error::failed)?;
+        Ok(RemoteRoleAck { ok: true })
+    }
+
+    async fn clear_peer_role(
+        &self,
+        cx: &Call,
+        principal_id: Uuid,
+    ) -> author::Result<RemoteRoleAck> {
+        let host = cx.require_host("clear-peer-role")?;
+        require_local_or_internal(host)
+            .await
+            .map_err(author::Error::failed)?;
+        let remote = Arc::clone(&self.remote);
+        on_host(host, "permissions-clear-peer-role", move |host| {
+            remote.clear_peer(host, principal_id)
+        })
+        .await
+        .and_then(|result| result)
+        .map_err(author::Error::failed)?;
+        Ok(RemoteRoleAck { ok: true })
     }
 }
 
@@ -729,6 +770,18 @@ async fn caller_provenance(host: &impl Host) -> Result<bmux_plugin::StreamOrigin
     })
     .await?
     .map_err(|error| format!("trusted provenance unavailable: {error}"))
+}
+
+/// The local owner or this host's own plugins; never a remote stream.
+async fn require_local_or_internal(host: &impl Host) -> Result<(), String> {
+    if matches!(
+        caller_provenance(host).await?,
+        bmux_plugin::StreamOrigin::Local | bmux_plugin::StreamOrigin::HostInternal
+    ) {
+        Ok(())
+    } else {
+        Err("peer grants require the local owner or a host plugin".into())
+    }
 }
 
 async fn require_local_owner(host: &impl Host) -> Result<(), String> {

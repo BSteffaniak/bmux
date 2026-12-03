@@ -49,6 +49,17 @@ interface remote-role-commands {
     command clear-remote-role(principal-id: uuid) -> remote-role-types.remote-role-ack;
 }
 
+// Full-role grants for peers another local authority vouches for (cluster
+// membership, through bmux.connections peer admission). In-process plugins
+// and the local owner may call these; a remote stream never can. A grant
+// never replaces a role the owner set, and a clear removes only a peer grant.
+@capability(PERMISSIONS_WRITE)
+@access(owner-local)
+interface peer-role-commands {
+    command grant-peer-role(principal-id: uuid) -> remote-role-types.remote-role-ack;
+    command clear-peer-role(principal-id: uuid) -> remote-role-types.remote-role-ack;
+}
+
 @capability(PERMISSIONS_READ)
 @access(owner-local)
 interface remote-role-state {
@@ -139,6 +150,7 @@ world permissions {
     provide session-policy-state;
     provide session-policy-commands;
     provide remote-role-commands;
+    provide peer-role-commands;
     provide remote-role-state;
     require capability bmux.clients.read;
     require capability bmux.commands;

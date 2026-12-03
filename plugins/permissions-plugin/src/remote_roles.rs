@@ -9,7 +9,7 @@ use bmux_plugin_sdk::{
     RemoteAccessAuthorizer, RemoteAccessAuthorizerHandle, RouteAccess, StorageGetRequest,
     StorageSetRequest,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, RwLock};
 use switchy_uuid::Uuid;
 
@@ -17,6 +17,11 @@ type Roles = Arc<RwLock<BTreeMap<Uuid, RemoteRole>>>;
 
 fn storage_key() -> bmux_plugin_sdk::StorageKey {
     bmux_plugin_sdk::storage_key!("remote-roles-v1")
+}
+
+/// Principals whose role is a peer grant (`grant-peer-role`), not the owner's.
+fn peer_storage_key() -> bmux_plugin_sdk::StorageKey {
+    bmux_plugin_sdk::storage_key!("remote-peer-roles-v1")
 }
 
 /// `full` allows observe, input and manage; `view-only` allows observe.
@@ -45,6 +50,12 @@ impl RemoteAccessAuthorizer for Authorizer {
 #[derive(Default)]
 pub struct RemoteRoles {
     roles: Roles,
+    /// Principals whose role came from a peer grant. A marker without a role
+    /// is harmless (an interrupted grant or clear) and is completed by the
+    /// next grant or clear.
+    peers: RwLock<BTreeSet<Uuid>>,
+    /// Serializes peer-marker changes (role writes have their own lock).
+    peer_mutation: Mutex<()>,
     mutation: Mutex<()>,
     /// The activation's registry view; dropping it withdraws the authorizer.
     registry: Mutex<Option<Arc<bmux_plugin::PluginStateRegistry>>>,
@@ -63,10 +74,13 @@ impl RemoteRoles {
 
     /// Load persisted roles, then register the authorizer in the host registry.
     pub fn activate(&self, context: &bmux_plugin_sdk::NativeLifecycleContext) {
-        match Self::load(context) {
-            Ok(loaded) => {
+        match Self::load(context).and_then(|roles| Ok((roles, Self::load_peers(context)?))) {
+            Ok((loaded, peers)) => {
                 if let Ok(mut roles) = self.roles.write() {
                     *roles = loaded;
+                }
+                if let Ok(mut slot) = self.peers.write() {
+                    *slot = peers;
                 }
             }
             // Fail closed: without stored roles no remote principal has access.
@@ -94,6 +108,87 @@ impl RemoteRoles {
             .map_or_else(|| Ok(BTreeMap::new()), |bytes| decode(&bytes))
     }
 
+    fn load_peers(caller: &(impl HostRuntimeApi + ?Sized)) -> Result<BTreeSet<Uuid>, String> {
+        let response = caller
+            .storage_get(&StorageGetRequest::new(peer_storage_key()))
+            .map_err(|error| error.to_string())?;
+        response.value.map_or_else(
+            || Ok(BTreeSet::new()),
+            |bytes| {
+                serde_json::from_slice(&bytes).map_err(|_| "invalid stored peer roles".to_owned())
+            },
+        )
+    }
+
+    fn store_peers(
+        &self,
+        caller: &(impl HostRuntimeApi + ?Sized),
+        next: BTreeSet<Uuid>,
+    ) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&next).map_err(|error| error.to_string())?;
+        caller
+            .storage_set(&StorageSetRequest::new(peer_storage_key(), bytes))
+            .map_err(|error| error.to_string())?;
+        *self.peers.write().map_err(|_| "peer role lock poisoned")? = next;
+        Ok(())
+    }
+
+    fn is_peer(&self, principal: Uuid) -> bool {
+        self.peers
+            .read()
+            .is_ok_and(|peers| peers.contains(&principal))
+    }
+
+    /// Give a vouched-for peer the full role. A role the owner set is left as
+    /// it is (and stays the owner's).
+    pub fn grant_peer(
+        &self,
+        caller: &(impl HostRuntimeApi + ?Sized),
+        principal: Uuid,
+    ) -> Result<(), String> {
+        let _guard = self
+            .peer_mutation
+            .lock()
+            .map_err(|_| "peer role lock poisoned")?;
+        if self.get(principal).is_some() && !self.is_peer(principal) {
+            return Ok(());
+        }
+        // Marker first: an interrupted grant leaves a marker without a role.
+        let mut peers = self
+            .peers
+            .read()
+            .map_err(|_| "peer role lock poisoned")?
+            .clone();
+        if peers.insert(principal) {
+            self.store_peers(caller, peers)?;
+        }
+        self.write_role(caller, principal, Some(RemoteRole::Full))
+    }
+
+    /// Remove a peer grant. A role the owner set is left as it is.
+    pub fn clear_peer(
+        &self,
+        caller: &(impl HostRuntimeApi + ?Sized),
+        principal: Uuid,
+    ) -> Result<(), String> {
+        let _guard = self
+            .peer_mutation
+            .lock()
+            .map_err(|_| "peer role lock poisoned")?;
+        if !self.is_peer(principal) {
+            return Ok(());
+        }
+        // Role first: an interrupted clear leaves a marker without a role.
+        self.write_role(caller, principal, None)?;
+        let mut peers = self
+            .peers
+            .read()
+            .map_err(|_| "peer role lock poisoned")?
+            .clone();
+        peers.remove(&principal);
+        self.store_peers(caller, peers)
+    }
+
     #[cfg(test)]
     pub fn load_for_test(
         caller: &(impl HostRuntimeApi + ?Sized),
@@ -101,8 +196,32 @@ impl RemoteRoles {
         Self::load(caller)
     }
 
-    /// Set (`Some`) or clear (`None`) a principal's role, durably first.
+    /// Set (`Some`) or clear (`None`) a principal's role as the owner,
+    /// durably first. The owner's decision replaces any peer grant.
     pub fn set(
+        &self,
+        caller: &(impl HostRuntimeApi + ?Sized),
+        principal: Uuid,
+        role: Option<RemoteRole>,
+    ) -> Result<(), String> {
+        let _guard = self
+            .peer_mutation
+            .lock()
+            .map_err(|_| "peer role lock poisoned")?;
+        self.write_role(caller, principal, role)?;
+        if self.is_peer(principal) {
+            let mut peers = self
+                .peers
+                .read()
+                .map_err(|_| "peer role lock poisoned")?
+                .clone();
+            peers.remove(&principal);
+            self.store_peers(caller, peers)?;
+        }
+        Ok(())
+    }
+
+    fn write_role(
         &self,
         caller: &(impl HostRuntimeApi + ?Sized),
         principal: Uuid,
