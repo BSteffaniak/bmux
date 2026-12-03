@@ -1,10 +1,44 @@
 //! Guided caller workflows; no implicit publication and no credential text arguments.
 use crate::{profiles, relay};
 use bmux_broadcast_plugin_api::{broadcast_control_v1 as control, broadcast_turnkey_v1 as turnkey};
+use bmux_plugin::prompt::{PromptPort, PromptRequest, PromptResponse, PromptSubmitError};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource, PluginCommandError};
 use std::{collections::BTreeMap, path::Path};
 fn failed(code: &'static str) -> PluginCommandError {
     PluginCommandError::failed(code)
+}
+/// One guided invocation: its command context and, when an attachment
+/// invoked it, the prompt port of the attachment's kept instance.
+pub(crate) struct Guided<'a> {
+    context: &'a NativeCommandContext,
+    prompts: Option<&'a PromptPort>,
+}
+impl<'a> Guided<'a> {
+    pub(crate) const fn new(
+        context: &'a NativeCommandContext,
+        prompts: Option<&'a PromptPort>,
+    ) -> Self {
+        Self { context, prompts }
+    }
+    /// Ask through the attachment's prompt port.
+    async fn request(&self, request: PromptRequest) -> Result<PromptResponse, PromptSubmitError> {
+        ask(self.prompts, request).await
+    }
+}
+impl std::ops::Deref for Guided<'_> {
+    type Target = NativeCommandContext;
+    fn deref(&self) -> &NativeCommandContext {
+        self.context
+    }
+}
+async fn ask(
+    prompts: Option<&PromptPort>,
+    request: PromptRequest,
+) -> Result<PromptResponse, PromptSubmitError> {
+    prompts
+        .ok_or(PromptSubmitError::HostUnavailable)?
+        .request(request)
+        .await
 }
 pub(crate) fn viewer_url(endpoint: &str, channel: &str) -> Result<String, &'static str> {
     let mut url = relay::validate_endpoint(endpoint, channel)?;
@@ -59,9 +93,12 @@ fn options(args: &[String]) -> Result<BTreeMap<String, String>, PluginCommandErr
     }
     Ok(map)
 }
-async fn structured_text(label: &str) -> Result<String, PluginCommandError> {
-    use bmux_plugin::prompt::{PromptRequest, PromptResponse, PromptValue};
-    match bmux_plugin::prompt::request(PromptRequest::text_input(label))
+async fn structured_text(
+    prompts: Option<&PromptPort>,
+    label: &str,
+) -> Result<String, PluginCommandError> {
+    use bmux_plugin::prompt::PromptValue;
+    match ask(prompts, PromptRequest::text_input(label))
         .await
         .map_err(|_| failed("broadcast prompt unavailable"))?
     {
@@ -69,9 +106,9 @@ async fn structured_text(label: &str) -> Result<String, PluginCommandError> {
         _ => Err(failed("broadcast cancelled")),
     }
 }
-async fn prompt(context: &NativeCommandContext, label: &str) -> Result<String, PluginCommandError> {
+async fn prompt(context: &Guided<'_>, label: &str) -> Result<String, PluginCommandError> {
     if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
-        return structured_text(label).await;
+        return structured_text(context.prompts, label).await;
     }
     if context.invocation_source.is_cli() {
         return crate::setup_ui::text(label)
@@ -84,7 +121,7 @@ async fn prompt(context: &NativeCommandContext, label: &str) -> Result<String, P
     ))
 }
 async fn value(
-    context: &NativeCommandContext,
+    context: &Guided<'_>,
     map: &BTreeMap<String, String>,
     key: &str,
     label: &str,
@@ -150,14 +187,13 @@ fn terminal_defaults(
         executable: map.get("--executable").map(Into::into),
     })
 }
-async fn output(context: &NativeCommandContext, text: &str) {
+async fn output(context: &Guided<'_>, text: &str) {
     if context.invocation_source.is_cli() {
         println!("{text}");
     } else if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
-        let _ = bmux_plugin::prompt::request(
-            bmux_plugin::prompt::PromptRequest::confirm(text).confirm_labels("OK", "Close"),
-        )
-        .await;
+        let _ = context
+            .request(PromptRequest::confirm(text).confirm_labels("OK", "Close"))
+            .await;
     }
 }
 /// Values the setup command needs, from flags or the user.
@@ -176,12 +212,12 @@ fn wants_advanced(map: &BTreeMap<String, String>) -> bool {
 }
 
 async fn setup_answers(
-    context: &NativeCommandContext,
+    context: &Guided<'_>,
     map: &BTreeMap<String, String>,
     channel: &str,
 ) -> Result<SetupAnswers, PluginCommandError> {
     if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
-        return setup_form(map, channel).await;
+        return setup_form(context, map, channel).await;
     }
     let key = value(context, map, "--profile", "Profile name").await?;
     profiles::name(&key).map_err(failed)?;
@@ -397,15 +433,17 @@ fn check_setup(
 }
 
 async fn setup_form(
+    context: &Guided<'_>,
     map: &BTreeMap<String, String>,
     channel: &str,
 ) -> Result<SetupAnswers, PluginCommandError> {
-    use bmux_plugin::prompt::{PromptResponse, PromptValue};
+    use bmux_plugin::prompt::PromptValue;
     let mut previous = FormValues::new();
     let mut errors = BTreeMap::new();
     loop {
         let request = setup_request(map, &previous, &errors);
-        let values = match bmux_plugin::prompt::request(request)
+        let values = match context
+            .request(request)
             .await
             .map_err(|_| failed("broadcast prompt unavailable"))?
         {
@@ -427,7 +465,7 @@ async fn setup_form(
         }
     }
 }
-pub(crate) async fn local(context: &NativeCommandContext) -> Result<bool, PluginCommandError> {
+pub(crate) async fn local(context: &Guided<'_>) -> Result<bool, PluginCommandError> {
     let command = context.arguments.first().map(String::as_str);
     let root = Path::new(&context.connection.config_dir);
     match command {
@@ -619,7 +657,7 @@ async fn terminal_choices(
 }
 
 pub(crate) async fn connected(
-    context: &NativeCommandContext,
+    context: &Guided<'_>,
     client: &mut bmux_client::BmuxClient,
 ) -> Result<bool, PluginCommandError> {
     let args = &context.arguments;
@@ -686,19 +724,18 @@ pub(crate) async fn connected(
                 })?
                 .ok_or_else(|| failed("broadcast cancelled"))?
             } else if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
-                use bmux_plugin::prompt::{
-                    PromptOption, PromptRequest, PromptResponse, PromptValue,
-                };
+                use bmux_plugin::prompt::{PromptOption, PromptValue};
                 let options = choices
                     .iter()
                     .map(|choice| PromptOption::new(choice.id.to_string(), choice.label.clone()))
                     .collect();
-                match bmux_plugin::prompt::request(PromptRequest::single_select(
-                    "Select ONE terminal to share",
-                    options,
-                ))
-                .await
-                .map_err(|_| failed("source prompt unavailable"))?
+                match context
+                    .request(PromptRequest::single_select(
+                        "Select ONE terminal to share",
+                        options,
+                    ))
+                    .await
+                    .map_err(|_| failed("source prompt unavailable"))?
                 {
                     PromptResponse::Submitted(PromptValue::Single(id)) => id,
                     _ => return Err(failed("broadcast cancelled")),
@@ -726,14 +763,15 @@ pub(crate) async fn connected(
             let selected = &choices[selected_index];
             let confirmed = inline
                 || if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
-                    use bmux_plugin::prompt::{PromptRequest, PromptResponse, PromptValue};
+                    use bmux_plugin::prompt::PromptValue;
                     matches!(
-                        bmux_plugin::prompt::request(PromptRequest::confirm(format!(
-                            "Share ALL output of {} publicly?",
-                            selected.label
-                        )))
-                        .await
-                        .map_err(|_| failed("confirmation unavailable"))?,
+                        context
+                            .request(PromptRequest::confirm(format!(
+                                "Share ALL output of {} publicly?",
+                                selected.label
+                            )))
+                            .await
+                            .map_err(|_| failed("confirmation unavailable"))?,
                         PromptResponse::Submitted(PromptValue::Confirm(true))
                     )
                 } else {
@@ -1084,20 +1122,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn structured_palette_prompt_is_host_owned() {
-        use bmux_plugin::prompt::{PromptResponse, PromptValue};
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let guard = bmux_plugin::prompt::register_host(sender);
-        let task = tokio::spawn(async { structured_text("Profile name").await });
-        let request = receiver.recv().await.unwrap();
-        request
-            .response_tx
-            .send(PromptResponse::Submitted(PromptValue::Text(
+    async fn structured_palette_prompt_goes_through_the_attachments_port() {
+        use bmux_plugin::prompt::{PromptPort, PromptResponse, PromptValue};
+        use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+        let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+        let owner = instance
+            .begin_activation(PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        owner.mark_active().unwrap();
+        let (port, mut inbox) = PromptPort::channel(owner.clone(), 1).unwrap();
+        let task = tokio::spawn(async move { structured_text(Some(&port), "Profile name").await });
+        let prompt = inbox.recv().await.unwrap();
+        assert_eq!(prompt.request().title, "Profile name");
+        prompt
+            .respond(PromptResponse::Submitted(PromptValue::Text(
                 "public".into(),
             )))
             .unwrap();
         assert_eq!(task.await.unwrap().unwrap(), "public");
-        drop(guard);
+        owner.close().unwrap();
+        owner.drain().await.unwrap();
+        owner.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn structured_prompt_without_an_attachment_port_is_unavailable() {
+        assert!(structured_text(None, "Profile name").await.is_err());
     }
     #[test]
     fn explicit_flags_are_bounded_and_duplicates_rejected() {

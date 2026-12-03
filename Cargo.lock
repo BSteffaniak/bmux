@@ -4672,6 +4672,7 @@ dependencies = [
  "bmux_keyboard",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
+ "bmux_plugin_runtime",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_presentation_state",

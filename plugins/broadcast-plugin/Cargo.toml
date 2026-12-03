@@ -13,7 +13,6 @@ version     = { workspace = true }
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
-switchy_async = { workspace = true, features = ["tokio"] }
 bmux_broadcast_plugin_api = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
@@ -38,10 +37,13 @@ libc = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = ["tokio"] }
 switchy_digest = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 switchy_http = { workspace = true, features = ["json", "net-tokio"] }
 switchy_http_wire = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_log = { workspace = true }
+switchy_uuid = { workspace = true, features = ["native"] }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "sync",
@@ -50,12 +52,11 @@ tokio = { workspace = true, features = [
     "io-util",
     "process",
 ] }
-switchy_log = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native"] }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
-bmux_codec = { workspace = true }
+bmux_codec          = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

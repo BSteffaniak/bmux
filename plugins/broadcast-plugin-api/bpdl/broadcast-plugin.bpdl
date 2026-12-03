@@ -116,6 +116,9 @@ world broadcast {
 
 // ── Component and CLI surface (generated manifest settings) ──
 
+// The frontend component is an attachment's kept instance: it runs the
+// commands an attachment invokes (their guided prompts outlive the command)
+// with the attachment's prompt port, and owns no controller.
 component {
     name "bmux Broadcast";
     roles backend frontend;
@@ -126,41 +129,48 @@ component {
 
 cli-command broadcast "Control selected live output without affecting local presentation" {
     execution caller-process;
+    host-instance;
     positional 0 args: string multiple trailing-var-arg allow-hyphen-values;
 }
 
 cli-command broadcast-start "Broadcast start" {
     path broadcast start;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
 cli-command broadcast-pause "Broadcast pause" {
     path broadcast pause;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
 cli-command broadcast-resume "Broadcast resume" {
     path broadcast resume;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
 cli-command broadcast-stop "Broadcast stop" {
     path broadcast stop;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
 cli-command broadcast-setup "Broadcast setup" {
     path broadcast setup;
     execution caller-process;
+    host-instance;
     hidden;
 }
 
 cli-command broadcast-doctor "Broadcast doctor" {
     path broadcast doctor;
     execution caller-process;
+    host-instance;
     hidden;
 }

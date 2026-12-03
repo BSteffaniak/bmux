@@ -38,10 +38,14 @@ pub mod terminal;
 use bmux_broadcast_plugin_api::{
     broadcast_control_v1 as control, broadcast_output_v1 as output, broadcast_turnkey_v1 as turnkey,
 };
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin::activation_ports::ActivationPorts;
+use bmux_plugin::prompt::PromptPort;
+use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::{
     NativeCommandContext, NativeServiceContext, PluginCommandError, ServiceResponse,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct Registry {
@@ -66,6 +70,13 @@ pub struct BroadcastPlugin {
     indicator: Arc<dyn IndicatorPort>,
     /// Set for the default composition: bound to the activation's fact host.
     activation_indicator: Option<Arc<indicator::FactIndicator>>,
+    /// The frontend activation's prompt and action ports (an attachment's
+    /// kept instance, which runs the guided commands an attachment invokes).
+    frontend: Arc<ActivationPorts>,
+    /// Whether this is a frontend instance: it binds the ports and owns no
+    /// controller, and its attachment's presentation companion, not it,
+    /// publishes the indicator.
+    is_frontend: Arc<AtomicBool>,
 }
 impl Default for BroadcastPlugin {
     fn default() -> Self {
@@ -94,7 +105,12 @@ impl BroadcastPlugin {
             authorization: Arc::new(authorization::Authorization::default()),
             indicator,
             activation_indicator: None,
+            frontend: Arc::new(ActivationPorts::default()),
+            is_frontend: Arc::new(AtomicBool::new(false)),
         }
+    }
+    fn frontend_only(&self) -> bool {
+        self.is_frontend.load(Ordering::Acquire)
     }
     fn controller(&self) -> Result<Arc<controller::Controller>, ServiceResponse> {
         let mut registry = self
@@ -161,6 +177,34 @@ impl BroadcastPlugin {
     }
 }
 impl Plugin for BroadcastPlugin {
+    /// A frontend instance (an attachment's kept instance) only binds the
+    /// attachment's prompt and action ports.
+    fn activate(
+        &self,
+        cx: &mut Activation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let bound = if cx.lifecycle().scope.role == ComponentRole::Frontend {
+            self.is_frontend.store(true, Ordering::Release);
+            self.frontend.activate(cx.lifecycle())
+        } else {
+            Ok(())
+        };
+        std::future::ready(bound)
+    }
+    /// The host aborted this activation's tasks before this hook.
+    fn deactivate(
+        &self,
+        cx: &mut Deactivation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let released = if self.frontend_only() {
+            self.frontend
+                .close(cx.lifecycle())
+                .and_then(|()| self.frontend.drained(cx.lifecycle()))
+        } else {
+            Ok(())
+        };
+        std::future::ready(released)
+    }
     fn declare(d: &mut Declarations<Self>) {
         d.blocking_activate(Self::activate)
             .blocking_deactivate(Self::deactivate)
@@ -181,6 +225,9 @@ impl BroadcastPlugin {
         context: &bmux_plugin_sdk::NativeLifecycleContext,
         _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         if let Some(indicator) = &self.activation_indicator {
             let states = bmux_plugin::activation_state_registry(context);
             indicator.bind(Some(indicator::fact_host(&states)));
@@ -192,6 +239,9 @@ impl BroadcastPlugin {
         &self,
         _context: &bmux_plugin_sdk::NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         self.deactivate_owner()?;
         Ok(())
     }
@@ -204,31 +254,45 @@ impl BroadcastPlugin {
         if context.invocation_source
             == bmux_plugin_sdk::NativeCommandInvocationSource::AttachKeybinding
         {
+            // An attachment runs these commands on its kept frontend instance
+            // (`host-instance`), whose activation holds the attachment's
+            // prompt port; the workflow's prompts and its failure notice go
+            // through it.
+            let prompts = self.frontend.ports().ok().map(|(prompts, _)| prompts);
             let handle = tokio::runtime::Handle::try_current().map_err(|_| {
                 PluginCommandError::failed("broadcast prompts require attach runtime")
             })?;
             handle.spawn_blocking(move || {
-                if let Err(error) = run_command(context) {
-                    let text = format!("Broadcast action failed: {error}");
-                    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                        runtime.spawn(async move {
-                            let _ = bmux_plugin::prompt::request(
-                                bmux_plugin::prompt::PromptRequest::confirm(text)
-                                    .confirm_labels("OK", "Close"),
-                            )
-                            .await;
-                        });
-                    }
+                if let Err(error) = run_command(context, prompts.as_ref()) {
+                    report_failure(prompts, &error);
                 }
             });
             return Ok(bmux_plugin_sdk::EXIT_OK);
         }
         std::thread::scope(|scope| {
             scope
-                .spawn(move || run_command(context))
+                .spawn(move || run_command(context, None))
                 .join()
                 .map_err(|_| PluginCommandError::failed("broadcast caller failed"))?
         })
+    }
+}
+/// Show a failed attachment-invoked workflow through the attachment's prompt
+/// port, or log it when the host supplied none.
+fn report_failure(prompts: Option<PromptPort>, error: &PluginCommandError) {
+    let text = format!("Broadcast action failed: {error}");
+    let Some(prompts) = prompts else {
+        switchy_log::warn!(%text, "broadcast failure has no prompt host to report to");
+        return;
+    };
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let _ = prompts
+                .request(
+                    bmux_plugin::prompt::PromptRequest::confirm(text).confirm_labels("OK", "Close"),
+                )
+                .await;
+        });
     }
 }
 impl BroadcastPlugin {
@@ -301,7 +365,10 @@ impl BroadcastPlugin {
         })
     }
 }
-fn run_command(mut context: NativeCommandContext) -> Result<i32, PluginCommandError> {
+fn run_command(
+    mut context: NativeCommandContext,
+    prompts: Option<&PromptPort>,
+) -> Result<i32, PluginCommandError> {
     if let Some(action) = context.command.strip_prefix("broadcast-") {
         context.arguments.insert(0, action.to_owned());
     }
@@ -311,13 +378,14 @@ fn run_command(mut context: NativeCommandContext) -> Result<i32, PluginCommandEr
         .map_err(|_| PluginCommandError::failed("broadcast caller unavailable"))?;
     runtime.block_on(async {
         if context.arguments.first().is_some_and(|arg| arg == "deploy") { return deploy::run(&context, &context.arguments[1..]).await; }
-        if guided::local(&context).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
+        let guided = guided::Guided::new(&context, prompts);
+        if guided::local(&guided).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
         let paths = bmux_config::ConfigPaths::new(context.connection.config_dir.clone().into(), context.connection.runtime_dir.clone().into(), context.connection.data_dir.clone().into(), context.connection.state_dir.clone().into());
         let mut client = bmux_client::BmuxClient::connect_with_paths_and_timeout(&paths, "broadcast-control", std::time::Duration::from_secs(30)).await.map_err(|_| PluginCommandError::failed("broadcast service unavailable"))?;
         control::client::prepare_local(&mut client).await.map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
         let proof = authorization::local_proof(&paths.runtime_dir).map_err(|_| PluginCommandError::failed("broadcast local authorization unavailable"))?;
         control::client::authorize(&mut client, proof).await.map_err(|_| PluginCommandError::failed("broadcast local authorization rejected"))?;
-        if guided::connected(&context, &mut client).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
+        if guided::connected(&guided, &mut client).await? { return Ok(bmux_plugin_sdk::EXIT_OK); }
         let args = &context.arguments;
         let result = match args.first().map(String::as_str) {
             Some("start") if args.len() == 5 => control::client::start_publication(&mut client, args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone()).await,
