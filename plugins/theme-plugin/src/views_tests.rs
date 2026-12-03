@@ -81,7 +81,12 @@ fn invoke<T: serde::Serialize, R: serde::de::DeserializeOwned>(
 /// connection roots.
 async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceResponse {
     plugin.bind_roots_for_test(context.settings.clone(), context.connection.clone());
-    let services = crate::tests::routed_services(bmux_plugin::test_support::test_service_router());
+    // The call's host services end with the call, as the host's do.
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let services = crate::tests::routed_services_while(
+        bmux_plugin::test_support::test_service_router(),
+        Some(Arc::clone(&open)),
+    );
     let call = Call::from_service(
         bmux_plugin_sdk::PluginCallContext {
             callback_execution: None,
@@ -96,6 +101,7 @@ async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceRe
     } else {
         control_contract::theme_control_v1::v1::dispatch(plugin, call, context).await
     };
+    open.store(false, std::sync::atomic::Ordering::Release);
     result.unwrap_or_else(|error| author::error_response(&error))
 }
 
@@ -532,4 +538,62 @@ fn neutral_liveness_retires_without_clients_plugin_and_preserves_unknown() {
         view.close();
     }
     assert_eq!(plugin.views.lock().expect("views").len(), 1);
+}
+
+/// A preview whose opening call has returned (its host services ended with
+/// it) still restores when it expires: the owner's next call restores it
+/// through that call's own services, and the view keeps no recovery debt.
+#[test]
+fn an_expired_preview_restores_after_its_opening_call_returned() {
+    let preferences = Preferences::default();
+    let writes = Arc::new(Mutex::new(0));
+    let restores = Arc::new(Mutex::new(0_usize));
+    let counted = Arc::clone(&restores);
+    let base = router(&preferences, &writes);
+    let _router = install_test_service_router(Arc::new(
+        #[allow(clippy::result_large_err)] // TestServiceRouter fixes this external error type.
+        move |plugin, caller, capability, kind, interface, operation, payload| {
+            if operation == "restore-view-script-state" {
+                *counted.lock().expect("restores") += 1;
+            }
+            base(
+                plugin, caller, capability, kind, interface, operation, payload,
+            )
+        },
+    ));
+    let plugin = ThemePlugin::default();
+    let a = context(1);
+    let revision = current(&plugin, &a).revision;
+    let token: Result<u64, String> = invoke(
+        &plugin,
+        &a,
+        "theme-control-v1",
+        "begin-preview",
+        &control_contract::theme_control_v1::client::BeginPreviewRequest {
+            expected_revision: revision,
+        },
+    );
+    token.expect("preview begins");
+    let view = plugin.view(&host(&a)).expect("view");
+    block(async {
+        view.state
+            .preview
+            .lock()
+            .await
+            .as_mut()
+            .expect("active preview")
+            .expires_at = std::time::Instant::now();
+    });
+    assert_eq!(*restores.lock().expect("restores"), 0);
+
+    current(&plugin, &a);
+
+    assert_eq!(*restores.lock().expect("restores"), 1);
+    assert!(view.state.preview.try_lock().expect("preview").is_none());
+    assert!(
+        !view
+            .state
+            .recovery_required
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
 }

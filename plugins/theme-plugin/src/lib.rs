@@ -3594,6 +3594,15 @@ mod tests {
     pub fn routed_services(
         captured: Option<TestServiceRouter>,
     ) -> bmux_plugin_sdk::PluginHostServices {
+        routed_services_while(captured, None)
+    }
+
+    /// [`routed_services`] that refuse every call once `open` is cleared, as
+    /// an invocation's host services do once the invocation has returned.
+    pub fn routed_services_while(
+        captured: Option<TestServiceRouter>,
+        open: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> bmux_plugin_sdk::PluginHostServices {
         // The test router ABI returns PluginError by value.
         #[allow(clippy::result_large_err)]
         let route = Arc::new(
@@ -3602,6 +3611,14 @@ mod tests {
                   interface: &str,
                   operation: &str,
                   payload: Vec<u8>| {
+                if open
+                    .as_ref()
+                    .is_some_and(|open| !open.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                        details: "invocation closed".into(),
+                    });
+                }
                 let router = captured
                     .clone()
                     .or_else(bmux_plugin::test_support::test_service_router)

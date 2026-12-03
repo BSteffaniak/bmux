@@ -53,8 +53,11 @@ struct View {
     // this view only, across the decoration calls they make.
     operation: Arc<switchy_async::sync::Mutex<()>>,
     state: ThemeView,
-    /// The view owner's first call: expiry restores its preview through it.
-    host: ThemeHost,
+    /// The attachment this view belongs to. The view keeps no host services:
+    /// a call's services end with that call, so every operation on the view
+    /// (expiry included) reaches the host through the services of the owner
+    /// call running it.
+    owner: switchy_uuid::Uuid,
     sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
     closed: std::sync::atomic::AtomicBool,
@@ -126,11 +129,11 @@ impl ThemePlugin {
     }
 
     fn view(&self, host: &ThemeHost) -> author::Result<Arc<View>> {
-        let owner = host
+        let client = host
             .caller_client_id
             .filter(|id| !id.is_nil())
-            .ok_or_else(|| author::Error::failed("theme operation requires an attachment"))?
-            .to_string();
+            .ok_or_else(|| author::Error::failed("theme operation requires an attachment"))?;
+        let owner = client.to_string();
         let mut views = self
             .views
             .lock()
@@ -142,7 +145,7 @@ impl ThemePlugin {
                     preview_sequence: Arc::clone(&self.preview_sequence),
                     ..ThemeView::default()
                 },
-                host: host.clone(),
+                owner: client,
                 sink: self.selected_sink(),
                 states: self.states(),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -169,7 +172,7 @@ impl ThemePlugin {
         if view.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(author::Error::failed("theme view is closed"));
         }
-        view.expire().await;
+        view.expire(&host).await;
         Ok((view, host, operation))
     }
 
@@ -264,19 +267,15 @@ impl ThemePlugin {
                     if let Some(sink) = &sink {
                         retired.extend(retire_disconnected(&views, sink.as_ref()));
                     }
-                    let snapshot = if let Ok(registry) = views.lock() {
-                        registry.values().cloned().collect::<Vec<_>>()
-                    } else {
-                        continue;
-                    };
-                    // Sink work and per-view synchronization never run under the registry lock.
+                    // Sink work never runs under the registry lock.
                     for view in retired {
                         view.close();
                     }
-                    for view in snapshot {
-                        let _operation = view.operation.lock().await;
-                        view.expire().await;
-                    }
+                    // Expired previews are not restored here: restoring acts on
+                    // the owner's personal decoration state, which only a call
+                    // the owner makes may do. The owner's next theme call
+                    // restores it (`enter_view`); a detached owner's view is
+                    // retired above.
                 }
             },
         )));
@@ -650,11 +649,7 @@ fn retire_disconnected(
     };
     let disconnected = snapshot
         .into_iter()
-        .filter(|(_, view)| {
-            view.host
-                .caller_client_id
-                .is_some_and(|owner| sink.is_connected(owner) == Some(false))
-        })
+        .filter(|(_, view)| sink.is_connected(view.owner) == Some(false))
         .collect::<Vec<_>>();
     let Ok(mut registry) = views.lock() else {
         return Vec::new();
@@ -730,7 +725,7 @@ impl View {
             .selected_sink()
             .ok_or("targeted appearance delivery unavailable")?;
         sink.publish_retained_to(
-            self.host.caller_client_id.ok_or("attachment required")?,
+            self.owner,
             super::RUNTIME_APPEARANCE_STATE_KIND.as_str().to_string(),
             payload,
         )
@@ -748,9 +743,9 @@ impl View {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.closed
             .store(true, std::sync::atomic::Ordering::Release);
-        if let (Some(sink), Some(owner)) = (self.selected_sink(), self.host.caller_client_id)
+        if let Some(sink) = self.selected_sink()
             && let Err(error) =
-                sink.clear_retained_to(owner, super::RUNTIME_APPEARANCE_STATE_KIND.as_str())
+                sink.clear_retained_to(self.owner, super::RUNTIME_APPEARANCE_STATE_KIND.as_str())
         {
             switchy_log::warn!(%error, "private appearance cleanup failed");
         }
@@ -852,7 +847,9 @@ impl View {
         Ok(())
     }
 
-    async fn expire(&self) {
+    /// Restore an expired preview through `host`, the services of a call the
+    /// view's owner is making now.
+    async fn expire(&self, host: &ThemeHost) {
         let expired = self
             .state
             .preview
@@ -863,7 +860,7 @@ impl View {
                 (std::time::Instant::now() >= preview.expires_at).then_some(preview.token)
             });
         if let Some(token) = expired {
-            if let Err(error) = self.state.cancel_preview(&self.host, token).await {
+            if let Err(error) = self.state.cancel_preview(host, token).await {
                 switchy_log::warn!(%error, "view preview expiry requires recovery");
             } else {
                 self.publish().await;
