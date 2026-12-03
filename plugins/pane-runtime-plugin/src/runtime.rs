@@ -5042,12 +5042,19 @@ impl PaneRuntimeHandle {
     }
 }
 
+/// How long a pane's server-side grid holds an open synchronized update (DEC mode 2026) before
+/// force-closing and flushing it to replicas, matching Ghostty's `sync_reset_ms = 1000`.
+const PANE_SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(1_000);
+
 /// Where one client's replica of a pane's grid is: its cursor, and the grid revision it was last
 /// sent a frame at (a grid that has not changed since needs no frame).
 #[derive(Debug, Clone, Default)]
 struct PaneFrameReplica {
     cursor: bmux_terminal_grid::ReplicaCursor,
     revision: u64,
+    /// Whether `cursor` tracks the grid's committed synchronized-update relay rather than its live
+    /// grid.
+    from_committed: bool,
     /// `bmux-bench replay` markers read since its last frame (only while replay is logged).
     replay_markers: Vec<(u64, u128)>,
     /// Clipboard writes (selection, text) the pane's program made since its last frame.
@@ -7740,11 +7747,15 @@ impl SessionRuntimeManager {
             ),
         ));
         let (initial_rows, initial_cols) = sanitize_pty_size(initial_size.0, initial_size.1);
-        let terminal_grid = Arc::new(switchy_thread::sync::Mutex::new(
+        let mut initial_grid =
             TerminalGridStream::new(initial_cols, initial_rows, GridLimits::default())
-                .expect("initial pane terminal grid dimensions are valid"),
-        ));
+                .expect("initial pane terminal grid dimensions are valid");
+        initial_grid
+            .grid_mut()
+            .set_retain_committed_sync_frame(true);
+        let terminal_grid = Arc::new(switchy_thread::sync::Mutex::new(initial_grid));
         let terminal_grid_for_reader = Arc::clone(&terminal_grid);
+        let terminal_grid_for_sync_timeout = Arc::clone(&terminal_grid);
         let frame_replicas: Arc<switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>> =
             Arc::new(switchy_thread::sync::Mutex::new(BTreeMap::new()));
         let frame_replicas_for_reader = Arc::clone(&frame_replicas);
@@ -7851,6 +7862,9 @@ impl SessionRuntimeManager {
 
         let (startup_tx, startup) = watch::channel(None);
         let (cleanup_tx, cleanup) = watch::channel(None);
+        let (sync_open_tx, mut sync_open_rx) = watch::channel::<Option<(u64, Instant)>>(None);
+        let sync_open_tx_for_reader = sync_open_tx.clone();
+        let output_dirty_for_sync_timeout = Arc::clone(&output_dirty);
         let fence_input_for_reader = input_tx.clone();
         let task_host = host.clone();
         let task = switchy_async::task::spawn(async move {
@@ -8608,6 +8622,8 @@ impl SessionRuntimeManager {
                                 .unwrap_or(usize::MAX),
                         );
 
+                    let mut last_sync_open: Option<(u64, Instant)> = None;
+
                     loop {
                         #[cfg(test)]
                         if execution_for_reader.inject_reader_failure.load(Ordering::SeqCst) {
@@ -8731,6 +8747,8 @@ impl SessionRuntimeManager {
                                 // making the chunk visible in the output buffer, so per-pane mode
                                 // snapshots are always consistent with or ahead of the buffered data.
                                 let modes = grid.grid().protocol_state();
+                                let sync_open = grid.grid().synchronized_update();
+                                let sync_ended = grid.grid().synchronized_updates_ended();
                                 if let Ok(mut protocol) = mouse_protocol_state_for_reader.lock() {
                                     *protocol = attach_mouse_protocol(modes);
                                 }
@@ -8741,6 +8759,20 @@ impl SessionRuntimeManager {
                                 output.push_parsed(chunk, ChunkBoundary::of(&grid));
                                 drop(output);
                                 drop(grid);
+                                let next_sync = if sync_open {
+                                    match last_sync_open {
+                                        Some((prev_ended, since)) if prev_ended == sync_ended => {
+                                            Some((prev_ended, since))
+                                        }
+                                        _ => Some((sync_ended, Instant::now())),
+                                    }
+                                } else {
+                                    None
+                                };
+                                if next_sync != last_sync_open {
+                                    last_sync_open = next_sync;
+                                    sync_open_tx_for_reader.send_replace(next_sync);
+                                }
                                 reply.extend_from_slice(&reader_state.pointer_replies);
                                 #[cfg(feature = "image-registry")]
                                 {
@@ -8923,6 +8955,24 @@ impl SessionRuntimeManager {
                             }
                         }
                     }
+                    // If the program exited while leaving a synchronized update open, commit its
+                    // final screen so clients do not miss the last bytes.
+                    let flushed_on_exit = terminal_grid_for_reader
+                        .lock()
+                        .is_ok_and(|mut grid| grid.grid_mut().reset_synchronized_update());
+                    sync_open_tx_for_reader.send_replace(None);
+                    if flushed_on_exit {
+                        output_dirty_for_reader.store(true, Ordering::SeqCst);
+                        host.publish_pane_event(PaneEvent::OutputAvailable {
+                            session_id: session_id.0,
+                            pane_id,
+                        });
+                        crate::handlers::output_push::pane_output_available(
+                            &host,
+                            session_id.0,
+                            pane_id,
+                        );
+                    }
                     if !execution_for_reader.output_drained.load(Ordering::SeqCst) {
                         execution_for_reader.fail_capture("PTY reader stopped before EOF");
                     }
@@ -9019,7 +9069,40 @@ impl SessionRuntimeManager {
                 if !startup_ready {
                     break;
                 }
+                let sync_timeout_target = *sync_open_rx.borrow();
+                let sync_timeout_wait = sync_timeout_target.map(|(_, since)| {
+                    (since + PANE_SYNC_UPDATE_TIMEOUT).saturating_duration_since(Instant::now())
+                });
                 switchy_async::select! {
+                    _ = sync_open_rx.changed() => {}
+                    () = async {
+                        if let Some(wait) = sync_timeout_wait {
+                            switchy_async::time::sleep(wait).await;
+                        }
+                    }, if sync_timeout_wait.is_some() => {
+                        if let Some((expected_ended, _)) = sync_timeout_target {
+                            let flushed = terminal_grid_for_sync_timeout
+                                .lock()
+                                .is_ok_and(|mut grid| {
+                                    grid.grid().synchronized_update()
+                                        && grid.grid().synchronized_updates_ended() == expected_ended
+                                        && grid.grid_mut().reset_synchronized_update()
+                                });
+                            sync_open_tx.send_replace(None);
+                            if flushed {
+                                output_dirty_for_sync_timeout.store(true, Ordering::SeqCst);
+                                host.publish_pane_event(PaneEvent::OutputAvailable {
+                                    session_id: session_id.0,
+                                    pane_id,
+                                });
+                                crate::handlers::output_push::pane_output_available(
+                                    &host,
+                                    session_id.0,
+                                    pane_id,
+                                );
+                            }
+                        }
+                    }
                     changed = execution_changes.changed() => {
                         if changed.is_err() {
                             execution_for_task.record_error("execution lifecycle publisher disconnected".into());
@@ -11463,7 +11546,7 @@ fn frames_for_panes(
             .lock()
             .map_err(|_| SessionRuntimeError::Closed)?;
         let replica = replicas.entry(client_id).or_default();
-        let revision = grid.grid().revision();
+        let revision = grid.grid().committed_frame_revision();
         if replica.cursor.epoch != 0
             && replica.revision == revision
             && replica.clipboard_writes.is_empty()
@@ -11472,10 +11555,13 @@ fn frames_for_panes(
         }
         // Sealing a frame not sent loses nothing: the next one is built from the same base.
         let mut encoded = Vec::new();
-        let frame =
-            grid.grid_mut()
-                .write_frame_since(replica.cursor, max_history_lines, &mut encoded);
-        let sync_update_active = grid.grid().synchronized_update();
+        let frame = grid.grid_mut().write_committed_frame_since(
+            replica.cursor,
+            replica.from_committed,
+            max_history_lines,
+            &mut encoded,
+        );
+        let sync_update_active = frame.sync_update_active;
         let sync_updates_ended = grid.grid().synchronized_updates_ended();
         drop(grid);
         if encoded.len() > remaining && !frames.is_empty() {
@@ -11483,8 +11569,9 @@ fn frames_for_panes(
             continue;
         }
         remaining = remaining.saturating_sub(encoded.len());
-        replica.cursor = frame.next;
-        replica.revision = revision;
+        replica.cursor = frame.summary.next;
+        replica.revision = frame.revision;
+        replica.from_committed = frame.from_committed;
         let replay_markers = replica
             .replay_markers
             .drain(..)
@@ -20123,6 +20210,79 @@ exit 7"#
         assert_eq!(
             Api::attach_pane_frames(&adapter, session_id, other, &[pane_id], usize::MAX).err(),
             Some(SessionRuntimeError::NotAttached)
+        );
+    }
+
+    #[switchy_async::test]
+    async fn attach_pane_frames_serve_last_finished_synchronized_frame_when_next_is_open() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as Api;
+        let session_id = SessionId(crate::ids::new_uuid());
+        let client_id = ClientId(crate::ids::new_uuid());
+        let pane_id = crate::ids::new_uuid();
+        let mut runtime = runtime_with_panes(&[pane_id]);
+        runtime.attached_clients.insert(client_id);
+        let pane = runtime.panes.get(&pane_id).expect("pane should exist");
+        set_pane_grid(pane, 30, 4);
+        let grid = Arc::clone(&pane.terminal_grid);
+        grid.lock()
+            .unwrap()
+            .grid_mut()
+            .set_retain_committed_sync_frame(true);
+        grid.lock().unwrap().process(b"ready");
+        let adapter = adapter_for_manager(manager_with_runtime(session_id, runtime));
+        let mut replica = TerminalGrid::new(1, 1, GridLimits::default()).unwrap();
+        let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
+        let pull = |adapter: &ServerSessionRuntimeAdapter| {
+            let (frames, pending) = Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0)
+                .expect("attached client gets frames");
+            assert!(!pending);
+            frames
+        };
+
+        let first = pull(&adapter);
+        assert_eq!(first.len(), 1);
+        assert!(!first[0].sync_update_active);
+        replica.apply_frame(&first[0].encoded, &mut cursor).unwrap();
+        assert_eq!(
+            bmux_terminal_grid::visible_text_trimmed(&replica, 0, 4).trim(),
+            "ready"
+        );
+
+        // An open update without a close is withheld.
+        grid.lock()
+            .unwrap()
+            .process(b"\x1b[?2026h\x1b[H\x1b[2Jpartial-1");
+        assert!(pull(&adapter).is_empty());
+
+        // Closing frame 1 and immediately opening partial frame 2 in the same write serves frame 1.
+        grid.lock()
+            .unwrap()
+            .process(b" complete-1\x1b[?2026l\x1b[?2026h\x1b[H\x1b[2Jpartial-2");
+        let frame1 = pull(&adapter);
+        assert_eq!(frame1.len(), 1);
+        assert!(!frame1[0].sync_update_active);
+        replica.apply_frame(&frame1[0].encoded, &mut cursor).unwrap();
+        assert_eq!(
+            bmux_terminal_grid::visible_text_trimmed(&replica, 0, 4).trim(),
+            "partial-1 complete-1"
+        );
+
+        // Further writes to still-open frame 2 are withheld.
+        grid.lock().unwrap().process(b" mid-2");
+        assert!(pull(&adapter).is_empty());
+
+        // Closing frame 2 and opening partial frame 3 serves frame 2 as an incremental delta.
+        grid.lock()
+            .unwrap()
+            .process(b" complete-2\x1b[?2026l\x1b[?2026h\x1b[H\x1b[2Jpartial-3");
+        let frame2 = pull(&adapter);
+        assert_eq!(frame2.len(), 1);
+        assert!(!frame2[0].sync_update_active);
+        let applied = replica.apply_frame(&frame2[0].encoded, &mut cursor).unwrap();
+        assert!(!applied.reset, "subsequent committed frames should be deltas");
+        assert_eq!(
+            bmux_terminal_grid::visible_text_trimmed(&replica, 0, 4).trim(),
+            "partial-2 mid-2 complete-2"
         );
     }
 

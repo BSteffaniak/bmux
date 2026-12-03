@@ -41,12 +41,13 @@ mod frame_tests;
 mod stream_compat_tests;
 
 pub use model::{
-    Cell, ContentAnchor, ContentBudget, ContentCursor, ContentPosition, ContentProjection,
-    ContentRowSource, ContentRows, ContentSelectionRow, Cursor, FrameApplied, FrameApplyError,
-    FrameSummary, GridLimits, GridMode, GridRowWindow, HistoryLineAssembly, HistorySlice,
-    HistorySliceEnd, HistorySliceError, MouseProtocolEncoding, MouseProtocolMode, PhysicalRow,
-    ProjectedRows, ProtocolState, ReplicaCursor, ScreenRowSource, ScreenRows, ScreenSelectionRow,
-    SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll, physical_row_is_blank,
+    Cell, CommittedFrameSummary, ContentAnchor, ContentBudget, ContentCursor, ContentPosition,
+    ContentProjection, ContentRowSource, ContentRows, ContentSelectionRow, Cursor, FrameApplied,
+    FrameApplyError, FrameSummary, GridLimits, GridMode, GridRowWindow, HistoryLineAssembly,
+    HistorySlice, HistorySliceEnd, HistorySliceError, MouseProtocolEncoding, MouseProtocolMode,
+    PhysicalRow, ProjectedRows, ProtocolState, ReplicaCursor, ScreenRowSource, ScreenRows,
+    ScreenSelectionRow, SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll,
+    physical_row_is_blank,
 };
 pub use parser::{
     ChunkMark, HeaderValues, IgnoreSequences, MAX_OBSERVED_DCS_BYTES, MAX_OBSERVED_OSC_BYTES,

@@ -56,6 +56,20 @@ pub struct ReplicaCursor {
     pub styles: u32,
 }
 
+/// What a frame written by [`TerminalGrid::write_committed_frame_since`] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommittedFrameSummary {
+    /// Underlying delta/reset frame summary.
+    pub summary: FrameSummary,
+    /// Grid revision encoded in the frame.
+    pub revision: u64,
+    /// Whether the frame came from the committed synchronized-update relay grid rather than the
+    /// live grid. Pass this back on the next call so the cursor tracks the right epoch space.
+    pub from_committed: bool,
+    /// Whether the encoded frame itself reflects an unclosed synchronized update.
+    pub sync_update_active: bool,
+}
+
 /// What a frame written by [`TerminalGrid::write_frame_since`] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameSummary {
@@ -428,6 +442,54 @@ impl TerminalGrid {
             rows,
             history,
             styles: styles.len(),
+        }
+    }
+
+    /// Write into `out` (cleared first) the frame bringing a replica at `(base, from_committed)`
+    /// level with this grid's latest committed state.
+    ///
+    /// When [`Self::set_retain_committed_sync_frame`] is enabled and the program has used
+    /// synchronized updates (DEC mode 2026), frames are relayed through the committed snapshot so
+    /// an in-progress update is never sent while a finished frame is available.
+    pub fn write_committed_frame_since(
+        &mut self,
+        base: ReplicaCursor,
+        from_committed: bool,
+        max_history_lines: usize,
+        out: &mut Vec<u8>,
+    ) -> CommittedFrameSummary {
+        if self.synchronized.committed.is_some() && !self.synchronized.open {
+            self.sync_committed_grid();
+        }
+        if let Some(committed) = self.synchronized.committed.as_mut() {
+            let base = if from_committed {
+                base
+            } else {
+                ReplicaCursor::default()
+            };
+            let summary = committed
+                .grid
+                .write_frame_since(base, max_history_lines, out);
+            let revision = committed.grid.revision;
+            CommittedFrameSummary {
+                summary,
+                revision,
+                from_committed: true,
+                sync_update_active: false,
+            }
+        } else {
+            let base = if from_committed {
+                ReplicaCursor::default()
+            } else {
+                base
+            };
+            let summary = self.write_frame_since(base, max_history_lines, out);
+            CommittedFrameSummary {
+                summary,
+                revision: self.revision,
+                from_committed: false,
+                sync_update_active: self.synchronized.open,
+            }
         }
     }
 

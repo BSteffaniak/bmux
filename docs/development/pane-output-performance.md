@@ -100,8 +100,11 @@ Nothing below lands without before and after numbers from these.
 * **A stuck update cannot freeze a pane.** An update left open longer than a bound is drawn
   anyway, and counted. The bound is 1 s per update, restarted as each one begins, as Ghostty's
   `sync_reset_ms` is: applications draw large frames over hundreds of milliseconds (agy writes one
-  in kilobyte pieces about 16 ms apart), and the 150 ms first used here showed them half drawn. A
-  run of updates the client never sees between is drawn after 2 s.
+  in kilobyte pieces about 16 ms apart), and the 150 ms first used here showed them half drawn.
+  Server-side pane grids also snapshot their last finished synchronized frame when `?2026l` closes
+  so back-to-back updates (closing frame N and opening frame N+1 inside one write) deliver frame N
+  immediately rather than waiting for an inter-frame boundary; a server-side 1 s timeout
+  force-resets an update that never closes.
 
 ## Phase 2: delivery
 

@@ -9,7 +9,9 @@ pub use content::{
     ContentRowSource, ContentRows, ContentSelectionRow, ScreenRowSource, ScreenRows,
     ScreenSelectionRow, SelectionCell,
 };
-pub use frame::{FrameApplied, FrameApplyError, FrameSummary, ReplicaCursor};
+pub use frame::{
+    CommittedFrameSummary, FrameApplied, FrameApplyError, FrameSummary, ReplicaCursor,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 // A line's memo, locked only around its own read or write.
@@ -953,15 +955,29 @@ const fn next_palette_compact_after(len: usize) -> usize {
     }
 }
 
+/// Snapshot of the grid as of its last finished synchronized update (or last committed read),
+/// kept as a relay replica so downstream clients receive clean delta frames without ever seeing
+/// an in-progress update.
+#[derive(Debug, Clone)]
+struct CommittedSyncGrid {
+    grid: TerminalGrid,
+    from_source: frame::ReplicaCursor,
+    scratch: Vec<u8>,
+}
+
 /// The program's synchronized updates (DEC mode 2026), as the source grid follows them; replicas
 /// are told them with each frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 struct SynchronizedUpdates {
     /// One is open: the program began a frame and has not finished it.
     open: bool,
     /// How many the program has finished, so a replica holding an open one can tell a frame
     /// finished and the next began since it last looked.
     ended: u64,
+    /// Whether to snapshot the grid into `committed` when synchronized updates open or close.
+    retain_committed: bool,
+    /// Lazily populated relay grid holding the last finished synchronized frame.
+    committed: Option<Box<CommittedSyncGrid>>,
 }
 
 /// Structured terminal state with bounded main-screen scrollback and isolated
@@ -2567,6 +2583,8 @@ impl TerminalGrid {
             reset.reset_revision = self.reset_revision.wrapping_add(1);
             reset.bump_content_revision();
             reset.restore_damage(self.take_damage_for_reset());
+            reset.synchronized.retain_committed = self.synchronized.retain_committed;
+            reset.synchronized.committed = self.synchronized.committed.take();
             *self = reset;
         }
     }
@@ -2583,18 +2601,110 @@ impl TerminalGrid {
         self.synchronized.ended
     }
 
-    /// Open or close a synchronized update. Either is a change replicas are sent a frame for,
-    /// even with no cell changed: a replica holding its last finished frame learns this way that
-    /// the next one finished, before the program begins drawing another.
+    /// Control whether this grid retains a relay snapshot of its last finished synchronized
+    /// update (DEC mode 2026) for [`Self::write_committed_frame_since`].
+    ///
+    /// Defaults to `false`. Source grids serving live replicas may enable this so back-to-back
+    /// synchronized updates (closing frame N and opening frame N+1 inside one write) still yield
+    /// finished frame N rather than exposing partial frame N+1.
+    pub fn set_retain_committed_sync_frame(&mut self, enabled: bool) {
+        self.synchronized.retain_committed = enabled;
+        if !enabled {
+            self.synchronized.committed = None;
+        }
+    }
+
+    /// Revision that [`Self::write_committed_frame_since`] would currently encode.
+    ///
+    /// When a synchronized update is open and a committed snapshot exists, this is the snapshot's
+    /// revision (the last finished frame); otherwise it is the live grid's revision.
+    #[must_use]
+    pub fn committed_frame_revision(&self) -> u64 {
+        match &self.synchronized.committed {
+            Some(committed) if self.synchronized.open => committed.grid.revision,
+            _ => self.revision,
+        }
+    }
+
+    /// Force-close an open synchronized update (for example, after a timeout on a program that
+    /// never sent CSI ? 2026 l), committing the current grid state so replicas receive it.
+    ///
+    /// Returns `true` if an open update was closed.
+    pub fn reset_synchronized_update(&mut self) -> bool {
+        if !self.synchronized.open {
+            return false;
+        }
+        self.synchronized.ended = self.synchronized.ended.wrapping_add(1);
+        self.synchronized.open = false;
+        self.bump_revision();
+        if self.synchronized.retain_committed {
+            self.sync_committed_grid();
+        }
+        true
+    }
+
+    /// Open or close a synchronized update.
+    ///
+    /// Either is a change replicas are sent a frame for, even with no cell changed: a replica
+    /// holding its last finished frame learns this way that the next one finished, before the
+    /// program begins drawing another.
     pub(crate) fn set_synchronized_update(&mut self, open: bool) {
         if self.synchronized.open == open {
             return;
         }
-        if !open {
+        if open {
+            if self.synchronized.retain_committed {
+                self.sync_committed_grid();
+            }
+            self.synchronized.open = true;
+            self.bump_revision();
+        } else {
             self.synchronized.ended = self.synchronized.ended.wrapping_add(1);
+            self.synchronized.open = false;
+            self.bump_revision();
+            if self.synchronized.retain_committed {
+                self.sync_committed_grid();
+            }
         }
-        self.synchronized.open = open;
-        self.bump_revision();
+    }
+
+    pub(super) fn sync_committed_grid(&mut self) {
+        let mut committed = self.synchronized.committed.take().unwrap_or_else(|| {
+            let grid = Self::new(
+                u16::try_from(self.width).unwrap_or(u16::MAX),
+                u16::try_from(self.height).unwrap_or(u16::MAX),
+                self.limits,
+            )
+            .expect("committed sync grid matches live grid dimensions");
+            Box::new(CommittedSyncGrid {
+                grid,
+                from_source: frame::ReplicaCursor::default(),
+                scratch: Vec::new(),
+            })
+        });
+        if committed.from_source.epoch == 0 || committed.grid.revision != self.revision {
+            let _ = self.write_frame_since(
+                committed.from_source,
+                self.limits.scrollback_rows,
+                &mut committed.scratch,
+            );
+            if committed
+                .grid
+                .apply_frame(&committed.scratch, &mut committed.from_source)
+                .is_err()
+            {
+                committed.from_source = frame::ReplicaCursor::default();
+                let _ = self.write_frame_since(
+                    committed.from_source,
+                    self.limits.scrollback_rows,
+                    &mut committed.scratch,
+                );
+                let _ = committed
+                    .grid
+                    .apply_frame(&committed.scratch, &mut committed.from_source);
+            }
+        }
+        self.synchronized.committed = Some(committed);
     }
 
     pub(crate) fn bump_revision(&mut self) {
