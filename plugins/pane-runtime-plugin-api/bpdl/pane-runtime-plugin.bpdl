@@ -977,11 +977,12 @@ interface pane-runtime-commands {
     }
 
     // Idempotently create the exact deterministic worker execution binding.
+    // Without a program the pane runs this machine's configured shell.
     command ensure-execution-pane(
         session_id: uuid,
         pane_id: uuid,
         name: string?,
-        program: string,
+        program: string?,
         args: list<string>,
         cwd: string?,
         env: list<environment-entry>,

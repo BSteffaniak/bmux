@@ -93,14 +93,13 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
                 reason: "worker launch dimensions must be positive".to_string(),
             });
         }
+        // No program: the pane runs this worker machine's configured shell.
         let program = spec
             .program
             .as_deref()
             .map(str::trim)
             .filter(|program| !program.is_empty())
-            .ok_or_else(|| WorkerServiceError::InvalidRequest {
-                reason: "worker launch requires an explicit program".to_string(),
-            })?;
+            .map(ToOwned::to_owned);
         let session_id = authority.execution_id.value;
         let pane_id = execution_pane_id(session_id);
         let caller = self.caller();
@@ -111,7 +110,7 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
                 session_id,
                 pane_id,
                 Some(format!("cluster:{}", authority.pane_id.value)),
-                program.to_string(),
+                program,
                 spec.args.clone(),
                 spec.cwd.clone(),
                 spec.env

@@ -102,7 +102,8 @@ pub struct EnsureExecutionPaneArgs {
     pub pane_id: Uuid,
     #[serde(default)]
     pub name: Option<String>,
-    pub program: String,
+    #[serde(default)]
+    pub program: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -998,10 +999,19 @@ pub fn ensure_execution_pane(
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    if req.rows == 0 || req.cols == 0 || req.program.trim().is_empty() {
+    if req.rows == 0 || req.cols == 0 {
         return Err(failed_command(
-            "execution pane requires a program and positive dimensions",
+            "execution pane requires positive dimensions",
         ));
+    }
+    let program = req
+        .program
+        .as_deref()
+        .map(str::trim)
+        .filter(|program| !program.is_empty())
+        .map(ToOwned::to_owned);
+    if program.is_none() && !req.args.is_empty() {
+        return Err(failed_command("execution pane arguments require a program"));
     }
     let session_id = SessionId(req.session_id);
     if handle.0.session_exists(session_id) {
@@ -1016,12 +1026,14 @@ pub fn ensure_execution_pane(
                 failed_command("execution session exists without its deterministic pane")
             });
     }
+    // Without a launch spec the runtime resolves the configured shell when it
+    // spawns the pane.
     let pane = bmux_pane_runtime_state::PaneRuntimeMeta {
         id: req.pane_id,
         name: req.name,
-        shell: req.program.clone(),
-        launch: Some(bmux_pane_runtime_state::PaneLaunchSpec {
-            program: req.program,
+        shell: program.clone().unwrap_or_default(),
+        launch: program.map(|program| bmux_pane_runtime_state::PaneLaunchSpec {
+            program,
             args: req.args,
             cwd: req.cwd,
             env: req
