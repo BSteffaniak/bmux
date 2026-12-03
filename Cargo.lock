@@ -6026,6 +6026,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_ports_gateway"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_ports_model",
+ "httparse",
+ "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
 name = "bmux_ports_model"
 version = "0.0.1-alpha.4"
 dependencies = [

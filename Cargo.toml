@@ -53,6 +53,7 @@ members = [
     "packages/event/models",
     "packages/ipc",
     "packages/ports-discovery",
+    "packages/ports-gateway",
     "packages/ports-model",
     "packages/remote-transport",
     "packages/markdown",
@@ -319,6 +320,7 @@ bmux_plugin_sdk = { version = "0.0.1-alpha.4", default-features = false, path = 
 bmux_plugin_test = { version = "0.0.1-alpha.4", default-features = false, path = "packages/plugin-test" }
 bmux_plugin_ui = { version = "0.0.1-alpha.4", default-features = false, path = "packages/plugin-ui" }
 bmux_ports_discovery = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ports-discovery" }
+bmux_ports_gateway = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ports-gateway" }
 bmux_ports_model = { version = "0.0.1-alpha.4", default-features = false, path = "packages/ports-model" }
 bmux_presentation_scene = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presentation-scene" }
 bmux_presentation_state = { version = "0.0.1-alpha.4", default-features = false, path = "packages/presentation-state" }
@@ -479,6 +481,7 @@ font8x8 = { version = "0.3.1", features = ["unicode"] }
 fontdb = { version = "0.24.0" }
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
+httparse = { version = "1.10", default-features = false, features = ["std"] }
 iroh = { version = "1.5.0", default-features = true }
 iroh-relay = { version = "1.5.0", default-features = false }
 js-sys = { version = "0.3.107" }

@@ -1,0 +1,292 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! The gateway: one local port that reaches every app by host name.
+//!
+//! A browser asks for `http://api.desk.localhost:1355/`; `*.localhost`
+//! resolves to loopback, so the request arrives here. [`serve`] reads only
+//! the request head, takes the app from its `Host` header ([`Route`]), asks
+//! the embedder's [`Router`] for a stream to that app, replays the head on
+//! it, and then relays bytes both ways until either side closes. Keep-alive
+//! and WebSocket upgrades work without the gateway understanding them:
+//! browsers only reuse a connection for the same host, so one connection is
+//! always one app.
+//!
+//! The gateway owns no sockets, timers or tasks, and speaks `switchy_async`'s
+//! I/O traits, which plug-rt's sockets implement. The embedder accepts
+//! connections (plug-rt sockets in a plugin, a runtime's own elsewhere),
+//! bounds each [`serve`] with its own timeout, and decides in its router what
+//! a route reaches: an app on this machine, or one on a paired host through
+//! a forwarded stream. So the same gateway runs in the bmux server, bundled
+//! or as a dynamic library, and in a standalone process.
+//!
+//! Requests the gateway can't route get a small HTML page: bare
+//! `localhost:<port>` lists the apps, an unknown app is 404 with that list, a
+//! forbidden one 403, and an unreachable one 502 with the reason.
+
+use bmux_ports_model::Route;
+use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Longest request head read before routing. Real heads are a few KiB; a
+/// longer one is refused rather than buffered.
+pub const MAX_HEAD: usize = 32 * 1024;
+
+/// A byte stream the gateway relays: a client connection, or the stream to
+/// an app.
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// A stream to an app, opened by the router.
+pub type Upstream = Box<dyn Stream>;
+
+/// Why a route reaches no app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// No app by that name (on that host).
+    NotFound,
+    /// The app exists, but this device may not reach it.
+    Forbidden,
+    /// The app could not be reached, for the reason given.
+    Unavailable(String),
+}
+
+/// A boxed connection attempt, so routers can be shared as `dyn Router`.
+pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Upstream, Unreachable>> + Send + 'a>>;
+
+/// What routes reach, supplied by the embedder.
+pub trait Router: Send + Sync {
+    /// Open a stream to the app `route` names.
+    fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a>;
+
+    /// Every app currently reachable, for the index and not-found pages.
+    fn apps(&self) -> Vec<Route>;
+}
+
+/// The gateway's own address, for links on its pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listening {
+    pub port: u16,
+    pub secure: bool,
+}
+
+/// Serve one client connection: route its first request and relay the
+/// connection to the app, or answer with a page.
+///
+/// Returns when either side closes. The caller bounds how long a client may
+/// take to send its request head.
+///
+/// # Errors
+///
+/// Fails when reading from or writing to either stream fails, or when the
+/// client sends a request head the gateway can't read (more than
+/// [`MAX_HEAD`] bytes or not HTTP), after answering it with 400 when possible.
+pub async fn serve<C: Stream>(
+    mut client: C,
+    router: &dyn Router,
+    listening: Listening,
+) -> std::io::Result<()> {
+    let Some(head) = read_head(&mut client).await? else {
+        return Ok(());
+    };
+    let Ok(host) = host_of(&head) else {
+        respond(
+            &mut client,
+            400,
+            "Bad request",
+            "<p>That isn't an HTTP request the gateway can read.</p>",
+        )
+        .await?;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "malformed request head",
+        ));
+    };
+    let Some(route) = host.as_deref().and_then(Route::parse) else {
+        return index(&mut client, router, listening).await;
+    };
+    let mut upstream = match router.connect(&route).await {
+        Ok(upstream) => upstream,
+        Err(Unreachable::NotFound) => {
+            let body = format!(
+                "<p>No app is called <b>{}</b>.</p>{}",
+                escape(&route.host_name()),
+                app_list(router, listening)
+            );
+            return respond(&mut client, 404, "No such app", &body).await;
+        }
+        Err(Unreachable::Forbidden) => {
+            let body = format!(
+                "<p>This device may not reach <b>{}</b>.</p>",
+                escape(&route.host_name())
+            );
+            return respond(&mut client, 403, "Not shared with this device", &body).await;
+        }
+        Err(Unreachable::Unavailable(reason)) => {
+            let body = format!(
+                "<p><b>{}</b> could not be reached: {}</p>",
+                escape(&route.host_name()),
+                escape(&reason)
+            );
+            return respond(&mut client, 502, "App unreachable", &body).await;
+        }
+    };
+    upstream.write_all(&head).await?;
+    relay(client, upstream).await
+}
+
+/// Copy bytes both ways until both directions end, finishing each side's
+/// writing when its input ends (a half-close carries over).
+async fn relay<A: Stream, B: Stream>(a: A, b: B) -> std::io::Result<()> {
+    let (mut a_read, mut a_write) = switchy_async::io::split(a);
+    let (mut b_read, mut b_write) = switchy_async::io::split(b);
+    let forward = async {
+        let copied = switchy_async::io::copy(&mut a_read, &mut b_write).await;
+        let finished = b_write.shutdown().await;
+        copied.and(finished)
+    };
+    let backward = async {
+        let copied = switchy_async::io::copy(&mut b_read, &mut a_write).await;
+        let finished = a_write.shutdown().await;
+        copied.and(finished)
+    };
+    let (forward, backward) = switchy_async::join!(forward, backward);
+    forward.and(backward)
+}
+
+/// The request head (up to and including the blank line) plus whatever
+/// arrived with it, or `None` when the client closed before sending any.
+async fn read_head<C: Stream>(client: &mut C) -> std::io::Result<Option<Vec<u8>>> {
+    let mut head = Vec::with_capacity(4096);
+    let mut chunk = [0; 4096];
+    loop {
+        let read = client.read(&mut chunk).await?;
+        if read == 0 {
+            if head.is_empty() {
+                return Ok(None);
+            }
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        // Search only where the end could be: the new bytes and the three
+        // before them.
+        let from = head.len().saturating_sub(3);
+        head.extend_from_slice(&chunk[..read]);
+        if head[from..].windows(4).any(|window| window == b"\r\n\r\n") {
+            return Ok(Some(head));
+        }
+        if head.len() > MAX_HEAD {
+            respond(
+                client,
+                431,
+                "Request too large",
+                "<p>The request head is too large.</p>",
+            )
+            .await?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request head too large",
+            ));
+        }
+    }
+}
+
+/// A head that isn't an HTTP request.
+struct Malformed;
+
+/// The `Host` header of a complete request head; `None` when it has none.
+fn host_of(head: &[u8]) -> Result<Option<String>, Malformed> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    match request.parse(head) {
+        Ok(httparse::Status::Complete(_)) => {}
+        Ok(httparse::Status::Partial) | Err(_) => return Err(Malformed),
+    }
+    let host = request
+        .headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("host"))
+        .map(|header| std::str::from_utf8(header.value).map_err(|_| Malformed))
+        .transpose()?;
+    Ok(host.map(|host| host.trim().to_owned()))
+}
+
+/// The index page: every app, linked.
+async fn index<C: Stream>(
+    client: &mut C,
+    router: &dyn Router,
+    listening: Listening,
+) -> std::io::Result<()> {
+    let body = format!(
+        "<p>Apps reachable through this gateway:</p>{}",
+        app_list(router, listening)
+    );
+    respond(client, 200, "bmux ports", &body).await
+}
+
+fn app_list(router: &dyn Router, listening: Listening) -> String {
+    let mut apps = router.apps();
+    if apps.is_empty() {
+        return "<p><i>None yet. Start a server in a bmux pane, or name a port with <code>bmux ports expose</code>.</i></p>".to_owned();
+    }
+    apps.sort_by_key(Route::host_name);
+    let mut list = String::from("<ul>");
+    for route in &apps {
+        let url = escape(&route.url(listening.secure, listening.port));
+        let _ = write!(list, "<li><a href=\"{url}\">{url}</a></li>");
+    }
+    list.push_str("</ul>");
+    list
+}
+
+/// Answer with a small HTML page and close.
+async fn respond<C: Stream>(
+    client: &mut C,
+    status: u16,
+    title: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        431 => "Request Header Fields Too Large",
+        _ => "Bad Gateway",
+    };
+    let page = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
+         <style>body{{font:15px/1.5 system-ui,sans-serif;max-width:40em;margin:3em auto;padding:0 1em}}\
+         code{{font-size:90%}}</style></head><body><h1>{title}</h1>{body}</body></html>",
+        title = escape(title),
+    );
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: text/html; charset=utf-8\r\n\
+         content-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n{page}",
+        page.len()
+    );
+    client.write_all(response.as_bytes()).await?;
+    client.shutdown().await
+}
+
+/// `text` safe inside HTML text and double-quoted attributes.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests;

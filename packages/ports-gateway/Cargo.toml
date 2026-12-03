@@ -1,0 +1,37 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "web-programming::http-server"]
+description = "The bmux ports gateway: reach apps by host name instead of port"
+edition     = { workspace = true }
+keywords    = ["bmux", "ports", "proxy", "localhost", "gateway"]
+license     = { workspace = true }
+name        = "bmux_ports_gateway"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_ports_model = { workspace = true }
+httparse         = { workspace = true }
+switchy_async    = { workspace = true, features = ["io", "macros"] }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "rt-multi-thread",
+    "test-util",
+] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows. A build that links the Tokio backend anywhere
+# uses it here too, so the gateway always speaks its embedder's I/O traits.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
+
+[features]
+default          = []
+fail-on-warnings = ["bmux_ports_model/fail-on-warnings"]
