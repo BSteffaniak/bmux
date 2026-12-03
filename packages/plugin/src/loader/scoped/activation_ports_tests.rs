@@ -512,3 +512,46 @@ async fn selected_static_service_context_reaches_availability_after_setup_retire
     }
     activation.close().unwrap();
 }
+
+/// A background call made after the setup invocation closed, while the
+/// activation is still settling, waits out the bounded transition. If the
+/// settlement outlasts it, the call is refused with the typed pre-dispatch
+/// rejection (a dynamic caller's port then stays healthy), never an untyped
+/// failure that poisons the port and later fails the plugin's deactivation.
+#[switchy_async::test]
+async fn a_call_outlasting_activation_settlement_is_rejected_before_dispatch() {
+    let instance =
+        bmux_plugin_runtime::InstanceScope::new(bmux_plugin_runtime::PluginRuntimeScopeId::new());
+    let activation = instance
+        .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    let setup = activation
+        .begin_lifecycle_invocation(bmux_plugin_runtime::LifecycleInvocationKind::Activation)
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let port = services(
+        activation.clone(),
+        Arc::new(Dispatch(calls.clone())),
+        Some(setup.clone()),
+    );
+    // Setup retired, but the activation is not marked active yet.
+    setup.close().unwrap();
+    setup.finish().unwrap();
+    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
+        capability: "example.read".into(),
+        kind: bmux_plugin_sdk::ServiceKind::Query,
+        interface: "example/v1".into(),
+        operation: "read".into(),
+        payload: vec![42],
+    };
+    let refused = port.call_service_async(request).await;
+    assert!(
+        matches!(
+            refused,
+            Err(bmux_plugin_sdk::PluginError::RejectedBeforeDispatch { .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    activation.close().unwrap();
+}

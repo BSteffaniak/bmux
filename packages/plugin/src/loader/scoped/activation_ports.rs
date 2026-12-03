@@ -43,6 +43,16 @@ impl CallScope {
                 {
                     changes.wait_blocking_until(deadline);
                 }
+                // The settlement outlasted the wait: nothing was dispatched.
+                // Typed as a pre-dispatch rejection, a dynamic caller's port
+                // reports it to the plugin as an error and stays healthy; an
+                // untyped failure here would poison the activation's port
+                // and fail its later deactivation.
+                Err(bmux_plugin_runtime::ScopeError::Closed) => {
+                    return Err(bmux_plugin_sdk::PluginError::RejectedBeforeDispatch {
+                        details: "activation still settling; call refused before dispatch".into(),
+                    });
+                }
                 Err(error) => return Err(scope_error(error)),
             }
         }

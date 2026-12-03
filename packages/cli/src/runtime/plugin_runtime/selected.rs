@@ -48,6 +48,17 @@ fn failure(details: impl Into<String>) -> PluginError {
     }
 }
 
+/// A host call refused before it was dispatched: its invocation no longer
+/// admits work, or the caller did not declare the capability. No effect
+/// began, so the refusal is typed as such; a dynamic caller's port then sees
+/// an explicit pre-dispatch rejection instead of an unknown transport failure,
+/// which would poison the port and fail the plugin's deactivation.
+fn not_dispatched(details: impl Into<String>) -> PluginError {
+    PluginError::RejectedBeforeDispatch {
+        details: details.into(),
+    }
+}
+
 /// Release an invocation scope allocated for an operation that never started.
 ///
 /// An operation refused after its scope was allocated (a closing activation,
@@ -211,7 +222,7 @@ impl KernelServices {
         }
         let admission = invocation
             .try_admit()
-            .map_err(|error| failure(error.to_string()))?;
+            .map_err(|error| not_dispatched(error.to_string()))?;
         // Keep scope ownership and authoritative server context through the
         // blocking callback. No request metadata creates authority, no result
         // failure triggers replay, and drop never claims to undo an effect.
@@ -312,9 +323,9 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
             }
             let _admission = invocation
                 .try_admit()
-                .map_err(|error| failure(error.to_string()))?;
+                .map_err(|error| not_dispatched(error.to_string()))?;
             if !host.declares_capability(&key.capability) {
-                return Err(failure(
+                return Err(not_dispatched(
                     "host availability capability not declared by caller",
                 ));
             }
@@ -350,7 +361,9 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
                 return Err(failure("host service caller instance mismatch"));
             }
             if !host.declares_capability(&request.capability) {
-                return Err(failure("host service capability not declared by caller"));
+                return Err(not_dispatched(
+                    "host service capability not declared by caller",
+                ));
             }
             let authority = host.authority.as_ref().ok_or_else(|| {
                 failure("streaming host calls need an authenticated server invocation")
@@ -374,12 +387,14 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
         }
         let _admission = invocation
             .try_admit()
-            .map_err(|error| failure(error.to_string()))?;
+            .map_err(|error| not_dispatched(error.to_string()))?;
         if request.capability == bmux_plugin_sdk::CORE_INVOCATION_CAPABILITY {
             return self.invocation_intrinsic(invocation, &request);
         }
         if !self.declares_capability(request.capability) {
-            return Err(failure("host service capability not declared by caller"));
+            return Err(not_dispatched(
+                "host service capability not declared by caller",
+            ));
         }
         if request.capability == bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY
             && request.kind == bmux_plugin_sdk::ServiceKind::Command

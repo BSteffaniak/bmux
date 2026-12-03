@@ -6,7 +6,8 @@ mod tests {
     /// The selected host reactor for fixtures: the test's own runtime when
     /// there is one, otherwise a shared self-driving runtime.
     fn test_runtime() -> switchy_async::runtime::Handle {
-        static RUNTIME: std::sync::OnceLock<switchy_async::runtime::Runtime> = std::sync::OnceLock::new();
+        static RUNTIME: std::sync::OnceLock<switchy_async::runtime::Runtime> =
+            std::sync::OnceLock::new();
         switchy_async::runtime::Handle::try_current().unwrap_or_else(|_| {
             RUNTIME
                 .get_or_init(|| {
@@ -522,6 +523,61 @@ mod tests {
             .unwrap_err();
         drop(port);
         assert!(error.to_string().contains("not declared by caller"));
+        assert!(matches!(
+            error,
+            bmux_plugin_sdk::PluginError::RejectedBeforeDispatch { .. }
+        ));
+    }
+
+    /// A call whose invocation stopped admitting work between its caller's
+    /// check and dispatch (an activation's setup invocation closing as the
+    /// activation settles) is refused with the typed pre-dispatch rejection.
+    /// A dynamic caller's port reports that to the plugin as an error and stays
+    /// healthy; an untyped failure would poison the port and fail the plugin's
+    /// deactivation later.
+    #[test]
+    fn a_closed_invocation_is_rejected_before_dispatch() {
+        let owner = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
+        let activation = owner
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        invocation.close().unwrap();
+        let port = KernelServices {
+            declaration: declaration(),
+            instance: owner.id(),
+            authority: None,
+            services: Vec::new(),
+            builtins: Arc::new(std::sync::OnceLock::new()),
+            command_route: None,
+            runtime: test_runtime(),
+        };
+        let error = port
+            .invoke(
+                &invocation,
+                bmux_plugin_sdk::HostServiceRequest {
+                    capability: "example.read",
+                    kind: bmux_plugin_sdk::ServiceKind::Query,
+                    interface: "example.interface/v1",
+                    operation: "read",
+                    payload: &[],
+                },
+            )
+            .unwrap_err();
+        drop(port);
+        assert!(
+            matches!(
+                error,
+                bmux_plugin_sdk::PluginError::RejectedBeforeDispatch { .. }
+            ),
+            "{error:?}"
+        );
+        invocation.finish().unwrap();
+        activation.close().unwrap();
+        activation.finish().unwrap();
+        owner.close().unwrap();
+        owner.finish().unwrap();
     }
 
     #[test]
