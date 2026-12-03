@@ -452,6 +452,25 @@ fn playbook_real_attach_tab_bar_drag_reorders_only_this_view() {
 
 #[test]
 #[serial]
+fn playbook_real_attach_last_tab_follows_sidebar_clicks_and_finder_jumps() {
+    let (json, pass) = run_playbook_fixture("tab_history_sidebar_real_attach.dsl");
+    assert!(
+        pass,
+        "last-tab should return to the tab shown before a sidebar click or finder jump: {json:#}"
+    );
+    let steps = json["steps"].as_array().expect("steps should be array");
+    assert!(steps.iter().all(|step| step["status"] == "pass"));
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|step| step["action"] == "terminal-event")
+            .count(),
+        4
+    );
+}
+
+#[test]
+#[serial]
 fn playbook_real_attach_finder_switches_sandbox_tabs() {
     let (json, pass) = run_playbook_fixture("tab_navigation_finder_real_attach.dsl");
     assert!(

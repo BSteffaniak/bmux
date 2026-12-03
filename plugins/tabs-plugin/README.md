@@ -6,8 +6,12 @@ Bundled tabs plugin for bmux.
 
 Implements tab lifecycle management for bmux sessions. Tabs are modeled as
 server-side contexts and the plugin uses the host runtime API for context CRUD
-operations. Tracks per-client active/previous tab state so each connected
-client can navigate tabs independently.
+operations. Each connected client navigates tabs independently: its current
+tab is its own contexts selection, and `last-tab` returns to the most recently
+visited other tab of the current workspace in that client's contexts visit
+history. The contexts plugin records a visit on every selection, so every way
+of switching (tab commands, the tab bar, the sidebar, the finder, workspace
+switches, CLI) feeds the same history.
 
 ## Commands
 

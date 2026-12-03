@@ -389,9 +389,12 @@ impl ContextState {
             .iter()
             .filter_map(|(id_key, selected)| (*selected == removed.id).then_some(*id_key))
             .collect::<Vec<_>>();
+        // A replacement is a tab the client now shows, so it is a visit like
+        // any other selection.
         for impacted_client in impacted {
             if let Some(next_id) = replacement {
                 self.set_selection(impacted_client, next_id);
+                self.record_visit(impacted_client, next_id);
             } else {
                 self.selected_by_client.remove(&impacted_client);
             }
@@ -402,6 +405,7 @@ impl ContextState {
             && let Some(next_id) = replacement
         {
             self.set_selection(client_id, next_id);
+            self.record_visit(client_id, next_id);
         }
 
         Some((removed.id, removed_session))
@@ -446,7 +450,9 @@ mod visit_tests {
         assert_eq!(state.visited_by_client[&a], [second, first]);
         state.remove_context_by_id(first, None);
         assert_eq!(state.visited_by_client[&a], [second]);
-        assert!(state.visited_by_client[&b].is_empty());
+        // B was on the removed context; its replacement is its next visit.
+        assert_eq!(state.selected_by_client[&b], second);
+        assert_eq!(state.visited_by_client[&b], [second]);
         state.disconnect_client(a);
         assert!(!state.visited_by_client.contains_key(&a));
     }

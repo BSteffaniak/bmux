@@ -50,3 +50,9 @@ send-attach key='enter'
 wait-rendered contains='<active:tab-2>' timeout=60000
 wait-for pattern='TAB_TWO_MARKER' timeout=60000
 assert-screen contains='TAB_TWO_MARKER'
+# The finder jump is a tab switch like any other: last-tab returns to the
+# tab shown before it.
+send-attach key='l'
+wait-rendered contains='<active:nav-target>' timeout=60000
+wait-for pattern='NAV_RESULT_MARKER' timeout=60000
+assert-screen contains='NAV_RESULT_MARKER'

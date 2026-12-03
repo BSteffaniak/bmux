@@ -2,7 +2,7 @@
 //!
 //! Each body runs on the invocation that admitted it, with the caller the
 //! host attributed (`cx`): onward calls use the invocation's host services,
-//! and caller-scoped operations (the current tab, per-client history,
+//! and caller-scoped operations (the current tab, previous-tab navigation,
 //! personal views) act for `cx.caller_client_id()`. A bundled direct call
 //! carries the activation's host services and no client, so it acts for no
 //! client. Failures that are not part of an operation's typed result (a call
@@ -627,16 +627,9 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
             Ok(selector) => selector,
             Err(reason) => return Ok(Err(tab_failed(reason))),
         };
-        // A caller without a client records no previous-tab history.
-        Ok(switch_tab(
-            &host,
-            &self.runtime_state,
-            selector,
-            &self.last_selected_by_client,
-            cx.caller_client_id(),
-        )
-        .await
-        .map_err(tab_failed))
+        Ok(switch_tab(&host, &self.runtime_state, selector)
+            .await
+            .map_err(tab_failed))
     }
 
     async fn move_tab(
@@ -921,8 +914,8 @@ impl tabs_personal_attachment::v1::TabsPersonalAttachment for TabsPlugin {
         let host = host(cx, "select-member")?;
         let client = cx.caller_client_id();
         let scope = self.attachment_scope(&host);
-        // The ordinary tab switch: contexts selection for this client, with
-        // its per-client history.
+        // The ordinary tab switch: contexts selection for this client, which
+        // records its visit.
         Ok(self
             .attachments
             .select_member(
@@ -930,7 +923,7 @@ impl tabs_personal_attachment::v1::TabsPersonalAttachment for TabsPlugin {
                 client,
                 member_id,
                 expected_binding_revision,
-                |context_id| self.switch_for(&host, context_id, client),
+                |context_id| self.switch_for(&host, context_id),
             )
             .await)
     }

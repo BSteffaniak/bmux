@@ -1273,12 +1273,6 @@ fn emit_pane_event(
     }
 }
 
-/// Previous-tab history keyed by `(client, workspace)`. Only invocations that
-/// act for a client have history: a caller-less switch records nothing and a
-/// caller-less `last-tab` has no previous tab, so no shared slot ever stands in
-/// for a client. Command handlers and services share the same map.
-type LastSelectedByClient = Arc<Mutex<BTreeMap<(Uuid, Uuid), Uuid>>>;
-
 #[derive(Debug, Default)]
 struct TabRuntimeState {
     #[cfg(test)]
@@ -1314,7 +1308,6 @@ type AttachmentsHandle = Arc<personal_views::attachments::Attachments>;
 
 #[derive(Default)]
 pub struct TabsPlugin {
-    last_selected_by_client: LastSelectedByClient,
     runtime_state: TabRuntimeStateHandle,
     /// Per-attachment personal view bindings; transient, never stored.
     attachments: AttachmentsHandle,
@@ -1603,7 +1596,7 @@ impl TabsPlugin {
         let ack = self
             .attachments
             .edit_view(&scope.env(), client, context_id, edit, |neighbour| {
-                self.switch_for(caller, neighbour, client)
+                self.switch_for(caller, neighbour)
             })
             .await?;
         if action == PersonalAction::Open {
@@ -1617,20 +1610,13 @@ impl TabsPlugin {
         Ok(ack)
     }
 
-    /// The ordinary tab switch to `context_id` for `client`: contexts
-    /// selection with its per-client history.
-    async fn switch_for(
-        &self,
-        caller: &impl Host,
-        context_id: Uuid,
-        client: Option<Uuid>,
-    ) -> Result<(), String> {
+    /// The ordinary tab switch to `context_id` for the invoking client. The
+    /// contexts plugin records the visit that previous-tab navigation reads.
+    async fn switch_for(&self, caller: &impl Host, context_id: Uuid) -> Result<(), String> {
         switch_tab(
             caller,
             &self.runtime_state,
             context_selector_by_id(context_id),
-            &self.last_selected_by_client,
-            client,
         )
         .await
         .map(|_| ())
@@ -2491,14 +2477,7 @@ async fn handle_command(
             let target = positional_value(&context.arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
             let selector = parse_selector(&target)?;
-            let ack = switch_tab(
-                caller,
-                &plugin.runtime_state,
-                selector,
-                &plugin.last_selected_by_client,
-                context.caller_client_id,
-            )
-            .await?;
+            let ack = switch_tab(caller, &plugin.runtime_state, selector).await?;
             let context_id = ack
                 .id
                 .ok_or_else(|| "switch-tab did not return selected context id".to_string())?;
@@ -2541,7 +2520,6 @@ async fn handle_command(
                 caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Next,
-                &plugin.last_selected_by_client,
                 context.caller_client_id,
                 Some(&navigation),
             )
@@ -2557,7 +2535,6 @@ async fn handle_command(
                 caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Previous,
-                &plugin.last_selected_by_client,
                 context.caller_client_id,
                 Some(&navigation),
             )
@@ -2573,7 +2550,6 @@ async fn handle_command(
                 caller,
                 &plugin.runtime_state,
                 TabCycleDirection::Last,
-                &plugin.last_selected_by_client,
                 context.caller_client_id,
                 Some(&navigation),
             )
@@ -2593,15 +2569,8 @@ async fn handle_command(
             if index == 0 {
                 return Err("tab index must be 1 or greater".to_string());
             }
-            let ack = goto_tab_in_order(
-                caller,
-                &plugin.runtime_state,
-                index,
-                &plugin.last_selected_by_client,
-                context.caller_client_id,
-                Some(&navigation),
-            )
-            .await?;
+            let ack =
+                goto_tab_in_order(caller, &plugin.runtime_state, index, Some(&navigation)).await?;
             record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(id) = ack.id {
                 println!("goto-tab {index} selected context {id}");
@@ -2612,8 +2581,6 @@ async fn handle_command(
             let ack = close_current_tab_in_order(
                 caller,
                 &plugin.runtime_state,
-                &plugin.last_selected_by_client,
-                context.caller_client_id,
                 context.settings.as_ref(),
                 Some(&navigation),
             )
@@ -4051,8 +4018,6 @@ async fn switch_tab(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     selector: ContextSelector,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
     let list_started = Instant::now();
@@ -4063,8 +4028,6 @@ async fn switch_tab(
         caller,
         runtime_state,
         &selector,
-        last_selected_by_client,
-        caller_client_id,
         &contexts,
         SwitchTabTiming {
             context_list_us,
@@ -4078,8 +4041,6 @@ async fn switch_tab_with_contexts(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     selector: &ContextSelector,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
     contexts: &[ContextSummary],
     timing: SwitchTabTiming,
 ) -> Result<TabAck, String> {
@@ -4090,22 +4051,6 @@ async fn switch_tab_with_contexts(
     let select_started = Instant::now();
     select_context(caller, context_selector_by_id(context_id)).await?;
     let context_select_us = select_started.elapsed().as_micros();
-    let remember_started = Instant::now();
-    // Crossing a workspace boundary must not replace either workspace's
-    // previous tab. Workspace selection restores the active tab separately.
-    if let Some(client) = caller_client_id
-        && let Some(previous) = previous_context
-        && previous != context_id
-        && let Some(previous_summary) = contexts.iter().find(|entry| entry.id == previous)
-        && let Some(selected_summary) = contexts.iter().find(|entry| entry.id == context_id)
-        && context_workspace_id(previous_summary) == context_workspace_id(selected_summary)
-    {
-        last_selected_by_client
-            .lock()
-            .map_err(|_| "tab history lock poisoned".to_string())?
-            .insert((client, context_workspace_id(selected_summary)), previous);
-    }
-    let remember_us = remember_started.elapsed().as_micros();
     let publish_started = Instant::now();
     publish_tab_list_snapshot(caller, runtime_state).await;
     let publish_us = publish_started.elapsed().as_micros();
@@ -4117,7 +4062,6 @@ async fn switch_tab_with_contexts(
         "context_list_us": timing.context_list_us,
         "resolve_us": resolve_us,
         "context_select_us": context_select_us,
-        "remember_us": remember_us,
         "publish_us": publish_us,
         "total_us": timing.total_started.elapsed().as_micros(),
     }));
@@ -4232,18 +4176,9 @@ async fn cycle_tab(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     direction: TabCycleDirection,
-    last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
 ) -> Result<TabAck, String> {
-    cycle_tab_in_order(
-        caller,
-        runtime_state,
-        direction,
-        last_selected_by_client,
-        caller_client_id,
-        None,
-    )
-    .await
+    cycle_tab_in_order(caller, runtime_state, direction, caller_client_id, None).await
 }
 
 /// `next-tab`, `prev-tab` and `last-tab` over the caller's navigation order
@@ -4255,7 +4190,6 @@ async fn cycle_tab_in_order(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     direction: TabCycleDirection,
-    last_selected_by_client: &LastSelectedByClient,
     caller_client_id: Option<Uuid>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
@@ -4281,25 +4215,15 @@ async fn cycle_tab_in_order(
         TabCycleDirection::Next => contexts[(index + 1) % contexts.len()].id,
         TabCycleDirection::Previous => contexts[(index + contexts.len() - 1) % contexts.len()].id,
         TabCycleDirection::Last => {
-            let client = caller_client_id
-                .ok_or_else(|| "no previously active tab available (no client)".to_string())?;
+            if caller_client_id.is_none() {
+                return Err("no previously active tab available (no client)".to_string());
+            }
             if outside {
                 return Err("no previously active tab available".to_string());
             }
-            let workspace_id = context_workspace_id(&contexts[index]);
-            let remembered = last_selected_by_client
-                .lock()
-                .map_err(|_| "tab history lock poisoned".to_string())?
-                .get(&(client, workspace_id))
-                .copied()
-                .ok_or_else(|| "no previously active tab available".to_string())?;
-            if !contexts.iter().any(|context| context.id == remembered) {
-                return Err("no previously active tab available".to_string());
-            }
-            if remembered == contexts[index].id {
-                return Err("no previously active tab available".to_string());
-            }
-            remembered
+            let visits = caller_visits(caller).await?;
+            previous_tab_in_workspace(&visits, &contexts, &contexts[index])
+                .ok_or_else(|| "no previously active tab available".to_string())?
         }
     };
     let resolve_us = resolve_started.elapsed().as_micros();
@@ -4317,8 +4241,6 @@ async fn cycle_tab_in_order(
         caller,
         runtime_state,
         &context_selector_by_id(target_id),
-        last_selected_by_client,
-        caller_client_id,
         &contexts,
         SwitchTabTiming {
             context_list_us,
@@ -4333,18 +4255,8 @@ async fn goto_tab_by_index(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
 ) -> Result<TabAck, String> {
-    goto_tab_in_order(
-        caller,
-        runtime_state,
-        index,
-        last_selected_by_client,
-        caller_client_id,
-        None,
-    )
-    .await
+    goto_tab_in_order(caller, runtime_state, index, None).await
 }
 
 /// `goto-tab N`: the Nth tab (1-based) of the caller's navigation order
@@ -4353,8 +4265,6 @@ async fn goto_tab_in_order(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
     index: usize,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
     let total_started = Instant::now();
@@ -4380,8 +4290,6 @@ async fn goto_tab_in_order(
         caller,
         runtime_state,
         &context_selector_by_id(target_id),
-        last_selected_by_client,
-        caller_client_id,
         &contexts,
         SwitchTabTiming {
             context_list_us,
@@ -4430,19 +4338,9 @@ async fn kill_active_workspace(caller: &impl Host) -> Result<(), String> {
 async fn close_current_tab(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
     settings: Option<&bmux_toml::Value>,
 ) -> Result<TabAck, String> {
-    close_current_tab_in_order(
-        caller,
-        runtime_state,
-        last_selected_by_client,
-        caller_client_id,
-        settings,
-        None,
-    )
-    .await
+    close_current_tab_in_order(caller, runtime_state, settings, None).await
 }
 
 /// `close-current-tab`: close the caller's tab for everyone, first moving the
@@ -4458,8 +4356,6 @@ async fn close_current_tab(
 async fn close_current_tab_in_order(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
-    last_selected_by_client: &LastSelectedByClient,
-    caller_client_id: Option<Uuid>,
     settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
@@ -4487,8 +4383,6 @@ async fn close_current_tab_in_order(
             caller,
             runtime_state,
             &context_selector_by_id(fallback_id),
-            last_selected_by_client,
-            caller_client_id,
             &contexts,
             SwitchTabTiming {
                 context_list_us: 0,
@@ -4539,6 +4433,46 @@ async fn caller_current_tab(
         .await?
         .map(|context| context.id)
         .filter(|id| contexts.iter().any(|context| context.id == *id)))
+}
+
+/// The invoking client's visit history, newest first.
+///
+/// The contexts plugin records a visit on every successful selection for a
+/// client, whichever path made it: tab commands, the sidebar, the tab strip,
+/// the finder, workspace switches, exact activation and selections made on
+/// the client's behalf. Previous-tab navigation reads this one record instead
+/// of keeping its own, so no switch path can bypass it. The query is scoped
+/// to the client that issued this invocation.
+async fn caller_visits(caller: &impl Host) -> Result<Vec<Uuid>, String> {
+    let mut client = dispatch_client(caller);
+    bmux_contexts_plugin_api::contexts_visits_v1::client::list_visits(&mut client)
+        .await
+        .map_err(|error| typed_service_error("contexts-visits-v1/list-visits", error))?
+        .map_err(|reason| format!("visit history unavailable: {reason}"))
+}
+
+/// The tab `last-tab` returns to from `current`: the most recently visited
+/// other tab of `current`'s workspace that is still in `contexts`.
+///
+/// History is per workspace: visits to other workspaces' tabs are skipped,
+/// so a workspace round trip keeps each workspace's previous tab. Closed
+/// tabs drop out of the visit history, and tabs outside `contexts` (moved
+/// away or outside the caller's view) are never chosen.
+fn previous_tab_in_workspace(
+    visits: &[Uuid],
+    contexts: &[ContextSummary],
+    current: &ContextSummary,
+) -> Option<Uuid> {
+    let workspace_id = context_workspace_id(current);
+    visits
+        .iter()
+        .copied()
+        .filter(|id| *id != current.id)
+        .find(|id| {
+            contexts
+                .iter()
+                .any(|context| context.id == *id && context_workspace_id(context) == workspace_id)
+        })
 }
 
 /// One-time migration: clear the durable mirror of the retired global
@@ -5575,6 +5509,9 @@ mod tests {
         fail_current_client: bool,
         current_client_id: Uuid,
         selected_session_id: Mutex<Option<Uuid>>,
+        /// The client's visit history, newest first, as the contexts
+        /// plugin records it on every selection.
+        visits: Mutex<Vec<Uuid>>,
         mru_context_ids: Mutex<Vec<Uuid>>,
         created_contexts: Mutex<Vec<SessionSummary>>,
         creates: Mutex<Vec<Option<String>>>,
@@ -5589,6 +5526,13 @@ mod tests {
             Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
+                visits: Mutex::new(
+                    sessions
+                        .first()
+                        .map(|session| session.id)
+                        .into_iter()
+                        .collect(),
+                ),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
                 created_contexts: Mutex::new(Vec::new()),
                 sessions,
@@ -5608,6 +5552,13 @@ mod tests {
             Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
+                visits: Mutex::new(
+                    sessions
+                        .first()
+                        .map(|session| session.id)
+                        .into_iter()
+                        .collect(),
+                ),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
                 created_contexts: Mutex::new(Vec::new()),
                 sessions,
@@ -5627,6 +5578,13 @@ mod tests {
             Self::from_state(MockHostState {
                 current_client_id: Uuid::new_v4(),
                 selected_session_id: Mutex::new(sessions.first().map(|session| session.id)),
+                visits: Mutex::new(
+                    sessions
+                        .first()
+                        .map(|session| session.id)
+                        .into_iter()
+                        .collect(),
+                ),
                 mru_context_ids: Mutex::new(sessions.iter().map(|session| session.id).collect()),
                 created_contexts: Mutex::new(Vec::new()),
                 sessions,
@@ -5643,6 +5601,12 @@ mod tests {
 
         fn from_state(state: MockHostState) -> Self {
             Self(std::sync::Arc::new(state))
+        }
+
+        fn record_visit(&self, id: Uuid) {
+            let mut visits = self.visits.lock().unwrap();
+            visits.retain(|visit| *visit != id);
+            visits.insert(0, id);
         }
     }
 
@@ -5723,6 +5687,11 @@ mod tests {
                             contexts;
                         encode_service_message(&typed)
                     }
+                    ("contexts-visits-v1", "list-visits") => {
+                        let visits: Result<Vec<Uuid>, String> =
+                            Ok(self.visits.lock().unwrap().clone());
+                        encode_service_message(&visits)
+                    }
                     ("contexts-state", "current-context") => {
                         let current_context_id = *self
                             .selected_session_id
@@ -5780,6 +5749,7 @@ mod tests {
                             .selected_session_id
                             .lock()
                             .expect("selected session lock should succeed") = Some(created_id);
+                        self.record_visit(created_id);
                         let ok: Result<
                             bmux_contexts_plugin_api::contexts_commands::ContextAck,
                             bmux_contexts_plugin_api::contexts_commands::CreateContextError,
@@ -5950,6 +5920,7 @@ mod tests {
                             .selected_session_id
                             .lock()
                             .expect("selected session lock should succeed") = Some(selected);
+                        self.record_visit(selected);
                         {
                             let mut mru_context_ids = self
                                 .mru_context_ids
@@ -6659,14 +6630,11 @@ mod tests {
     #[switchy_async::test]
     async fn switch_tab_requires_target_context_to_exist() {
         let host = MockHost::with_sessions(sample_sessions());
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
         let error = switch_tab(
             &host,
             &runtime_state,
             context_selector_by_id(Uuid::new_v4()),
-            &last_selected_by_client,
-            None,
         )
         .await
         .expect_err("switch should fail when context is missing");
@@ -6678,18 +6646,11 @@ mod tests {
         let sessions = sample_sessions();
         let target_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = switch_tab(
-            &host,
-            &runtime_state,
-            context_selector_by_id(target_id),
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("switch should succeed");
+        let ack = switch_tab(&host, &runtime_state, context_selector_by_id(target_id))
+            .await
+            .expect("switch should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
@@ -6710,18 +6671,11 @@ mod tests {
             .get(1)
             .expect("sample sessions should include second item")
             .id;
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = switch_tab(
-            &host,
-            &runtime_state,
-            context_selector_by_id(target_id),
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("switch should succeed even if current client query fails");
+        let ack = switch_tab(&host, &runtime_state, context_selector_by_id(target_id))
+            .await
+            .expect("switch should succeed even if current client query fails");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
@@ -6733,18 +6687,11 @@ mod tests {
         let target_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("next tab should succeed");
+        let ack = cycle_tab(&host, &runtime_state, TabCycleDirection::Next, None)
+            .await
+            .expect("next tab should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
@@ -6772,18 +6719,11 @@ mod tests {
         let target_id = sessions[2].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Previous,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("previous tab should succeed");
+        let ack = cycle_tab(&host, &runtime_state, TabCycleDirection::Previous, None)
+            .await
+            .expect("previous tab should succeed");
         assert!(ack.ok);
         let target_text = target_id.to_string();
         assert_eq!(ack.id.as_deref(), Some(target_text.as_str()));
@@ -6797,42 +6737,23 @@ mod tests {
         let third_id = sessions[2].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let next = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("next tab should succeed");
+        let next = cycle_tab(&host, &runtime_state, TabCycleDirection::Next, None)
+            .await
+            .expect("next tab should succeed");
         let second_text = second_id.to_string();
         assert_eq!(next.id.as_deref(), Some(second_text.as_str()));
 
-        let next_again = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("second next tab should succeed");
+        let next_again = cycle_tab(&host, &runtime_state, TabCycleDirection::Next, None)
+            .await
+            .expect("second next tab should succeed");
         let third_text = third_id.to_string();
         assert_eq!(next_again.id.as_deref(), Some(third_text.as_str()));
 
-        let previous = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Previous,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("previous tab should succeed");
+        let previous = cycle_tab(&host, &runtime_state, TabCycleDirection::Previous, None)
+            .await
+            .expect("previous tab should succeed");
         assert_eq!(previous.id.as_deref(), Some(second_text.as_str()));
 
         let selects = host
@@ -6854,18 +6775,11 @@ mod tests {
         let third_id = sessions[2].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let _ = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect("next tab should succeed");
+        let _ = cycle_tab(&host, &runtime_state, TabCycleDirection::Next, None)
+            .await
+            .expect("next tab should succeed");
 
         let tabs = list_tabs(&host, None, ActiveMarking::Caller)
             .await
@@ -6964,17 +6878,10 @@ mod tests {
             attributes: BTreeMap::new(),
         }];
         let host = MockHost::with_sessions(sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
-        let error = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Last,
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect_err("last tab should require alternate session");
+        let error = cycle_tab(&host, &runtime_state, TabCycleDirection::Last, None)
+            .await
+            .expect_err("last tab should require alternate session");
         assert!(error.contains("no alternate tab"));
     }
 
@@ -6983,29 +6890,16 @@ mod tests {
         let sessions = sample_sessions();
         let target_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
         let client = Some(Uuid::new_v4());
 
-        let _ = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &last_selected_by_client,
-            client,
-        )
-        .await
-        .expect("next tab should succeed");
+        let _ = cycle_tab(&host, &runtime_state, TabCycleDirection::Next, client)
+            .await
+            .expect("next tab should succeed");
 
-        let ack = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Last,
-            &last_selected_by_client,
-            client,
-        )
-        .await
-        .expect("last tab should use remembered selection");
+        let ack = cycle_tab(&host, &runtime_state, TabCycleDirection::Last, client)
+            .await
+            .expect("last tab should use remembered selection");
 
         assert!(ack.ok);
         let target_text = target_id.to_string();
@@ -7013,30 +6907,16 @@ mod tests {
     }
 
     #[switchy_async::test]
-    async fn caller_less_switches_record_no_history_and_have_no_last_tab() {
+    async fn caller_less_last_tab_has_no_previous_tab() {
         let host = MockHost::with_sessions(sample_sessions());
-        let history = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Next,
-            &history,
-            None,
-        )
-        .await
-        .expect("a caller-less switch still switches");
-        assert!(history.lock().unwrap().is_empty());
-        let error = cycle_tab(
-            &host,
-            &runtime_state,
-            TabCycleDirection::Last,
-            &history,
-            None,
-        )
-        .await
-        .expect_err("no client means no previous tab");
+        cycle_tab(&host, &runtime_state, TabCycleDirection::Next, None)
+            .await
+            .expect("a caller-less switch still switches");
+        let error = cycle_tab(&host, &runtime_state, TabCycleDirection::Last, None)
+            .await
+            .expect_err("no client means no previous tab");
         assert!(error.contains("no previously active tab"));
     }
 
@@ -7057,7 +6937,6 @@ mod tests {
                 .collect();
             let ids: Vec<_> = sessions.iter().map(|session| session.id).collect();
             let host = MockHost::with_sessions(sessions);
-            let history = LastSelectedByClient::default();
             let runtime = runtime_state();
 
             // Workspace selection uses the contexts service directly; it does
@@ -7076,85 +6955,22 @@ mod tests {
                 if workspace_switch {
                     restore_workspace(target).await;
                 } else {
-                    switch_tab(
-                        &host,
-                        &runtime,
-                        context_selector_by_id(target),
-                        &history,
-                        client_id,
-                    )
-                    .await
-                    .unwrap();
+                    switch_tab(&host, &runtime, context_selector_by_id(target))
+                        .await
+                        .unwrap();
                 }
             }
             for expected in [ids[0], ids[1], ids[0]] {
-                let ack = cycle_tab(
-                    &host,
-                    &runtime,
-                    TabCycleDirection::Last,
-                    &history,
-                    client_id,
-                )
-                .await
-                .unwrap();
+                let ack = cycle_tab(&host, &runtime, TabCycleDirection::Last, client_id)
+                    .await
+                    .unwrap();
                 assert_eq!(ack.id, Some(expected.to_string()));
             }
             restore_workspace(ids[3]).await;
-            let ack = cycle_tab(
-                &host,
-                &runtime,
-                TabCycleDirection::Last,
-                &history,
-                client_id,
-            )
-            .await
-            .unwrap();
+            let ack = cycle_tab(&host, &runtime, TabCycleDirection::Last, client_id)
+                .await
+                .unwrap();
             assert_eq!(ack.id, Some(ids[2].to_string()));
-
-            // An unrelated attachment cannot borrow this caller's history.
-            assert!(
-                cycle_tab(
-                    &host,
-                    &runtime,
-                    TabCycleDirection::Last,
-                    &history,
-                    Some(Uuid::new_v4())
-                )
-                .await
-                .is_err()
-            );
-
-            // A removed or moved tab must not become an input target.
-            history
-                .lock()
-                .unwrap()
-                .insert((client, workspace_b), ids[0]);
-            assert!(
-                cycle_tab(
-                    &host,
-                    &runtime,
-                    TabCycleDirection::Last,
-                    &history,
-                    client_id
-                )
-                .await
-                .is_err()
-            );
-            history
-                .lock()
-                .unwrap()
-                .insert((client, workspace_b), Uuid::new_v4());
-            assert!(
-                cycle_tab(
-                    &host,
-                    &runtime,
-                    TabCycleDirection::Last,
-                    &history,
-                    client_id
-                )
-                .await
-                .is_err()
-            );
         }
     }
 
@@ -7196,17 +7012,10 @@ mod tests {
             .first()
             .expect("sample sessions should exist")
             .id;
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
-        let error = switch_tab(
-            &host,
-            &runtime_state,
-            context_selector_by_id(target),
-            &last_selected_by_client,
-            None,
-        )
-        .await
-        .expect_err("switch should fail when select fails");
+        let error = switch_tab(&host, &runtime_state, context_selector_by_id(target))
+            .await
+            .expect_err("switch should fail when select fails");
         assert!(error.contains("mock select failure"), "error was: {error}");
     }
 
@@ -7828,10 +7637,9 @@ mod tests {
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = goto_tab_by_index(&host, &runtime_state, 1, &last_selected_by_client, None)
+        let ack = goto_tab_by_index(&host, &runtime_state, 1)
             .await
             .expect("goto index 1 should succeed");
         assert!(ack.ok);
@@ -7845,10 +7653,9 @@ mod tests {
         let second_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions.clone());
         seed_tab_order(&host, &sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = goto_tab_by_index(&host, &runtime_state, 2, &last_selected_by_client, None)
+        let ack = goto_tab_by_index(&host, &runtime_state, 2)
             .await
             .expect("goto index 2 should succeed");
         assert!(ack.ok);
@@ -7859,10 +7666,9 @@ mod tests {
     #[switchy_async::test]
     async fn goto_tab_by_index_rejects_zero() {
         let host = MockHost::with_sessions(sample_sessions());
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let error = goto_tab_by_index(&host, &runtime_state, 0, &last_selected_by_client, None)
+        let error = goto_tab_by_index(&host, &runtime_state, 0)
             .await
             .expect_err("index 0 should fail");
         assert!(error.contains("1 or greater"));
@@ -7871,10 +7677,9 @@ mod tests {
     #[switchy_async::test]
     async fn goto_tab_by_index_rejects_out_of_range() {
         let host = MockHost::with_sessions(sample_sessions());
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let error = goto_tab_by_index(&host, &runtime_state, 99, &last_selected_by_client, None)
+        let error = goto_tab_by_index(&host, &runtime_state, 99)
             .await
             .expect_err("index 99 should fail");
         assert!(error.contains("out of range"));
@@ -7902,10 +7707,9 @@ mod tests {
         let sessions = sample_sessions();
         let first_id = sessions[0].id;
         let host = MockHost::with_sessions(sessions);
-        let last_selected_by_client = LastSelectedByClient::default();
         let runtime_state = runtime_state();
 
-        let ack = close_current_tab(&host, &runtime_state, &last_selected_by_client, None, None)
+        let ack = close_current_tab(&host, &runtime_state, None)
             .await
             .expect("close current should succeed");
         assert!(ack.ok);
@@ -7948,11 +7752,10 @@ mod tests {
         // the caller (the mock's selection) is on alpha.
         let view = PersonalNavigation::Fixed(Ok(Some(vec![gamma, alpha])));
         let shared = PersonalNavigation::Fixed(Ok(None));
-        let history = LastSelectedByClient::default();
         let runtime = runtime_state();
         let cycle = async |direction, order: &PersonalNavigation<'_>| {
             selected(
-                cycle_tab_in_order(&fresh(), &runtime, direction, &history, None, Some(order))
+                cycle_tab_in_order(&fresh(), &runtime, direction, None, Some(order))
                     .await
                     .unwrap(),
             )
@@ -7969,7 +7772,7 @@ mod tests {
             "shared order"
         );
         let goto = async |index, order: &PersonalNavigation<'_>| {
-            goto_tab_in_order(&fresh(), &runtime, index, &history, None, Some(order)).await
+            goto_tab_in_order(&fresh(), &runtime, index, Some(order)).await
         };
         assert_eq!(selected(goto(1, &view).await.unwrap()), gamma);
         assert_eq!(selected(goto(2, &view).await.unwrap()), alpha);
@@ -7986,7 +7789,6 @@ mod tests {
                 &host,
                 &runtime,
                 TabCycleDirection::Last,
-                &history,
                 Some(Uuid::from_u128(1)),
                 Some(&outside),
             )
@@ -7997,7 +7799,7 @@ mod tests {
         // Closing moves to the view neighbour (alpha is last: the previous
         // member), and the workspace survives because other tabs remain.
         let host = fresh();
-        let closed = close_current_tab_in_order(&host, &runtime, &history, None, None, Some(&view))
+        let closed = close_current_tab_in_order(&host, &runtime, None, Some(&view))
             .await
             .unwrap();
         assert_eq!(selected(closed), alpha);
@@ -8377,16 +8179,46 @@ mod tests {
         ));
         let context_states = Arc::new(bmux_plugin::PluginStateRegistry::new());
         context_states.register(&state);
+        let sessions = live_sessions_host();
+        let workspace_state = Arc::clone(&state);
         let router = InvocationTestHost(checked_test_router(Arc::new(
             move |_, caller_client, capability, kind, interface, operation, payload| {
                 if interface.starts_with("contexts-") {
-                    let mut context =
-                        service_test_context(None, interface, operation, payload, capability, kind);
+                    let mut context = service_test_context(
+                        Some(&sessions),
+                        interface,
+                        operation,
+                        payload,
+                        capability,
+                        kind,
+                    );
                     context.plugin_id = "bmux.contexts".into();
                     context.caller_client_id = caller_client;
                     let response = serve_contexts(&context_states, context);
                     assert!(response.error.is_none(), "{:?}", response.error);
                     Ok(response.payload)
+                } else if (interface, operation) == ("workspaces-state", "current-workspace") {
+                    // The caller's workspace is the one its current tab is in.
+                    let workspace = caller_client
+                        .and_then(|client| {
+                            workspace_state
+                                .read()
+                                .unwrap()
+                                .current_for_client(bmux_session_models::ClientId(client))
+                        })
+                        .map(|context| {
+                            bmux_workspaces_plugin_api::workspaces_state::WorkspaceSummary {
+                                id: context_workspace_id(&ContextSummary {
+                                    id: context.id,
+                                    name: context.name,
+                                    attributes: context.attributes,
+                                }),
+                                name: "test workspace".to_string(),
+                                tab_ids: Vec::new(),
+                                active: true,
+                            }
+                        });
+                    encode_service_message(&workspace)
                 } else if interface == "storage-query/v1" {
                     encode_service_message(&bmux_plugin_sdk::StorageGetResponse { value: None })
                 } else if interface == "storage-command/v1" {
@@ -8399,6 +8231,33 @@ mod tests {
             },
         )));
         (router, state)
+    }
+
+    /// The sessions host behind the real contexts plugin: every session
+    /// exists, so exact activation of a bound tab succeeds as it does for a
+    /// live tab.
+    #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
+    fn live_sessions_host() -> InvocationTestHost {
+        InvocationTestHost(checked_test_router(Arc::new(
+            move |_, _, _, _, interface, operation, payload| {
+                assert_eq!(
+                    (interface, operation),
+                    ("sessions-commands", "select-session")
+                );
+                let request: bmux_sessions_plugin_api::sessions_commands::client::SelectSessionRequest =
+                    decode_service_message(&payload)?;
+                let result: Result<
+                    bmux_sessions_plugin_api::sessions_commands::SessionAck,
+                    bmux_sessions_plugin_api::sessions_commands::SelectSessionError,
+                > = Ok(bmux_sessions_plugin_api::sessions_commands::SessionAck {
+                    id: request
+                        .selector
+                        .id
+                        .expect("activation selects a session by id"),
+                });
+                encode_service_message(&result)
+            },
+        )))
     }
 
     /// Host services acting for `client`, as an invocation from it gets.
@@ -8457,7 +8316,6 @@ mod tests {
             },
         );
         runtime.lock().unwrap().events = Some(Arc::clone(&events));
-        let history = LastSelectedByClient::default();
         let selected = |client: Uuid| {
             state
                 .read()
@@ -8468,15 +8326,9 @@ mod tests {
         };
 
         // B switches last; that must not make B's tab current for A.
-        switch_tab(
-            &ctx_b,
-            &runtime,
-            context_selector_by_id(alpha),
-            &history,
-            Some(b),
-        )
-        .await
-        .unwrap();
+        switch_tab(&ctx_b, &runtime, context_selector_by_id(alpha))
+            .await
+            .unwrap();
         assert_eq!(active_tab(&ctx_a).await, Some(beta));
         assert_eq!(active_tab(&ctx_b).await, Some(alpha));
 
@@ -8494,25 +8346,17 @@ mod tests {
         assert_eq!(renamed.id, Some(beta.to_string()));
 
         // A cycles from its own tab.
-        let cycled = cycle_tab(&ctx_a, &runtime, TabCycleDirection::Next, &history, Some(a))
+        let cycled = cycle_tab(&ctx_a, &runtime, TabCycleDirection::Next, Some(a))
             .await
             .unwrap();
         assert_eq!(cycled.id, Some(alpha.to_string()));
         assert_eq!(selected(a), Some(alpha));
 
         // B moves away; A then closes its own current tab (alpha), not B's.
-        switch_tab(
-            &ctx_b,
-            &runtime,
-            context_selector_by_id(beta),
-            &history,
-            Some(b),
-        )
-        .await
-        .unwrap();
-        let closed = close_current_tab(&ctx_a, &runtime, &history, Some(a), None)
+        switch_tab(&ctx_b, &runtime, context_selector_by_id(beta))
             .await
             .unwrap();
+        let closed = close_current_tab(&ctx_a, &runtime, None).await.unwrap();
         assert_eq!(closed.id, Some(alpha.to_string()));
         let remaining = state
             .read()
@@ -8524,12 +8368,125 @@ mod tests {
         assert_eq!(remaining, vec![beta]);
         assert_eq!(selected(b), Some(beta));
         assert_eq!(active_tab(&ctx_b).await, Some(beta));
+    }
 
-        // Last-tab history is per caller. A's latest entry comes from its own
-        // close moving it alpha -> beta; B's from its own alpha -> beta.
-        assert_eq!(history.lock().unwrap().get(&(b, Uuid::nil())), Some(&alpha));
-        assert_eq!(history.lock().unwrap().get(&(a, Uuid::nil())), Some(&alpha));
-        assert_eq!(history.lock().unwrap().len(), 2);
+    /// Live tabs, one per entry of `workspaces` and in that workspace, made
+    /// by a client other than the ones under test so none starts with
+    /// visits.
+    fn live_tabs<const N: usize>(
+        state: &std::sync::RwLock<bmux_contexts_plugin::ContextState>,
+        workspaces: [Uuid; N],
+    ) -> [Uuid; N] {
+        let maker = bmux_session_models::ClientId(Uuid::from_u128(0x5EED));
+        let mut guard = state.write().unwrap();
+        workspaces.map(|workspace| {
+            guard
+                .create_bound(
+                    maker,
+                    None,
+                    BTreeMap::from([("workspace".to_string(), workspace.to_string())]),
+                    bmux_session_models::SessionId(Uuid::new_v4()),
+                )
+                .id
+        })
+    }
+
+    /// The switch a sidebar click or a finder jump makes: the workspaces
+    /// plugin's `activate-tab` activates the chosen tab exactly, for the
+    /// invoking client, without running a tab navigation command.
+    async fn activate_exactly(caller: &impl Host, tab: Uuid) {
+        bmux_contexts_plugin_api::contexts_activation_v1::client::activate(
+            &mut dispatch_client(caller),
+            tab,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    async fn last_tab(
+        caller: &impl Host,
+        runtime: &TabRuntimeStateHandle,
+        client: Uuid,
+    ) -> Result<Uuid, String> {
+        cycle_tab(caller, runtime, TabCycleDirection::Last, Some(client))
+            .await
+            .map(|ack| Uuid::parse_str(&ack.id.unwrap()).unwrap())
+    }
+
+    #[switchy_async::test]
+    async fn last_tab_returns_to_the_tab_before_a_sidebar_click_or_finder_jump() {
+        let (router, state) = per_client_context_router();
+        let me = Uuid::from_u128(0xA);
+        let [alpha, beta, gamma] = live_tabs(&state, [Uuid::nil(); 3]);
+        let ctx = client_service_context(&router, me);
+        let runtime = runtime_state();
+
+        // Clicking alpha and then beta in the sidebar.
+        activate_exactly(&ctx, alpha).await;
+        activate_exactly(&ctx, beta).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(alpha));
+
+        // last-tab itself is a switch, so it toggles.
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(beta));
+
+        // A finder jump to gamma in the same workspace.
+        activate_exactly(&ctx, gamma).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(beta));
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(gamma));
+
+        // Tab commands and clicks share one history in either order.
+        switch_tab(&ctx, &runtime, context_selector_by_id(alpha))
+            .await
+            .unwrap();
+        activate_exactly(&ctx, beta).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(alpha));
+        activate_exactly(&ctx, gamma).await;
+        switch_tab(&ctx, &runtime, context_selector_by_id(beta))
+            .await
+            .unwrap();
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(gamma));
+    }
+
+    #[switchy_async::test]
+    async fn last_tab_history_is_per_client_per_workspace_and_drops_closed_tabs() {
+        let (router, state) = per_client_context_router();
+        let me = Uuid::from_u128(0xA);
+        let other = Uuid::from_u128(0xB);
+        let (here, there) = (Uuid::from_u128(0x1), Uuid::from_u128(0x2));
+        let [alpha, beta, epsilon, gamma, delta] =
+            live_tabs(&state, [here, here, here, there, there]);
+        let ctx = client_service_context(&router, me);
+        let other_ctx = client_service_context(&router, other);
+        let runtime = runtime_state();
+
+        activate_exactly(&ctx, alpha).await;
+        activate_exactly(&ctx, beta).await;
+        // A finder jump into another workspace, and a click within it.
+        activate_exactly(&ctx, gamma).await;
+        activate_exactly(&ctx, delta).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(gamma));
+        // Jumping back keeps each workspace's own previous tab.
+        activate_exactly(&ctx, beta).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(alpha));
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(beta));
+
+        // Another client's clicks are its own history, not mine.
+        activate_exactly(&other_ctx, epsilon).await;
+        activate_exactly(&other_ctx, alpha).await;
+        assert_eq!(last_tab(&other_ctx, &runtime, other).await, Ok(epsilon));
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(alpha));
+
+        // Closing my previous tab falls back to the visit before it.
+        activate_exactly(&ctx, epsilon).await;
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(alpha));
+        state.write().unwrap().remove_context_by_id(epsilon, None);
+        assert_eq!(last_tab(&ctx, &runtime, me).await, Ok(beta));
+
+        // With no other tab left in the workspace there is none.
+        state.write().unwrap().remove_context_by_id(alpha, None);
+        let error = last_tab(&ctx, &runtime, me).await.unwrap_err();
+        assert!(error.contains("no alternate tab"), "{error}");
     }
 
     /// The status observer writes attention at most once per save interval
