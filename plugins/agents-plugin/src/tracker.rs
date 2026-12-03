@@ -54,6 +54,8 @@ pub struct PaneView {
     pub reports: u64,
     /// Changes whenever the screen may have.
     pub screen_revision: u64,
+    /// Changes whenever the pane's foreground job does.
+    pub foreground_revision: u64,
 }
 
 /// One pane's foreground job, as the pane runtime lists it.
@@ -63,6 +65,9 @@ pub struct Job {
     pub pane_id: Uuid,
     pub process_group_id: i32,
     pub commands: Vec<String>,
+    /// Whether the job was observed: an unknown one may or may not still
+    /// run, so it changes nothing about the pane's agent.
+    pub known: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +154,8 @@ pub struct Tracker {
     /// How many times views were taken: orders reports against title and
     /// progress changes.
     epoch: u64,
+    /// Each pane's foreground revision when its jobs were last taken.
+    jobs_seen: HashMap<Uuid, u64>,
 }
 
 impl Tracker {
@@ -225,15 +232,33 @@ impl Tracker {
         track.report_epoch = self.epoch;
     }
 
+    /// Whether any pane's foreground job changed since the jobs were last
+    /// taken (by the views last taken), so they should be read again.
+    #[must_use]
+    pub fn foregrounds_changed(&self) -> bool {
+        self.views.len() != self.jobs_seen.len()
+            || self
+                .views
+                .iter()
+                .any(|(pane, view)| self.jobs_seen.get(pane) != Some(&view.foreground_revision))
+    }
+
     /// Follow the panes' foreground jobs: identify agents, and end tracks
-    /// whose job ended or changed.
+    /// whose job ended or changed. A pane whose job is unknown keeps its
+    /// agent as it was.
     pub fn set_jobs(&mut self, jobs: &[Job], catalog: &Catalog) {
+        self.jobs_seen = self
+            .views
+            .iter()
+            .map(|(pane, view)| (*pane, view.foreground_revision))
+            .collect();
         let jobs = jobs
             .iter()
             .map(|job| (job.pane_id, job))
             .collect::<HashMap<_, _>>();
         self.tracks
             .retain(|pane, track| match (jobs.get(pane), track.job) {
+                (Some(job), _) if !job.known => true,
                 // A report that arrived before its job was seen binds to it.
                 (Some(job), None) => {
                     track.job = Some(job.process_group_id);
@@ -249,6 +274,9 @@ impl Tracker {
                 (None, Some(_)) => false,
             });
         for (pane, job) in jobs {
+            if !job.known {
+                continue;
+            }
             let Some(agent) = catalog.identify(&job.commands) else {
                 continue;
             };
@@ -557,6 +585,7 @@ mod tests {
             pane_id: PANE,
             process_group_id: group,
             commands: vec![command.to_string()],
+            known: true,
         }
     }
 
@@ -570,6 +599,7 @@ mod tests {
             report: None,
             reports: 0,
             screen_revision,
+            foreground_revision: 0,
         }
     }
 
@@ -625,6 +655,66 @@ mod tests {
     const ASKING: &str = " Bash command\n touch marker\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel · Tab to amend";
     const IDLE: &str =
         "⏺ done\n✻ Crunched for 2s · done 7:05 PM\n─────\n❯ \n─────\n  ⏸ manual mode on";
+
+    /// A pane whose foreground cannot be observed keeps its agent exactly as
+    /// it was: identity, state and when that state began. Only a listing
+    /// that knows the job is gone ends the agent.
+    #[test]
+    fn an_unknown_foreground_keeps_the_agent_until_its_job_is_known_gone() {
+        let mut pane = Pane::claude();
+        assert_eq!(
+            pane.show(Some("◐ Touch probe marker file"), WORKING, 1_000)
+                .0,
+            AgentState::Working
+        );
+        let before = pane.tracker.snapshot();
+        let unknown = Job {
+            process_group_id: 0,
+            commands: Vec::new(),
+            known: false,
+            ..job(40, "")
+        };
+        pane.tracker.set_jobs(&[unknown], &catalog());
+        assert_eq!(
+            pane.show(Some("◑ Touch probe marker file"), WORKING, 2_000)
+                .0,
+            AgentState::Working
+        );
+        assert_eq!(pane.tracker.snapshot(), before);
+        pane.tracker
+            .set_jobs(&[job(40, "claude --resume")], &catalog());
+        pane.tracker.settle(3_000, |_| None);
+        assert_eq!(pane.tracker.snapshot()[0].agent, "claude");
+        assert_eq!(
+            pane.tracker.snapshot()[0].changed_at_ms,
+            before[0].changed_at_ms
+        );
+        pane.tracker.set_jobs(&[], &catalog());
+        assert_eq!(pane.tracker.snapshot(), Vec::<PaneAgent>::new());
+    }
+
+    /// Jobs are read again only when a pane's foreground revision moved, or
+    /// panes came or went, since they were last taken.
+    #[test]
+    fn foreground_jobs_are_read_again_only_when_a_foreground_changed() {
+        let mut tracker = Tracker::default();
+        let at = |foreground_revision| PaneView {
+            foreground_revision,
+            ..view(None, 0)
+        };
+        tracker.set_views(vec![at(0)]);
+        assert!(tracker.foregrounds_changed(), "never taken");
+        tracker.set_jobs(&[], &catalog());
+        assert!(!tracker.foregrounds_changed());
+        tracker.set_views(vec![at(0)]);
+        assert!(!tracker.foregrounds_changed());
+        tracker.set_views(vec![at(1)]);
+        assert!(tracker.foregrounds_changed());
+        tracker.set_jobs(&[job(40, "claude")], &catalog());
+        assert!(!tracker.foregrounds_changed());
+        tracker.set_views(Vec::new());
+        assert!(tracker.foregrounds_changed(), "a pane went away");
+    }
 
     /// Working, asking for permission and idle follow Claude's title and
     /// screen exactly as captured, the moment they change: no settling.

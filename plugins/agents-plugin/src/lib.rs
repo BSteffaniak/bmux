@@ -40,7 +40,7 @@ use bmux_agents_plugin_api::agent_states::{self, AgentSnapshot, AgentSource, Age
 use bmux_pane_runtime_plugin_api::pane_runtime_state as api_pane_state;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::rt::time::{Instant, sleep, sleep_until};
+use bmux_plugin_sdk::rt::time::sleep;
 use declaration::provides::agents_state::v1::AgentsState;
 
 /// The least time between two passes: a burst of output wakes the observer
@@ -49,8 +49,6 @@ const MIN_PASS_INTERVAL: Duration = Duration::from_millis(100);
 /// A pass runs at least this often, so time alone (an agent without rules
 /// going quiet) is noticed.
 const SAFETY_PASS: Duration = Duration::from_secs(1);
-/// How often it lists the panes' foreground jobs to identify agents.
-const JOBS_INTERVAL: Duration = Duration::from_millis(1_200);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -370,10 +368,10 @@ struct Observer {
 }
 
 impl Observer {
-    /// Three loops: terminal and pane events only wake the pass (missing one
+    /// Two loops: terminal and pane events only wake the pass (missing one
     /// costs nothing, since the pass reads current state); the pass reads
-    /// every pane's retained signals and changed screens, settles and
-    /// publishes; and jobs are listed on their own, never holding a pass up.
+    /// every pane's retained signals, its retained foreground jobs when their
+    /// revision moved, and changed screens, settles and publishes.
     fn spawn(self, tasks: &bmux_plugin_sdk::HostAsyncHandle) -> Result<(), PluginCommandError> {
         use bmux_pane_runtime_plugin_api::pane_runtime_events::{self, PaneEvent};
         use bmux_pane_runtime_plugin_api::pane_runtime_terminal_events::{self, TerminalEvent};
@@ -420,29 +418,6 @@ impl Observer {
             })
             .map_err(PluginCommandError::failed)?;
 
-        let jobs_observer = Arc::clone(&observer);
-        let wake_on_jobs = Arc::clone(&wake);
-        tasks
-            .spawn_background("agents-jobs", move |mut cancellation| async move {
-                // The first listing is immediate; one that overruns its
-                // period skips the ticks it missed instead of bursting.
-                let mut deadline = Instant::now();
-                loop {
-                    switchy_async::select! {
-                        () = cancellation.cancelled() => return Ok(()),
-                        () = sleep_until(deadline) => {
-                            // Each listing runs to completion, as a blocking
-                            // one did; after teardown the host refuses it.
-                            if jobs_observer.list_jobs().await {
-                                wake_on_jobs.notify_one();
-                            }
-                            deadline = next_deadline(deadline, JOBS_INTERVAL, Instant::now());
-                        }
-                    }
-                }
-            })
-            .map_err(PluginCommandError::failed)?;
-
         tasks
             .spawn_background("agents-observer", move |mut cancellation| async move {
                 loop {
@@ -458,32 +433,39 @@ impl Observer {
             .map_err(PluginCommandError::failed)
     }
 
-    /// List the panes' foreground jobs and identify their agents. Returns
-    /// whether that could change any agent. A listing that fails (the pane
-    /// runtime cannot observe processes now) says nothing about any job, so
-    /// every agent stays as it was.
-    async fn list_jobs(&self) -> bool {
+    /// List the panes' foreground jobs and identify their agents. A listing
+    /// that fails (the pane runtime cannot read its panes) says nothing about
+    /// any job, so every agent stays as it was.
+    async fn list_jobs(&self) {
         let Some(jobs) = foreground_jobs(&self.host).await else {
-            return false;
+            return;
         };
-        let Ok(mut tracker) = self.tracker.lock() else {
-            return false;
-        };
-        tracker.set_jobs(&jobs, &self.knowledge.catalog);
-        true
+        if let Ok(mut tracker) = self.tracker.lock() {
+            tracker.set_jobs(&jobs, &self.knowledge.catalog);
+        }
     }
 
-    /// One pass: read every pane's retained signals and its agent's changed
-    /// screen, settle, and publish what changed.
+    /// One pass: read every pane's retained signals, its foreground jobs when
+    /// any changed, and its agent's changed screen; settle, and publish what
+    /// changed.
     async fn pass(&self) {
         let Some(views) = pane_views(&self.host).await else {
             return;
         };
-        let screens = {
+        let jobs_changed = {
             let Ok(mut tracker) = self.tracker.lock() else {
                 return;
             };
             tracker.set_views(views);
+            tracker.foregrounds_changed()
+        };
+        if jobs_changed {
+            self.list_jobs().await;
+        }
+        let screens = {
+            let Ok(tracker) = self.tracker.lock() else {
+                return;
+            };
             tracker.screens_to_read()
         };
         for (session_id, pane_id) in screens {
@@ -520,13 +502,6 @@ impl Observer {
     }
 }
 
-/// The tick after `deadline`, or one period from `now` when that tick has
-/// already passed: missed ticks are skipped, not run in a burst.
-fn next_deadline(deadline: Instant, period: Duration, now: Instant) -> Instant {
-    let next = deadline + period;
-    if next > now { next } else { now + period }
-}
-
 /// Every pane's retained signals.
 async fn pane_views(host: &PluginHostServices) -> Option<Vec<tracker::PaneView>> {
     let panes = api_pane_state::v1::Client::remote(host.clone())
@@ -551,6 +526,7 @@ async fn pane_views(host: &PluginHostServices) -> Option<Vec<tracker::PaneView>>
                 }),
                 reports: pane.reports,
                 screen_revision: pane.screen_revision,
+                foreground_revision: pane.foreground_revision,
             })
             .collect(),
     )
@@ -579,6 +555,8 @@ async fn foreground_jobs(host: &PluginHostServices) -> Option<Vec<tracker::Job>>
                 pane_id: job.pane_id,
                 process_group_id: job.process_group_id,
                 commands: job.commands,
+                known: job.observation
+                    == bmux_pane_runtime_plugin_api::pane_runtime_state::ForegroundObservation::Known,
             })
             .collect(),
     )
