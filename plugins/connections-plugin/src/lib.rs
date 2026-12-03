@@ -27,6 +27,7 @@ mod known_hosts;
 mod link;
 pub mod paired_hosts;
 mod pairing;
+mod peer_trust;
 mod roles;
 mod service;
 mod storage;

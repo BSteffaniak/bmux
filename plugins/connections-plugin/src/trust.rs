@@ -201,6 +201,17 @@ impl TrustStore {
 
     /// Step 1 of approval: write the device `pending` with a fresh principal.
     pub fn stage_pending(&self, key: &str, name: &str, role: Role) -> Result<Device> {
+        self.stage_pending_as(key, name, role, Uuid::new_v4())
+    }
+
+    /// Step 1 of approval with a principal the caller chose.
+    pub fn stage_pending_as(
+        &self,
+        key: &str,
+        name: &str,
+        role: Role,
+        principal: Uuid,
+    ) -> Result<Device> {
         if let Some(existing) = self.get(key)
             && existing.state == DeviceState::Active
         {
@@ -214,7 +225,7 @@ impl TrustStore {
         let revision = self.get(key).map_or(1, |device| device.revision + 1);
         let device = Device {
             key: key.to_owned(),
-            principal: Uuid::new_v4(),
+            principal,
             name: name.to_owned(),
             state: DeviceState::Pending,
             role,

@@ -684,3 +684,51 @@ async fn a_host_without_session_v2_is_dialed_as_the_device() {
     connection.close(0u32.into(), b"done");
     endpoint.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
+    let fixture = hosting();
+    let peer = iroh::SecretKey::generate().public().to_string();
+    let (admitted, created) =
+        blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+    assert!(created);
+    assert_eq!(admitted.principal, crate::peer_trust::peer_principal(&peer));
+    assert_eq!(admitted.state, crate::trust::DeviceState::Active);
+    assert_eq!(
+        fixture
+            .grants
+            .roles
+            .lock()
+            .unwrap()
+            .get(&admitted.principal),
+        Some(&Role::Full)
+    );
+    // Admitting again changes nothing; a name in use gets a suffix.
+    let (_, created) =
+        blocking(|| fixture.host.admit_peer(&peer, "node-b", &fixture.grants)).unwrap();
+    assert!(!created);
+    let other = iroh::SecretKey::generate().public().to_string();
+    let (second, _) =
+        blocking(|| fixture.host.admit_peer(&other, "node-b", &fixture.grants)).unwrap();
+    assert_eq!(second.name, "node-b-2");
+    // A host never admits its own host key.
+    let own = fixture.host.status().endpoint_id;
+    assert!(blocking(|| fixture.host.admit_peer(&own, "self", &fixture.grants)).is_err());
+
+    assert!(blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
+    assert!(!blocking(|| fixture.host.revoke_key(&peer, &fixture.grants)).unwrap());
+    assert!(
+        fixture
+            .grants
+            .roles
+            .lock()
+            .unwrap()
+            .get(&admitted.principal)
+            .is_none()
+    );
+
+    let identity = fixture.host.transport_identity().unwrap();
+    assert_eq!(identity.host_key, own);
+    assert_ne!(identity.device_key, identity.host_key);
+    assert_ne!(identity.addrs, Vec::<std::net::SocketAddr>::new());
+}

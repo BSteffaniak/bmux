@@ -35,23 +35,50 @@ fn timed_out(target: &str, phase: &str, timeout_ms: u64) -> ConnectionError {
     }
 }
 
+async fn open_local(
+    paths: &bmux_config::ConfigPaths,
+    target: &str,
+) -> Result<BmuxClient, ConnectionError> {
+    BmuxClient::connect_with_paths(paths, "bmux-connections-invoke")
+        .await
+        .map_err(|error| ConnectionError::ConnectionFailed {
+            target: target.to_owned(),
+            reason: error.to_string(),
+        })
+}
+
+/// Whether saved host `alias` pins this machine's own host key.
+fn is_this_machine(
+    connector: &SavedHostConnector,
+    paths: &bmux_config::ConfigPaths,
+    alias: &str,
+) -> bool {
+    let Ok(Some(known)) = connector.saved(alias) else {
+        return false;
+    };
+    matches!(
+        crate::identity::HostKey::existing_public(&paths.state_dir),
+        Ok(Some(own)) if own.to_string() == known.host_key
+    )
+}
+
 async fn open(
     paths: &bmux_config::ConfigPaths,
     target: &str,
 ) -> Result<BmuxClient, ConnectionError> {
     if target.is_empty() || target == "local" {
-        return BmuxClient::connect_with_paths(paths, "bmux-connections-invoke")
-            .await
-            .map_err(|error| ConnectionError::ConnectionFailed {
-                target: target.to_owned(),
-                reason: error.to_string(),
-            });
+        return open_local(paths, target).await;
     }
     let connector = SavedHostConnector::new(paths.clone());
     if !bmux_client::TransportConnector::supports(&connector, target) {
         return Err(ConnectionError::TargetNotFound {
             target: target.to_owned(),
         });
+    }
+    // A saved host that is this machine is its own runtime: reach it over
+    // the local socket instead of dialing itself.
+    if is_this_machine(&connector, paths, target) {
+        return open_local(paths, target).await;
     }
     connector
         .open(target, "bmux-connections-invoke")

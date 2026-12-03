@@ -77,6 +77,27 @@ impl HostKey {
     pub fn public(&self) -> iroh::PublicKey {
         self.0.public()
     }
+
+    /// This machine's host public key, without creating a host key when it
+    /// has none (a machine that never hosted is no saved host's target).
+    pub fn existing_public(state_dir: &Path) -> Result<Option<iroh::PublicKey>> {
+        let root = storage::connections_dir(state_dir)?;
+        let directory = PrivateDirectory::open(&root)?;
+        let name = CString::new("host.key")?;
+        let Some(bytes) = directory.read_record(&name, KEY_LIMIT)? else {
+            return Ok(None);
+        };
+        let record: KeyRecord =
+            serde_json::from_slice(&bytes).map_err(|_| bmux_error::err!("invalid key record"))?;
+        let secret = iroh::SecretKey::from_bytes(&record.secret);
+        if record.version != 1
+            || record.purpose != HOST_PURPOSE
+            || secret.public().to_string() != record.public
+        {
+            bail!("key record purpose/version/public key mismatch");
+        }
+        Ok(Some(secret.public()))
+    }
 }
 
 /// Exclusive right to host on this machine; released on drop.

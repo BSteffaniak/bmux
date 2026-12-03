@@ -13,6 +13,7 @@ use crate::trust::{Device, Role, TrustStore};
 use bmux_error::{Context, Result, ensure};
 use bmux_plugin::stream_admission::StreamIngressHandle;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -351,6 +352,130 @@ impl Host {
         })
     }
 
+    /// Admit a peer another local authority vouches for: the device becomes
+    /// active with the full role and the principal derived from its key.
+    /// Returns the device and whether it was newly admitted (an already active
+    /// device is left as it is).
+    pub fn admit_peer(
+        &self,
+        device_key: &str,
+        name: &str,
+        grants: &dyn RoleGrants,
+    ) -> Result<(Device, bool)> {
+        let key = crate::peer_trust::canonical_key(device_key).context("invalid device key")?;
+        ensure!(
+            key != self.key.public().to_string(),
+            "a host never admits its own host key as a device"
+        );
+        crate::known_hosts::valid_alias(name).context("invalid device name")?;
+        self.with_trust(grants, |trust| {
+            if let Some(device) = trust.get(&key)
+                && device.state == crate::trust::DeviceState::Active
+            {
+                return Ok((device, false));
+            }
+            let taken = |candidate: &str| {
+                trust.list().iter().any(|device| {
+                    device.name == candidate
+                        && device.key != key
+                        && device.state != crate::trust::DeviceState::Revoked
+                })
+            };
+            let name = std::iter::once(name.to_owned())
+                .chain((2..1_000).map(|n| format!("{name}-{n}")))
+                .find(|candidate| !taken(candidate))
+                .context("no free device name")?;
+            let pending = trust.stage_pending_as(
+                &key,
+                &name,
+                Role::Full,
+                crate::peer_trust::peer_principal(&key),
+            )?;
+            if let Err(error) = grants.grant_peer(pending.principal) {
+                trust.discard_pending(&key)?;
+                return Err(error.context("granting the role failed; the peer was not admitted"));
+            }
+            let device = trust.activate(&key)?;
+            trust.record(
+                &AuditEvent::new(AuditKind::Paired)
+                    .device(&device)
+                    .detail("admitted as a peer"),
+            );
+            Ok((device, true))
+        })
+    }
+
+    /// Revoke the active device with exactly this key. False when it was not
+    /// active.
+    pub fn revoke_key(&self, device_key: &str, grants: &dyn RoleGrants) -> Result<bool> {
+        let key = crate::peer_trust::canonical_key(device_key).context("invalid device key")?;
+        self.with_trust(grants, |trust| {
+            let Some(device) = trust.get(&key) else {
+                return Ok(false);
+            };
+            if device.state != crate::trust::DeviceState::Active {
+                return Ok(false);
+            }
+            let revoked = trust.revoke(&key)?;
+            if let Err(error) = grants.clear_peer(device.principal) {
+                switchy_log::warn!("revoked peer keeps a stale role grant: {error:#}");
+            }
+            trust.record(&AuditEvent::new(AuditKind::Revoked).device(&revoked));
+            Ok(true)
+        })
+    }
+
+    /// How other machines reach and recognize this one.
+    pub fn transport_identity(&self) -> Result<crate::peer_trust::TransportIdentity> {
+        let device = crate::identity::DeviceKey::load_or_create(
+            &self.state_dir,
+            crate::cli::CLIENT_PROFILE,
+        )?;
+        let (addrs, relay) = lock(&self.hosting).as_ref().map_or_else(
+            || (self.settings.external_addrs.clone(), None),
+            |hosting| self.address_hints(hosting.listener.endpoint()),
+        );
+        Ok(crate::peer_trust::TransportIdentity {
+            host_key: self.key.public().to_string(),
+            device_key: device.public().to_string(),
+            addrs,
+            relay,
+            host_name: crate::peer_trust::alias_from_host_name(&host_name()),
+        })
+    }
+
+    /// Address hints for this host: configured external addresses first,
+    /// then what the endpoint knows, and its relay.
+    fn address_hints(&self, endpoint: &iroh::Endpoint) -> (Vec<SocketAddr>, Option<String>) {
+        let addr = endpoint.addr();
+        let mut addrs = self.settings.external_addrs.clone();
+        let mut known: Vec<_> = addr.ip_addrs().copied().collect();
+        if known.is_empty() {
+            known = endpoint
+                .bound_sockets()
+                .into_iter()
+                .filter(|addr| !addr.ip().is_unspecified())
+                .collect();
+        }
+        for addr in known {
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
+        }
+        let relay = addr
+            .relay_urls()
+            .next()
+            .map(ToString::to_string)
+            .or_else(|| {
+                // Not connected to the relay yet: hint the configured one.
+                match &self.settings.relay {
+                    RelayPolicy::Custom { urls } => urls.first().cloned(),
+                    RelayPolicy::Default | RelayPolicy::Disabled => None,
+                }
+            });
+        (addrs, relay)
+    }
+
     pub fn set_role(&self, selector: &str, role: Role, grants: &dyn RoleGrants) -> Result<Device> {
         self.with_trust(grants, |trust| {
             let device = trust.find(selector)?;
@@ -390,42 +515,17 @@ impl Host {
                 let _ = tokio::time::timeout(Duration::from_secs(3), waiting.online()).await;
             })?;
         }
-        let addr = endpoint.addr();
         let ttl = if ttl.is_zero() {
             crate::pairing::DEFAULT_TTL
         } else {
             ttl
         };
         let opened = self.sessions.open(role, name, ttl)?;
-        // Configured external addresses first, then what the endpoint knows.
-        let mut addrs = self.settings.external_addrs.clone();
-        let mut known: Vec<_> = addr.ip_addrs().copied().collect();
-        if known.is_empty() {
-            known = endpoint
-                .bound_sockets()
-                .into_iter()
-                .filter(|addr| !addr.ip().is_unspecified())
-                .collect();
-        }
-        for addr in known {
-            if !addrs.contains(&addr) {
-                addrs.push(addr);
-            }
-        }
+        let (addrs, relay) = self.address_hints(&endpoint);
         let link = PairingLink {
             host_key: self.key.public(),
             secret: opened.secret,
-            relay: addr
-                .relay_urls()
-                .next()
-                .map(ToString::to_string)
-                .or_else(|| {
-                    // Not connected to the relay yet: hint the configured one.
-                    match &self.settings.relay {
-                        RelayPolicy::Custom { urls } => urls.first().cloned(),
-                        RelayPolicy::Default | RelayPolicy::Disabled => None,
-                    }
-                }),
+            relay,
             addrs,
         }
         .encode()?;

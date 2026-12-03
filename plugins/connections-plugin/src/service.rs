@@ -5,7 +5,9 @@ use crate::roles::PermissionsGrants;
 use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
-    connections_commands, hosting_admin_state, hosting_commands, hosting_state, saved_hosts_state,
+    connections_commands, hosting_admin_state, hosting_commands, hosting_state,
+    pairing_client_commands, peer_trust_commands, peer_trust_state, peer_trust_types,
+    saved_host_types, saved_hosts_state,
 };
 use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::prelude::*;
@@ -282,6 +284,93 @@ pub fn invoke(owner: Option<&Host>, context: &NativeServiceContext) -> ServiceRe
             let paths = crate::cli::paths_from(&ctx.connection);
             crate::connector::SavedHostConnector::new(paths)
                 .saved_hosts()
+                .map_err(failed("known_hosts"))
+        },
+        pairing_client_commands::client::RedeemPairingEndpoint => |request, ctx| {
+            require_local(ctx)?;
+            let paths = crate::cli::paths_from(&ctx.connection);
+            let request = request.request;
+            let pair = crate::paired_hosts::PairRequest {
+                link: request.link,
+                alias: request.alias,
+                device_name: request.device_name.unwrap_or_else(crate::host::host_name),
+            };
+            let paired = crate::host::wait(async move {
+                crate::paired_hosts::PairedHosts::new(paths).pair(pair, |_| {}).await
+            })
+            .and_then(|paired| paired)
+            .map_err(failed("pairing"))?;
+            Ok::<_, ServiceResponse>(saved_host_types::SavedHost {
+                alias: paired.alias,
+                host_key: paired.host_key,
+                last_path: paired.last_path,
+            })
+        },
+        peer_trust_state::client::TransportIdentityEndpoint => |(): (), ctx| {
+            require_local_or_internal(ctx)?;
+            let identity = host(owner)?
+                .transport_identity()
+                .map_err(failed("identity"))?;
+            Ok::<_, ServiceResponse>(peer_trust_types::TransportIdentity {
+                host_key: identity.host_key,
+                device_key: identity.device_key,
+                addrs: identity.addrs.iter().map(ToString::to_string).collect(),
+                relay: identity.relay,
+                host_name: identity.host_name,
+            })
+        },
+        peer_trust_commands::client::AdmitDeviceEndpoint => |request, ctx| {
+            require_local_or_internal(ctx)?;
+            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
+            let (admitted, created) = host(owner)?
+                .admit_peer(&request.device_key, &request.name, &PermissionsGrants { caller: &caller })
+                .map_err(failed("trust_store"))?;
+            Ok::<_, ServiceResponse>(peer_trust_types::AdmittedDevice {
+                device: device(admitted),
+                created,
+            })
+        },
+        peer_trust_commands::client::RevokeDeviceKeyEndpoint => |request, ctx| {
+            require_local_or_internal(ctx)?;
+            let caller = bmux_plugin::TypedServiceCaller::from_service_context(ctx);
+            host(owner)?
+                .revoke_key(&request.device_key, &PermissionsGrants { caller: &caller })
+                .map_err(failed("trust_store"))
+        },
+        peer_trust_commands::client::EnsureSavedHostEndpoint => |request, ctx| {
+            require_local_or_internal(ctx)?;
+            let paths = crate::cli::paths_from(&ctx.connection);
+            let peer = request.host;
+            let addrs = peer
+                .addrs
+                .iter()
+                .map(|addr| addr.parse())
+                .collect::<Result<Vec<std::net::SocketAddr>, _>>()
+                .map_err(|error| ServiceResponse::error("invalid_request", format!("invalid address hint: {error}")))?;
+            let alias = peer.alias.clone();
+            let (saved, created) = crate::peer_trust::ensure_saved_host(
+                &paths.state_dir,
+                crate::peer_trust::PeerHost {
+                    alias: peer.alias,
+                    host_key: peer.host_key,
+                    addrs,
+                    relay: peer.relay,
+                },
+            )
+            .map_err(failed("known_hosts"))?;
+            Ok::<_, ServiceResponse>(peer_trust_types::EnsuredHost {
+                host: saved_host_types::SavedHost {
+                    alias,
+                    host_key: saved.host_key,
+                    last_path: saved.last_path,
+                },
+                created,
+            })
+        },
+        peer_trust_commands::client::ForgetSavedHostEndpoint => |request, ctx| {
+            require_local_or_internal(ctx)?;
+            let paths = crate::cli::paths_from(&ctx.connection);
+            crate::peer_trust::forget_saved_host(&paths.state_dir, &request.alias, &request.host_key)
                 .map_err(failed("known_hosts"))
         },
         connections_commands::client::InvokeServiceEndpoint => |request, ctx| {

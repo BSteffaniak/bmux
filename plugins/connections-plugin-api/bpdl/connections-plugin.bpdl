@@ -61,6 +61,15 @@ interface saved-host-types {
         // `direct` or `relay`, from the last connection.
         last_path: string?,
     }
+
+    record pairing-redemption {
+        // The `bmux-pair:` link the host printed.
+        @secret link: string,
+        // Alias to save the host under; derived from the host's name when unset.
+        alias: string?,
+        // Label the host owner sees for this device; this machine's name when unset.
+        device_name: string?,
+    }
 }
 
 // The hosts this machine has paired with (its client known hosts), so other
@@ -213,6 +222,72 @@ interface hosting-state {
     query status() -> hosting-types.hosting-status;
 }
 
+// Pairing from this machine's side (`bmux connect --pair` without prompts),
+// for the owner's own tools: the link is a single-use secret the owner holds.
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface pairing-client-commands {
+    command redeem-pairing(request: saved-host-types.pairing-redemption) -> saved-host-types.saved-host;
+}
+
+interface peer-trust-types {
+    // How other machines reach and recognize this one.
+    record transport-identity {
+        // This machine's host key (its Iroh endpoint id when hosting).
+        host_key: string,
+        // The key this machine connects to other hosts with.
+        device_key: string,
+        // Direct address hints, configured external addresses first.
+        addrs: list<string>,
+        relay: string?,
+        // This machine's name, usable as a saved-host alias.
+        host_name: string,
+    }
+
+    record peer-host {
+        alias: string,
+        host_key: string,
+        addrs: list<string>,
+        relay: string?,
+    }
+
+    record admitted-device {
+        device: hosting-types.device,
+        // False when the device was already active (for example paired by hand).
+        created: bool,
+    }
+
+    record ensured-host {
+        host: saved-host-types.saved-host,
+        // False when this machine already saved the host under that alias.
+        created: bool,
+    }
+}
+
+// Trust between machines that another local authority already vouches for
+// (cluster membership), without a pairing ceremony. A peer admitted here acts
+// with the full role. Callers record which entries they created and remove
+// only those. Both sides derive the device's principal from its key, so a
+// peer admitted here and a host saved there agree without exchanging it.
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface peer-trust-commands {
+    command admit-device(device_key: string, name: string) -> peer-trust-types.admitted-device;
+    // Revokes an active device by its exact key; false when it was not active.
+    command revoke-device-key(device_key: string) -> bool;
+    // Saves `host` unless that alias already pins it; refuses an alias that
+    // pins a different host key.
+    command ensure-saved-host(host: peer-trust-types.peer-host) -> peer-trust-types.ensured-host;
+    // Forgets `alias` only while it still pins `host_key`; false otherwise.
+    command forget-saved-host(alias: string, host_key: string) -> bool;
+}
+
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface peer-trust-state {
+    query transport-identity() -> peer-trust-types.transport-identity;
+}
+
 /// What `bmux.connections` provides to and requires from the host and other plugins.
 world connections {
     provide connections-commands;
@@ -220,6 +295,9 @@ world connections {
     provide hosting-commands;
     provide hosting-admin-state;
     provide hosting-state;
+    provide pairing-client-commands;
+    provide peer-trust-commands;
+    provide peer-trust-state;
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;
