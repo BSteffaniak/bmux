@@ -186,7 +186,8 @@ pub async fn run_attach_with_client_and_frontend(
     global: bool,
     frontend: attach::frontend_bindings::EmbedderFrontend,
 ) -> Result<AttachRunOutcome> {
-    Box::pin(attach::runtime::run_session_attach_with_client_options(
+    let retirement = frontend.retirement();
+    let outcome = Box::pin(attach::runtime::run_session_attach_with_client_options(
         client,
         target,
         follow,
@@ -196,7 +197,12 @@ pub async fn run_attach_with_client_and_frontend(
             ..attach::runtime::ClientAttachOptions::default()
         },
     ))
-    .await
+    .await;
+    // The attachment and everything it held of the frontend are gone.
+    let retired = retirement.retire().await;
+    let outcome = outcome?;
+    retired?;
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

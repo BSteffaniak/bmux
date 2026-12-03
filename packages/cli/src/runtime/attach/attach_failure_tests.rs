@@ -1860,3 +1860,125 @@ async fn a_remote_link_that_goes_silent_reconnects_in_place() {
     assert!(!attach.is_finished(), "the attach loop keeps running");
     attach.abort();
 }
+
+// ── An embedder's own frontend ──────────────────────────────────────────
+
+/// A headless terminal that hands its attachment an embedder's frontend.
+struct EmbedderTerminal {
+    inner: HeadlessAttachTerminal,
+    frontend: Option<super::super::frontend_bindings::EmbedderFrontend>,
+}
+
+impl Write for EmbedderTerminal {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl AttachTerminal for EmbedderTerminal {
+    fn geometry(&self) -> TerminalGeometry {
+        self.inner.geometry()
+    }
+
+    fn enter_attach_mode(
+        &mut self,
+        kitty_keyboard_enabled: bool,
+        mouse_capture_enabled: bool,
+        outer_paste_capture_enabled: bool,
+    ) -> Result<bool> {
+        self.inner.enter_attach_mode(
+            kitty_keyboard_enabled,
+            mouse_capture_enabled,
+            outer_paste_capture_enabled,
+        )
+    }
+
+    fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        self.inner.next_event()
+    }
+
+    fn take_embedder_frontend(
+        &mut self,
+    ) -> Option<super::super::frontend_bindings::EmbedderFrontend> {
+        self.frontend.take()
+    }
+
+    fn restore_after_attach_ui(&mut self) -> Result<()> {
+        self.inner.restore_after_attach_ui()
+    }
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
+        self.inner.detect_image_capabilities()
+    }
+
+    fn detect_left_right_margins(&mut self) -> Option<bool> {
+        self.inner.detect_left_right_margins()
+    }
+}
+
+/// Unfinished embedder-frontend scope trees in this process.
+fn embedder_trees() -> usize {
+    bmux_plugin_runtime::unfinished_instances()
+        .iter()
+        .filter(|holders| {
+            holders.instance_label.as_deref()
+                == Some(super::super::frontend_bindings::EMBEDDER_FRONTEND_LABEL)
+        })
+        .count()
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn embedder_frontends_serve_each_attachment_and_retire_with_it() {
+    for round in 0..2 {
+        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+        let ((prompts, _actions), frontend) =
+            super::super::frontend_bindings::EmbedderFrontend::new().unwrap();
+        assert_eq!(embedder_trees(), 1, "round {round}: the frontend's tree");
+        let retirement = frontend.retirement();
+        let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
+        let mut terminal = EmbedderTerminal {
+            inner,
+            frontend: Some(frontend),
+        };
+        let attach = switchy_async::task::spawn(async move {
+            run_session_attach_with_terminal_reconnecting(
+                client,
+                Some(&FAKE_SESSION.to_string()),
+                None,
+                false,
+                None,
+                &mut terminal,
+                Some(BmuxConfig::default()),
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        // A prompt queued before the attachment serves it opens once it does.
+        let title = format!("Embedder prompt {round}");
+        let answer = prompts
+            .submit(bmux_plugin::prompt::PromptRequest::confirm(title.clone()))
+            .unwrap();
+        eventually("the embedder's prompt", || screen(&handle).contains(&title)).await;
+
+        server.kill.notify_one();
+        let outcome = attach.await.unwrap().unwrap();
+        assert_eq!(outcome.exit_reason, AttachExitReason::ConnectionLost);
+        assert!(
+            answer.await.is_err(),
+            "an unanswered prompt fails once its attachment ends"
+        );
+        retirement.retire().await.unwrap();
+        assert_eq!(embedder_trees(), 0, "round {round}: no tree remains");
+    }
+}

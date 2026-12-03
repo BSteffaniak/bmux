@@ -96,9 +96,43 @@ impl FrontendBindings {
 /// The prompt and action ports it holds are served by the attachment it is
 /// run with (`attach::run_with_client_and_frontend`), exactly as a plugin
 /// frontend's are. Its activation closes when that attachment ends, so a
-/// prompt the program still awaits then fails instead of waiting forever.
+/// prompt the program still awaits then fails instead of waiting forever,
+/// and its scope tree is then retired ([`EmbedderRetirement`]).
 pub struct EmbedderFrontend {
     inboxes: OwnerInboxes,
+    instance: InstanceScope,
+}
+
+/// Retires an embedder frontend's scope tree once its attachment ended, as
+/// the loader retires a plugin frontend's: its activation is closed, drained
+/// and finished, then its instance.
+pub struct EmbedderRetirement {
+    instance: InstanceScope,
+    activation: ActivationScope,
+}
+
+impl EmbedderRetirement {
+    /// Close, drain and finish the activation, then the instance, so no
+    /// scope tree of this frontend remains in the process.
+    ///
+    /// # Errors
+    /// Something still holds the frontend's scope after its attachment ended.
+    pub async fn retire(self) -> bmux_error::Result<()> {
+        // The host teardown bound plugin activations are retired within.
+        let deadline = bmux_plugin_runtime::teardown_deadline();
+        let failed = |error: bmux_plugin_runtime::ScopeError| {
+            bmux_error::err!("embedder frontend retirement: {error}")
+        };
+        self.activation.close().map_err(failed)?;
+        self.activation
+            .drain_until(deadline)
+            .await
+            .map_err(failed)?;
+        self.activation.finish().map_err(failed)?;
+        self.instance.close().map_err(failed)?;
+        self.instance.drain_until(deadline).await.map_err(failed)?;
+        self.instance.finish().map_err(failed)
+    }
 }
 
 impl EmbedderFrontend {
@@ -108,6 +142,9 @@ impl EmbedderFrontend {
     /// The frontend's activation or its channels could not be created.
     pub fn new() -> bmux_error::Result<(bmux_plugin::activation_ports::Ports, Self)> {
         let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+        instance
+            .set_label(EMBEDDER_FRONTEND_LABEL)
+            .map_err(|error| bmux_error::err!("embedder frontend activation: {error}"))?;
         let scope = instance
             .begin_activation(PluginConcurrencyConfig::Concurrent)
             .map_err(|error| bmux_error::err!("embedder frontend activation: {error}"))?;
@@ -124,10 +161,24 @@ impl EmbedderFrontend {
                     prompts,
                     actions,
                 },
+                instance,
             },
         ))
     }
+
+    /// The handle that retires this frontend's scope tree once the
+    /// attachment it is run with has ended.
+    #[must_use]
+    pub fn retirement(&self) -> EmbedderRetirement {
+        EmbedderRetirement {
+            instance: self.instance.clone(),
+            activation: self.inboxes.scope.clone(),
+        }
+    }
 }
+
+/// The label an embedder frontend's instance scope carries in diagnostics.
+pub const EMBEDDER_FRONTEND_LABEL: &str = "bmux.embedder-frontend";
 
 /// Closes an embedder frontend's activation when its attachment ends.
 pub(super) struct EmbedderFrontendGuard(ActivationScope);
