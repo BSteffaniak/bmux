@@ -1,6 +1,7 @@
 //! The native Unix target: sessions, process groups and signals.
 mod crash_guard;
 mod inspection;
+mod members;
 mod probe;
 mod process;
 pub(crate) mod session;
@@ -13,6 +14,7 @@ pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 #[cfg(test)]
 pub(crate) use inspection::send_process_signal_command;
 pub(crate) use inspection::{resolve_process_working_directory, send_process_signal};
+pub(crate) use members::foreground_group_members;
 pub(crate) use probe::bounded_probe_output;
 pub(crate) use process::{stop_foreground_group, supports_cooperative_stop};
 

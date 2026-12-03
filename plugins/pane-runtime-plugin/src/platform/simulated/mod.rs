@@ -59,6 +59,30 @@ pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
     )
 }
 
+/// The live processes of process group `group`, as the native target of the
+/// run's personality lists them (Windows has no groups to list).
+pub(crate) fn foreground_group_members(
+    group: i32,
+) -> Result<Vec<PsProcessEntry>, super::Unobservable> {
+    if windows() {
+        return Err(super::Unobservable);
+    }
+    let group = u32::try_from(group).map_err(|_| super::Unobservable)?;
+    Ok(simulator::snapshot()
+        .processes
+        .into_iter()
+        .filter(|process| process.group == group && process.state == ProcessState::Running)
+        .filter_map(|process| {
+            Some(PsProcessEntry {
+                pid: process.pid,
+                pgid: i32::try_from(process.group).ok()?,
+                state: "S".to_owned(),
+                command: process.program,
+            })
+        })
+        .collect())
+}
+
 /// Block until `pid` (our child) has exited, without reaping it.
 pub(crate) fn wait_for_exit_without_reaping(pid: u32) {
     // Polled on the run's clock: the simulated kernel has no waitid.

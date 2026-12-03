@@ -16,6 +16,13 @@ pub(crate) const fn process_table() -> Option<Vec<PsProcessEntry>> {
     None
 }
 
+/// Windows has no process groups: a pane's foreground job is never observed.
+pub(crate) const fn foreground_group_members(
+    _group: i32,
+) -> Result<Vec<PsProcessEntry>, super::Unobservable> {
+    Err(super::Unobservable)
+}
+
 /// Windows process handles stay valid after exit, so there is no pid to fence.
 pub(crate) const fn wait_for_exit_without_reaping(_pid: u32) {}
 

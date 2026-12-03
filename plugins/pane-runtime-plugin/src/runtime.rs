@@ -11884,8 +11884,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 (launched || own != Some(group)).then_some((session_id, pane_id, group))
             })
             .collect::<Vec<_>>();
-        // One process-table read for every pane, outside the manager lock.
-        foreground_jobs_in(groups, crate::platform::process_table)
+        // Each foreground group's own processes, outside the manager lock.
+        foreground_jobs_in(groups, crate::platform::foreground_group_members)
     }
 
     fn pane_signals(&self) -> Vec<bmux_pane_runtime_state::PaneSignals> {
@@ -14111,32 +14111,27 @@ fn foreground_group_commands(entries: &[PsProcessEntry], group: i32) -> Vec<Stri
         .collect()
 }
 
-/// The jobs of the terminals' foreground `groups` (each pane's), by the
-/// process table `table` reads. When the table cannot be read (its probe timed
-/// out or found no free slot, as happens on a loaded machine), the jobs are
-/// unknown, not absent: `None`, so no reader takes every pane's job for ended.
+/// The jobs of the terminals' foreground `groups` (each pane's), each group's
+/// processes as `members` lists them. When a group cannot be observed, the
+/// jobs are unknown, not absent: `None`, so no reader takes a pane's job for
+/// ended.
 fn foreground_jobs_in(
     groups: Vec<(SessionId, Uuid, i32)>,
-    table: impl FnOnce() -> Option<Vec<PsProcessEntry>>,
+    members: impl Fn(i32) -> Result<Vec<PsProcessEntry>, crate::platform::Unobservable>,
 ) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
-    if groups.is_empty() {
-        return Some(Vec::new());
+    let mut jobs = Vec::with_capacity(groups.len());
+    for (session_id, pane_id, group) in groups {
+        let commands = foreground_group_commands(&members(group).ok()?, group);
+        if !commands.is_empty() {
+            jobs.push(bmux_pane_runtime_state::ForegroundJob {
+                session_id,
+                pane_id,
+                process_group_id: group,
+                commands,
+            });
+        }
     }
-    let table = table()?;
-    Some(
-        groups
-            .into_iter()
-            .filter_map(|(session_id, pane_id, group)| {
-                let commands = foreground_group_commands(&table, group);
-                (!commands.is_empty()).then_some(bmux_pane_runtime_state::ForegroundJob {
-                    session_id,
-                    pane_id,
-                    process_group_id: group,
-                    commands,
-                })
-            })
-            .collect(),
-    )
+    Some(jobs)
 }
 
 /// The command and working directory of what runs in process group `process_group_id`.
@@ -22601,32 +22596,34 @@ exit 7"#
         assert_eq!(foreground_group_commands(&table, 99).len(), 0);
     }
 
-    /// A process table that cannot be read leaves every pane's job unknown:
+    /// A group that cannot be observed leaves the panes' jobs unknown:
     /// reporting no jobs instead made every agent's pane look like it had
     /// ended and come back on the next listing.
     #[test]
-    fn foreground_jobs_are_unknown_while_the_process_table_is_unreadable() {
+    fn foreground_jobs_are_unknown_while_a_group_is_unobservable() {
+        use crate::platform::Unobservable;
         let session = SessionId(Uuid::new_v4());
         let pane = Uuid::new_v4();
-        let table = || {
-            Some(vec![PsProcessEntry {
+        let claude = || {
+            Ok(vec![PsProcessEntry {
                 pid: 10,
                 pgid: 10,
                 state: "S".into(),
                 command: "claude".into(),
             }])
         };
-        let listed = |table: Option<Vec<PsProcessEntry>>| {
-            foreground_jobs_in(vec![(session, pane, 10)], || table)
+        let listed = |members: Result<Vec<PsProcessEntry>, Unobservable>| {
+            foreground_jobs_in(vec![(session, pane, 10)], |_| members.clone())
                 .map(|jobs| jobs.into_iter().map(|job| job.commands).collect::<Vec<_>>())
         };
 
-        assert_eq!(listed(table()), Some(vec![vec!["claude".to_string()]]));
-        assert_eq!(listed(None), None);
-        assert_eq!(listed(table()), Some(vec![vec!["claude".to_string()]]));
-        // No foreground job anywhere needs no table, and is known.
+        assert_eq!(listed(claude()), Some(vec![vec!["claude".to_string()]]));
+        assert_eq!(listed(Err(Unobservable)), None);
+        assert_eq!(listed(claude()), Some(vec![vec!["claude".to_string()]]));
+        // A group with no live member runs nothing, which is known.
+        assert_eq!(listed(Ok(Vec::new())), Some(Vec::new()));
         assert_eq!(
-            foreground_jobs_in(Vec::new(), || None).map(|jobs| jobs.len()),
+            foreground_jobs_in(Vec::new(), |_| Err(Unobservable)).map(|jobs| jobs.len()),
             Some(0)
         );
     }

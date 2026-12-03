@@ -43,6 +43,10 @@ pub(crate) const SCENARIOS: &[Scenario] = &[
         "a leader that exited before adoption is adopted",
         a_leader_that_exited_before_adoption_is_adopted,
     ),
+    (
+        "a group's members are listed only where processes have groups",
+        group_members_are_listed_only_where_processes_have_groups,
+    ),
 ];
 
 /// A program that starts a descendant and runs until stopped.
@@ -237,6 +241,43 @@ fn process_identities_only_where_processes_have_them() -> Result<(), String> {
         Err(format!(
             "identity {identity}, directory {directory}, expected {expected}"
         ))
+    }
+}
+
+/// Where processes have groups, a pane's group lists its leader and the
+/// descendant it started, and none of them once they are swept; elsewhere it
+/// cannot be observed, which is not the same as having no members.
+fn group_members_are_listed_only_where_processes_have_groups() -> Result<(), String> {
+    let started = start()?;
+    let group = i32::try_from(started.leader).map_err(text)?;
+    if !bmux_pty::behavior().process_groups {
+        let observed = super::foreground_group_members(group);
+        finish(started);
+        return match observed {
+            Err(super::Unobservable) => Ok(()),
+            Ok(members) => Err(format!("members listed without process groups: {members:?}")),
+        };
+    }
+    let listed = eventually(|| {
+        super::foreground_group_members(group).is_ok_and(|members| {
+            members.len() >= 2
+                && members.iter().all(|member| member.pgid == group)
+                && members.iter().all(|member| !member.command.is_empty())
+        })
+    });
+    if !listed {
+        let observed = super::foreground_group_members(group);
+        finish(started);
+        return Err(format!("the group never listed its two members: {observed:?}"));
+    }
+    started.session.sweep().map_err(text)?;
+    let emptied =
+        eventually(|| super::foreground_group_members(group).is_ok_and(|members| members.is_empty()));
+    finish(started);
+    if emptied {
+        Ok(())
+    } else {
+        Err("a swept group still lists members".into())
     }
 }
 
