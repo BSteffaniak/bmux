@@ -318,7 +318,9 @@ async fn exercise() -> Result<()> {
         })
         .await
         .context("two-view attach deadline")?;
-    checks?;
+    // A view whose attach ended (for example with an error) never presents:
+    // name how each one ended, not only the wait that noticed.
+    checks.with_context(|| format!("attach outcomes: a={outcome_a:?} b={outcome_b:?}"))?;
     ensure!(
         outcome_a?.status_code == 0 && outcome_b?.status_code == 0,
         "attach failed"

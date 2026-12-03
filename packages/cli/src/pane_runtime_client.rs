@@ -4163,6 +4163,96 @@ struct SnapshotLayoutPayload {
     scene: AttachScene,
 }
 
+/// What an attachment asks the server to grant.
+#[derive(Clone, Debug)]
+pub enum AttachGrantTarget {
+    Session(SessionSelector),
+    Context(ContextSelector),
+}
+
+/// Why [`grant_and_open`] failed: asking for the grant, or opening it.
+#[derive(Debug)]
+pub enum GrantAndOpenError {
+    Grant(ClientError),
+    Open(ClientError),
+}
+
+impl From<GrantAndOpenError> for ClientError {
+    fn from(error: GrantAndOpenError) -> Self {
+        match error {
+            GrantAndOpenError::Grant(error) | GrantAndOpenError::Open(error) => error,
+        }
+    }
+}
+
+/// How many grants [`grant_and_open`] asks for before an expiring grant fails
+/// admission.
+pub const ATTACH_GRANT_ATTEMPTS: usize = 3;
+
+/// The two calls of an attach admission.
+pub trait AttachAdmissionCalls {
+    fn grant(
+        &mut self,
+        target: &AttachGrantTarget,
+    ) -> impl Future<Output = ClientResult<AttachGrant>> + Send;
+
+    fn open(
+        &mut self,
+        grant: &AttachGrant,
+    ) -> impl Future<Output = ClientResult<Option<AttachOpenInfo>>> + Send;
+}
+
+impl<C: BmuxPaneRuntimeClientExt + Send> AttachAdmissionCalls for C {
+    async fn grant(&mut self, target: &AttachGrantTarget) -> ClientResult<AttachGrant> {
+        match target {
+            AttachGrantTarget::Session(selector) => self.attach_grant(selector.clone()).await,
+            AttachGrantTarget::Context(selector) => {
+                self.attach_context_grant(selector.clone()).await
+            }
+        }
+    }
+
+    async fn open(&mut self, grant: &AttachGrant) -> ClientResult<Option<AttachOpenInfo>> {
+        self.try_open_attach_stream_info(grant).await
+    }
+}
+
+/// Ask for a grant on `target` and open it.
+///
+/// A grant lives only briefly (the server's attach token TTL), and a client
+/// can take longer than that between the two calls: a loaded host, or other
+/// work on the same thread. An open that finds its grant expired had no
+/// effect, so a fresh grant is asked for, up to [`ATTACH_GRANT_ATTEMPTS`]
+/// grants; past that admission fails with the expiry instead of retrying
+/// forever.
+///
+/// # Errors
+/// Returns the failed grant or open, or the expiry of the last grant.
+pub async fn grant_and_open(
+    client: &mut impl AttachAdmissionCalls,
+    target: &AttachGrantTarget,
+) -> Result<AttachOpenInfo, GrantAndOpenError> {
+    for _ in 0..ATTACH_GRANT_ATTEMPTS {
+        let grant = client
+            .grant(target)
+            .await
+            .map_err(GrantAndOpenError::Grant)?;
+        if let Some(opened) = client.open(&grant).await.map_err(GrantAndOpenError::Open)? {
+            return Ok(opened);
+        }
+        switchy_log::warn!(
+            session_id = %grant.session_id,
+            "attach grant expired before it was opened; asking for a fresh grant"
+        );
+    }
+    Err(GrantAndOpenError::Open(ClientError::ServerError {
+        code: ErrorCode::InvalidRequest,
+        message: format!(
+            "attach-open failed: each of {ATTACH_GRANT_ATTEMPTS} attach grants expired before it was opened"
+        ),
+    }))
+}
+
 pub trait BmuxPaneRuntimeClientExt {
     fn attach_grant(
         &mut self,
@@ -4201,6 +4291,14 @@ pub trait BmuxPaneRuntimeClientExt {
         &mut self,
         grant: &AttachGrant,
     ) -> impl Future<Output = ClientResult<AttachOpenInfo>> + Send;
+
+    /// As [`Self::open_attach_stream_info`], but `Ok(None)` when the grant
+    /// expired before the open reached the server: the open had no effect,
+    /// so the caller may ask for a fresh grant.
+    fn try_open_attach_stream_info(
+        &mut self,
+        grant: &AttachGrant,
+    ) -> impl Future<Output = ClientResult<Option<AttachOpenInfo>>> + Send;
 
     fn detach(&mut self) -> impl Future<Output = ClientResult<()>> + Send;
 
@@ -4384,6 +4482,23 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
                 session_id: ready.session_id,
                 can_write: ready.can_write,
             }),
+            Ok(Err(err)) => typed_server_error("attach-open", &err),
+            Err(err) => typed_dispatch_error("attach-open", &err),
+        }
+    }
+
+    async fn try_open_attach_stream_info(
+        &mut self,
+        grant: &AttachGrant,
+    ) -> ClientResult<Option<AttachOpenInfo>> {
+        match AttachCommands::client::attach_open(self, grant.session_id, grant.attach_token).await
+        {
+            Ok(Ok(ready)) => Ok(Some(AttachOpenInfo {
+                context_id: ready.context_id,
+                session_id: ready.session_id,
+                can_write: ready.can_write,
+            })),
+            Ok(Err(AttachCommands::AttachCommandError::ExpiredGrant)) => Ok(None),
             Ok(Err(err)) => typed_server_error("attach-open", &err),
             Err(err) => typed_dispatch_error("attach-open", &err),
         }
@@ -4940,6 +5055,23 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
         }
     }
 
+    async fn try_open_attach_stream_info(
+        &mut self,
+        grant: &AttachGrant,
+    ) -> ClientResult<Option<AttachOpenInfo>> {
+        match AttachCommands::client::attach_open(self, grant.session_id, grant.attach_token).await
+        {
+            Ok(Ok(ready)) => Ok(Some(AttachOpenInfo {
+                context_id: ready.context_id,
+                session_id: ready.session_id,
+                can_write: ready.can_write,
+            })),
+            Ok(Err(AttachCommands::AttachCommandError::ExpiredGrant)) => Ok(None),
+            Ok(Err(err)) => typed_server_error("attach-open", &err),
+            Err(err) => typed_dispatch_error("attach-open", &err),
+        }
+    }
+
     async fn detach(&mut self) -> ClientResult<()> {
         match AttachCommands::client::detach(self).await {
             Ok(Ok(_)) => Ok(()),
@@ -5450,4 +5582,91 @@ const fn cell_pixel_width() -> u16 {
 #[cfg(not(any(unix, windows)))]
 const fn cell_pixel_height() -> u16 {
     0
+}
+
+#[cfg(test)]
+mod grant_and_open_tests {
+    use super::*;
+
+    /// Grants that the server answers in order; each open finds its grant
+    /// expired until `expired_opens` runs out.
+    struct SlowClient {
+        expired_opens: usize,
+        grants: Vec<Uuid>,
+        opened: Vec<Uuid>,
+    }
+
+    impl AttachAdmissionCalls for SlowClient {
+        fn grant(
+            &mut self,
+            _target: &AttachGrantTarget,
+        ) -> impl Future<Output = ClientResult<AttachGrant>> + Send {
+            let token = Uuid::from_u128(self.grants.len() as u128 + 1);
+            self.grants.push(token);
+            std::future::ready(Ok(AttachGrant {
+                attach_token: token,
+                session_id: Uuid::from_u128(0x5e55),
+                context_id: None,
+                expires_at_epoch_ms: 0,
+            }))
+        }
+
+        fn open(
+            &mut self,
+            grant: &AttachGrant,
+        ) -> impl Future<Output = ClientResult<Option<AttachOpenInfo>>> + Send {
+            self.opened.push(grant.attach_token);
+            let opened = if self.expired_opens > 0 {
+                self.expired_opens -= 1;
+                None
+            } else {
+                Some(AttachOpenInfo {
+                    context_id: None,
+                    session_id: grant.session_id,
+                    can_write: true,
+                })
+            };
+            std::future::ready(Ok(opened))
+        }
+    }
+
+    fn target() -> AttachGrantTarget {
+        AttachGrantTarget::Session(SessionSelector::ById(Uuid::from_u128(0x5e55)))
+    }
+
+    /// A client slower than the grant's lifetime between grant and open (the
+    /// `tab_selection_isolation` failure: 10.6s and 12.5s against a 10s token)
+    /// still attaches: the expired grant had no effect, so a fresh one is
+    /// asked for and opened.
+    #[switchy_async::test]
+    async fn an_expired_grant_is_replaced_and_opened() {
+        let mut client = SlowClient {
+            expired_opens: 1,
+            grants: Vec::new(),
+            opened: Vec::new(),
+        };
+        let opened = grant_and_open(&mut client, &target())
+            .await
+            .expect("the fresh grant opens");
+        assert_eq!(opened.session_id, Uuid::from_u128(0x5e55));
+        assert_eq!(client.grants.len(), 2);
+        assert_eq!(client.opened, client.grants, "each grant is opened once");
+    }
+
+    /// A client that never reaches the open in time fails with the expiry
+    /// after a bounded number of grants.
+    #[switchy_async::test]
+    async fn admission_gives_up_after_bounded_expired_grants() {
+        let mut client = SlowClient {
+            expired_opens: usize::MAX,
+            grants: Vec::new(),
+            opened: Vec::new(),
+        };
+        let error = grant_and_open(&mut client, &target())
+            .await
+            .expect_err("every grant expired");
+        assert!(matches!(error, GrantAndOpenError::Open(_)), "{error:?}");
+        assert!(format!("{:?}", ClientError::from(error)).contains("expired"));
+        assert_eq!(client.grants.len(), ATTACH_GRANT_ATTEMPTS);
+    }
 }

@@ -2225,11 +2225,11 @@ use super::state::{
 use super::tui_surface::{buffer_render_ops, component_theme, surface_buffer};
 use crate::connection::CliAttachEndpointConnector;
 use crate::pane_runtime_client::{
-    BmuxPaneRuntimeClientExt, PaneFrameResult, StreamingAttachInputExt,
-    attach_pane_frame_push_streaming, attach_pane_frames_streaming,
+    AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
+    StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming,
     attach_pane_grid_snapshot_state_streaming, attach_pane_scrollback_pin_streaming,
-    attach_pane_scrollback_unpin_streaming, pane_scrollback_rule_metadata_streaming,
-    reset_attach_pane_frames_streaming,
+    attach_pane_scrollback_unpin_streaming, grant_and_open,
+    pane_scrollback_rule_metadata_streaming, reset_attach_pane_frames_streaming,
 };
 use bmux_plugin::{RenderDamage, RenderExtensionContext, RenderExtensionLayer, RenderOp};
 
@@ -6114,6 +6114,18 @@ impl From<TypedServiceClientError> for AdmissionError {
     }
 }
 
+/// Grant and open `target` for admission ([`grant_and_open`]).
+async fn admit_grant(
+    client: &mut BmuxClient,
+    target: &AttachGrantTarget,
+) -> std::result::Result<bmux_client::AttachOpenInfo, AdmissionError> {
+    match grant_and_open(client, target).await {
+        Ok(opened) => Ok(opened),
+        Err(GrantAndOpenError::Grant(error)) => Err(grant_error(error)),
+        Err(GrantAndOpenError::Open(error)) => Err(error.into()),
+    }
+}
+
 /// An attach grant the server refused because its target does not exist is
 /// [`AdmissionError::TargetGone`].
 fn grant_error(error: ClientError) -> AdmissionError {
@@ -6186,34 +6198,28 @@ async fn admit_attachment(
         }
     } else if let Some(leader_client_id) = admission.follow_target_id {
         let context_id = follow_leader_context(client, leader_client_id).await?;
-        let grant = client
-            .attach_context_grant(ContextSelector::ById(context_id))
-            .await
-            .map_err(grant_error)?;
-        client.open_attach_stream_info(&grant).await?
+        admit_grant(
+            client,
+            &AttachGrantTarget::Context(ContextSelector::ById(context_id)),
+        )
+        .await?
     } else {
-        let grant = match target {
-            AdmissionTarget::Selected(selector) => {
-                let selector = selector
+        let grant_target = match target {
+            AdmissionTarget::Selected(selector) => AttachGrantTarget::Session(
+                selector
                     .cloned()
-                    .ok_or_else(|| bmux_error::err!("attach requires a session target"))?;
-                client.attach_grant(selector).await
-            }
+                    .ok_or_else(|| bmux_error::err!("attach requires a session target"))?,
+            ),
             AdmissionTarget::Attached {
                 context_id: Some(context_id),
                 ..
-            } => {
-                client
-                    .attach_context_grant(ContextSelector::ById(context_id))
-                    .await
-            }
+            } => AttachGrantTarget::Context(ContextSelector::ById(context_id)),
             AdmissionTarget::Attached {
                 session_id,
                 context_id: None,
-            } => client.attach_grant(SessionSelector::ById(session_id)).await,
-        }
-        .map_err(grant_error)?;
-        client.open_attach_stream_info(&grant).await?
+            } => AttachGrantTarget::Session(SessionSelector::ById(session_id)),
+        };
+        admit_grant(client, &grant_target).await?
     };
     Ok((self_client_id, attach_info))
 }
@@ -14008,20 +14014,24 @@ pub async fn open_attach_for_session(
     client: &mut StreamingBmuxClient,
     session_id: Uuid,
 ) -> std::result::Result<bmux_client::AttachOpenInfo, ClientError> {
-    let grant = client
-        .attach_grant(SessionSelector::ById(session_id))
-        .await?;
-    client.open_attach_stream_info(&grant).await
+    grant_and_open(
+        client,
+        &AttachGrantTarget::Session(SessionSelector::ById(session_id)),
+    )
+    .await
+    .map_err(ClientError::from)
 }
 
 pub async fn open_attach_for_context(
     client: &mut StreamingBmuxClient,
     context_id: Uuid,
 ) -> std::result::Result<bmux_client::AttachOpenInfo, ClientError> {
-    let grant = client
-        .attach_context_grant(ContextSelector::ById(context_id))
-        .await?;
-    client.open_attach_stream_info(&grant).await
+    grant_and_open(
+        client,
+        &AttachGrantTarget::Context(ContextSelector::ById(context_id)),
+    )
+    .await
+    .map_err(ClientError::from)
 }
 
 pub const fn attached_session_selector(view_state: &AttachViewState) -> SessionSelector {
