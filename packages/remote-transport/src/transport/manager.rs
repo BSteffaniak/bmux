@@ -15,7 +15,9 @@
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
 //! saved-host connector, runs there.
-use super::{SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, path_of};
+use super::{
+    FORWARD_ALPN, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, forward, path_of,
+};
 use crate::relay::RelayPolicy;
 use bmux_error::{Context, Result};
 use std::collections::HashMap;
@@ -96,7 +98,18 @@ pub struct ConnectionManager {
     device_endpoint: tokio::sync::OnceCell<iroh::Endpoint>,
     /// Hosts found not to speak `bmux/session/2`.
     legacy_hosts: LegacyHosts,
-    connections: tokio::sync::Mutex<HashMap<iroh::PublicKey, iroh::endpoint::Connection>>,
+    connections:
+        tokio::sync::Mutex<HashMap<(iroh::PublicKey, Protocol), iroh::endpoint::Connection>>,
+}
+
+/// What a cached connection to a host carries. Each is its own QUIC
+/// connection, since a connection speaks one ALPN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Protocol {
+    /// bmux sessions (`bmux/session/2`, or `/1` for an older host).
+    Session,
+    /// Forwarded byte streams (`bmux/forward/1`).
+    Forward,
 }
 
 impl std::fmt::Debug for ConnectionManager {
@@ -310,6 +323,79 @@ impl ConnectionManager {
         Self::dial_with(&endpoint, route, SESSION_ALPN, timeout, options()).await
     }
 
+    /// A new forward connection to `route`, admitted as this device the way
+    /// `bmux/session/2` is: from this process's endpoint, vouched for by the
+    /// device key. A host without `bmux/forward/1` refuses the ALPN.
+    async fn dial_forward(
+        &self,
+        route: &HostRoute,
+        timeout: Duration,
+    ) -> Result<iroh::endpoint::Connection> {
+        let transport = iroh::endpoint::QuicTransportConfig::builder()
+            .max_idle_timeout(SESSION_IDLE_TIMEOUT.try_into().ok())
+            .build();
+        let options = iroh::endpoint::ConnectOptions::new().with_transport_config(transport);
+        let endpoint = self.endpoint().await?;
+        let connection = Self::dial_with(&endpoint, route, FORWARD_ALPN, timeout, options)
+            .await
+            .map_err(|error| {
+                if unsupported_protocol(&error) {
+                    error.context("the host does not forward streams (update bmux on the host)")
+                } else {
+                    error
+                }
+            })?;
+        if let Err(error) =
+            delegation::present(&connection, &self.device, &route.host_key, &endpoint.id()).await
+        {
+            // A refused device's connection closes with the reason.
+            let _ = tokio::time::timeout(Duration::from_secs(1), connection.closed()).await;
+            return Err(refused(&connection).map_or(error, Into::into));
+        }
+        Ok(connection)
+    }
+
+    /// A forwarded stream to `target` on `route`, over this process's shared
+    /// forward connection to the host.
+    ///
+    /// The outer result is the transport; the inner one is the host's answer
+    /// (see [`forward::open`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails when no forward connection to the host can be made (the host is
+    /// unreachable, refuses this device, or doesn't forward streams), when
+    /// `target` is invalid, or when a stream can't be opened or answered even
+    /// on a freshly dialed connection.
+    pub async fn open_forward(
+        &self,
+        route: &HostRoute,
+        target: &str,
+        timeout: Duration,
+    ) -> Result<std::result::Result<forward::ForwardStream, forward::Refusal>> {
+        for attempt in 0..2 {
+            let connection = self.cached(route, Protocol::Forward, timeout).await?;
+            match forward::open(&connection, target).await {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    if let Some(refused) = refused(&connection) {
+                        return Err(refused.into());
+                    }
+                    if connection.close_reason().is_none() {
+                        // The connection is fine; the request itself failed.
+                        return Err(error);
+                    }
+                    self.forget(route, &connection).await;
+                    // A stale cached connection: dial again once.
+                    if attempt == 1 {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        unreachable!("loop returns")
+    }
+
     /// The shared session connection to `route`, dialing when there is none.
     ///
     /// # Errors
@@ -322,16 +408,31 @@ impl ConnectionManager {
         route: &HostRoute,
         timeout: Duration,
     ) -> Result<iroh::endpoint::Connection> {
+        self.cached(route, Protocol::Session, timeout).await
+    }
+
+    /// The cached `protocol` connection to `route`, dialing when there is
+    /// none or it closed.
+    async fn cached(
+        &self,
+        route: &HostRoute,
+        protocol: Protocol,
+        timeout: Duration,
+    ) -> Result<iroh::endpoint::Connection> {
+        let key = (route.host_key, protocol);
         let mut connections = self.connections.lock().await;
-        if let Some(existing) = connections.get(&route.host_key) {
+        if let Some(existing) = connections.get(&key) {
             if existing.close_reason().is_none() {
                 return Ok(existing.clone());
             }
             // Dead: never hand it out again, even if the redial below fails.
-            connections.remove(&route.host_key);
+            connections.remove(&key);
         }
-        let connection = self.dial_session(route, timeout).await?;
-        connections.insert(route.host_key, connection.clone());
+        let connection = match protocol {
+            Protocol::Session => self.dial_session(route, timeout).await?,
+            Protocol::Forward => self.dial_forward(route, timeout).await?,
+        };
+        connections.insert(key, connection.clone());
         drop(connections);
         Ok(connection)
     }
@@ -377,13 +478,9 @@ impl ConnectionManager {
     /// Drop `connection` from the cache (if still cached) so the next use
     /// dials again instead of reusing a connection that failed.
     pub async fn forget(&self, route: &HostRoute, connection: &iroh::endpoint::Connection) {
-        let mut connections = self.connections.lock().await;
-        if connections
-            .get(&route.host_key)
-            .is_some_and(|cached| cached.stable_id() == connection.stable_id())
-        {
-            connections.remove(&route.host_key);
-        }
+        self.connections.lock().await.retain(|(host, _), cached| {
+            *host != route.host_key || cached.stable_id() != connection.stable_id()
+        });
     }
 
     /// Number of live cached connections.

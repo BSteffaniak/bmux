@@ -5,6 +5,7 @@
 //! proves a device on a connection dialed from a key of the process's own.
 //! Accepting connections (the host's listener) belongs to whoever serves them.
 pub mod delegation;
+pub mod forward;
 pub mod manager;
 
 use crate::relay::RelayPolicy;
@@ -21,6 +22,9 @@ pub const SESSION_ALPN: &[u8] = b"bmux/session/1";
 pub const SESSION_V2_ALPN: &[u8] = b"bmux/session/2";
 /// The pairing exchange, accepted only while a pairing session is open.
 pub const PAIR_ALPN: &[u8] = b"bmux/pair/1";
+/// Byte streams to services on the host (see [`forward`]), from an endpoint
+/// key a paired device vouches for, as on `bmux/session/2`.
+pub const FORWARD_ALPN: &[u8] = b"bmux/forward/1";
 
 /// Application close codes on QUIC connections.
 pub mod close {

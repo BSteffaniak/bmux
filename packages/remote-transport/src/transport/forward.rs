@@ -1,0 +1,514 @@
+//! Byte streams from a paired device to services on the host (`bmux/forward/1`).
+//!
+//! A device asks for a *target* by name on each bidirectional stream of a
+//! forward connection; the host decides what the name means and whether this
+//! device may reach it, then joins the stream to that service until either
+//! side closes. Nothing here knows what targets are: the host's [`Resolver`]
+//! names them (an app's port, for example), so the same streams serve any
+//! feature that needs a device to reach something on the host.
+//!
+//! The copying happens here, in the process that owns the QUIC connection,
+//! so forwarded bytes never cross a plugin boundary or an extra local socket.
+//! Only the decision crosses: once per stream, never per byte.
+//!
+//! A forward connection is admitted like a `bmux/session/2` one: the device
+//! key vouches for the connection's endpoint key ([`super::delegation`]).
+//! Admission is the listener's job; [`serve`] starts after it.
+//!
+//! ```text
+//! device -> host  version (1) | target length (u16 BE) | target (UTF-8)
+//! host -> device  OPEN (0), then raw bytes both ways
+//!                 or a refusal code | reason length (u16 BE) | reason, then finish
+//! ```
+//!
+//! Finishing one direction half-closes the joined service connection in that
+//! direction, as TCP does; a stream reset or a closed connection ends both.
+use crate::trust::Device;
+use bmux_error::{Context, Result, ensure};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::task::JoinSet;
+
+/// Wire version of a forward request.
+const VERSION: u8 = 1;
+/// Longest target name, in bytes.
+pub const MAX_TARGET: usize = 256;
+/// Longest refusal reason, in bytes; longer reasons are cut on a character
+/// boundary.
+pub const MAX_REASON: usize = 256;
+/// The host's answer when the stream is joined to the target.
+const OPEN: u8 = 0;
+/// Stream reset code for a request the host could not read.
+const MALFORMED_REQUEST: u32 = 400;
+/// How long the host waits for a stream's request. A device sends it right
+/// after opening the stream, so a silent stream is a stalled or hostile peer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a device waits for the host's answer: resolving the target and
+/// connecting to it.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the host waits to connect to a resolved target.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why the host would not join a stream to its target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No target by that name.
+    NotFound,
+    /// The target exists, but this device may not reach it.
+    Forbidden,
+    /// The target could not be reached, for the reason given.
+    Unavailable(String),
+    /// The host is serving as many forwarded streams as it allows.
+    Busy,
+}
+
+impl Refusal {
+    const fn code(&self) -> u8 {
+        match self {
+            Self::NotFound => 1,
+            Self::Forbidden => 2,
+            Self::Unavailable(_) => 3,
+            Self::Busy => 4,
+        }
+    }
+
+    fn reason(&self) -> &str {
+        match self {
+            Self::Unavailable(reason) => reason,
+            Self::NotFound | Self::Forbidden | Self::Busy => "",
+        }
+    }
+
+    fn from_wire(code: u8, reason: String) -> Option<Self> {
+        Some(match code {
+            1 => Self::NotFound,
+            2 => Self::Forbidden,
+            3 => Self::Unavailable(reason),
+            4 => Self::Busy,
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("no such target on the host"),
+            Self::Forbidden => f.write_str("this device may not reach that target"),
+            Self::Unavailable(reason) if reason.is_empty() => {
+                f.write_str("the target is unavailable")
+            }
+            Self::Unavailable(reason) => write!(f, "the target is unavailable: {reason}"),
+            Self::Busy => f.write_str("the host is forwarding too many streams; try again"),
+        }
+    }
+}
+
+/// Where the host joins a forwarded stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A TCP service, connected to from the host.
+    Tcp(SocketAddr),
+}
+
+/// A boxed resolution, so resolvers can be shared as `dyn Resolver`.
+pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Target, Refusal>> + Send + 'a>>;
+
+/// What a target name means on this host, and who may reach it.
+pub trait Resolver: Send + Sync {
+    /// Resolve `target` for `device`, an active paired device.
+    ///
+    /// Called once per forwarded stream, before any of its bytes are read.
+    fn resolve<'a>(&'a self, device: &'a Device, target: &'a str) -> Resolution<'a>;
+}
+
+/// A forwarded stream on the device's side: write to reach the target, read
+/// what it sends back. Shutting down writing finishes the stream.
+pub type ForwardStream = tokio::io::Join<iroh::endpoint::RecvStream, iroh::endpoint::SendStream>;
+
+/// Serve the forward streams of an admitted `connection` from `device` until
+/// the connection closes.
+///
+/// Each stream holds one permit of `streams` while it is joined; a stream
+/// opened when none is left is refused as [`Refusal::Busy`]. Closing the
+/// connection (a revocation, say) ends every stream on it.
+pub async fn serve(
+    connection: iroh::endpoint::Connection,
+    device: Device,
+    resolver: Arc<dyn Resolver>,
+    streams: Arc<tokio::sync::Semaphore>,
+) {
+    let device = Arc::new(device);
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            stream = connection.accept_bi() => {
+                let Ok((mut send, recv)) = stream else { break };
+                let Ok(permit) = Arc::clone(&streams).try_acquire_owned() else {
+                    tasks.spawn(async move {
+                        let _ = refuse(&mut send, &Refusal::Busy).await;
+                        drop(recv);
+                    });
+                    continue;
+                };
+                let device = Arc::clone(&device);
+                let resolver = Arc::clone(&resolver);
+                tasks.spawn(async move {
+                    if let Err(error) = serve_stream(send, recv, &device, resolver.as_ref()).await {
+                        switchy_log::debug!(error = %format!("{error:#}"), "remote.forward.stream_ended");
+                    }
+                    drop(permit);
+                });
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+        }
+    }
+    tasks.shutdown().await;
+}
+
+/// Read one stream's request, resolve it, and join the stream to its target.
+async fn serve_stream(
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+    device: &Device,
+    resolver: &dyn Resolver,
+) -> Result<()> {
+    let target = tokio::time::timeout(REQUEST_TIMEOUT, read_request(&mut recv))
+        .await
+        .context("forward request timed out")
+        .and_then(|request| request);
+    let target = match target {
+        Ok(target) => target,
+        Err(error) => {
+            let _ = send.reset(MALFORMED_REQUEST.into());
+            return Err(error);
+        }
+    };
+    let address = match resolver.resolve(device, &target).await {
+        Ok(Target::Tcp(address)) => address,
+        Err(refusal) => return refuse(&mut send, &refusal).await,
+    };
+    let service = match tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(address),
+    )
+    .await
+    {
+        Ok(Ok(service)) => service,
+        Ok(Err(error)) => {
+            let reason = Refusal::Unavailable(format!("not accepting connections ({error})"));
+            return refuse(&mut send, &reason).await;
+        }
+        Err(_) => {
+            let reason = Refusal::Unavailable("did not accept the connection in time".to_owned());
+            return refuse(&mut send, &reason).await;
+        }
+    };
+    let _ = service.set_nodelay(true);
+    send.write_all(&[OPEN]).await?;
+    let mut service = service;
+    let mut stream = tokio::io::join(recv, send);
+    tokio::io::copy_bidirectional(&mut service, &mut stream)
+        .await
+        .context("forwarded stream")?;
+    Ok(())
+}
+
+async fn read_request(recv: &mut iroh::endpoint::RecvStream) -> Result<String> {
+    let version = recv.read_u8().await?;
+    ensure!(version == VERSION, "unsupported forward request version");
+    let length = usize::from(recv.read_u16().await?);
+    ensure!(
+        (1..=MAX_TARGET).contains(&length),
+        "forward target must be 1..={MAX_TARGET} bytes"
+    );
+    let mut bytes = vec![0; length];
+    recv.read_exact(&mut bytes).await?;
+    String::from_utf8(bytes).map_err(|_| bmux_error::err!("forward target is not UTF-8"))
+}
+
+/// Answer with `refusal` and finish the stream.
+async fn refuse(send: &mut iroh::endpoint::SendStream, refusal: &Refusal) -> Result<()> {
+    let reason = truncate(refusal.reason(), MAX_REASON).as_bytes();
+    let length = u16::try_from(reason.len()).expect("reason is at most MAX_REASON bytes");
+    let mut frame = Vec::with_capacity(3 + reason.len());
+    frame.push(refusal.code());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(reason);
+    send.write_all(&frame).await?;
+    send.finish()?;
+    Ok(())
+}
+
+/// The longest prefix of `text` of at most `limit` bytes that ends on a
+/// character boundary.
+fn truncate(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Open a stream to `target` on an admitted forward `connection`.
+///
+/// The outer result is the transport; the inner one is the host's answer.
+///
+/// # Errors
+///
+/// Fails when `target` is empty or longer than [`MAX_TARGET`] bytes, when no
+/// stream can be opened on `connection`, or when the host doesn't answer
+/// within the answer timeout or answers with something unreadable.
+pub async fn open(
+    connection: &iroh::endpoint::Connection,
+    target: &str,
+) -> Result<std::result::Result<ForwardStream, Refusal>> {
+    let length = u16::try_from(target.len())
+        .ok()
+        .filter(|length| (1..=MAX_TARGET).contains(&usize::from(*length)))
+        .ok_or_else(|| bmux_error::err!("forward target must be 1..={MAX_TARGET} bytes"))?;
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .context("open a forward stream")?;
+    let mut request = Vec::with_capacity(3 + target.len());
+    request.push(VERSION);
+    request.extend_from_slice(&length.to_be_bytes());
+    request.extend_from_slice(target.as_bytes());
+    send.write_all(&request).await?;
+    let answer = async {
+        let code = recv.read_u8().await?;
+        if code == OPEN {
+            return Ok(None);
+        }
+        let length = usize::from(recv.read_u16().await?);
+        ensure!(length <= MAX_REASON, "forward refusal reason is too long");
+        let mut reason = vec![0; length];
+        recv.read_exact(&mut reason).await?;
+        let reason = String::from_utf8_lossy(&reason).into_owned();
+        Refusal::from_wire(code, reason)
+            .map(Some)
+            .ok_or_else(|| bmux_error::err!("unknown forward answer {code}"))
+    };
+    let refusal = tokio::time::timeout(ANSWER_TIMEOUT, answer)
+        .await
+        .context("the host did not answer the forward request in time")??;
+    Ok(refusal.map_or_else(|| Ok(tokio::io::join(recv, send)), Err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_round_trip_and_unknown_codes_are_rejected() {
+        for refusal in [
+            Refusal::NotFound,
+            Refusal::Forbidden,
+            Refusal::Unavailable("connection refused".to_owned()),
+            Refusal::Busy,
+        ] {
+            let reason = refusal.reason().to_owned();
+            assert_eq!(Refusal::from_wire(refusal.code(), reason), Some(refusal));
+        }
+        assert_eq!(Refusal::from_wire(OPEN, String::new()), None);
+        assert_eq!(Refusal::from_wire(200, String::new()), None);
+    }
+
+    #[test]
+    fn reasons_are_cut_on_a_character_boundary() {
+        assert_eq!(truncate("short", 10), "short");
+        assert_eq!(truncate("aé", 2), "a");
+        assert_eq!(truncate(&"x".repeat(300), MAX_REASON).len(), MAX_REASON);
+    }
+
+    use crate::relay::RelayPolicy;
+    use crate::transport::FORWARD_ALPN;
+    use crate::transport::manager::{ClientTransport, ConnectionManager, HostRoute};
+    use crate::trust::{DeviceState, Role};
+    use tokio::io::AsyncWriteExt;
+
+    /// `echo` reaches a TCP echo service, `secret` is forbidden, `down` is a
+    /// port nothing listens on, and anything else does not exist.
+    struct Fixed {
+        echo: SocketAddr,
+        down: SocketAddr,
+    }
+
+    impl Resolver for Fixed {
+        fn resolve<'a>(&'a self, _device: &'a Device, target: &'a str) -> Resolution<'a> {
+            Box::pin(async move {
+                match target {
+                    "echo" => Ok(Target::Tcp(self.echo)),
+                    "down" => Ok(Target::Tcp(self.down)),
+                    "secret" => Err(Refusal::Forbidden),
+                    _ => Err(Refusal::NotFound),
+                }
+            })
+        }
+    }
+
+    async fn echo_service() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut read, mut write) = socket.split();
+                    let _ = tokio::io::copy(&mut read, &mut write).await;
+                    let _ = write.shutdown().await;
+                });
+            }
+        });
+        address
+    }
+
+    async fn closed_port() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    /// A host that admits `device` by delegation (and nothing else) and serves
+    /// its forward streams with `permits` streams at once.
+    async fn host(device: iroh::PublicKey, permits: usize) -> HostRoute {
+        let secret = iroh::SecretKey::generate();
+        let endpoint = super::super::builder(
+            &secret,
+            &RelayPolicy::Disabled,
+            Some("127.0.0.1:0".parse().unwrap()),
+            &[],
+        )
+        .unwrap()
+        .alpns(vec![FORWARD_ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+        let route = HostRoute {
+            host_key: secret.public(),
+            addrs: endpoint.bound_sockets(),
+            relay: None,
+        };
+        let resolver: Arc<dyn Resolver> = Arc::new(Fixed {
+            echo: echo_service().await,
+            down: closed_port().await,
+        });
+        let streams = Arc::new(tokio::sync::Semaphore::new(permits));
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let resolver = Arc::clone(&resolver);
+                let streams = Arc::clone(&streams);
+                let host = secret.public();
+                tokio::spawn(async move {
+                    let connection = incoming.await.unwrap();
+                    let (vouched, answer) =
+                        crate::transport::delegation::receive(&connection, &host)
+                            .await
+                            .unwrap();
+                    assert_eq!(vouched, device);
+                    crate::transport::delegation::admit(answer).await;
+                    let device = Device {
+                        key: vouched.to_string(),
+                        principal: switchy_uuid::Uuid::new_v4(),
+                        name: "laptop".to_owned(),
+                        state: DeviceState::Active,
+                        role: Role::Full,
+                        revision: 1,
+                        approved_at: None,
+                        last_seen: None,
+                    };
+                    serve(connection, device, resolver, streams).await;
+                });
+            }
+        });
+        route
+    }
+
+    fn manager() -> (iroh::SecretKey, Arc<ConnectionManager>) {
+        let secret = iroh::SecretKey::generate();
+        let transport = ClientTransport {
+            relay: RelayPolicy::Disabled,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        };
+        let manager = ConnectionManager::separate_process(&secret, &transport);
+        (secret, manager)
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forwarded_stream_carries_bytes_both_ways_and_half_closes() {
+        let (secret, manager) = manager();
+        let route = host(secret.public(), 8).await;
+        // Several streams share one forward connection.
+        for round in 0..3 {
+            let mut stream = manager
+                .open_forward(&route, "echo", TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            let message = format!("hello {round}");
+            stream.write_all(message.as_bytes()).await.unwrap();
+            // Finishing our direction half-closes the service's input; the
+            // echo then ends its output, which ends our read.
+            stream.shutdown().await.unwrap();
+            let mut echoed = String::new();
+            stream.read_to_string(&mut echoed).await.unwrap();
+            assert_eq!(echoed, message);
+        }
+        assert_eq!(manager.live_connections().await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_host_answers_refusals_without_joining() {
+        let (secret, manager) = manager();
+        let route = host(secret.public(), 8).await;
+        let answer = |target: &'static str| {
+            let manager = Arc::clone(&manager);
+            let route = route.clone();
+            async move {
+                manager
+                    .open_forward(&route, target, TIMEOUT)
+                    .await
+                    .unwrap()
+                    .err()
+            }
+        };
+        assert_eq!(answer("missing").await, Some(Refusal::NotFound));
+        assert_eq!(answer("secret").await, Some(Refusal::Forbidden));
+        assert!(matches!(
+            answer("down").await,
+            Some(Refusal::Unavailable(reason)) if reason.starts_with("not accepting connections")
+        ));
+        // Refusals leave the connection usable.
+        assert!(answer("echo").await.is_none());
+        // An invalid name never reaches the host.
+        assert!(manager.open_forward(&route, "", TIMEOUT).await.is_err());
+        let long = "x".repeat(MAX_TARGET + 1);
+        assert!(manager.open_forward(&route, &long, TIMEOUT).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_out_of_stream_permits_answers_busy() {
+        let (secret, manager) = manager();
+        let route = host(secret.public(), 1).await;
+        let held = manager
+            .open_forward(&route, "echo", TIMEOUT)
+            .await
+            .unwrap()
+            .unwrap();
+        let refused = manager
+            .open_forward(&route, "echo", TIMEOUT)
+            .await
+            .unwrap()
+            .err();
+        assert_eq!(refused, Some(Refusal::Busy));
+        drop(held);
+    }
+}
