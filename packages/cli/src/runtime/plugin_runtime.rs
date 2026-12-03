@@ -152,7 +152,12 @@ macro_rules! declare_bundled_plugins {
             $(
                 #[cfg(feature = $feature)]
                 if !matches!(sources.get($plugin_id), Some(PluginSourceConfig::Dynamic { .. })) {
-                    let manifest = register_bundled_definition($plugin_id, $definition)?;
+                    // Scans recur (keybinding merges, attach startup); build
+                    // each definition once per process.
+                    let manifest = match registered_bundled_manifest($plugin_id)? {
+                        Some(manifest) => manifest,
+                        None => register_bundled_definition($plugin_id, $definition)?,
+                    };
                     registry.register_bundled_manifest(&manifest)
                         .with_context(|| format!("failed registering bundled plugin '{}'", $plugin_id))?;
                 }
@@ -191,6 +196,21 @@ macro_rules! declare_bundled_plugins {
     not(feature = "bundled-plugins"),
     allow(dead_code, reason = "used once per compiled-in bundled plugin")
 )]
+/// The embedded manifest of a bundled definition this process already
+/// registered. The static definition registry refuses a second definition for
+/// an ID, so the first registration's identity check covers every later scan.
+fn registered_bundled_manifest(plugin_id: &str) -> Result<Option<String>> {
+    bmux_plugin::NativePluginLoader::registered_definition(plugin_id)?
+        .map(|existing| {
+            existing
+                .metadata()
+                .manifest_toml
+                .clone()
+                .context("bundled definition has no embedded manifest")
+        })
+        .transpose()
+}
+
 fn register_bundled_definition(
     plugin_id: &str,
     definition: bmux_plugin_sdk::definition::PluginDefinition,

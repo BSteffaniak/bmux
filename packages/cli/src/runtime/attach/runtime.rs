@@ -6479,8 +6479,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         !terminal.observation_only() || follow.is_none(),
         "independent observer cannot mutate client following"
     );
-    let attach_keymap = attach_keymap_from_config(&attach_config);
-    let attach_help_lines = build_attach_help_lines(&attach_config);
+    // Merging plugin keybinding proposals scans the plugin registry
+    // synchronously on this task's thread: do it once for both.
+    let attach_bindings = filtered_attach_keybindings(&attach_config);
+    let attach_keymap = attach_keymap_from_bindings(&attach_config, &attach_bindings);
+    let attach_help_lines = build_attach_help_lines_from(&attach_config, &attach_bindings);
     let mut perf_emitter = perf_telemetry::PerfEventEmitter::new(
         perf_telemetry::PerfCaptureSettings::from_config(&attach_config),
     );
@@ -14127,7 +14130,23 @@ async fn refresh_attach_status_catalog_best_effort(
 }
 
 pub fn attach_keymap_from_config(config: &BmuxConfig) -> crate::input::Keymap {
-    let (_runtime_bindings, global_bindings, scroll_bindings) = filtered_attach_keybindings(config);
+    attach_keymap_from_bindings(config, &filtered_attach_keybindings(config))
+}
+
+/// The runtime, global and scroll attach keybindings
+/// ([`filtered_attach_keybindings`]).
+pub type AttachKeybindingSets = (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+);
+
+/// As [`attach_keymap_from_config`], from bindings already merged.
+pub fn attach_keymap_from_bindings(
+    config: &BmuxConfig,
+    bindings: &AttachKeybindingSets,
+) -> crate::input::Keymap {
+    let (_runtime_bindings, global_bindings, scroll_bindings) = bindings;
     let timeout_ms = config
         .keybindings
         .resolve_timeout()
@@ -14151,8 +14170,8 @@ pub fn attach_keymap_from_config(config: &BmuxConfig) -> crate::input::Keymap {
         timeout_ms,
         &config.keybindings.initial_mode,
         &modal_modes,
-        &global_bindings,
-        &scroll_bindings,
+        global_bindings,
+        scroll_bindings,
     ) {
         Ok(keymap) => keymap,
         Err(error) => {
@@ -14162,13 +14181,7 @@ pub fn attach_keymap_from_config(config: &BmuxConfig) -> crate::input::Keymap {
     }
 }
 
-pub fn filtered_attach_keybindings(
-    config: &BmuxConfig,
-) -> (
-    std::collections::BTreeMap<String, String>,
-    std::collections::BTreeMap<String, String>,
-    std::collections::BTreeMap<String, String>,
-) {
+pub fn filtered_attach_keybindings(config: &BmuxConfig) -> AttachKeybindingSets {
     let (runtime, global, scroll) = merged_runtime_keybindings(config);
     let runtime = normalize_attach_keybindings(runtime, "runtime");
     let mut global = normalize_attach_keybindings(global, "global");
@@ -14202,7 +14215,14 @@ pub struct AttachKeybindingEntry {
 }
 
 pub fn effective_attach_keybindings(config: &BmuxConfig) -> Vec<AttachKeybindingEntry> {
-    let (runtime, global, _) = filtered_attach_keybindings(config);
+    effective_attach_keybindings_from(&filtered_attach_keybindings(config))
+}
+
+/// As [`effective_attach_keybindings`], from bindings already merged.
+pub fn effective_attach_keybindings_from(
+    bindings: &AttachKeybindingSets,
+) -> Vec<AttachKeybindingEntry> {
+    let (runtime, global, _) = bindings.clone();
     let mut entries = Vec::new();
 
     for (chord, action_name) in runtime {
@@ -14235,9 +14255,18 @@ pub fn effective_attach_keybindings(config: &BmuxConfig) -> Vec<AttachKeybinding
     entries
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn build_attach_help_lines(config: &BmuxConfig) -> Vec<String> {
-    let keymap = attach_keymap_from_config(config);
+    build_attach_help_lines_from(config, &filtered_attach_keybindings(config))
+}
+
+/// As [`build_attach_help_lines`], from bindings already merged.
+// One table of help categories; splitting it would scatter the layout.
+#[allow(clippy::too_many_lines)]
+pub fn build_attach_help_lines_from(
+    config: &BmuxConfig,
+    bindings: &AttachKeybindingSets,
+) -> Vec<String> {
+    let keymap = attach_keymap_from_bindings(config, bindings);
     let active_mode_id = keymap.initial_mode_id().unwrap_or("normal");
     let help = key_hint_or_unbound(&keymap, active_mode_id, &RuntimeAction::ShowHelp);
     let detach = key_hint_or_unbound(&keymap, active_mode_id, &RuntimeAction::Detach);
@@ -14259,7 +14288,7 @@ pub fn build_attach_help_lines(config: &BmuxConfig) -> Vec<String> {
         ("Other", Vec::new()),
     ];
 
-    for entry in effective_attach_keybindings(config) {
+    for entry in effective_attach_keybindings_from(bindings) {
         let category = match &entry.action {
             RuntimeAction::Detach | RuntimeAction::Quit => "Session",
             RuntimeAction::PluginCommand {
