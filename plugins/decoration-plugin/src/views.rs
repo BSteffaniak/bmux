@@ -300,9 +300,7 @@ impl ViewRegistry {
                     ..DecorationRuntime::default()
                 }),
             };
-            if let Some(handle) = shared.host_async_handle() {
-                state.set_host_async_handle(handle);
-            }
+            state.inherit_async_context(shared);
             entries.insert(
                 caller,
                 Arc::new(Mutex::new(Entry {
@@ -517,6 +515,7 @@ impl ViewRegistry {
         entry.stop();
         entry.retired.push_back(lifetime);
         let host_async_handle = entry.state.host_async_handle();
+        let async_runtime = entry.state.async_runtime();
         let events = entry.state.events();
         let states = entry.state.states();
         let scene_revisions = Arc::clone(&entry.state.runtime.scene_revisions);
@@ -532,6 +531,7 @@ impl ViewRegistry {
         if let Some(handle) = host_async_handle {
             entry.state.set_host_async_handle(handle);
         }
+        entry.state.set_async_runtime(async_runtime);
         entry.lifetime = None;
         entry.revision = 0;
         Ok(())

@@ -1861,6 +1861,70 @@ mod tests {
             )));
         }
 
+        fn performance_header_texts(payload: serde_json::Value) -> Vec<String> {
+            let backend = make_backend(ScriptHostAccess::default());
+            backend
+                .compile(
+                    Path::new("performance_header.lua"),
+                    include_str!("../assets/decorations/performance_header.lua"),
+                )
+                .expect("compile");
+            backend
+                .invoke(&ScriptMessage::Event(ScriptEventMessage {
+                    source: "bmux.performance/metrics-state".to_string(),
+                    kind: "bmux.performance/metrics-state".to_string(),
+                    delivery: ScriptEventDelivery::State,
+                    snapshot: true,
+                    payload,
+                }))
+                .expect("metrics event invoke");
+            let outcome = backend.invoke(&render_message()).expect("render invoke");
+            outcome.surfaces["test-pane"]
+                .iter()
+                .filter_map(|command| match command {
+                    bmux_scene_protocol::scene_protocol::PaintCommand::Text { text, .. } => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn performance_header_never_shows_system_totals_as_pane_usage() {
+            let system = json!({
+                "cpu_percent": 97.0,
+                "cpu_normalized_percent": 97.0,
+                "memory_used_bytes": 18_u64 << 30,
+                "memory_total_bytes": 64_u64 << 30
+            });
+            for panes in [
+                json!({}),
+                json!({ "test-pane": { "available": false, "process_count": 0 } }),
+            ] {
+                assert_eq!(
+                    performance_header_texts(json!({ "system": system, "panes": panes })),
+                    vec![" CPU -- MEM -- P -- "]
+                );
+            }
+        }
+
+        #[test]
+        fn performance_header_formats_large_pane_memory_in_gibibytes() {
+            assert_eq!(
+                performance_header_texts(json!({
+                    "system": { "memory_total_bytes": 64_u64 << 30 },
+                    "panes": { "test-pane": {
+                        "available": true,
+                        "cpu_normalized_percent": 3.4,
+                        "memory_bytes": (18_u64 << 30) + (1_u64 << 29),
+                        "process_count": 41
+                    } }
+                })),
+                vec![" CPU 3% MEM 18.5G P 41 "]
+            );
+        }
+
         #[test]
         fn bundled_performance_header_script_formats_zero_without_padding() {
             let backend = make_backend(ScriptHostAccess::default());

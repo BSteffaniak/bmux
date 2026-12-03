@@ -76,6 +76,25 @@ below = ["performance.header"]
 enabled = false
 ```
 
+### Performance header readout
+
+The `performance` header (` CPU 12% MEM 340M P 4 `) describes the pane's whole
+process tree: the process the pane spawned and every descendant of it.
+
+* `CPU` is the tree's CPU time as a share of the whole machine (all cores
+  together are 100%), the same value the heat color is computed from. Activity
+  Monitor and `top` instead show per-process figures where one busy core is
+  100%.
+* `MEM` is the tree's summed resident memory, in MiB, or GiB from 1 GiB up.
+* `P` is the number of processes in the tree.
+
+Work a pane's program delegates to processes outside its tree (a daemon, a
+server, another pane) is not counted. A pane without a live sample shows
+` CPU -- MEM -- P -- `; system-wide totals are never shown in its place. The
+performance plugin samples on the most frequent active watch interval (one
+second by default, 500 ms to 60 s), refreshing only per-process CPU and memory,
+and each sample repaints the header.
+
 ### Composing performance colors with pulse
 
 The bundled theme is named `pulse-border`. The old `pulse-demo` name remains a

@@ -21,11 +21,12 @@ bmux_presentation_state     = { workspace = true }
 clap                        = { workspace = true, features = ["derive", "help", "std", "usage"] }
 serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
+switchy_log                 = { workspace = true }
 switchy_uuid                = { workspace = true }
 sysinfo                     = { workspace = true }
-switchy_log                 = { workspace = true }
 
 [dev-dependencies]
+bmux_session_models = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",
     "macros",

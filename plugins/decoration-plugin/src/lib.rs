@@ -301,6 +301,10 @@ struct DecorationRuntime {
     command_tx: Mutex<Option<std::sync::mpsc::SyncSender<DecorationEngineCommand>>>,
     read_model: ArcSwap<DecorationReadModel>,
     host_async_handle: Mutex<Option<HostAsyncHandle>>,
+    /// The host runtime captured at activation. The engine runs on its own
+    /// thread, outside any runtime context, and enters this handle so tasks it
+    /// spawns (script event subscriptions) actually start.
+    async_runtime: Mutex<Option<switchy_async::runtime::Handle>>,
     /// This activation's event bus, set at activation.
     events: Mutex<Option<Arc<bmux_plugin::EventBus>>>,
     /// This activation's view of the host state registry, set at activation.
@@ -327,6 +331,7 @@ impl Default for DecorationRuntime {
             command_tx: Mutex::new(None),
             read_model: ArcSwap::from_pointee(DecorationReadModel::default()),
             host_async_handle: Mutex::new(None),
+            async_runtime: Mutex::new(None),
             events: Mutex::new(None),
             states: Mutex::new(None),
             scene_revisions: Arc::default(),
@@ -378,6 +383,29 @@ impl SharedState {
         if let Ok(mut guard) = self.runtime.host_async_handle.lock() {
             *guard = Some(handle);
         }
+    }
+
+    fn set_async_runtime(&self, handle: Option<switchy_async::runtime::Handle>) {
+        if let Ok(mut guard) = self.runtime.async_runtime.lock() {
+            *guard = handle;
+        }
+    }
+
+    fn async_runtime(&self) -> Option<switchy_async::runtime::Handle> {
+        self.runtime
+            .async_runtime
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Copy the task scope and runtime of `parent` (a view inherits its
+    /// instance's).
+    fn inherit_async_context(&self, parent: &Self) {
+        if let Some(handle) = parent.host_async_handle() {
+            self.set_host_async_handle(handle);
+        }
+        self.set_async_runtime(parent.async_runtime());
     }
 
     fn set_events(&self, events: Option<Arc<bmux_plugin::EventBus>>) {
@@ -2082,6 +2110,36 @@ fn spawn_host_subscriber(label: &'static str, task: impl Future<Output = ()> + S
     switchy_log::trace!(label, "decoration event subscriber scheduled");
 }
 
+/// Start a script subscription task on the host runtime.
+///
+/// Theme application runs on the decoration engine's own thread, which has no
+/// runtime context: spawning there without entering the captured runtime
+/// silently drops the task, and scripts then only ever see the snapshot
+/// delivered when the theme was applied.
+fn spawn_script_subscription_task(
+    runtime: Option<&switchy_async::runtime::Handle>,
+    host_async_handle: Option<HostAsyncHandle>,
+    label: &'static str,
+    task: impl Future<Output = ()> + Send + 'static,
+) {
+    let _entered = (!bmux_plugin_sdk::rt::runtime_available())
+        .then_some(runtime)
+        .flatten()
+        .map(switchy_async::runtime::Handle::enter);
+    if let Some(async_handle) = host_async_handle {
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            switchy_log::warn!(
+                label,
+                "decoration subscription needs the host runtime; not started"
+            );
+            return;
+        }
+        drop(async_handle.spawn_with_name(label, task));
+    } else {
+        spawn_host_subscriber(label, task);
+    }
+}
+
 #[cfg(test)]
 struct SubscriptionCount(Arc<DecorationRuntime>);
 #[cfg(test)]
@@ -2122,6 +2180,7 @@ fn spawn_script_state_subscription(
     };
     enqueue_script_json_event_direct(state, initial.as_ref(), true, generation);
     let host_async_handle = shared.host_async_handle();
+    let runtime = shared.async_runtime();
     let mut stopped = shared.runtime.stopped.subscribe();
     let mut subscription_generation = shared.runtime.subscription_generation.subscribe();
     #[cfg(test)]
@@ -2152,11 +2211,12 @@ fn spawn_script_state_subscription(
             }
         }
     };
-    if let Some(async_handle) = host_async_handle {
-        async_handle.spawn_with_name("decoration.script_state_subscriber", task);
-    } else {
-        spawn_host_subscriber("script state subscriber", task);
-    }
+    spawn_script_subscription_task(
+        runtime.as_ref(),
+        host_async_handle,
+        "decoration.script_state_subscriber",
+        task,
+    );
 }
 
 fn spawn_script_broadcast_subscription(shared: SharedState, kind: &str, generation: u64) {
@@ -2169,6 +2229,7 @@ fn spawn_script_broadcast_subscription(shared: SharedState, kind: &str, generati
         return;
     };
     let host_async_handle = shared.host_async_handle();
+    let runtime = shared.async_runtime();
     let mut stopped = shared.runtime.stopped.subscribe();
     let mut subscription_generation = shared.runtime.subscription_generation.subscribe();
     #[cfg(test)]
@@ -2198,11 +2259,12 @@ fn spawn_script_broadcast_subscription(shared: SharedState, kind: &str, generati
             }
         }
     };
-    if let Some(async_handle) = host_async_handle {
-        async_handle.spawn_with_name("decoration.script_event_subscriber", task);
-    } else {
-        spawn_host_subscriber("script event subscriber", task);
-    }
+    spawn_script_subscription_task(
+        runtime.as_ref(),
+        host_async_handle,
+        "decoration.script_event_subscriber",
+        task,
+    );
 }
 
 #[cfg(test)]
@@ -3003,6 +3065,10 @@ impl Plugin for DecorationPlugin {
         if let Some(tasks) = cx.tasks() {
             self.state.set_host_async_handle(tasks.clone());
         }
+        // Bundled builds run activation on the host runtime; a dynamic build
+        // reaches it through the installed host table instead.
+        self.state
+            .set_async_runtime(switchy_async::runtime::Handle::try_current().ok());
         let context = cx.native_with_capabilities();
         let state = self.state.clone();
         let views = Arc::clone(&self.views);
@@ -4561,6 +4627,78 @@ mod tests {
     }
 
     // Helpers shared by the new theme-aware build-scene tests below.
+    fn header_texts(plugin: &DecorationPlugin, pane: Uuid) -> Vec<String> {
+        plugin
+            .build_scene()
+            .surfaces
+            .get(&pane)
+            .map(|surface| {
+                surface
+                    .paint_commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        PaintCommand::Text { text, .. } if text.contains("CPU") => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A theme applied on the engine thread must keep receiving metrics
+    /// publications, not only the snapshot current at application time.
+    #[test]
+    fn performance_header_follows_live_metrics_publications() {
+        let mut builder = switchy_async::runtime::Builder::new();
+        builder
+            .flavor(switchy_async::RuntimeFlavor::MultiThread)
+            .worker_threads(2);
+        let runtime = builder.build().expect("test runtime");
+        let plugin = DecorationPlugin::new();
+        plugin.state.set_async_runtime(Some(runtime.handle()));
+        let bus = Arc::new(bmux_plugin::EventBus::new());
+        plugin.state.set_events(Some(Arc::clone(&bus)));
+        let pane = Uuid::from_u128(0xfb4);
+        seed_geometry(&plugin, pane, 60, 6);
+        let kind = plugin_event_kind_from_string("bmux.performance/metrics-state".to_string());
+        let snapshot = |cpu: f64, memory_mib: u64, count: u32| {
+            json!({
+                "system": { "memory_total_bytes": 64_u64 << 30 },
+                "panes": { pane.to_string(): {
+                    "available": true,
+                    "cpu_percent": cpu,
+                    "cpu_normalized_percent": cpu,
+                    "memory_bytes": memory_mib << 20,
+                    "process_count": count
+                } }
+            })
+        };
+        bus.register_state_channel::<serde_json::Value>(kind.clone(), snapshot(1.0, 1, 1));
+        let theme = r#"
+            [script_access]
+            state_channels = ["bmux.performance/metrics-state"]
+
+            [components."performance.header"]
+            entrypoint = "header"
+            script = "performance_header"
+        "#;
+        apply_theme_extension_toml(&plugin.state, theme, &[], &ScriptHostAccess::default())
+            .expect("theme applies");
+        assert_eq!(header_texts(&plugin, pane), vec![" CPU 1% MEM 1M P 1 "]);
+
+        bus.publish_state(&kind, snapshot(42.0, 300, 7))
+            .expect("publish metrics");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = header_texts(&plugin, pane);
+        while seen != vec![" CPU 42% MEM 300M P 7 "] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            seen = header_texts(&plugin, pane);
+        }
+        assert_eq!(seen, vec![" CPU 42% MEM 300M P 7 "]);
+    }
+
     // Seeding geometry and activity directly on the shared state lets
     // each test exercise `build_scene` without routing through the
     // full IPC path.

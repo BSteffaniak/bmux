@@ -47,9 +47,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sysinfo::System;
+use sysinfo::{
+    CpuRefreshKind, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
+};
 
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+/// Upper bound on the sampling period, matching the settings form's maximum.
+const MAX_SAMPLE_INTERVAL_MS: u64 = 60_000;
+
+/// The sampling period: the most frequent active watch, bounded to
+/// `MIN_METRICS_INTERVAL_MS..=MAX_SAMPLE_INTERVAL_MS`, or one second with no
+/// watches.
+fn sample_interval<'a>(watches: impl IntoIterator<Item = &'a MetricWatch>) -> Duration {
+    watches
+        .into_iter()
+        .map(|watch| watch.interval_ms)
+        .min()
+        .map_or(DEFAULT_SAMPLE_INTERVAL, |interval_ms| {
+            Duration::from_millis(interval_ms.clamp(
+                bmux_performance_plugin_api::MIN_METRICS_INTERVAL_MS,
+                MAX_SAMPLE_INTERVAL_MS,
+            ))
+        })
+}
+
+/// Refresh exactly what a snapshot reads: global CPU usage, RAM, and each
+/// process's CPU and memory (parent links come with every process refresh).
+/// Command lines, environments, executables, disk and GPU usage are never
+/// read, so one sample stays a small fraction of a full `refresh_all`.
+fn refresh_sampled_metrics(system: &mut System) {
+    system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cpu().with_memory(),
+    );
+}
+
+/// A system handle primed with one refresh, so the first published sample
+/// already carries CPU deltas rather than zeros.
+fn primed_system() -> Result<System, String> {
+    let mut system = System::new_with_specifics(RefreshKind::nothing())
+        .map_err(|error| format!("failed initializing system metrics: {error}"))?;
+    refresh_sampled_metrics(&mut system);
+    Ok(system)
+}
 
 #[derive(Debug, Clone)]
 struct MetricsState {
@@ -877,43 +920,30 @@ impl PerformancePlugin {
         let task = thread::Builder::new()
             .name("bmux-performance-metrics".into())
             .spawn(move || {
-                let mut system = match System::new_all() {
+                let mut system = match primed_system() {
                     Ok(system) => system,
                     Err(error) => {
                         if let Ok(mut slot) = errors.lock() {
-                            *slot = Some(format!("failed initializing system metrics: {error}"));
+                            *slot = Some(error);
                         }
                         return;
                     }
                 };
                 while !stopped.load(std::sync::atomic::Ordering::Acquire) {
-                    thread::park_timeout(DEFAULT_SAMPLE_INTERVAL);
+                    let interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
+                        sample_interval(state.watches.values())
+                    });
+                    thread::park_timeout(interval);
                     if stopped.load(std::sync::atomic::Ordering::Acquire) {
                         break;
                     }
-                    let outcome = (|| -> Result<(), String> {
-                        let watches = metrics
-                            .lock()
-                            .map_err(|_| "metrics lock poisoned")?
-                            .watches
-                            .values()
-                            .cloned()
-                            .collect();
-                        let panes = host.pane_processes()?;
-                        let snapshot = sample_metrics(&mut system, watches, panes);
-                        host.publish_facts(performance_facts(
-                            &snapshot,
-                            revision
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                                .wrapping_add(1),
-                        ))?;
-                        host.publish_metrics(&snapshot)?;
-                        metrics
-                            .lock()
-                            .map_err(|_| "metrics lock poisoned")?
-                            .snapshot = snapshot;
-                        Ok(())
-                    })();
+                    // A panic while sampling must not end sampling for the
+                    // rest of the server's life with the last snapshot still
+                    // served as current: report it and try again next period.
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        sample_and_publish(host.as_ref(), &metrics, &revision, &mut system)
+                    }))
+                    .unwrap_or_else(|_| Err("metrics sampling panicked".to_string()));
                     if let Ok(mut error) = errors.lock() {
                         *error = outcome.err();
                     }
@@ -924,6 +954,36 @@ impl PerformancePlugin {
         Ok(())
     }
 }
+/// Take one sample and publish it. The retained metrics state is published
+/// before presentation facts so a fact rejection cannot freeze the readout.
+fn sample_and_publish(
+    host: &dyn PerformanceHost,
+    metrics: &Mutex<MetricsState>,
+    revision: &std::sync::atomic::AtomicU64,
+    system: &mut System,
+) -> Result<(), String> {
+    let watches = metrics
+        .lock()
+        .map_err(|_| "metrics lock poisoned")?
+        .watches
+        .values()
+        .cloned()
+        .collect();
+    let panes = host.pane_processes()?;
+    let snapshot = sample_metrics(system, watches, panes);
+    metrics
+        .lock()
+        .map_err(|_| "metrics lock poisoned")?
+        .snapshot = snapshot.clone();
+    host.publish_metrics(&snapshot)?;
+    host.publish_facts(performance_facts(
+        &snapshot,
+        revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1),
+    ))
+}
+
 impl Drop for PerformancePlugin {
     fn drop(&mut self) {
         // Sampler owns no execution authority. Join before releasing host ports.
@@ -965,7 +1025,7 @@ fn sample_metrics(
     watches: Vec<MetricWatch>,
     pane_identities: Vec<bmux_pane_runtime_state::PaneProcessIdentity>,
 ) -> MetricsSnapshot {
-    system.refresh_all();
+    refresh_sampled_metrics(system);
 
     let mut process_roots = BTreeSet::new();
     for watch in &watches {
@@ -993,6 +1053,8 @@ fn sample_metrics(
             let snapshot = identity
                 .pid
                 .and_then(|pid| processes.get(&pid))
+                // A pid no longer in the process table measured nothing.
+                .filter(|process| process.process_count > 0)
                 .map_or_else(
                     || PaneMetricsSnapshot {
                         pane_id: identity.pane_id,
@@ -1465,6 +1527,137 @@ mod tests {
         assert!((snapshot.cpu_percent - 10.5).abs() < f32::EPSILON);
         assert_eq!(snapshot.memory_bytes, 600);
         assert_eq!(snapshot.process_count, 3);
+    }
+
+    #[test]
+    fn sample_interval_follows_most_frequent_watch_within_bounds() {
+        let watch = |interval_ms| MetricWatch {
+            interval_ms,
+            ..MetricWatch::default()
+        };
+        assert_eq!(
+            sample_interval(std::iter::empty::<&MetricWatch>()),
+            DEFAULT_SAMPLE_INTERVAL
+        );
+        assert_eq!(
+            sample_interval(&[watch(5_000), watch(2_000)]),
+            Duration::from_secs(2)
+        );
+        assert_eq!(sample_interval(&[watch(1)]), Duration::from_millis(500));
+        assert_eq!(sample_interval(&[watch(u64::MAX)]), Duration::from_secs(60));
+    }
+
+    /// Kills and reaps the spawned tree when a test ends. The child leads its
+    /// own process group, so the whole group is killed, not only the leader.
+    #[cfg(unix)]
+    struct ChildGuard(std::process::Child);
+    #[cfg(unix)]
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", self.0.id())])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn identity(pane: u128, pid: Option<u32>) -> bmux_pane_runtime_state::PaneProcessIdentity {
+        bmux_pane_runtime_state::PaneProcessIdentity {
+            session_id: bmux_session_models::SessionId(switchy_uuid::Uuid::from_u128(1)),
+            pane_id: switchy_uuid::Uuid::from_u128(pane),
+            pid,
+            process_group_id: None,
+        }
+    }
+
+    /// Consecutive samples measure the pane's live process tree: a busy
+    /// descendant shows CPU, every descendant is counted, and a pane without a
+    /// live process is reported unavailable rather than idle.
+    #[cfg(unix)]
+    #[test]
+    fn consecutive_samples_measure_live_pane_process_tree() {
+        use std::os::unix::process::CommandExt as _;
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & (while :; do :; done) & wait"])
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn process tree");
+        let child = ChildGuard(child);
+        let root = child.0.id();
+        let mut system = primed_system().expect("system metrics");
+        let panes = || {
+            vec![
+                identity(10, Some(root)),
+                identity(11, None),
+                identity(12, Some(u32::MAX - 1)),
+            ]
+        };
+        let mut latest = sample_metrics(&mut system, Vec::new(), panes());
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(250));
+            latest = sample_metrics(&mut system, Vec::new(), panes());
+            let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
+            if pane.process_count >= 3 && pane.cpu_raw_percent >= 25.0 {
+                break;
+            }
+        }
+        let pane = &latest.panes[&switchy_uuid::Uuid::from_u128(10)];
+        assert!(pane.available);
+        assert!(pane.process_count >= 3, "tree counted: {pane:?}");
+        assert!(pane.cpu_raw_percent >= 25.0, "busy loop measured: {pane:?}");
+        assert!(pane.memory_bytes > 0);
+        assert!(latest.system.memory_total_bytes >= pane.memory_bytes);
+        for missing in [11, 12] {
+            assert!(!latest.panes[&switchy_uuid::Uuid::from_u128(missing)].available);
+        }
+    }
+
+    /// A failed fact publication must not keep the metrics readout frozen.
+    #[test]
+    fn metrics_publish_even_when_fact_publication_fails() {
+        struct FactsRejected(Mutex<Vec<u64>>);
+        impl PerformanceHost for FactsRejected {
+            fn activate_channels(&self, _initial: MetricsSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+            fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn set_settings(
+                &self,
+                _settings: &PerformanceRuntimeSettings,
+            ) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn pane_processes(
+                &self,
+            ) -> Result<Vec<bmux_pane_runtime_state::PaneProcessIdentity>, String> {
+                Ok(Vec::new())
+            }
+            fn publish_metrics(&self, snapshot: &MetricsSnapshot) -> Result<(), String> {
+                self.0.lock().unwrap().push(snapshot.sampled_at_epoch_ms);
+                Ok(())
+            }
+            fn publish_facts(&self, _snapshot: PresentationFactSnapshot) -> Result<(), String> {
+                Err("facts rejected".into())
+            }
+        }
+        let host = FactsRejected(Mutex::new(Vec::new()));
+        let metrics = Mutex::new(MetricsState::default());
+        let revision = std::sync::atomic::AtomicU64::new(0);
+        let mut system = primed_system().expect("system metrics");
+        for _ in 0..2 {
+            assert!(sample_and_publish(&host, &metrics, &revision, &mut system).is_err());
+        }
+        assert_eq!(host.0.lock().unwrap().len(), 2);
+        assert_ne!(metrics.lock().unwrap().snapshot.sampled_at_epoch_ms, 0);
     }
 
     #[test]

@@ -2,13 +2,16 @@
 local M = { state_channel = "bmux.performance/metrics-state" }
 local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
 
+-- The pane's whole process tree (its spawned process and every descendant).
+-- A pane without a current sample yields an empty table, never the system
+-- totals: those measure a different scope and must not be shown as the pane's.
 function M.metrics(snapshot, pane)
     local panes = snapshot.panes or {}
     local metrics = panes[pane.pane_id or pane.id]
     if metrics and metrics.available then return metrics end
     metrics = panes[pane.id]
     if metrics and metrics.available then return metrics end
-    return snapshot.system or {}
+    return {}
 end
 
 function M.heat(snapshot, pane, settings)
@@ -25,7 +28,7 @@ function M.heat(snapshot, pane, settings)
     local red = tonumber(settings["memory-red-percent"]) or 50
     assert(0 <= green and green < yellow and yellow < orange and orange < red and red <= 100,
         "memory thresholds must increase within 0..100")
-    local percent = (metrics.memory_bytes or metrics.memory_used_bytes or 0) / total * 100
+    local percent = (metrics.memory_bytes or 0) / total * 100
     local heat = 0
     if percent > orange then
         heat = 75 + clamp((percent - orange) / (red - orange), 0, 1) * 25

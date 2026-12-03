@@ -2,24 +2,37 @@
 local colors = bmux.module("performance-colors-v1")
 local latest = { panes = {}, system = {} }
 
+local function format_memory(bytes)
+    local mib = bytes / 1048576
+    if mib >= 1023.5 then
+        return string.format("%.1fG", mib / 1024)
+    end
+    return string.format("%dM", math.floor(mib + 0.5))
+end
+
 local function render(message)
     local surfaces = {}
     local component = message.component or {}
     local settings = component.settings or {}
     local entrypoint = component.entrypoint or "all"
     for _, pane in ipairs(message.panes or {}) do
+        -- Every figure is the pane's process tree: CPU as a share of the whole
+        -- machine (the value the heat color is computed from), resident memory,
+        -- and the number of processes.
         local metrics = colors.metrics(latest, pane)
-        local cpu = math.max(0, math.min(100, metrics.cpu_normalized_percent or metrics.cpu_percent or 0))
         local heat = colors.heat(latest, pane, settings)
         local r, g, b = colors.color(heat)
         local fg = bmux.rgb(math.floor(r), math.floor(g), math.floor(b))
-        local parts = { string.format("CPU %d%%", math.floor(cpu + 0.5)) }
-        local bytes = metrics.memory_bytes or metrics.memory_used_bytes
-        if bytes ~= nil then
-            table.insert(parts, string.format("MEM %dM", math.floor(bytes / 1048576 + 0.5)))
-        end
-        if metrics.process_count ~= nil then
-            table.insert(parts, string.format("P %d", metrics.process_count))
+        local parts
+        if metrics.available then
+            local cpu = math.max(0, math.min(100, metrics.cpu_normalized_percent or 0))
+            parts = {
+                string.format("CPU %d%%", math.floor(cpu + 0.5)),
+                "MEM " .. format_memory(metrics.memory_bytes or 0),
+                string.format("P %d", metrics.process_count or 0),
+            }
+        else
+            parts = { "CPU --", "MEM --", "P --" }
         end
         local glyphs, z = "single-line", 11
         if pane.focused or heat >= 80 then
