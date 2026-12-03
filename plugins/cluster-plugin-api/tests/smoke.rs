@@ -411,6 +411,7 @@ fn cluster_command_results_round_trip() {
         features: protocol.features.clone(),
     };
     let identity = ClusterIdentity {
+        cluster_name: Some("home".to_string()),
         cluster_id: Some("cluster:0194f776-7c0d-7000-8000-000000000000".to_string()),
         node_id: format!("node:{}", "0".repeat(64)),
         public_key: "0".repeat(64),
@@ -429,6 +430,7 @@ fn cluster_command_results_round_trip() {
         node_id: identity.node_id.clone(),
         public_key: identity.public_key.clone(),
         endpoint: Some("node-a".to_string()),
+        transport: None,
         capabilities,
         credential_serial: "credential-1".to_string(),
         credential_issuer_node_id: identity.node_id.clone(),
@@ -690,13 +692,16 @@ fn owned_snapshot_install_contract_is_separate_and_round_trips() {
 fn generated_contract_declares_all_services() {
     let services = bmux_cluster_plugin_api::service_declarations()
         .expect("cluster service declarations should be valid");
-    assert_eq!(services.len(), 23);
+    assert_eq!(services.len(), 26);
     let service_ids = services
         .iter()
         .map(|service| service.interface_id.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for interface_id in [
         "cluster-peer-read/v1",
+        "cluster-peer-mutate/v1",
+        "cluster-workspace-command/v1",
+        "cluster-workspace-state/v1",
         "cluster-consensus-rpc/v1",
         "cluster-consensus-rpc/v2",
         "cluster-consensus-transfer/v1",

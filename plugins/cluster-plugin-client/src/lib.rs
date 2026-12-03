@@ -731,10 +731,17 @@ impl ClusterAttachSession {
             .map_err(provider_error)?
             .map_err(|error| provider_reason(format!("control-state read failed: {error:?}")))?;
         if view.cluster_id != cluster {
-            return Err(provider_reason(format!(
-                "ingress belongs to cluster '{}', not '{cluster}'",
-                view.cluster_id
-            )));
+            // `cluster://NAME/...`: the name the ingress's cluster was created with.
+            let name = bmux_cluster_plugin_api::cluster_query::client::identity(&mut client)
+                .await
+                .ok()
+                .and_then(|identity| identity.cluster_name);
+            if name.as_deref() != Some(cluster.as_str()) {
+                return Err(provider_reason(format!(
+                    "ingress belongs to cluster '{}', not '{cluster}'",
+                    name.unwrap_or_else(|| view.cluster_id.clone())
+                )));
+            }
         }
         let record = view
             .workspaces

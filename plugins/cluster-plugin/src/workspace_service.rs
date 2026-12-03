@@ -1,0 +1,613 @@
+//! `cluster-workspace-command` / `cluster-workspace-state`: create and list
+//! logical workspaces for this node's owner.
+//!
+//! A create writes the workspace, its first tab and pane, and the pane's
+//! execution assignment through the leader, then waits until the leader's
+//! reconciler reports the execution ready. Command ids derive from the
+//! workspace id, so a step retried after a lost response applies once, and a
+//! create interrupted part way is finished by the next create of the same
+//! name. Workspace names are unique in the control state.
+use crate::consensus_network::ControlServiceHandle;
+use crate::membership::NodeId;
+use crate::placement::{
+    PlacementCandidate, PlacementHealth, PlacementMaintenance, PlacementMembership,
+    PlacementRequest, choose_worker,
+};
+use bmux_cluster_plugin_api::cluster_types::{
+    ClusterConsensusRole, ClusterMember, ClusterMemberState, CommandId, ControlCommand,
+    ControlCommandError, ControlCommandRequest, ControlCommandResult, ControlResourceKind,
+    ControlServiceError, ControlStateView, ExecutionAssignment, ExecutionId, LogicalPaneId,
+    LogicalPaneRecord, LogicalTabId, LogicalTabRecord, PaneAvailability, PaneRestartPolicy,
+    PlacementIntent, WorkerLaunchSpec, WorkspaceId,
+};
+use bmux_cluster_plugin_api::cluster_workspace_types::{
+    WorkspaceCreated, WorkspaceLaunch, WorkspaceSummary,
+};
+use bmux_plugin::ServiceCaller;
+use std::time::Duration;
+
+/// The principal workspace administration writes as. Writes reach this
+/// service only from the node's owner (`owner-local`).
+const PRINCIPAL: &str = "principal:cluster-workspace";
+/// How long a create waits for the pane's execution to become ready.
+const READY_DEADLINE: Duration = Duration::from_secs(20);
+
+/// A workspace name: 1-64 letters, digits, `-`, `_` or `.`, starting with a
+/// letter or digit, so it is one `cluster://CLUSTER/NAME` path segment.
+///
+/// # Errors
+/// Returns why the name is not usable.
+pub fn validate_workspace_name(name: &str) -> Result<&str, String> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+    if valid {
+        Ok(name)
+    } else {
+        Err(format!(
+            "invalid workspace name '{name}': use 1-64 letters, digits, '-', '_' or '.', starting with a letter or digit"
+        ))
+    }
+}
+
+const fn rejected(error: ControlCommandError) -> ControlServiceError {
+    ControlServiceError::Rejected { error }
+}
+
+fn invalid(reason: impl Into<String>) -> ControlServiceError {
+    rejected(ControlCommandError::InvalidTransition {
+        reason: reason.into(),
+    })
+}
+
+/// A UUID derived from `seed` and `purpose`, so a retried step reuses it.
+fn derived(seed: switchy_uuid::Uuid, purpose: &str) -> switchy_uuid::Uuid {
+    let mut input = b"bmux.cluster.workspace.v1\0".to_vec();
+    input.extend_from_slice(seed.as_bytes());
+    input.extend_from_slice(purpose.as_bytes());
+    let digest = switchy_digest::sha256(&input);
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    switchy_uuid::Uuid::from_bytes(bytes)
+}
+
+fn command(seed: switchy_uuid::Uuid, step: &str, request: ControlCommandRequest) -> ControlCommand {
+    ControlCommand {
+        schema_version: 1,
+        principal_id: PRINCIPAL.to_string(),
+        command_id: CommandId {
+            value: derived(seed, step),
+        },
+        issued_at_unix_ms: crate::now_unix_ms(),
+        request,
+    }
+}
+
+/// Members that can run panes, by node id.
+fn is_worker(member: &ClusterMember) -> bool {
+    member.state == ClusterMemberState::Active
+        && member.capabilities.worker
+        // A worker verifies leases with a linearizable membership read.
+        && member.capabilities.consensus_role == ClusterConsensusRole::Voter
+}
+
+/// The member to run a new pane on: `requested` (an endpoint or node id), or
+/// the placement policy's choice among workers, spreading panes.
+///
+/// # Errors
+/// Returns why no member can be chosen.
+pub fn choose_member<'a>(
+    view: &'a ControlStateView,
+    requested: Option<&str>,
+) -> Result<&'a ClusterMember, String> {
+    if let Some(requested) = requested.map(str::trim) {
+        let member = view
+            .members
+            .iter()
+            .find(|member| {
+                member.node_id == requested || member.endpoint.as_deref() == Some(requested)
+            })
+            .ok_or_else(|| format!("no cluster member is named '{requested}'"))?;
+        if !is_worker(member) {
+            return Err(format!(
+                "member '{requested}' cannot run panes (it must be an active voter with the worker role)"
+            ));
+        }
+        return Ok(member);
+    }
+    let candidates = view.members.iter().filter_map(|member| {
+        let node_id = member.node_id.parse::<NodeId>().ok()?;
+        let spread_conflicts = view
+            .panes
+            .iter()
+            .filter(|pane| {
+                pane.execution
+                    .as_ref()
+                    .is_some_and(|execution| execution.node_id == member.node_id)
+            })
+            .count();
+        Some(PlacementCandidate {
+            node_id,
+            membership: if is_worker(member) {
+                PlacementMembership::ActiveCompatibleWorker
+            } else if member.state == ClusterMemberState::Active {
+                PlacementMembership::NotWorker
+            } else {
+                PlacementMembership::Inactive
+            },
+            maintenance: PlacementMaintenance::Available,
+            labels: std::collections::BTreeMap::new(),
+            capacity_used: None,
+            capacity_total: None,
+            health: PlacementHealth::Healthy,
+            locality_rank: 0,
+            spread_conflicts: u32::try_from(spread_conflicts).unwrap_or(u32::MAX),
+        })
+    });
+    let decision = choose_worker(
+        &PlacementRequest {
+            intent: PlacementIntent {
+                explicit_node_id: None,
+                required_labels: Vec::new(),
+                preferred_labels: Vec::new(),
+            },
+            current_node_id: None,
+            preserve_current: false,
+            spread: true,
+            required_capacity: 0,
+            observation_epoch: 0,
+            control_revision: view.revision,
+        },
+        candidates,
+    );
+    let selected = decision
+        .selected_node_id
+        .ok_or_else(|| "no cluster member can run panes".to_string())?
+        .to_string();
+    view.members
+        .iter()
+        .find(|member| member.node_id == selected)
+        .ok_or_else(|| "placement chose an unknown member".to_string())
+}
+
+/// The workspaces in `view`, summarized.
+#[must_use]
+pub fn summarize(view: &ControlStateView) -> Vec<WorkspaceSummary> {
+    view.workspaces
+        .iter()
+        .map(|workspace| {
+            let panes: Vec<_> = view
+                .panes
+                .iter()
+                .filter(|pane| pane.workspace_id == workspace.workspace_id)
+                .collect();
+            let mut nodes: Vec<String> = panes
+                .iter()
+                .filter_map(|pane| pane.execution.as_ref())
+                .map(|execution| {
+                    view.members
+                        .iter()
+                        .find(|member| member.node_id == execution.node_id)
+                        .and_then(|member| member.endpoint.clone())
+                        .unwrap_or_else(|| execution.node_id.clone())
+                })
+                .collect();
+            nodes.sort();
+            nodes.dedup();
+            WorkspaceSummary {
+                workspace_id: workspace.workspace_id.clone(),
+                name: workspace.name.clone(),
+                tabs: count(
+                    view.tabs
+                        .iter()
+                        .filter(|tab| tab.workspace_id == workspace.workspace_id),
+                ),
+                panes: count(panes.iter()),
+                ready: count(
+                    panes
+                        .iter()
+                        .filter(|pane| pane.availability == PaneAvailability::Ready),
+                ),
+                nodes,
+            }
+        })
+        .collect()
+}
+
+fn count<T>(items: impl Iterator<Item = T>) -> u32 {
+    u32::try_from(items.count()).unwrap_or(u32::MAX)
+}
+
+/// Where an existing workspace of the requested name stands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Existing {
+    None,
+    /// A create was interrupted: finish it.
+    Incomplete {
+        workspace_id: WorkspaceId,
+    },
+    /// A pane already has an execution.
+    Complete {
+        workspace_id: WorkspaceId,
+    },
+}
+
+#[must_use]
+pub fn existing(view: &ControlStateView, name: &str) -> Existing {
+    let Some(workspace) = view
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.name.as_deref() == Some(name))
+    else {
+        return Existing::None;
+    };
+    let workspace_id = workspace.workspace_id.clone();
+    if view
+        .panes
+        .iter()
+        .any(|pane| pane.workspace_id == workspace_id && pane.execution.is_some())
+    {
+        Existing::Complete { workspace_id }
+    } else {
+        Existing::Incomplete { workspace_id }
+    }
+}
+
+async fn submit<C>(
+    control: &ControlServiceHandle<C>,
+    command: ControlCommand,
+) -> Result<u64, ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    let response = control.mutate_or_forward(command).await?;
+    match response.result {
+        ControlCommandResult::Accepted { .. } => Ok(response.control_revision),
+        ControlCommandResult::Rejected { error } => Err(rejected(error)),
+    }
+}
+
+/// Create workspace `name` with one pane running `launch` on a worker, or
+/// finish an interrupted create of the same name.
+///
+/// # Errors
+/// Fails for an invalid or taken name, no usable worker, a control write
+/// the leader rejects, or a pane that does not become ready.
+#[allow(clippy::too_many_lines)] // One linear create workflow.
+pub async fn create<C>(
+    control: &ControlServiceHandle<C>,
+    name: &str,
+    launch: WorkspaceLaunch,
+) -> Result<WorkspaceCreated, ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    validate_workspace_name(name).map_err(invalid)?;
+    if launch.cols == 0 || launch.rows == 0 {
+        return Err(invalid("pane dimensions must be positive"));
+    }
+    let view = control.read_linearizable_or_forward().await?;
+    let (workspace_id, mut revision, created) = match existing(&view, name) {
+        Existing::Complete { workspace_id } => {
+            return Err(rejected(ControlCommandError::AlreadyExists {
+                resource: ControlResourceKind::Workspace,
+                id: workspace_id.value.to_string(),
+            }));
+        }
+        Existing::Incomplete { workspace_id } => {
+            let revision = view
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .map_or(0, |workspace| workspace.revision);
+            (workspace_id, revision, false)
+        }
+        Existing::None => {
+            let workspace_id = WorkspaceId {
+                value: switchy_uuid::Uuid::new_v4(),
+            };
+            let revision = submit(
+                control,
+                command(
+                    workspace_id.value,
+                    "workspace",
+                    ControlCommandRequest::CreateWorkspace {
+                        workspace_id: workspace_id.clone(),
+                        name: Some(name.to_string()),
+                    },
+                ),
+            )
+            .await?;
+            (workspace_id, revision, true)
+        }
+    };
+    let seed = workspace_id.value;
+    let member = choose_member(&view, launch.node.as_deref()).map_err(invalid)?;
+    let node_id = member.node_id.clone();
+    let endpoint = member.endpoint.clone();
+
+    let tab_id = view
+        .tabs
+        .iter()
+        .find(|tab| tab.workspace_id == workspace_id)
+        .map_or_else(
+            || LogicalTabId {
+                value: derived(seed, "tab"),
+            },
+            |tab| tab.tab_id.clone(),
+        );
+    if !view.tabs.iter().any(|tab| tab.tab_id == tab_id) {
+        revision = submit(
+            control,
+            command(
+                seed,
+                "tab",
+                ControlCommandRequest::PutTab {
+                    tab: LogicalTabRecord {
+                        tab_id: tab_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        name: Some("main".to_string()),
+                        layout_schema_version: 1,
+                        layout: Vec::new(),
+                        revision: 0,
+                    },
+                    expected_workspace_revision: revision,
+                },
+            ),
+        )
+        .await?;
+    }
+    let pane_id = view
+        .panes
+        .iter()
+        .find(|pane| pane.tab_id == tab_id)
+        .map_or_else(
+            || LogicalPaneId {
+                value: derived(seed, "pane"),
+            },
+            |pane| pane.pane_id.clone(),
+        );
+    if !view.panes.iter().any(|pane| pane.pane_id == pane_id) {
+        submit(
+            control,
+            command(
+                seed,
+                "pane",
+                ControlCommandRequest::PutPane {
+                    pane: LogicalPaneRecord {
+                        pane_id: pane_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        tab_id: tab_id.clone(),
+                        name: None,
+                        restart_policy: PaneRestartPolicy::Manual,
+                        placement: PlacementIntent {
+                            explicit_node_id: launch.node.as_ref().map(|_| node_id.clone()),
+                            required_labels: Vec::new(),
+                            preferred_labels: Vec::new(),
+                        },
+                        availability: PaneAvailability::Pending,
+                        availability_reason: None,
+                        execution: None,
+                        revision: 0,
+                    },
+                    expected_workspace_revision: revision,
+                },
+            ),
+        )
+        .await?;
+    }
+    // The assignment needs the pane's current revision.
+    let pane = control
+        .read_linearizable_or_forward()
+        .await?
+        .panes
+        .into_iter()
+        .find(|pane| pane.pane_id == pane_id)
+        .ok_or_else(|| invalid("the new pane disappeared"))?;
+    if pane.execution.is_none() {
+        submit(
+            control,
+            command(
+                seed,
+                "assign",
+                ControlCommandRequest::AssignExecution {
+                    pane_id: pane_id.clone(),
+                    expected_revision: pane.revision,
+                    expected_generation: 0,
+                    assignment: ExecutionAssignment {
+                        node_id: node_id.clone(),
+                        generation: 1,
+                        execution_id: ExecutionId {
+                            value: derived(seed, "execution-1"),
+                        },
+                    },
+                    launch_spec: Some(WorkerLaunchSpec {
+                        program: launch.program.clone(),
+                        args: launch.args.clone(),
+                        cwd: None,
+                        env: Vec::new(),
+                        cols: launch.cols,
+                        rows: launch.rows,
+                    }),
+                },
+            ),
+        )
+        .await?;
+    }
+    await_ready(control, &pane_id).await?;
+    Ok(WorkspaceCreated {
+        workspace_id,
+        name: name.to_string(),
+        pane_id,
+        node_id,
+        endpoint,
+        created,
+    })
+}
+
+/// Wait until the leader's reconciler reports the pane's execution ready,
+/// watching this node's committed control state (no network polling).
+async fn await_ready<C>(
+    control: &ControlServiceHandle<C>,
+    pane_id: &LogicalPaneId,
+) -> Result<(), ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    let node = control.active()?;
+    let mut revisions = node.revision_watch();
+    let deadline = tokio::time::Instant::now() + READY_DEADLINE;
+    loop {
+        let pane = node
+            .read_stale_view()?
+            .panes
+            .into_iter()
+            .find(|pane| &pane.pane_id == pane_id);
+        if let Some(pane) = &pane {
+            match pane.availability {
+                PaneAvailability::Ready => return Ok(()),
+                PaneAvailability::Failed
+                | PaneAvailability::Exited
+                | PaneAvailability::Unavailable => {
+                    return Err(invalid(format!(
+                        "the pane did not start ({:?}{})",
+                        pane.availability,
+                        pane.availability_reason
+                            .as_deref()
+                            .map(|reason| format!(": {reason}"))
+                            .unwrap_or_default()
+                    )));
+                }
+                _ => {}
+            }
+        }
+        match tokio::time::timeout_at(deadline, revisions.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                return Err(ControlServiceError::RuntimeUnavailable {
+                    reason: "the consensus node stopped".to_string(),
+                });
+            }
+            Err(_) => {
+                return Err(ControlServiceError::RuntimeUnavailable {
+                    reason: format!(
+                        "the pane did not become ready within {}s (last: {:?}); it may still start",
+                        READY_DEADLINE.as_secs(),
+                        pane.map(|pane| pane.availability)
+                    ),
+                });
+            }
+        }
+    }
+}
+
+/// Every workspace, summarized, from a linearizable read.
+///
+/// # Errors
+/// Fails when no leader answers.
+pub async fn list<C>(
+    control: &ControlServiceHandle<C>,
+) -> Result<Vec<WorkspaceSummary>, ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    Ok(summarize(&control.read_linearizable_or_forward().await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_cluster_plugin_api::cluster_types::WorkspaceRecord;
+
+    fn view() -> ControlStateView {
+        ControlStateView {
+            schema_version: 1,
+            cluster_id: "c".into(),
+            revision: 1,
+            membership_epoch: None,
+            members: Vec::new(),
+            workspaces: Vec::new(),
+            tabs: Vec::new(),
+            panes: Vec::new(),
+            pending_workflows: Vec::new(),
+            consistency:
+                bmux_cluster_plugin_api::cluster_types::ControlReadConsistency::Linearizable,
+        }
+    }
+
+    #[test]
+    fn workspace_names_are_single_uri_segments() {
+        assert!(validate_workspace_name("dev").is_ok());
+        assert!(validate_workspace_name("dev.2_x-y").is_ok());
+        for bad in ["", "-dev", "a/b", "has space", &"x".repeat(65)] {
+            assert!(validate_workspace_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn derived_ids_are_stable_per_seed_and_purpose() {
+        let seed = switchy_uuid::Uuid::new_v4();
+        assert_eq!(derived(seed, "tab"), derived(seed, "tab"));
+        assert_ne!(derived(seed, "tab"), derived(seed, "pane"));
+    }
+
+    #[test]
+    fn an_existing_name_is_complete_only_with_an_execution() {
+        let mut view = view();
+        assert_eq!(existing(&view, "dev"), Existing::None);
+        let workspace_id = WorkspaceId {
+            value: switchy_uuid::Uuid::new_v4(),
+        };
+        view.workspaces.push(WorkspaceRecord {
+            workspace_id: workspace_id.clone(),
+            name: Some("dev".into()),
+            revision: 1,
+        });
+        assert_eq!(
+            existing(&view, "dev"),
+            Existing::Incomplete {
+                workspace_id: workspace_id.clone()
+            }
+        );
+        let tab_id = LogicalTabId {
+            value: switchy_uuid::Uuid::new_v4(),
+        };
+        view.panes.push(LogicalPaneRecord {
+            pane_id: LogicalPaneId {
+                value: switchy_uuid::Uuid::new_v4(),
+            },
+            workspace_id: workspace_id.clone(),
+            tab_id,
+            name: None,
+            restart_policy: PaneRestartPolicy::Manual,
+            placement: PlacementIntent {
+                explicit_node_id: None,
+                required_labels: Vec::new(),
+                preferred_labels: Vec::new(),
+            },
+            availability: PaneAvailability::Ready,
+            availability_reason: None,
+            execution: Some(ExecutionAssignment {
+                node_id: "n".into(),
+                generation: 1,
+                execution_id: ExecutionId {
+                    value: switchy_uuid::Uuid::new_v4(),
+                },
+            }),
+            revision: 2,
+        });
+        assert_eq!(existing(&view, "dev"), Existing::Complete { workspace_id });
+        let summary = summarize(&view);
+        assert_eq!(summary.len(), 1);
+        assert_eq!((summary[0].panes, summary[0].ready), (1, 1));
+        assert_eq!(summary[0].nodes, vec!["n".to_string()]);
+    }
+}

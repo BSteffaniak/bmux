@@ -40,7 +40,12 @@ Commands:
   cluster-enrollment-revoke        Revoke an unconsumed enrollment token
   cluster-credential-rotate        Rotate this node's cluster membership credential
   cluster-member-revoke            Revoke a cluster member
-  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-create                   Create a cluster with this machine as its first member
+  cluster-invite                   Print a one-time command that adds a machine, then wait for it to join
+  cluster-join                     Join a cluster with an invite or a signed enrollment token
+  cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
+  cluster-workspace-list           List the cluster's workspaces
+  cluster-workspace-attach         Attach to a cluster workspace
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -118,12 +123,12 @@ Commands:
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
+  connect                          Attach to a saved host, or pair this device with a host
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
-  connect                          Attach to a saved host, or pair this device with a host
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -181,7 +186,12 @@ Commands:
   cluster-enrollment-revoke        Revoke an unconsumed enrollment token
   cluster-credential-rotate        Rotate this node's cluster membership credential
   cluster-member-revoke            Revoke a cluster member
-  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-create                   Create a cluster with this machine as its first member
+  cluster-invite                   Print a one-time command that adds a machine, then wait for it to join
+  cluster-join                     Join a cluster with an invite or a signed enrollment token
+  cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
+  cluster-workspace-list           List the cluster's workspaces
+  cluster-workspace-attach         Attach to a cluster workspace
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -259,12 +269,12 @@ Commands:
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
+  connect                          Attach to a saved host, or pair this device with a host
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
-  connect                          Attach to a saved host, or pair this device with a host
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -322,7 +332,12 @@ Commands:
   cluster-enrollment-revoke        Revoke an unconsumed enrollment token
   cluster-credential-rotate        Rotate this node's cluster membership credential
   cluster-member-revoke            Revoke a cluster member
-  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-create                   Create a cluster with this machine as its first member
+  cluster-invite                   Print a one-time command that adds a machine, then wait for it to join
+  cluster-join                     Join a cluster with an invite or a signed enrollment token
+  cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
+  cluster-workspace-list           List the cluster's workspaces
+  cluster-workspace-attach         Attach to a cluster workspace
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -400,12 +415,12 @@ Commands:
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
+  connect                          Attach to a saved host, or pair this device with a host
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
-  connect                          Attach to a saved host, or pair this device with a host
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -8917,7 +8932,10 @@ Commands:
   enrollment        
   credential        
   member            
-  join              Join a cluster using a signed enrollment token
+  create            Create a cluster with this machine as its first member
+  invite            Print a one-time command that adds a machine, then wait for it to join
+  join              Join a cluster with an invite or a signed enrollment token
+  workspace         
   leave             Leave the current cluster
   members           List durable public cluster membership
   up                Start or attach a cluster session
@@ -8945,7 +8963,10 @@ Commands:
   enrollment        
   credential        
   member            
-  join              Join a cluster using a signed enrollment token
+  create            Create a cluster with this machine as its first member
+  invite            Print a one-time command that adds a machine, then wait for it to join
+  join              Join a cluster with an invite or a signed enrollment token
+  workspace         
   leave             Leave the current cluster
   members           List durable public cluster membership
   up                Start or attach a cluster session
@@ -8973,7 +8994,10 @@ Commands:
   enrollment        
   credential        
   member            
-  join              Join a cluster using a signed enrollment token
+  create            Create a cluster with this machine as its first member
+  invite            Print a one-time command that adds a machine, then wait for it to join
+  join              Join a cluster with an invite or a signed enrollment token
+  workspace         
   leave             Leave the current cluster
   members           List durable public cluster membership
   up                Start or attach a cluster session
@@ -9438,55 +9462,343 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux cluster join --help
+$ bmux cluster create --help
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Create a cluster with this machine as its first member
 
-Usage: bmux cluster join [OPTIONS] <TOKEN>
+Usage: bmux cluster create [OPTIONS] <NAME>
 
 Arguments:
-  <TOKEN>  
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster create -h
+exit 0 stdout
+Create a cluster with this machine as its first member
+
+Usage: bmux cluster create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster create
+exit 0 stdout
+Create a cluster with this machine as its first member
+
+Usage: bmux cluster create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster invite --help
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster invite -h
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster invite
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster join --help
+exit 0 stdout
+Join a cluster with an invite or a signed enrollment token
+
+Usage: bmux cluster join [OPTIONS] <INVITE|TOKEN>
+
+Arguments:
+  <INVITE|TOKEN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux cluster join -h
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Join a cluster with an invite or a signed enrollment token
 
-Usage: bmux cluster join [OPTIONS] <TOKEN>
+Usage: bmux cluster join [OPTIONS] <INVITE|TOKEN>
 
 Arguments:
-  <TOKEN>  
+  <INVITE|TOKEN>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help cluster join
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Join a cluster with an invite or a signed enrollment token
 
-Usage: bmux cluster join [OPTIONS] <TOKEN>
+Usage: bmux cluster join [OPTIONS] <INVITE|TOKEN>
 
 Arguments:
-  <TOKEN>  
+  <INVITE|TOKEN>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace --help
+exit 0 stdout
+Usage: bmux cluster workspace [OPTIONS] [COMMAND]
+
+Commands:
+  create  Create a workspace whose first pane runs on a cluster worker
+  list    List the cluster's workspaces
+  attach  Attach to a cluster workspace
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace -h
+exit 0 stdout
+Usage: bmux cluster workspace [OPTIONS] [COMMAND]
+
+Commands:
+  create  Create a workspace whose first pane runs on a cluster worker
+  list    List the cluster's workspaces
+  attach  Attach to a cluster workspace
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster workspace
+exit 0 stdout
+Usage: bmux cluster workspace [OPTIONS] [COMMAND]
+
+Commands:
+  create  Create a workspace whose first pane runs on a cluster worker
+  list    List the cluster's workspaces
+  attach  Attach to a cluster workspace
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace create --help
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster workspace create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace create -h
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster workspace create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster workspace create
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster workspace create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace list --help
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster workspace list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace list -h
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster workspace list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster workspace list
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster workspace list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace attach --help
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster workspace attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace attach -h
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster workspace attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster workspace attach
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster workspace attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -10996,55 +11308,295 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux cluster-join --help
+$ bmux cluster-create --help
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Create a cluster with this machine as its first member
 
-Usage: bmux cluster-join [OPTIONS] <TOKEN>
+Usage: bmux cluster-create [OPTIONS] <NAME>
 
 Arguments:
-  <TOKEN>  
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-create -h
+exit 0 stdout
+Create a cluster with this machine as its first member
+
+Usage: bmux cluster-create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-create
+exit 0 stdout
+Create a cluster with this machine as its first member
+
+Usage: bmux cluster-create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Cluster name, used in cluster://NAME/WORKSPACE
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster (default: its host name)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-invite --help
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster-invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-invite -h
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster-invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-invite
+exit 0 stdout
+Print a one-time command that adds a machine, then wait for it to join
+
+Usage: bmux cluster-invite [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-join --help
+exit 0 stdout
+Join a cluster with an invite or a signed enrollment token
+
+Usage: bmux cluster-join [OPTIONS] <INVITE|TOKEN>
+
+Arguments:
+  <INVITE|TOKEN>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux cluster-join -h
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Join a cluster with an invite or a signed enrollment token
 
-Usage: bmux cluster-join [OPTIONS] <TOKEN>
+Usage: bmux cluster-join [OPTIONS] <INVITE|TOKEN>
 
 Arguments:
-  <TOKEN>  
+  <INVITE|TOKEN>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help cluster-join
 exit 0 stdout
-Join a cluster using a signed enrollment token
+Join a cluster with an invite or a signed enrollment token
 
-Usage: bmux cluster-join [OPTIONS] <TOKEN>
+Usage: bmux cluster-join [OPTIONS] <INVITE|TOKEN>
 
 Arguments:
-  <TOKEN>  
+  <INVITE|TOKEN>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --issuer <TARGET>             
-      --endpoint <TARGET>           
+      --node-name <NAME>            This machine's name in the cluster when joining with an invite (default: its host name)
+      --issuer <TARGET>             Saved host of the issuer (enrollment tokens only)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --endpoint <TARGET>           This node's advertised endpoint (enrollment tokens only)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-create --help
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster-workspace-create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-create -h
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster-workspace-create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-workspace-create
+exit 0 stdout
+Create a workspace whose first pane runs on a cluster worker
+
+Usage: bmux cluster-workspace-create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --on <NODE>                   Member to run the first pane on (default: placement picks one)
+      --program <PROGRAM>           Program to run (default: the worker's shell)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --arg <ARG>                   Argument for --program (repeatable)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --attach                      Attach once the pane is running
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-list --help
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster-workspace-list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-list -h
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster-workspace-list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-workspace-list
+exit 0 stdout
+List the cluster's workspaces
+
+Usage: bmux cluster-workspace-list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-attach --help
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster-workspace-attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-attach -h
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster-workspace-attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-workspace-attach
+exit 0 stdout
+Attach to a cluster workspace
+
+Usage: bmux cluster-workspace-attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -18959,6 +19511,66 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux connect --help
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux connect -h
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help connect
+exit 0 stdout
+Attach to a saved host, or pair this device with a host
+
+Usage: bmux connect [OPTIONS] [HOST] [SESSION]
+
+Arguments:
+  [HOST]     Saved host (see `bmux remote hosts`)
+  [SESSION]  Session to attach to
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
+      --name <ALIAS>                Name to save the host as (with --pair)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux move-active-floating-pane --help
 exit 0 stdout
 Move the active floating pane
@@ -19177,66 +19789,6 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect --help
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux connect -h
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help connect
-exit 0 stdout
-Attach to a saved host, or pair this device with a host
-
-Usage: bmux connect [OPTIONS] [HOST] [SESSION]
-
-Arguments:
-  [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pair                        Pair with a host using the link from `bmux remote pair` (prompted, hidden)
-      --name <ALIAS>                Name to save the host as (with --pair)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

@@ -32,8 +32,11 @@ pub(crate) mod durable_storage;
 pub(crate) mod endpoint;
 pub(crate) mod events;
 mod gateway;
+pub(crate) mod invite;
+pub(crate) mod member_trust;
 pub(crate) mod membership;
 mod native_consensus_service;
+pub(crate) mod onboarding;
 pub mod owned_vote_store;
 pub(crate) mod pane;
 pub mod placement;
@@ -44,12 +47,17 @@ pub mod worker_pane_runtime;
 pub mod worker_reconciler;
 pub mod worker_runtime;
 pub(crate) mod workspace;
+pub(crate) mod workspace_service;
 
 use bmux_plugin_sdk::author::{Declarations, Plugin};
 pub(crate) use commands::*;
 pub(crate) use events::*;
 pub(crate) use membership::*;
 use native_consensus_service::invoke_native_consensus_service;
+pub(crate) use onboarding::{
+    run_cluster_create, run_cluster_invite, run_cluster_workspace_attach,
+    run_cluster_workspace_create, run_cluster_workspace_list,
+};
 pub(crate) use pane::*;
 pub(crate) use storage::*;
 pub(crate) use workspace::*;
@@ -86,8 +94,8 @@ pub(crate) use bmux_cluster_plugin_api::{
         ClusterStatusResult as ClusterQueryStatusResponse,
         ClusterUpResult as ClusterCommandUpResponse, CredentialRotationRequest, EnrollmentList,
         EnrollmentRevocationResult, EnrollmentState, EnrollmentStatus, EnrollmentTokenResult,
-        MemberCredentialResult, MemberLivenessState, MemberStatus, MembershipStatus,
-        PeerAuthChallenge, PeerAuthProof,
+        MemberCredentialResult, MemberLivenessState, MemberStatus, MemberTransport,
+        MembershipStatus, PeerAuthChallenge, PeerAuthProof,
     },
 };
 pub(crate) use bmux_config::BmuxConfig;
@@ -364,6 +372,12 @@ async fn ensure_persistent_consensus_runtime(
         )
         .await?;
     }
+    let trust_caller = Arc::clone(&caller);
+    let trust_node = node.clone();
+    let local_node_id = node_id.to_string();
+    tokio::spawn(async move {
+        reconcile_member_trust(trust_caller, trust_node, local_node_id).await;
+    });
     let reconciler_nodes = nodes.clone();
     tokio::spawn(async move {
         worker_reconciler::run(caller, identity, reconciler_nodes).await;
@@ -372,35 +386,139 @@ async fn ensure_persistent_consensus_runtime(
     Ok(())
 }
 
+/// Reconcile member transport trust as this plugin (its activation caller),
+/// not as the request being served: a redeem arrives on the joiner's remote
+/// stream, whose origin may not change this machine's connections state.
+fn reconcile_member_trust_now(
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+    local_node_id: &str,
+    members: &[ClusterMember],
+) {
+    if let Some(caller) = activation_caller {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                tokio::task::block_in_place(|| {
+                    handle.block_on(member_trust::reconcile(
+                        caller.as_ref(),
+                        local_node_id,
+                        members,
+                    ))
+                });
+            }
+            Err(error) => {
+                switchy_log::warn!(%error, "cluster member transport trust skipped: no host runtime");
+            }
+        }
+    } else {
+        switchy_log::warn!(
+            "cluster member transport trust skipped: no activation caller in this process"
+        );
+    }
+}
+
+/// Keep this node's paired-transport trust in line with committed
+/// membership: each committed change that alters the member list reconciles
+/// saved hosts and admitted devices. Ends when the consensus node stops.
+async fn reconcile_member_trust(
+    caller: Arc<bmux_plugin::TypedServiceCaller>,
+    node: consensus_runtime::ConsensusNode,
+    local_node_id: String,
+) {
+    let mut revisions = node.revision_watch();
+    let mut last: Option<Vec<ClusterMember>> = None;
+    loop {
+        if let Ok(view) = node.read_stale_view()
+            && last.as_ref() != Some(&view.members)
+        {
+            let members = view.members;
+            // The cluster's durable mutation lock is thread-bound: the pass
+            // runs to completion on one blocking thread.
+            let handle = tokio::runtime::Handle::current();
+            let pass_caller = Arc::clone(&caller);
+            let local = local_node_id.clone();
+            let applied = members.clone();
+            let reconciled = tokio::task::spawn_blocking(move || {
+                handle
+                    .block_on(member_trust::reconcile(
+                        pass_caller.as_ref(),
+                        &local,
+                        &applied,
+                    ))
+                    .is_empty()
+            })
+            .await
+            .unwrap_or(false);
+            // Retry problems on the next committed change.
+            if reconciled {
+                last = Some(members);
+            }
+        }
+        if revisions.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Generated command handlers: every command runs the plugin's command router
+/// (gateway routing, then the command) off the async executor, since command
+/// bodies drive the host runtime with blocking typed calls.
+macro_rules! cluster_commands {
+    ($($method:ident),* $(,)?) => {
+        impl declaration::Commands for ClusterPlugin {
+            $(
+                // `Commands` methods are async by signature; the router is
+                // synchronous and runs in place.
+                #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+                async fn $method(
+                    &self,
+                    _cx: &bmux_plugin_sdk::author::Call,
+                    context: NativeCommandContext,
+                ) -> bmux_plugin_sdk::author::Result<i32> {
+                    tokio::task::block_in_place(|| self.run_command(&context))
+                }
+            )*
+        }
+    };
+}
+
+cluster_commands!(
+    cluster_init,
+    cluster_enrollment_token_create,
+    cluster_enrollment_list,
+    cluster_enrollment_revoke,
+    cluster_credential_rotate,
+    cluster_member_revoke,
+    cluster_create,
+    cluster_invite,
+    cluster_join,
+    cluster_workspace_create,
+    cluster_workspace_list,
+    cluster_workspace_attach,
+    cluster_leave,
+    cluster_members,
+    cluster_up,
+    cluster_status,
+    cluster_gateway_reset,
+    cluster_doctor,
+    cluster_events,
+    cluster_hosts,
+    cluster_gateway_status,
+    cluster_gateway_explain,
+    cluster_gateway_doctor,
+    cluster_gateway_history,
+    cluster_gateway_history_export,
+    cluster_gateway_history_clear,
+    cluster_gateway_why,
+    cluster_pane_new,
+    cluster_pane_move,
+    cluster_pane_retry,
+);
+
 impl Plugin for ClusterPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.blocking_activate(Self::activate_with_async)
             .blocking_deactivate(Self::deactivate)
-            .blocking_command("cluster-init", Self::run_command)
-            .blocking_command("cluster-enrollment-token-create", Self::run_command)
-            .blocking_command("cluster-enrollment-list", Self::run_command)
-            .blocking_command("cluster-enrollment-revoke", Self::run_command)
-            .blocking_command("cluster-credential-rotate", Self::run_command)
-            .blocking_command("cluster-member-revoke", Self::run_command)
-            .blocking_command("cluster-join", Self::run_command)
-            .blocking_command("cluster-leave", Self::run_command)
-            .blocking_command("cluster-members", Self::run_command)
-            .blocking_command("cluster-up", Self::run_command)
-            .blocking_command("cluster-status", Self::run_command)
-            .blocking_command("cluster-gateway-reset", Self::run_command)
-            .blocking_command("cluster-doctor", Self::run_command)
-            .blocking_command("cluster-events", Self::run_command)
-            .blocking_command("cluster-hosts", Self::run_command)
-            .blocking_command("cluster-gateway-status", Self::run_command)
-            .blocking_command("cluster-gateway-explain", Self::run_command)
-            .blocking_command("cluster-gateway-doctor", Self::run_command)
-            .blocking_command("cluster-gateway-history", Self::run_command)
-            .blocking_command("cluster-gateway-history-export", Self::run_command)
-            .blocking_command("cluster-gateway-history-clear", Self::run_command)
-            .blocking_command("cluster-gateway-why", Self::run_command)
-            .blocking_command("cluster-pane-new", Self::run_command)
-            .blocking_command("cluster-pane-move", Self::run_command)
-            .blocking_command("cluster-pane-retry", Self::run_command)
+            .commands::<dyn declaration::Commands>()
             .blocking_services(Self::invoke_service, None)
             .typed_services(|plugin, context, registry| {
                 plugin.register_typed_services(&context, registry);
@@ -733,7 +851,7 @@ impl ClusterPlugin {
     fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
         durable_storage::configure(&context.connection.data_dir)
             .map_err(PluginCommandError::failed)?;
-        let gateway_result = if context.command.starts_with("cluster-") {
+        let gateway_result = if gateway::routes_command(&context.command) {
             let handle = tokio::runtime::Handle::try_current().map_err(|error| {
                 PluginCommandError::failed(format!(
                     "cluster gateway dispatch requires the host tokio runtime: {error}"
@@ -763,7 +881,12 @@ impl ClusterPlugin {
             "cluster-enrollment-revoke" => run_cluster_enrollment_revoke(context).map_err(PluginCommandError::from),
             "cluster-credential-rotate" => run_cluster_credential_rotate(context).map_err(PluginCommandError::from),
             "cluster-member-revoke" => run_cluster_member_revoke(context).map_err(PluginCommandError::from),
+            "cluster-create" => run_cluster_create(context).map_err(PluginCommandError::from),
+            "cluster-invite" => run_cluster_invite(context).map_err(PluginCommandError::from),
             "cluster-join" => run_cluster_join(context).map_err(PluginCommandError::from),
+            "cluster-workspace-create" => run_cluster_workspace_create(context).map_err(PluginCommandError::from),
+            "cluster-workspace-list" => run_cluster_workspace_list(context).map_err(PluginCommandError::from),
+            "cluster-workspace-attach" => run_cluster_workspace_attach(context).map_err(PluginCommandError::from),
             "cluster-leave" => run_cluster_leave(context).map_err(PluginCommandError::from),
             "cluster-members" => run_cluster_members(context).map_err(PluginCommandError::from),
             "cluster-hosts" => run_cluster_hosts(context).map_err(PluginCommandError::from),
@@ -918,13 +1041,16 @@ fn is_cluster_lifecycle_service(context: &NativeServiceContext) -> bool {
                 | "consensus_remove_voter"
                 | "redeem_enrollment"
                 | "init"
-        ) | (
-            "cluster-query/v1",
-            "identity" | "members" | "membership_status" | "enrollments"
-        ) | (
-            "cluster-peer-auth/v1",
-            "challenge" | "prove" | "authenticate"
-        )
+        ) | ("cluster-workspace-command/v1", "create")
+            | ("cluster-workspace-state/v1", "list")
+            | (
+                "cluster-query/v1",
+                "identity" | "members" | "membership_status" | "enrollments"
+            )
+            | (
+                "cluster-peer-auth/v1",
+                "challenge" | "prove" | "authenticate"
+            )
     )
 }
 
@@ -961,6 +1087,26 @@ fn authoritative_members(
         membership_epoch: view.membership_epoch,
         members: view.members,
     })
+}
+
+/// The control service of this node's consensus runtime, for workspace
+/// administration served in this process.
+fn workspace_control_handle(
+    ctx: &NativeServiceContext,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+) -> Result<consensus_network::ControlServiceHandle<NativeServiceContext>, String> {
+    let identity = load_or_create_node_identity(ctx)?;
+    if !nodes.contains(*identity.node_id())? {
+        return Err(
+            "this machine is not a cluster voter here; create or join a cluster first (`bmux cluster create <name>`)"
+                .to_string(),
+        );
+    }
+    Ok(consensus_network::ControlServiceHandle::new(
+        Arc::new(ctx.clone()),
+        *identity.node_id(),
+        nodes.clone(),
+    ))
 }
 
 fn service_peer_authentication_members(
@@ -1044,6 +1190,8 @@ fn invoke_cluster_lifecycle_service(
         "cluster-command/v1", "join" => |req: ClusterCommandJoinRequest, ctx| {
             let result = adopt_join_result(ctx, &req)
                 .map_err(|error| ServiceResponse::error("join_failed", error))?;
+            // Reach every member (and be reachable) before consensus starts.
+            reconcile_member_trust_now(activation_caller, &result.member.node_id, &result.members);
             if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
                 // The node outlives this request: it holds activation services.
                 let caller = activation_caller
@@ -1243,10 +1391,27 @@ fn invoke_cluster_lifecycle_service(
                 result.members = proposed;
                 result.voter_authorization = Some(authorization);
             }
+            // The issuer reaches the joiner (and admits its device) before
+            // the joiner asks to be promoted.
+            reconcile_member_trust_now(activation_caller, &result.identity.node_id, &result.members);
             Ok(result)
         },
         "cluster-command/v1", "init" => |req: bmux_cluster_plugin_api::cluster_command::client::InitRequest, ctx| {
-            let identity = initialize_cluster(ctx)
+            // Without a connections host (for example a server that never
+            // hosts) the member record has no transport; members then need
+            // saved hosts for it by hand.
+            let transport = match tokio::runtime::Handle::try_current()
+                .map_err(|error| error.to_string())
+                .and_then(|handle| {
+                    tokio::task::block_in_place(|| handle.block_on(member_trust::local_transport(ctx)))
+                }) {
+                Ok((transport, _)) => Some(transport),
+                Err(error) => {
+                    switchy_log::debug!(%error, "cluster init without a transport identity");
+                    None
+                }
+            };
+            let identity = initialize_cluster(ctx, req.name.as_deref(), transport)
                 .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
             let endpoint = req.endpoint.or(
                 configured_consensus_endpoint(ctx.settings.as_ref())
@@ -1255,6 +1420,10 @@ fn invoke_cluster_lifecycle_service(
             if let Some(endpoint) = endpoint {
                 configure_local_consensus_endpoint(ctx, Some(&endpoint))
                     .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
+                // This node reaches itself by its endpoint, over the local socket.
+                let local = local_members(ctx)
+                    .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
+                reconcile_member_trust_now(activation_caller, &identity.node_id, &local.members);
                 // The node outlives this request: it holds activation services.
                 let caller = activation_caller
                     .cloned()
@@ -1268,6 +1437,24 @@ fn invoke_cluster_lifecycle_service(
                 .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
             }
             Ok(identity)
+        },
+        "cluster-workspace-command/v1", "create" => |req: bmux_cluster_plugin_api::cluster_workspace_command::client::CreateRequest, ctx| {
+            let handle = workspace_control_handle(ctx, nodes)
+                .map_err(|error| ServiceResponse::error("workspace_create_failed", error))?;
+            let runtime = tokio::runtime::Handle::try_current()
+                .map_err(|error| ServiceResponse::error("workspace_create_failed", error.to_string()))?;
+            Ok::<_, ServiceResponse>(tokio::task::block_in_place(|| {
+                runtime.block_on(workspace_service::create(&handle, &req.name, req.launch))
+            }))
+        },
+        "cluster-workspace-state/v1", "list" => |(): (), ctx| {
+            let handle = workspace_control_handle(ctx, nodes)
+                .map_err(|error| ServiceResponse::error("workspace_list_failed", error))?;
+            let runtime = tokio::runtime::Handle::try_current()
+                .map_err(|error| ServiceResponse::error("workspace_list_failed", error.to_string()))?;
+            Ok::<_, ServiceResponse>(tokio::task::block_in_place(|| {
+                runtime.block_on(workspace_service::list(&handle))
+            }))
         },
         "cluster-query/v1", "identity" => |(): (), ctx| {
             current_node_identity(ctx)
@@ -1675,7 +1862,7 @@ mod tests {
     fn join_retry_reconstructs_pending_handshake_after_local_storage_failure() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let joiner = FakeRuntime::default();
         let token =
             create_enrollment_token(&issuer, "join-storage-retry", "issuer", Some(60_000), None)
@@ -1738,12 +1925,14 @@ mod tests {
         let identity = load_or_create_node_identity(joiner).unwrap();
         let protocol = current_protocol_offer();
         let possession_signature =
-            create_enrollment_possession_proof(joiner, token, endpoint.clone(), &protocol).unwrap();
+            create_enrollment_possession_proof(joiner, token, endpoint.clone(), None, &protocol)
+                .unwrap();
         ClusterCommandRedeemEnrollmentRequest {
             token: token_text,
             node_id: identity.node_id().to_string(),
             public_key: identity.public_key().to_string(),
             endpoint,
+            transport: None,
             protocol,
             possession_signature,
         }
@@ -1928,10 +2117,10 @@ mod tests {
         );
 
         assert_eq!(load_cluster_id(&runtime).unwrap(), None);
-        let initialized = initialize_cluster(&runtime).expect("initialize cluster");
+        let initialized = initialize_cluster(&runtime, None, None).expect("initialize cluster");
         let cluster_text = initialized.cluster_id.clone().expect("cluster id");
         let first_cluster = cluster_text.parse::<ClusterId>().expect("parse cluster id");
-        let second = initialize_cluster(&runtime).expect("reload initialized cluster");
+        let second = initialize_cluster(&runtime, None, None).expect("reload initialized cluster");
         assert_eq!(second.cluster_id.as_deref(), Some(cluster_text.as_str()));
         assert_eq!(load_cluster_id(&runtime).unwrap(), Some(first_cluster));
         assert_eq!(initialized.node_id, first_node.node_id().to_string());
@@ -1946,7 +2135,7 @@ mod tests {
     fn advertised_endpoints_reject_local_malformed_duplicate_and_voter_rewrites() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         for endpoint in [
             "",
             "local",
@@ -2002,7 +2191,7 @@ mod tests {
     fn enrollment_rotation_revocation_and_member_revocation_fail_closed() {
         let issuer = FakeRuntime::default();
         let issuer_identity = load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let joiner = FakeRuntime::default();
         let joiner_identity = load_or_create_node_identity(&joiner).unwrap();
 
@@ -2142,7 +2331,7 @@ mod tests {
     fn membership_status_reports_trust_compatibility_and_non_authoritative_liveness() {
         let issuer = FakeRuntime::default();
         let issuer_identity = load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let joiner = FakeRuntime::default();
         let joiner_identity = load_or_create_node_identity(&joiner).unwrap();
         complete_test_join(&issuer, &joiner, "membership-status-join");
@@ -2192,7 +2381,7 @@ mod tests {
     fn expired_credential_rotation_is_rejected_without_state_change() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let joiner = FakeRuntime::default();
         let joiner_identity = load_or_create_node_identity(&joiner).unwrap();
         complete_test_join(&issuer, &joiner, "rotation-expiry-join");
@@ -2234,7 +2423,7 @@ mod tests {
     fn enrollment_token_is_signed_single_use_and_idempotent_for_same_node() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        let identity = initialize_cluster(&issuer).unwrap();
+        let identity = initialize_cluster(&issuer, None, None).unwrap();
         let token =
             create_enrollment_token(&issuer, "request-single-use", "issuer", Some(60_000), None)
                 .unwrap();
@@ -2272,7 +2461,7 @@ mod tests {
     fn enrollment_requires_node_possession_and_compatible_protocol_before_membership_mutation() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let token =
             create_enrollment_token(&issuer, "request-auth", "issuer", Some(60_000), None).unwrap();
         let signed = decode_and_verify_enrollment_token(&token.token, now_unix_ms()).unwrap();
@@ -2294,6 +2483,7 @@ mod tests {
             &joiner,
             &signed,
             incompatible_epoch.endpoint.clone(),
+            None,
             &incompatible_epoch.protocol,
         )
         .unwrap();
@@ -2311,6 +2501,7 @@ mod tests {
             &joiner,
             &signed,
             incompatible_revision.endpoint.clone(),
+            None,
             &incompatible_revision.protocol,
         )
         .unwrap();
@@ -2328,6 +2519,7 @@ mod tests {
             &joiner,
             &signed,
             incompatible_schema.endpoint.clone(),
+            None,
             &incompatible_schema.protocol,
         )
         .unwrap();
@@ -2344,6 +2536,7 @@ mod tests {
             &joiner,
             &signed,
             missing_feature.endpoint.clone(),
+            None,
             &missing_feature.protocol,
         )
         .unwrap();
@@ -2367,7 +2560,7 @@ mod tests {
     fn membership_credential_rejects_tampering_and_expiry() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let token =
             create_enrollment_token(&issuer, "request-credential", "issuer", Some(60_000), None)
                 .unwrap();
@@ -2398,7 +2591,7 @@ mod tests {
     fn peer_read_proof_binds_query_target_operation_and_is_single_use() {
         let verifier = FakeRuntime::default();
         load_or_create_node_identity(&verifier).unwrap();
-        initialize_cluster(&verifier).unwrap();
+        initialize_cluster(&verifier, None, None).unwrap();
         let claimant = FakeRuntime::default();
         let claimant_identity = load_or_create_node_identity(&claimant).unwrap();
         complete_test_join(&verifier, &claimant, "peer-read-join");
@@ -2488,7 +2681,7 @@ mod tests {
     fn peer_authentication_is_mutual_scoped_single_use_and_credential_bound() {
         let verifier = FakeRuntime::default();
         load_or_create_node_identity(&verifier).unwrap();
-        initialize_cluster(&verifier).unwrap();
+        initialize_cluster(&verifier, None, None).unwrap();
         let claimant = FakeRuntime::default();
         let claimant_identity = load_or_create_node_identity(&claimant).unwrap();
         complete_test_join(&verifier, &claimant, "peer-auth-join");
@@ -2579,7 +2772,7 @@ mod tests {
     fn peer_authentication_rejects_forged_expired_stale_and_inactive_credentials() {
         let verifier = FakeRuntime::default();
         load_or_create_node_identity(&verifier).unwrap();
-        initialize_cluster(&verifier).unwrap();
+        initialize_cluster(&verifier, None, None).unwrap();
         let claimant = FakeRuntime::default();
         let claimant_identity = load_or_create_node_identity(&claimant).unwrap();
         complete_test_join(&verifier, &claimant, "peer-auth-negative-join");
@@ -2672,7 +2865,7 @@ mod tests {
     fn explicit_voter_worker_ingress_grant_is_signed_and_persisted() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let grant = ClusterNodeCapabilities {
             consensus_role: ClusterConsensusRole::Voter,
             worker: false,
@@ -2715,7 +2908,7 @@ mod tests {
     fn legacy_membership_records_gain_deterministic_capability_metadata() {
         let runtime = FakeRuntime::default();
         let local = load_or_create_node_identity(&runtime).unwrap();
-        let identity = initialize_cluster(&runtime).unwrap();
+        let identity = initialize_cluster(&runtime, None, None).unwrap();
         let bytes = runtime.storage_value(MEMBERSHIP_STATE_STORAGE_KEY).unwrap();
         let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let members = value["members"].as_object_mut().unwrap();
@@ -2809,7 +3002,7 @@ mod tests {
     fn enrollment_token_rejects_tampering_expiry_and_identity_mismatch() {
         let issuer = FakeRuntime::default();
         load_or_create_node_identity(&issuer).unwrap();
-        initialize_cluster(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
         let token =
             create_enrollment_token(&issuer, "request-expiry", "issuer", Some(1), None).unwrap();
         let signed = decode_and_verify_enrollment_token(&token.token, token.expires_at_unix_ms)
@@ -2841,14 +3034,20 @@ mod tests {
         let joiner = load_or_create_node_identity(&joiner_runtime).unwrap();
         let other = load_or_create_node_identity(&FakeRuntime::default()).unwrap();
         let protocol = current_protocol_offer();
-        let possession_signature =
-            create_enrollment_possession_proof(&joiner_runtime, &valid_signed, None, &protocol)
-                .unwrap();
+        let possession_signature = create_enrollment_possession_proof(
+            &joiner_runtime,
+            &valid_signed,
+            None,
+            None,
+            &protocol,
+        )
+        .unwrap();
         let request = ClusterCommandRedeemEnrollmentRequest {
             token: valid_token.token.clone(),
             node_id: joiner.node_id().to_string(),
             public_key: other.public_key().to_string(),
             endpoint: None,
+            transport: None,
             protocol,
             possession_signature,
         };
@@ -2864,6 +3063,7 @@ mod tests {
             &joiner_runtime,
             &valid_signed,
             None,
+            None,
             &overlong_offer,
         )
         .unwrap();
@@ -2872,6 +3072,7 @@ mod tests {
             node_id: joiner.node_id().to_string(),
             public_key: joiner.public_key().to_string(),
             endpoint: None,
+            transport: None,
             protocol: overlong_offer,
             possession_signature: overlong_signature,
         };
@@ -2887,7 +3088,7 @@ mod tests {
     fn signed_leave_is_idempotent_and_rejects_forgery() {
         let issuer = FakeRuntime::default();
         let issuer_identity = load_or_create_node_identity(&issuer).unwrap();
-        let identity = initialize_cluster(&issuer).unwrap();
+        let identity = initialize_cluster(&issuer, None, None).unwrap();
         let cluster_id = identity.cluster_id.unwrap();
         let leave_id = Uuid::new_v4().to_string();
         let claims = LeaveClaims {
@@ -2929,7 +3130,7 @@ mod tests {
     fn leave_commit_requires_matching_prepared_transaction_and_preserves_node_key() {
         let runtime = FakeRuntime::default();
         let node = load_or_create_node_identity(&runtime).unwrap();
-        initialize_cluster(&runtime).unwrap();
+        initialize_cluster(&runtime, None, None).unwrap();
         let prepared = prepare_leave(&runtime).unwrap();
         assert!(
             commit_leave(&runtime, "wrong-leave-id")
@@ -2981,6 +3182,7 @@ mod tests {
             serde_json::to_vec(&StoredClusterIdentity {
                 version: CLUSTER_IDENTITY_VERSION + 1,
                 cluster_id: ClusterId::generate().to_string(),
+                name: None,
             })
             .unwrap(),
         );
@@ -3151,6 +3353,7 @@ mod tests {
             node_id: NodeId::from_secret_key(&iroh::SecretKey::generate()).to_string(),
             public_key: iroh::SecretKey::generate().public().to_string(),
             endpoint: None,
+            transport: None,
             protocol: current_protocol_offer(),
             possession_signature: vec![0; 64],
         };
@@ -3193,7 +3396,7 @@ mod tests {
     #[test]
     fn remote_protocols_are_exact_proof_protocols_with_remote_classes() {
         let operations = admission::remote_protocol_operations();
-        assert_eq!(operations.len(), 20);
+        assert_eq!(operations.len(), 21);
         let declarations = plugin_definition().declarations().unwrap().services;
         for (kind, capability, interface, operation) in operations {
             assert!(admission::remote_protocol(
@@ -3213,8 +3416,11 @@ mod tests {
                 access.is_some_and(|access| access != bmux_plugin_sdk::RouteAccess::OwnerLocal),
                 "{interface}.{operation}: {access:?}"
             );
+            // A control mutation is remote only as a member-signed peer mutation.
             assert!(
-                !["prove", "init", "join", "leave", "mutate", "member_revoke"].contains(&operation)
+                !["prove", "init", "join", "leave", "member_revoke"].contains(&operation)
+                    && (operation != "mutate" || interface == "cluster-peer-mutate/v1"),
+                "{interface}.{operation}"
             );
         }
         // Local administration stays owner-local.

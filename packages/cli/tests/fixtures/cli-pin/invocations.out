@@ -1388,7 +1388,12 @@ Commands:
   cluster-enrollment-revoke        Revoke an unconsumed enrollment token
   cluster-credential-rotate        Rotate this node's cluster membership credential
   cluster-member-revoke            Revoke a cluster member
-  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-create                   Create a cluster with this machine as its first member
+  cluster-invite                   Print a one-time command that adds a machine, then wait for it to join
+  cluster-join                     Join a cluster with an invite or a signed enrollment token
+  cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
+  cluster-workspace-list           List the cluster's workspaces
+  cluster-workspace-attach         Attach to a cluster workspace
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1466,12 +1471,12 @@ Commands:
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
+  connect                          Attach to a saved host, or pair this device with a host
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
-  connect                          Attach to a saved host, or pair this device with a host
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            
@@ -1617,7 +1622,12 @@ Commands:
   cluster-enrollment-revoke        Revoke an unconsumed enrollment token
   cluster-credential-rotate        Rotate this node's cluster membership credential
   cluster-member-revoke            Revoke a cluster member
-  cluster-join                     Join a cluster using a signed enrollment token
+  cluster-create                   Create a cluster with this machine as its first member
+  cluster-invite                   Print a one-time command that adds a machine, then wait for it to join
+  cluster-join                     Join a cluster with an invite or a signed enrollment token
+  cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
+  cluster-workspace-list           List the cluster's workspaces
+  cluster-workspace-attach         Attach to a cluster workspace
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1695,12 +1705,12 @@ Commands:
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
   resize-floating-pane             Resize a floating pane
+  connect                          Attach to a saved host, or pair this device with a host
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
   set-floating-pane-layer          Set a floating pane layer bucket
   close-floating-pane              Close a floating pane by pane id
-  connect                          Attach to a saved host, or pair this device with a host
   close-active-pane                Close the active pane
   restart-pane                     Restart the active pane's process
   theme                            

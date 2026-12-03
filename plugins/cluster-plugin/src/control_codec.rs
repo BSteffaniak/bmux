@@ -2,8 +2,8 @@ use bmux_cluster_plugin_api::cluster_types::{
     ClusterConsensusRole, ClusterMember, ClusterMemberState, ClusterNegotiatedProtocol,
     ClusterNodeCapabilities, CommandId, ControlCommand, ControlCommandError, ControlCommandRequest,
     ControlCommandResult, ControlResourceKind, ControlResponse, ControlWorkflowStatus,
-    ExecutionAssignment, LogicalPaneRecord, LogicalTabRecord, PaneAvailability, PaneRestartPolicy,
-    PlacementIntent, PlacementLabel, WorkspaceId, WorkspaceRecord,
+    ExecutionAssignment, LogicalPaneRecord, LogicalTabRecord, MemberTransport, PaneAvailability,
+    PaneRestartPolicy, PlacementIntent, PlacementLabel, WorkspaceId, WorkspaceRecord,
 };
 
 const CODEC_MAGIC: &[u8; 8] = b"BMCMD001";
@@ -13,6 +13,8 @@ const FEATURE_SCHEMA_VERSION: u16 = 2;
 const MAX_STRING_BYTES: usize = 65_536;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LIST_ITEMS: usize = 16_384;
+/// Address hints one member transport may carry.
+const MAX_TRANSPORT_ADDRS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodecError {
@@ -569,6 +571,17 @@ pub(crate) fn validate_member(member: &ClusterMember) -> Result<(), CodecError> 
         validate_string(value)?;
     }
     validate_optional_string(member.endpoint.as_deref())?;
+    if let Some(transport) = &member.transport {
+        validate_string(&transport.host_key)?;
+        validate_string(&transport.device_key)?;
+        validate_optional_string(transport.relay.as_deref())?;
+        if transport.addrs.len() > MAX_TRANSPORT_ADDRS {
+            return Err(CodecError::LimitExceeded("transport address list"));
+        }
+        for addr in &transport.addrs {
+            validate_string(addr)?;
+        }
+    }
     if member.negotiated_protocol.features.len() > MAX_LIST_ITEMS {
         return Err(CodecError::LimitExceeded("feature list"));
     }
@@ -942,6 +955,7 @@ fn encode_member(writer: &mut Writer, member: &ClusterMember) {
     writer.string(&member.node_id);
     writer.string(&member.public_key);
     writer.optional_string(member.endpoint.as_deref());
+    encode_member_transport(writer, member.transport.as_ref());
     encode_capabilities(writer, &member.capabilities);
     writer.string(&member.credential_serial);
     writer.string(&member.credential_issuer_node_id);
@@ -961,6 +975,7 @@ fn decode_member(reader: &mut Reader<'_>) -> Result<ClusterMember, CodecError> {
         node_id: reader.string()?,
         public_key: reader.string()?,
         endpoint: reader.optional_string()?,
+        transport: decode_member_transport(reader)?,
         capabilities: decode_capabilities(reader)?,
         credential_serial: reader.string()?,
         credential_issuer_node_id: reader.string()?,
@@ -973,6 +988,37 @@ fn decode_member(reader: &mut Reader<'_>) -> Result<ClusterMember, CodecError> {
         updated_at_unix_ms: reader.u64()?,
         state: decode_member_state(reader)?,
     })
+}
+
+fn encode_member_transport(writer: &mut Writer, transport: Option<&MemberTransport>) {
+    writer.bool(transport.is_some());
+    if let Some(transport) = transport {
+        writer.string(&transport.host_key);
+        writer.string(&transport.device_key);
+        writer.len(transport.addrs.len());
+        for addr in &transport.addrs {
+            writer.string(addr);
+        }
+        writer.optional_string(transport.relay.as_deref());
+    }
+}
+
+fn decode_member_transport(reader: &mut Reader<'_>) -> Result<Option<MemberTransport>, CodecError> {
+    if !reader.bool()? {
+        return Ok(None);
+    }
+    let host_key = reader.string()?;
+    let device_key = reader.string()?;
+    let count = reader.len("transport address list", MAX_TRANSPORT_ADDRS)?;
+    let addrs = (0..count)
+        .map(|_| reader.string())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(MemberTransport {
+        host_key,
+        device_key,
+        addrs,
+        relay: reader.optional_string()?,
+    }))
 }
 
 fn encode_capabilities(writer: &mut Writer, capabilities: &ClusterNodeCapabilities) {
@@ -1459,7 +1505,7 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    fn len(&mut self, name: &'static str, max: usize) -> Result<usize, CodecError> {
+    pub(crate) fn len(&mut self, name: &'static str, max: usize) -> Result<usize, CodecError> {
         let len = usize::try_from(self.u32()?).expect("u32 must fit usize");
         if len > max {
             return Err(CodecError::LimitExceeded(name));
@@ -1820,6 +1866,7 @@ mod tests {
             node_id: "node:member".to_string(),
             public_key: "public".to_string(),
             endpoint: Some("peer".to_string()),
+            transport: None,
             capabilities: ClusterNodeCapabilities {
                 consensus_role: ClusterConsensusRole::Voter,
                 worker: true,

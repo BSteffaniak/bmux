@@ -141,6 +141,7 @@ fn assert_pairing_is_not_cluster_authority(node: &Host, target: &str) {
             cluster_command::SERVICE_CONTRACT,
             &bmux_plugin_sdk::encode_service_message(&cluster_command::client::InitRequest {
                 endpoint: None,
+                name: None,
             })
             .expect("encode init"),
         )

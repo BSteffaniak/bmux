@@ -2,6 +2,50 @@
 
 Bundled server clusters plugin for bmux.
 
+## Quick start
+
+On the first machine:
+
+```sh
+bmux cluster create home
+```
+
+This turns on remote hosting (so members can reach the machine), creates the
+cluster `home`, and makes this machine its first member (voter, worker and
+ingress), named after its host name (`--node-name` to choose another).
+
+To add a machine, run on any member:
+
+```sh
+bmux cluster invite
+```
+
+It prints a one-line `bmux cluster join bmux-invite-v1:…` command, valid once
+for 10 minutes, and waits. Run that command on the new machine. The invite
+pairs the new machine with the issuer (the waiting `cluster invite` approves
+it), enrolls it as a voter, worker and ingress, and every member then trusts
+it: members save each other as hosts and admit each other's devices from
+committed membership, so no machine pairs with every other by hand. Treat an
+invite like a password.
+
+Then, from any member:
+
+```sh
+bmux cluster workspace create dev --attach   # first pane runs on a worker, in its shell
+bmux cluster workspace list
+bmux cluster workspace attach dev            # or: bmux attach cluster://home/dev
+```
+
+`--on <node>` picks the member for the first pane, and `--program P --arg A`
+runs a program instead of the worker's shell.
+
+The low-level commands below (`cluster init`, `cluster enrollment-token
+create`, `cluster join <token> --issuer`) remain for automation.
+
+Known limits: a member that leaves keeps the saved hosts and devices of the
+others (the others drop its entries); the device an invite paired is not
+removed from the issuer on leave (`bmux remote revoke` removes it).
+
 ## Overview
 
 This crate owns the `bmux.cluster` plugin domain.

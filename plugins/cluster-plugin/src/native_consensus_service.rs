@@ -9,6 +9,7 @@ pub fn invoke_native_consensus_service(
         context.request.operation.as_str(),
     ) {
         ("cluster-peer-read/v1", "read_linearizable") => invoke_peer_read(context, nodes),
+        ("cluster-peer-mutate/v1", "mutate") => invoke_peer_mutation(context, nodes),
         ("cluster-control-command/v1", "mutate") => invoke_control_mutation(context, nodes),
         ("cluster-control-state/v1", "read_linearizable") => {
             invoke_control_read(context, true, nodes)
@@ -47,6 +48,57 @@ fn invoke_peer_read(
         Ok(result) => typed_result(&result),
         Err(reason) => ServiceResponse::error("peer_read_denied", reason),
     }
+}
+
+/// A control mutation an active member forwarded to this node, the leader.
+fn invoke_peer_mutation(
+    context: &NativeServiceContext,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+) -> ServiceResponse {
+    use bmux_cluster_plugin_api::cluster_types::{
+        ControlCommand, ControlCommandError, ControlCommandRequest, ControlServiceError,
+    };
+    let command: Result<ControlCommand, String> = (|| {
+        let request: bmux_cluster_plugin_api::cluster_peer_mutate::client::MutateRequest =
+            bmux_plugin_sdk::decode_service_message(&context.request.payload)
+                .map_err(|error| error.to_string())?;
+        let identity = load_node_identity(context)?
+            .ok_or_else(|| "cluster identity unavailable".to_string())?;
+        let (_, payload) = consensus_network::authenticate_request(
+            context,
+            consensus_network::PEER_MUTATE_OPERATION,
+            *identity.node_id(),
+            request.request,
+        )?;
+        bmux_plugin_sdk::decode_service_message::<ControlCommand>(&payload)
+            .map_err(|error| error.to_string())
+    })();
+    let command = match command {
+        Ok(command) => command,
+        Err(reason) => return ServiceResponse::error("peer_mutation_denied", reason),
+    };
+    let result = if matches!(
+        command.request,
+        ControlCommandRequest::UpsertMember { .. } | ControlCommandRequest::SetMemberState { .. }
+    ) {
+        Err(ControlServiceError::Rejected {
+            error: ControlCommandError::InvalidTransition {
+                reason: "membership metadata requires an authenticated lifecycle transition".into(),
+            },
+        })
+    } else {
+        active_node(context, nodes)
+            .map_err(|reason| ControlServiceError::RuntimeUnavailable { reason })
+            .and_then(|node| {
+                let handle = tokio::runtime::Handle::try_current().map_err(|error| {
+                    ControlServiceError::RuntimeUnavailable {
+                        reason: error.to_string(),
+                    }
+                })?;
+                tokio::task::block_in_place(|| handle.block_on(node.mutate(command)))
+            })
+    };
+    typed_result(&result)
 }
 
 fn active_node(

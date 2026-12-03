@@ -11,6 +11,7 @@ pub fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, String> {
         handle.block_on(bmux_cluster_plugin_api::cluster_command::client::init(
             &mut client,
             endpoint.clone(),
+            None,
         ))
     })
     .map_err(|error| format!("cluster init service dispatch failed: {error}"))?;
@@ -105,20 +106,52 @@ pub fn run_cluster_enrollment_revoke(context: &NativeCommandContext) -> Result<i
     Ok(EXIT_OK)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
-    let token_text = positional_argument(&context.arguments)
-        .ok_or_else(|| "cluster join requires an enrollment token".to_string())?;
+    let token_text = crate::onboarding::positional(
+        &context.arguments,
+        &["--issuer", "--endpoint", "--node-name"],
+    )
+    .ok_or_else(|| "cluster join requires an invite or an enrollment token".to_string())?;
+    if crate::invite::is_invite(token_text) {
+        return crate::onboarding::run_join_invite(context, token_text);
+    }
     let token = decode_and_verify_enrollment_token(token_text, now_unix_ms())?;
     let issuer = option_value(&context.arguments, "--issuer")
         .unwrap_or(&token.claims.issuer_endpoint)
-        .trim();
-    if issuer.is_empty() {
-        return Err("cluster join requires a non-empty issuer endpoint".to_string());
-    }
+        .trim()
+        .to_string();
     let endpoint = option_value(&context.arguments, "--endpoint")
         .map(ToString::to_string)
         .or(configured_consensus_endpoint(context.settings.as_ref())?);
+    // Members trust this machine's transport when it records one.
+    let transport = crate::onboarding::block(crate::member_trust::local_transport(context))?
+        .ok()
+        .map(|(transport, _)| transport);
+    let result = join_with_token(context, token_text, &issuer, endpoint, transport)?;
+    println!(
+        "joined cluster: cluster_id={} node_id={}",
+        result.identity.cluster_id.as_deref().unwrap_or("-"),
+        result.member.node_id
+    );
+    Ok(EXIT_OK)
+}
+
+/// Join through issuer `issuer` (a saved host) with enrollment token
+/// `token_text`, advertising `endpoint` and `transport`: redeem on the
+/// issuer, commit locally, and for a voter, authenticate and be promoted.
+#[allow(clippy::too_many_lines)]
+pub fn join_with_token(
+    context: &NativeCommandContext,
+    token_text: &str,
+    issuer: &str,
+    endpoint: Option<String>,
+    transport: Option<MemberTransport>,
+) -> Result<ClusterJoinResult, String> {
+    let token = decode_and_verify_enrollment_token(token_text, now_unix_ms())?;
+    let issuer = issuer.trim();
+    if issuer.is_empty() {
+        return Err("cluster join requires a non-empty issuer endpoint".to_string());
+    }
     if token.claims.capabilities.consensus_role == ClusterConsensusRole::Voter
         && endpoint.as_deref().map(str::trim).is_none_or(str::is_empty)
     {
@@ -136,8 +169,13 @@ pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
         ))
     })
     .map_err(|error| format!("local identity service dispatch failed: {error}"))?;
-    let possession_signature =
-        create_enrollment_possession_proof(context, &token, endpoint.clone(), &identity.protocol)?;
+    let possession_signature = create_enrollment_possession_proof(
+        context,
+        &token,
+        endpoint.clone(),
+        transport.clone(),
+        &identity.protocol,
+    )?;
 
     let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
     let enrollment = tokio::task::block_in_place(|| {
@@ -148,6 +186,7 @@ pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
                 identity.node_id,
                 identity.public_key,
                 endpoint,
+                transport,
                 identity.protocol,
                 possession_signature,
             ),
@@ -213,12 +252,7 @@ pub fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, String> {
         return Err("post-join peer authentication returned the wrong claimant".to_string());
     }
     clear_pending_join(context)?;
-    println!(
-        "joined cluster: cluster_id={} node_id={}",
-        result.identity.cluster_id.as_deref().unwrap_or("-"),
-        result.member.node_id
-    );
-    Ok(EXIT_OK)
+    Ok(result)
 }
 
 /// How long a membership read waits for an election in progress to settle.

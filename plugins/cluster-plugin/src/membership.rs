@@ -92,7 +92,7 @@ pub fn current_protocol_offer() -> ClusterProtocolOffer {
     }
 }
 
-fn negotiate_protocol(
+pub fn negotiate_protocol(
     local: &ClusterProtocolOffer,
     remote: &ClusterProtocolOffer,
 ) -> Result<ClusterNegotiatedProtocol, String> {
@@ -311,6 +311,10 @@ impl NodeIdentity {
 pub struct StoredClusterIdentity {
     pub version: u8,
     pub cluster_id: String,
+    /// The name the cluster was created with; carried to joiners in their
+    /// enrollment token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -360,6 +364,8 @@ pub struct EnrollmentClaims {
     pub nonce: String,
     pub issued_at_unix_ms: u64,
     pub expires_at_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +376,7 @@ struct NodePossessionClaims {
     node_id: String,
     public_key: String,
     endpoint: Option<String>,
+    transport: Option<MemberTransport>,
     protocol: ClusterProtocolOffer,
 }
 
@@ -476,7 +483,13 @@ pub fn adopt_join_result(
         accepted_rotations: BTreeMap::new(),
     };
     store_membership_state(caller, &state)?;
-    store_cluster_id(caller, cluster_id)?;
+    let cluster_name = token
+        .claims
+        .cluster_name
+        .as_deref()
+        .map(validate_cluster_name)
+        .transpose()?;
+    store_cluster_identity(caller, cluster_id, cluster_name)?;
     ensure_pending_join_record(caller, &token, &local_identity, &state)?;
     Ok(request.enrollment_result.clone())
 }
@@ -529,6 +542,7 @@ fn existing_join_result(
         voter_authorization: None,
         identity: ClusterIdentityResponse {
             cluster_id: Some(cluster_id.to_string()),
+            cluster_name: load_cluster_name(caller)?,
             node_id: token.claims.issuer_node_id.clone(),
             public_key: token.claims.issuer_public_key.clone(),
             capabilities: state
@@ -1164,6 +1178,7 @@ pub fn create_enrollment_possession_proof(
     caller: &impl ClusterRuntimeOps,
     token: &SignedEnrollmentToken,
     endpoint: Option<String>,
+    transport: Option<MemberTransport>,
     protocol: &ClusterProtocolOffer,
 ) -> Result<Vec<u8>, String> {
     let identity = load_or_create_node_identity(caller)?;
@@ -1174,6 +1189,7 @@ pub fn create_enrollment_possession_proof(
         node_id: identity.node_id().to_string(),
         public_key: identity.public_key().to_string(),
         endpoint,
+        transport,
         protocol: protocol.clone(),
     };
     Ok(identity.sign(&canonical_possession_claims(&claims)?))
@@ -1191,6 +1207,7 @@ fn verify_enrollment_possession(
         node_id: request.node_id.clone(),
         public_key: request.public_key.clone(),
         endpoint: request.endpoint.clone(),
+        transport: request.transport.clone(),
         protocol: request.protocol.clone(),
     };
     let signature = iroh::Signature::try_from(request.possession_signature.as_slice())
@@ -1229,6 +1246,7 @@ pub fn issue_membership_credential(
         node_id,
         public_key,
         endpoint: None,
+        transport: None,
         capabilities,
         credential_serial: claims.serial,
         credential_issuer_node_id: issuer.node_id().to_string(),
@@ -1341,15 +1359,35 @@ pub fn issue_test_member_with_protocol(
     member
 }
 
+/// Initialize this node's cluster (idempotent). `name` names a new cluster;
+/// an existing cluster keeps its name and refuses a different one.
+/// `transport` is this machine's paired-transport identity, recorded on its
+/// own member record.
 pub fn initialize_cluster(
     caller: &impl ClusterRuntimeOps,
+    name: Option<&str>,
+    transport: Option<MemberTransport>,
 ) -> Result<ClusterIdentityResponse, String> {
+    let name = name.map(validate_cluster_name).transpose()?;
+    if let Some(transport) = &transport {
+        validate_member_transport(transport)?;
+    }
     let _guard = identity_init_guard(caller)?;
     let cluster_id = load_cluster_id(caller)?.unwrap_or_else(ClusterId::generate);
     let node_identity = load_node_identity(caller)?
         .ok_or_else(|| "node identity must be initialized before cluster init".to_string())?;
-    if load_cluster_id(caller)?.is_none() {
-        store_cluster_id(caller, cluster_id)?;
+    match (load_cluster_id(caller)?, name) {
+        (None, name) => store_cluster_identity(caller, cluster_id, name)?,
+        (Some(_), Some(name)) => {
+            let existing = load_cluster_name(caller)?;
+            if existing.as_deref() != Some(name) {
+                return Err(format!(
+                    "this machine already belongs to cluster {}; it cannot also create '{name}'",
+                    existing.unwrap_or_else(|| cluster_id.to_string())
+                ));
+            }
+        }
+        (Some(_), None) => {}
     }
     let mut state = load_membership_state(caller)?.unwrap_or_else(|| MembershipState {
         version: CLUSTER_IDENTITY_VERSION,
@@ -1376,12 +1414,24 @@ pub fn initialize_cluster(
         )?;
         entry.insert(member);
     }
+    if let Some(transport) = transport
+        && let Some(member) = state.members.get_mut(&node_identity.node_id().to_string())
+        && member.transport.as_ref() != Some(&transport)
+    {
+        member.transport = Some(transport);
+        member.updated_at_unix_ms = now;
+    }
     let capabilities = state
         .members
         .get(&node_identity.node_id().to_string())
         .map(|member| member.capabilities.clone());
     store_membership_state(caller, &state)?;
-    Ok(public_identity(cluster_id, &node_identity, capabilities))
+    Ok(public_identity(
+        cluster_id,
+        load_cluster_name(caller)?,
+        &node_identity,
+        capabilities,
+    ))
 }
 
 pub fn current_node_identity(
@@ -1399,6 +1449,7 @@ pub fn current_node_identity(
     };
     Ok(ClusterIdentityResponse {
         cluster_id: cluster_id.map(|value| value.to_string()),
+        cluster_name: load_cluster_name(caller)?,
         node_id: identity.node_id().to_string(),
         public_key: identity.public_key().to_string(),
         capabilities,
@@ -2013,6 +2064,7 @@ pub fn create_enrollment_token(
         nonce: Uuid::new_v4().to_string(),
         issued_at_unix_ms: now,
         expires_at_unix_ms,
+        cluster_name: load_cluster_name(caller)?,
     };
     let claims_bytes = canonical_claims(&claims)?;
     let signed = SignedEnrollmentToken {
@@ -2065,6 +2117,9 @@ pub fn redeem_enrollment(
     if request.endpoint != canonical_request_endpoint {
         return Err("joining endpoint must already be in canonical trimmed form".to_string());
     }
+    if let Some(transport) = &request.transport {
+        validate_member_transport(transport)?;
+    }
     verify_enrollment_possession(&token, request, request_public_key)?;
     let negotiated_protocol = negotiate_protocol(&current_protocol_offer(), &request.protocol)?;
     let _guard = identity_init_guard(caller)?;
@@ -2105,6 +2160,7 @@ pub fn redeem_enrollment(
             .ok_or_else(|| "consumed enrollment token is missing its member record".to_string())?;
         if member.public_key != request.public_key
             || member.endpoint != request.endpoint
+            || member.transport != request.transport
             || member.capabilities != token.claims.capabilities
             || member.negotiated_protocol != negotiated_protocol
         {
@@ -2114,6 +2170,7 @@ pub fn redeem_enrollment(
             voter_authorization: None,
             identity: public_identity(
                 cluster_id,
+                load_cluster_name(caller)?,
                 &local_identity,
                 state
                     .members
@@ -2148,6 +2205,7 @@ pub fn redeem_enrollment(
         now,
     )?;
     member.endpoint = canonical_request_endpoint;
+    member.transport.clone_from(&request.transport);
     member.joined_at_unix_ms = joined_at;
     state
         .members
@@ -2157,6 +2215,7 @@ pub fn redeem_enrollment(
         voter_authorization: None,
         identity: public_identity(
             cluster_id,
+            load_cluster_name(caller)?,
             &local_identity,
             state
                 .members
@@ -2170,11 +2229,13 @@ pub fn redeem_enrollment(
 
 fn public_identity(
     cluster_id: ClusterId,
+    cluster_name: Option<String>,
     identity: &NodeIdentity,
     capabilities: Option<ClusterNodeCapabilities>,
 ) -> ClusterIdentityResponse {
     ClusterIdentityResponse {
         cluster_id: Some(cluster_id.to_string()),
+        cluster_name,
         node_id: identity.node_id().to_string(),
         public_key: identity.public_key().to_string(),
         capabilities,
@@ -2522,15 +2583,86 @@ pub fn load_cluster_id(caller: &impl ClusterRuntimeOps) -> Result<Option<Cluster
     record.cluster_id.parse().map(Some)
 }
 
-fn store_cluster_id(caller: &impl ClusterRuntimeOps, cluster_id: ClusterId) -> Result<(), String> {
+/// The name this node's cluster was created with, if it has one.
+pub fn load_cluster_name(caller: &impl ClusterRuntimeOps) -> Result<Option<String>, String> {
+    let Some(value) = load_identity_record(caller, CLUSTER_ID_STORAGE_KEY)? else {
+        return Ok(None);
+    };
+    let record = serde_json::from_slice::<StoredClusterIdentity>(&value)
+        .map_err(|error| format!("cluster identity record is corrupt: {error}"))?;
+    ensure_identity_version(record.version, "cluster")?;
+    Ok(record.name)
+}
+
+fn store_cluster_identity(
+    caller: &impl ClusterRuntimeOps,
+    cluster_id: ClusterId,
+    name: Option<&str>,
+) -> Result<(), String> {
     store_identity_record(
         caller,
         CLUSTER_ID_STORAGE_KEY,
         &StoredClusterIdentity {
             version: CLUSTER_IDENTITY_VERSION,
             cluster_id: cluster_id.to_string(),
+            name: name.map(ToString::to_string),
         },
     )
+}
+
+/// A cluster name: 1-64 letters, digits, `-` or `_`, starting with a letter
+/// or digit, so it is a single `cluster://NAME/...` segment.
+pub fn validate_cluster_name(name: &str) -> Result<&str, String> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+    if valid {
+        Ok(name)
+    } else {
+        Err(format!(
+            "invalid cluster name '{name}': use 1-64 letters, digits, '-' or '_', starting with a letter or digit"
+        ))
+    }
+}
+
+/// Bounds on a member's paired-transport identity: two Iroh public keys,
+/// a few socket-address hints and an optional relay URL.
+pub fn validate_member_transport(transport: &MemberTransport) -> Result<(), String> {
+    for (label, key) in [
+        ("host key", &transport.host_key),
+        ("device key", &transport.device_key),
+    ] {
+        let parsed = key
+            .parse::<iroh::PublicKey>()
+            .map_err(|error| format!("invalid member transport {label}: {error}"))?;
+        if parsed.to_string() != *key {
+            return Err(format!("member transport {label} is not canonical"));
+        }
+    }
+    if transport.host_key == transport.device_key {
+        return Err("member transport host and device keys must differ".to_string());
+    }
+    if transport.addrs.len() > 16 {
+        return Err("member transport has too many address hints".to_string());
+    }
+    for addr in &transport.addrs {
+        addr.parse::<std::net::SocketAddr>()
+            .map_err(|error| format!("invalid member transport address '{addr}': {error}"))?;
+    }
+    if transport
+        .relay
+        .as_ref()
+        .is_some_and(|relay| relay.is_empty() || relay.len() > 512)
+    {
+        return Err("invalid member transport relay".to_string());
+    }
+    Ok(())
 }
 
 pub fn load_or_create_node_identity(
@@ -2612,7 +2744,7 @@ pub fn load_identity_record(
         .map_err(|error| format!("failed reading cluster identity: {error}"))
 }
 
-fn store_identity_record(
+pub fn store_identity_record(
     caller: &impl ClusterRuntimeOps,
     key: &str,
     record: &impl Serialize,

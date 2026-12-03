@@ -134,6 +134,22 @@ pub struct ControlState {
 }
 
 impl ControlState {
+    /// The id of another workspace already named `name`.
+    fn workspace_named(
+        &self,
+        name: Option<&str>,
+        except: Option<&WorkspaceId>,
+    ) -> Option<switchy_uuid::Uuid> {
+        let name = name?;
+        self.workspaces
+            .values()
+            .find(|workspace| {
+                workspace.name.as_deref() == Some(name)
+                    && except.is_none_or(|except| except != &workspace.workspace_id)
+            })
+            .map(|workspace| workspace.workspace_id.value)
+    }
+
     /// Applies one canonical owned application payload using committed membership
     /// at this log position. This is deterministic replay, not proposal admission:
     /// the executor must authenticate/authorize and negotiate recipient decoders
@@ -1067,6 +1083,13 @@ impl ControlState {
                         workspace_id.value.to_string(),
                     ));
                 }
+                // Names address workspaces (`cluster://CLUSTER/NAME`).
+                if let Some(taken) = self.workspace_named(name.as_deref(), None) {
+                    return Err(already_exists(
+                        ControlResourceKind::Workspace,
+                        taken.to_string(),
+                    ));
+                }
                 self.workspaces.insert(
                     workspace_id.value,
                     WorkspaceRecord {
@@ -1082,6 +1105,12 @@ impl ControlState {
                 expected_revision,
                 name,
             } => {
+                if let Some(taken) = self.workspace_named(name.as_deref(), Some(workspace_id)) {
+                    return Err(already_exists(
+                        ControlResourceKind::Workspace,
+                        taken.to_string(),
+                    ));
+                }
                 let workspace = workspace_mut(self, workspace_id)?;
                 require_revision(*expected_revision, workspace.revision)?;
                 let changed = workspace.name != *name;
@@ -1512,6 +1541,46 @@ mod tests {
                 expected_workspace_revision: 2,
             },
         )));
+    }
+
+    #[test]
+    fn workspace_names_are_unique() {
+        let mut state = ControlState::new("cluster:test");
+        assert_accepted(&state.apply(&command(1, create_workspace(1))));
+        let duplicate = state.apply(&command(
+            2,
+            ControlCommandRequest::CreateWorkspace {
+                workspace_id: WorkspaceId { value: id(11) },
+                name: Some("workspace-1".to_string()),
+            },
+        ));
+        assert!(matches!(
+            duplicate.result,
+            ControlCommandResult::Rejected {
+                error: ControlCommandError::AlreadyExists { .. }
+            }
+        ));
+        assert_accepted(&state.apply(&command(
+            3,
+            ControlCommandRequest::CreateWorkspace {
+                workspace_id: WorkspaceId { value: id(11) },
+                name: Some("other".to_string()),
+            },
+        )));
+        let rename = state.apply(&command(
+            4,
+            ControlCommandRequest::RenameWorkspace {
+                workspace_id: WorkspaceId { value: id(11) },
+                expected_revision: 3,
+                name: Some("workspace-1".to_string()),
+            },
+        ));
+        assert!(matches!(
+            rename.result,
+            ControlCommandResult::Rejected {
+                error: ControlCommandError::AlreadyExists { .. }
+            }
+        ));
     }
 
     #[test]

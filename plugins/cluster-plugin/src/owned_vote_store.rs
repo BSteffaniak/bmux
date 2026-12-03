@@ -2860,7 +2860,8 @@ mod tests {
                 workspace_id: WorkspaceId {
                     value: switchy_uuid::Uuid::from_u128(workspace),
                 },
-                name: Some("owned".into()),
+                // Workspace names are unique.
+                name: Some(format!("owned-{workspace}")),
             },
         }
     }

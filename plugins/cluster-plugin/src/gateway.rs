@@ -1555,6 +1555,23 @@ fn cluster_gateway_settings_from_context(
         .map_err(|error| bmux_error::err!("invalid bmux.cluster settings: {error}"))
 }
 
+/// Whether a command runs through the gateway: only the commands of the
+/// configured host inventory (`[plugins.settings."bmux.cluster"].clusters`).
+/// Membership and workspace commands act on this node's own cluster.
+pub fn routes_command(command: &str) -> bool {
+    matches!(
+        command,
+        "cluster-up"
+            | "cluster-events"
+            | "cluster-status"
+            | "cluster-hosts"
+            | "cluster-doctor"
+            | "cluster-pane-new"
+            | "cluster-pane-move"
+            | "cluster-pane-retry"
+    ) || command.starts_with("cluster-gateway-")
+}
+
 fn resolve_cluster_name_for_gateway(
     command_name: &str,
     arguments: &[String],

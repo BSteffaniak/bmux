@@ -13,6 +13,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 pub(crate) const PEER_READ_OPERATION: &str = "cluster-peer-read/v1/read_linearizable";
+pub(crate) const PEER_MUTATE_OPERATION: &str = "cluster-peer-mutate/v1/mutate";
 
 /// Authenticate an owned transfer before reserving staging resources.
 ///
@@ -1227,20 +1228,45 @@ impl<C> ControlServiceHandle<C>
 where
     C: ServiceCaller + Send + Sync + 'static,
 {
+    /// Forward a control mutation to the leader at `endpoint` as a
+    /// target-bound request this member signs, with a fresh peer proof: the
+    /// leader admits forwarded writes only from active members.
     async fn forward_mutation(
         &self,
+        leader_node_id: &str,
         endpoint: &str,
         request: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
+        let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
+        let identity = crate::membership::load_node_identity(self.caller.as_ref())
+            .map_err(fail)?
+            .ok_or_else(|| fail("local node identity unavailable".into()))?;
+        // The proof the leader issues names itself; the request is bound to it.
+        let proof = crate::endpoint::peer_authentication_proof(
+            self.caller.as_ref(),
+            endpoint,
+            &self.local_node_id.to_string(),
+            leader_node_id,
+        )
+        .await
+        .map_err(|error| fail(format!("leader forwarding was not submitted: {error}")))?;
+        let signed = authenticated_request(
+            PEER_MUTATE_OPERATION,
+            leader_node_id.parse().map_err(fail)?,
+            &identity,
+            proof,
+            encode_service_message(&request).map_err(|error| fail(error.to_string()))?,
+        )
+        .map_err(fail)?;
         let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
-        bmux_cluster_plugin_api::cluster_control_command::client::mutate(&mut remote, request)
+        bmux_cluster_plugin_api::cluster_peer_mutate::client::mutate(&mut remote, signed)
             .await
             .map_err(|error| ControlServiceError::RuntimeUnavailable {
                 reason: format!("leader forwarding failed before a response was received; retry the same CommandId: {error}"),
             })?
     }
 
-    async fn mutate_or_forward(
+    pub(crate) async fn mutate_or_forward(
         &self,
         request: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
@@ -1260,9 +1286,12 @@ where
         }
         match self.active()?.mutate(request.clone()).await {
             Err(ControlServiceError::NotLeader {
+                leader_node_id: Some(leader_node_id),
                 leader_endpoint: Some(endpoint),
-                ..
-            }) => self.forward_mutation(&endpoint, request).await,
+            }) => {
+                self.forward_mutation(&leader_node_id, &endpoint, request)
+                    .await
+            }
             result => result,
         }
     }
@@ -1402,7 +1431,9 @@ where
             })?
     }
 
-    async fn read_linearizable_or_forward(&self) -> Result<ControlStateView, ControlServiceError> {
+    pub(crate) async fn read_linearizable_or_forward(
+        &self,
+    ) -> Result<ControlStateView, ControlServiceError> {
         match self.active()?.read_linearizable_view().await {
             Err(ControlServiceError::NotLeader {
                 leader_endpoint: Some(endpoint),
@@ -2107,7 +2138,7 @@ mod tests {
     ) {
         let caller = SnapshotAuthCaller::default();
         let identity = crate::membership::load_or_create_node_identity(&caller).unwrap();
-        crate::membership::initialize_cluster(&caller).unwrap();
+        crate::membership::initialize_cluster(&caller, None, None).unwrap();
         let mut members = crate::membership::list_members(&caller).unwrap().members;
         let member = members
             .iter_mut()

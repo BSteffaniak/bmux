@@ -818,6 +818,112 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Gate 10: a cluster from fresh machines with `cluster create`, `invite` and `join`.
+// ---------------------------------------------------------------------------------------
+
+/// Two machines that never paired form a cluster with one invite, and a workspace pane
+/// created from the joiner runs on the creator and is attached across hosts by name:
+/// membership, not a pairing ceremony per machine pair, makes members reach each other.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
+    use std::io::{BufRead, BufReader};
+    let node_a = Host::start(
+        "seamless-a",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+    );
+    let node_b = Host::start(
+        "seamless-b",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+    );
+    let created = node_a.ok(
+        &["cluster", "create", "home", "--node-name", "node-a"],
+        "create the cluster",
+    );
+    assert!(created.contains("Cluster 'home' is ready"), "{created}");
+
+    let mut invite = node_a
+        .env
+        .command(&["cluster", "invite"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start cluster invite");
+    let mut lines = BufReader::new(invite.stdout.take().expect("invite stdout")).lines();
+    let join_line = lines
+        .by_ref()
+        .map_while(Result::ok)
+        .find(|line| line.trim_start().starts_with("bmux cluster join "))
+        .expect("invite prints a join command");
+    let code = join_line
+        .trim()
+        .strip_prefix("bmux cluster join ")
+        .expect("join command")
+        .to_owned();
+    let joined = node_b.ok(
+        &["cluster", "join", &code, "--node-name", "node-b"],
+        "join with the invite",
+    );
+    assert!(
+        joined.contains("Joined cluster 'home' as 'node-b'"),
+        "{joined}"
+    );
+    let rest: Vec<String> = lines.map_while(Result::ok).collect();
+    let status = invite.wait().expect("invite exits");
+    assert!(status.success(), "invite failed: {rest:?}");
+    assert!(
+        rest.iter()
+            .any(|line| line.contains("'node-b' joined the cluster")),
+        "{rest:?}"
+    );
+    for node in [&node_a, &node_b] {
+        let members = node.ok(&["cluster", "members"], "read members");
+        assert_eq!(
+            members.matches(" state=Active role=Voter ").count(),
+            2,
+            "unexpected membership: {members}"
+        );
+    }
+
+    // From the joiner, a workspace whose pane runs on the creator.
+    let word = marker("seamless").to_ascii_lowercase();
+    let script = format!(
+        "printf 'ready:%s\\n' {word}; while read line; do printf 'seen:%s\\n' \"$line\" | tr a-z A-Z; done"
+    );
+    let workspace = node_b.ok(
+        &[
+            "cluster",
+            "workspace",
+            "create",
+            "dev",
+            "--on",
+            "node-a",
+            "--program",
+            "/bin/sh",
+            // A value starting with `-` takes the `=` form.
+            "--arg=-c",
+            "--arg",
+            &script,
+        ],
+        "create a workspace",
+    );
+    assert!(workspace.contains("running on 'node-a'"), "{workspace}");
+    let listed = node_a.ok(&["cluster", "workspace", "list"], "list workspaces");
+    assert!(
+        listed.contains("dev") && listed.contains("node-a"),
+        "{listed}"
+    );
+    let again = node_a.run(&["cluster", "workspace", "create", "dev"]);
+    assert!(!again.status.success(), "a workspace name is created once");
+
+    let mut attach = node_b.terminal("seamless-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text(&format!("ready:{word}"), STEP);
+    let typed = marker("typed");
+    attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
+    attach.wait_text(&format!("SEEN:{typed}"), STEP);
+}
+
+// ---------------------------------------------------------------------------------------
 // Operations: `remote status`, `remote doctor`, `remote log` (architecture section 8).
 // ---------------------------------------------------------------------------------------
 

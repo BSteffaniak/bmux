@@ -162,7 +162,7 @@ fn append_v2_requires_explicit_complete_negotiated_bundle() {
 fn append_v2_authentication_requires_v2_request_signature() {
     let caller = ForwardingCaller::default();
     let identity = crate::membership::load_or_create_node_identity(&caller).unwrap();
-    crate::membership::initialize_cluster(&caller).unwrap();
+    crate::membership::initialize_cluster(&caller, None, None).unwrap();
     let mut members = crate::membership::list_members(&caller).unwrap().members;
     let member = &mut members[0];
     member.negotiated_protocol.features = vec![
@@ -276,6 +276,35 @@ impl Default for ForwardingCaller {
 }
 
 impl ForwardingCaller {
+    /// The leader's answer to a member-signed forwarded mutation.
+    fn peer_mutation_response(
+        &self,
+        leader: &ControlServiceHandle<Self>,
+        runtime: &tokio::runtime::Handle,
+        payload: &[u8],
+    ) -> PluginResult<Vec<u8>> {
+        let request: bmux_cluster_plugin_api::cluster_peer_mutate::client::MutateRequest =
+            decode_service_message(payload)?;
+        let (_, command) = authenticate_request(
+            leader.caller.as_ref(),
+            super::PEER_MUTATE_OPERATION,
+            leader.local_node_id,
+            request.request,
+        )
+        .unwrap();
+        let command = decode_service_message(&command)?;
+        let response = tokio::task::block_in_place(|| runtime.block_on(leader.mutate(command)));
+        if self
+            .drop_next_mutation_response
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(PluginError::UnsupportedHostOperation {
+                operation: "injected response loss",
+            });
+        }
+        bmux_plugin_sdk::encode_service_message(&response)
+    }
+
     fn bounded_forwarding_response(
         &self,
         leader: &ControlServiceHandle<Self>,
@@ -420,21 +449,8 @@ impl ServiceCaller for ForwardingCaller {
             invocation.interface_id.as_str(),
             invocation.operation.as_str(),
         ) {
-            ("cluster-control-command/v1", "mutate") => {
-                let request: bmux_cluster_plugin_api::cluster_control_command::client::MutateRequest =
-                    bmux_plugin_sdk::decode_service_message(&invocation.payload)?;
-                let response = tokio::task::block_in_place(|| {
-                    runtime.block_on(leader.mutate(request.request))
-                });
-                if self
-                    .drop_next_mutation_response
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    return Err(PluginError::UnsupportedHostOperation {
-                        operation: "injected response loss",
-                    });
-                }
-                bmux_plugin_sdk::encode_service_message(&response)?
+            ("cluster-peer-mutate/v1", "mutate") => {
+                self.peer_mutation_response(leader.as_ref(), &runtime, &invocation.payload)?
             }
             (
                 "cluster-bounded-control-command/v1",
@@ -506,7 +522,7 @@ fn command(id: u128, workspace: u128) -> ControlCommand {
             workspace_id: WorkspaceId {
                 value: switchy_uuid::Uuid::from_u128(workspace),
             },
-            name: Some("forwarded".to_string()),
+            name: Some(format!("forwarded-{workspace}")),
         },
     }
 }
@@ -521,7 +537,7 @@ fn enrolled_forwarding_callers() -> (
     crate::membership::load_or_create_node_identity(leader_caller.as_ref()).unwrap();
     let follower_identity =
         crate::membership::load_or_create_node_identity(caller.as_ref()).unwrap();
-    crate::membership::initialize_cluster(leader_caller.as_ref()).unwrap();
+    crate::membership::initialize_cluster(leader_caller.as_ref(), None, None).unwrap();
     crate::membership::configure_local_consensus_endpoint(
         leader_caller.as_ref(),
         Some("tls://leader:7443"),
@@ -544,6 +560,7 @@ fn enrolled_forwarding_callers() -> (
         caller.as_ref(),
         &signed,
         endpoint.clone(),
+        None,
         &protocol,
     )
     .unwrap();
@@ -554,6 +571,7 @@ fn enrolled_forwarding_callers() -> (
             node_id: follower_identity.node_id().to_string(),
             public_key: follower_identity.public_key().to_string(),
             endpoint,
+            transport: None,
             protocol,
             possession_signature,
         },
@@ -607,6 +625,21 @@ async fn start_forwarding_nodes(
         .await
         .unwrap();
     (leader, follower)
+}
+
+/// Three forwarded mutations, then a forwarded read: each is a fresh peer
+/// proof followed by the signed request.
+fn expected_forwarded_requests() -> Vec<String> {
+    ["cluster-peer-mutate/v1/mutate"; 3]
+        .into_iter()
+        .chain(["cluster-peer-read/v1/read_linearizable"])
+        .flat_map(|request| {
+            [
+                "cluster-peer-auth/v1/challenge".to_string(),
+                request.to_string(),
+            ]
+        })
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -698,13 +731,7 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
     );
     assert_eq!(
         *caller.forwarded.lock().unwrap(),
-        vec![
-            "cluster-control-command/v1/mutate".to_string(),
-            "cluster-control-command/v1/mutate".to_string(),
-            "cluster-control-command/v1/mutate".to_string(),
-            "cluster-peer-auth/v1/challenge".to_string(),
-            "cluster-peer-read/v1/read_linearizable".to_string(),
-        ]
+        expected_forwarded_requests()
     );
 
     assert_bounded_forwarding(&caller, &follower_service, &leader).await;

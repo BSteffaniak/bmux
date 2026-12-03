@@ -94,6 +94,8 @@ interface cluster-types {
 
     record cluster-identity {
         cluster_id: string?,
+        // The name the cluster was created with (`bmux cluster create <name>`).
+        cluster_name: string?,
         node_id: string,
         public_key: string,
         capabilities: cluster-node-capabilities?,
@@ -454,11 +456,22 @@ interface cluster-types {
         left,
     }
 
+    // How members reach and recognize a member's machine over the paired
+    // transport: its connections host key, the device key it connects with,
+    // and address hints. Bound into the member's possession proof.
+    record member-transport {
+        host_key: string,
+        device_key: string,
+        addrs: list<string>,
+        relay: string?,
+    }
+
     record cluster-member {
         cluster_id: string,
         node_id: string,
         public_key: string,
         endpoint: string?,
+        transport: member-transport?,
         capabilities: cluster-node-capabilities,
         credential_serial: string,
         credential_issuer_node_id: string,
@@ -704,7 +717,7 @@ interface cluster-query {
 @interface-version(1)
 @access(manage)
 interface cluster-command {
-    @access(owner-local) command init(endpoint: string?) -> cluster-types.cluster-identity;
+    @access(owner-local) command init(endpoint: string?, name: string?) -> cluster-types.cluster-identity;
     @access(owner-local) command enrollment_token_create(request_id: string, endpoint: string, ttl_ms: u64?, capabilities: cluster-types.cluster-node-capabilities?) -> cluster-types.enrollment-token-result;
     @access(owner-local) command enrollment_revoke(enrollment_id: string) -> cluster-types.enrollment-revocation-result;
     @access(owner-local) command credential_rotate_prepare() -> cluster-types.credential-rotation-request;
@@ -718,7 +731,7 @@ interface cluster-command {
     // Safely remove one current voter before publishing leave/revocation state.
     command consensus_remove_voter(authorization: cluster-types.consensus-voter-change-authorization) -> cluster-types.cluster-member-list;
     @access(owner-local) command join(token: string, issuer: string, enrollment_result: cluster-types.cluster-join-result) -> cluster-types.cluster-join-result;
-    command redeem_enrollment(token: string, node_id: string, public_key: string, endpoint: string?, protocol: cluster-types.cluster-protocol-offer, possession_signature: bytes) -> cluster-types.cluster-join-result;
+    command redeem_enrollment(token: string, node_id: string, public_key: string, endpoint: string?, transport: cluster-types.member-transport?, protocol: cluster-types.cluster-protocol-offer, possession_signature: bytes) -> cluster-types.cluster-join-result;
     @access(owner-local) command leave_prepare() -> cluster-types.cluster-leave-request;
     @access(owner-local) command leave(leave_id: string) -> cluster-types.cluster-leave-result;
     command accept_leave(leave_id: string, cluster_id: string, node_id: string, signature: bytes) -> cluster-types.cluster-leave-result;
@@ -1144,6 +1157,67 @@ interface cluster-peer-read {
     command read_linearizable(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-state-view, cluster-types.control-service-error>;
 }
 
+// A control mutation a member forwards to the leader: the request is
+// target-bound, signed by the forwarding member, and carries a fresh
+// peer-authentication proof, so the leader admits it only from an active
+// member. Never callable by a paired device that is not a member.
+@capability(CLUSTER_AUTH)
+@interface-version(1)
+@access(manage)
+interface cluster-peer-mutate {
+    command mutate(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-response, cluster-types.control-service-error>;
+}
+
+interface cluster-workspace-types {
+    record workspace-launch {
+        // Member to run the first pane on: its endpoint (node name) or node id.
+        node: string?,
+        // Program to run; the worker's configured shell when unset.
+        program: string?,
+        args: list<string>,
+        cols: u16,
+        rows: u16,
+    }
+
+    record workspace-created {
+        workspace_id: cluster-types.workspace-id,
+        name: string,
+        pane_id: cluster-types.logical-pane-id,
+        node_id: string,
+        // The member's endpoint (node name) running the pane.
+        endpoint: string?,
+        // False when an interrupted create of the same name was finished.
+        created: bool,
+    }
+
+    record workspace-summary {
+        workspace_id: cluster-types.workspace-id,
+        name: string?,
+        tabs: u32,
+        panes: u32,
+        // Panes whose execution is ready.
+        ready: u32,
+        // Endpoints (node names) of the members running its panes.
+        nodes: list<string>,
+    }
+}
+
+// Workspace administration for this node's owner. Writes go to the leader
+// (forwarded as member-signed peer mutations when this node is a follower).
+@capability(CLUSTER_WRITE)
+@interface-version(1)
+@access(owner-local)
+interface cluster-workspace-command {
+    command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-created, cluster-types.control-service-error>;
+}
+
+@capability(CLUSTER_READ)
+@interface-version(1)
+@access(owner-local)
+interface cluster-workspace-state {
+    query list() -> result<list<cluster-workspace-types.workspace-summary>, cluster-types.control-service-error>;
+}
+
 @capability(CLUSTER_READ)
 @interface-version(1)
 @access(observe)
@@ -1154,6 +1228,9 @@ interface cluster-connection-events {
 /// What `bmux.cluster` provides to and requires from the host and other plugins.
 world cluster {
     provide cluster-peer-read;
+    provide cluster-peer-mutate;
+    provide cluster-workspace-command;
+    provide cluster-workspace-state;
     provide cluster-consensus-rpc@1;
     provide cluster-consensus-rpc@2;
     provide cluster-consensus-transfer;
@@ -1180,7 +1257,9 @@ world cluster {
     require capability bmux.attach_runtime.write;
     require capability bmux.clients.read;
     require capability bmux.commands;
+    require capability bmux.connections.hosting;
     require capability bmux.connections.invoke;
+    require capability bmux.connections.read;
     require capability bmux.contexts.read;
     require capability bmux.contexts.write;
     require capability bmux.pane_runtime.read;
@@ -1236,11 +1315,42 @@ cli-command cluster-member-revoke "Revoke a cluster member" {
     positional 0 node_id: string required value-name "NODE_ID";
 }
 
-cli-command cluster-join "Join a cluster using a signed enrollment token" {
+cli-command cluster-create "Create a cluster with this machine as its first member" {
+    alias cluster create;
+    positional 0 name: string required value-name "NAME" summary "Cluster name, used in cluster://NAME/WORKSPACE";
+    option node_name: string long "node-name" value-name "NAME"
+        summary "This machine's name in the cluster (default: its host name)";
+}
+
+cli-command cluster-invite "Print a one-time command that adds a machine, then wait for it to join" {
+    alias cluster invite;
+}
+
+cli-command cluster-join "Join a cluster with an invite or a signed enrollment token" {
     alias cluster join;
-    positional 0 token: string required value-name "TOKEN";
-    option issuer: string value-name "TARGET";
-    option endpoint: string value-name "TARGET";
+    positional 0 token: string required value-name "INVITE|TOKEN";
+    option node_name: string long "node-name" value-name "NAME"
+        summary "This machine's name in the cluster when joining with an invite (default: its host name)";
+    option issuer: string value-name "TARGET" summary "Saved host of the issuer (enrollment tokens only)";
+    option endpoint: string value-name "TARGET" summary "This node's advertised endpoint (enrollment tokens only)";
+}
+
+cli-command cluster-workspace-create "Create a workspace whose first pane runs on a cluster worker" {
+    alias cluster workspace create;
+    positional 0 name: string required value-name "NAME";
+    option on: string value-name "NODE" summary "Member to run the first pane on (default: placement picks one)";
+    option program: string value-name "PROGRAM" summary "Program to run (default: the worker's shell)";
+    option arg: string multiple value-name "ARG" summary "Argument for --program (repeatable)";
+    option attach: boolean summary "Attach once the pane is running";
+}
+
+cli-command cluster-workspace-list "List the cluster's workspaces" {
+    alias cluster workspace list;
+}
+
+cli-command cluster-workspace-attach "Attach to a cluster workspace" {
+    alias cluster workspace attach;
+    positional 0 name: string required value-name "NAME";
 }
 
 cli-command cluster-leave "Leave the current cluster" {
