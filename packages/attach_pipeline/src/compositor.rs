@@ -2166,7 +2166,9 @@ fn retained_scene_damage_between(
             (None, None) => {}
         }
     }
-    coalesce_absolute_damage(damaged, viewport, policy)
+    // Too much changed graph damage is the whole viewport: a frame clears and repaints the
+    // regions of changed surfaces, which the bounds of scattered changes would overreach.
+    coalesce_absolute_damage_escalating(damaged, viewport, policy, Escalation::Viewport)
 }
 
 fn retained_surface_metadata_equal(previous: &RetainedSurface, next: &RetainedSurface) -> bool {
@@ -2259,10 +2261,29 @@ fn render_op_damage_bounds(op: &RenderOp) -> DamageRect {
     }
 }
 
+/// What damage past the coalescing policy's bounds becomes.
+#[derive(Clone, Copy)]
+enum Escalation {
+    /// One rectangle around it all: what lies outside the damage (a status bar beside a pane
+    /// that filled most of the screen) is not repainted with it.
+    Bounds,
+    /// The whole viewport.
+    Viewport,
+}
+
 fn coalesce_absolute_damage(
     rects: Vec<DamageRect>,
     viewport: DamageRect,
     policy: DamageCoalescingPolicy,
+) -> RetainedDamage {
+    coalesce_absolute_damage_escalating(rects, viewport, policy, Escalation::Bounds)
+}
+
+fn coalesce_absolute_damage_escalating(
+    rects: Vec<DamageRect>,
+    viewport: DamageRect,
+    policy: DamageCoalescingPolicy,
+    escalation: Escalation,
 ) -> RetainedDamage {
     let mut merged: Vec<DamageRect> = Vec::new();
     for rect in rects {
@@ -2293,7 +2314,19 @@ fn coalesce_absolute_damage(
         .fold(0_u32, |area, rect| area.saturating_add(rect.area()));
     let area_percent = damaged_area.saturating_mul(100) / viewport_area;
     if merged.len() > policy.max_rects || area_percent >= u32::from(policy.max_area_percent) {
-        RetainedDamage::Full { viewport }
+        let bounds = match escalation {
+            Escalation::Bounds => merged
+                .iter()
+                .copied()
+                .reduce(DamageRect::union)
+                .unwrap_or(viewport),
+            Escalation::Viewport => viewport,
+        };
+        if bounds == viewport {
+            RetainedDamage::Full { viewport }
+        } else {
+            RetainedDamage::Regions(vec![bounds])
+        }
     } else {
         RetainedDamage::Regions(merged)
     }
@@ -4698,5 +4731,31 @@ mod tests {
         );
 
         assert_eq!(damage, RetainedDamage::Full { viewport });
+    }
+
+    /// Damage drawn this frame past the policy's bounds becomes one rectangle around it, not
+    /// the viewport: what lies beside it (a status bar beside a pane filling most of the
+    /// screen) is not repainted with it.
+    #[test]
+    fn large_frame_damage_collapses_to_its_bounds() {
+        let viewport = DamageRect::new(0, 0, 10, 10);
+        let policy = DamageCoalescingPolicy {
+            max_rects: 64,
+            max_area_percent: 60,
+            scroll_passthrough: false,
+        };
+        assert_eq!(
+            retained_damage_from_absolute_rects([DamageRect::new(0, 1, 10, 9)], viewport, policy),
+            RetainedDamage::Regions(vec![DamageRect::new(0, 1, 10, 9)])
+        );
+        // Damage spread corner to corner is the whole viewport.
+        assert_eq!(
+            retained_damage_from_absolute_rects(
+                [DamageRect::new(0, 0, 10, 4), DamageRect::new(0, 6, 10, 4)],
+                viewport,
+                policy,
+            ),
+            RetainedDamage::Full { viewport }
+        );
     }
 }

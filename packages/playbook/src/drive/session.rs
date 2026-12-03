@@ -486,7 +486,7 @@ pub async fn screen(
 ) -> Result<execution::TerminalExecutionScreen> {
     // The pointer-aware representation: the plain one refuses screens whose
     // program (or an attached client) set mouse pointer shapes.
-    bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v2::client::screen(
+    bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::client::screen(
         client,
         GRID_FORMAT_VERSION,
         record.execution(),

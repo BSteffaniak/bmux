@@ -50,9 +50,11 @@ interface pane-runtime-environment-v1 {
 // Consumers must select this service before using pointer-aware recovery. Legacy
 // services reject nonempty pointer recovery state; their meaning is unchanged.
 // Read operations use command dispatch, like the existing presentation services.
+// -v2: frames replaced deltas. -v3: frames carry how many synchronized updates the program has
+// finished (attach-runtime-state/v3's pane-frame).
 @capability(PANE_RUNTIME_POINTER_GRID_V1)
 @access(observe)
-interface pane-runtime-pointer-grid-v2 {
+interface pane-runtime-pointer-grid-v3 {
     record grid-capabilities { format_versions: list<u32> }
     command capabilities() -> grid-capabilities;
     command snapshots(format_version: u32, session_id: uuid, pane_ids: list<uuid>, max_rows_per_pane: u32)
@@ -1227,7 +1229,8 @@ interface attach-runtime-commands {
 @capability(ATTACH_RUNTIME_READ)
 // v2: frames replaced grid deltas; frame pushes carry clipboard writes and replay markers;
 // observers follow panes with `observe-pane-frames`.
-@interface-version(2)
+// v3: frames carry how many synchronized updates the program has finished.
+@interface-version(3)
 @access(observe)
 interface attach-runtime-state {
     record pane-chunk {
@@ -1389,6 +1392,10 @@ interface attach-runtime-state {
         // The program is inside a synchronized update (DEC mode 2026) as of this frame: hold
         // rendering until it ends or times out.
         sync_update_active: bool,
+        // How many synchronized updates the program has finished as of this frame. A change
+        // while one is open means a frame finished and the next began since the client's last
+        // frame, so the hold's timeout counts from the new one.
+        sync_updates_ended: u64,
         // The frame, as bmux_terminal_grid's TerminalGrid::write_frame_since writes it.
         encoded: list<u8>,
         // `bmux-bench replay` markers the program wrote since the client's last frame, as
@@ -1756,7 +1763,7 @@ interface pane-runtime-output-filters-v1 {
 /// unexported: only its read-only queries are provided.
 world pane-runtime {
     provide pane-runtime-view-size-v1;
-    provide pane-runtime-pointer-grid-v2;
+    provide pane-runtime-pointer-grid-v3;
     provide pane-runtime-live-presentation-v1;
     provide pane-runtime-human-input-v1;
     provide pane-runtime-presentation-v1;

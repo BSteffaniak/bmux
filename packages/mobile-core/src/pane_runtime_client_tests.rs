@@ -24,7 +24,7 @@ impl TypedDispatchClient for GridDispatch {
                 let payload = payload.take().expect("transport polled after completion");
                 self.calls += 1;
                 assert_eq!(capability, "bmux.pane_runtime.pointer_grid.v1");
-                assert_eq!(interface, "pane-runtime-pointer-grid-v2");
+                assert_eq!(interface, "pane-runtime-pointer-grid-v3");
                 assert!(matches!(kind, bmux_ipc::InvokeServiceKind::Command));
                 match operation {
                     "snapshots" => {
@@ -112,6 +112,7 @@ fn generated_frame_transport_carries_frames_that_apply() {
         frames: vec![attach_state::PaneFrame {
             pane_id,
             sync_update_active: true,
+            sync_updates_ended: 0,
             encoded: frame.clone(),
             replay_markers: Vec::new(),
             clipboard_writes: Vec::new(),

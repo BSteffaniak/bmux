@@ -809,6 +809,31 @@ impl<'buffer> Frame<'buffer> {
     }
 
     pub(crate) fn fill(&mut self, area: Rect, symbol: &str, style: Style) {
+        let clip = self.buffer.area().intersection(area);
+        let symbol = crate::buffer::safe_symbol(symbol);
+        // Painted in place over the last frame, a cell filled as it was is not a change: report
+        // only the narrow cells that change, as writes of text and blanks do.
+        if self.reports_changes_only()
+            && !clip.is_empty()
+            && crate::buffer::grapheme_width(symbol) == 1
+        {
+            let mut changed = std::mem::take(&mut self.changed_columns);
+            for y in clip.y..clip.bottom() {
+                changed.clear();
+                for x in clip.x..clip.right() {
+                    if !self.buffer.holds_symbol(Point::new(x, y), symbol, 1, style) {
+                        changed.note(x, x + 1);
+                    }
+                }
+                for run in changed.runs() {
+                    self.note_written(Rect::new(run.start, y, run.end - run.start, 1));
+                }
+            }
+            changed.clear();
+            self.changed_columns = changed;
+            self.buffer.fill(clip, symbol, style);
+            return;
+        }
         self.note_written(area);
         self.buffer.fill(area, symbol, style);
     }

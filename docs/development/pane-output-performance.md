@@ -97,8 +97,11 @@ Nothing below lands without before and after numbers from these.
   reports the state at its `stream_end`, not the reader thread's latest.
 * **A finished frame is drawn at once.** When a chunk closes a synchronized update, the client
   renders without waiting for another wake. The 4 ms re-request loop goes away.
-* **A stuck update cannot freeze a pane.** An update left open longer than a bound (around 150 ms,
-  as terminals do) is drawn anyway, and counted.
+* **A stuck update cannot freeze a pane.** An update left open longer than a bound is drawn
+  anyway, and counted. The bound is 1 s per update, restarted as each one begins, as Ghostty's
+  `sync_reset_ms` is: applications draw large frames over hundreds of milliseconds (agy writes one
+  in kilobyte pieces about 16 ms apart), and the 150 ms first used here showed them half drawn. A
+  run of updates the client never sees between is drawn after 2 s.
 
 ## Phase 2: delivery
 
@@ -370,8 +373,9 @@ Implemented, each with its numbers in its commit:
   `bmux-bench replay` live: frames carry a private OSC marker, and with `BMUX_REPLAY_LOG` the
   server logs when it reads each marker and the attach client when it applies it, starts rendering
   it and hands the frame to the host, with the frame's bytes and rows moved.
-* Phase 1: synchronized updates tracked by the client and exact on the server, the 150 ms bound,
-  and finished frames drawn at once.
+* Phase 1: synchronized updates tracked by the client and exact on the server, a bound on how
+  long one holds a pane (150 ms at first, later 1 s per update as Ghostty's), and finished frames
+  drawn at once.
 * Phase 2: one request per frame, then push (`attach-pane-output-push`): the server reads a
   client's output when it can queue it a message, so a slow client gets fewer, larger batches
   instead of a queue. Flow control is that read-at-send, not an explicit credit; a client past the

@@ -953,6 +953,17 @@ const fn next_palette_compact_after(len: usize) -> usize {
     }
 }
 
+/// The program's synchronized updates (DEC mode 2026), as the source grid follows them; replicas
+/// are told them with each frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SynchronizedUpdates {
+    /// One is open: the program began a frame and has not finished it.
+    open: bool,
+    /// How many the program has finished, so a replica holding an open one can tell a frame
+    /// finished and the next began since it last looked.
+    ended: u64,
+}
+
 /// Structured terminal state with bounded main-screen scrollback and isolated
 /// alternate-screen viewport.
 #[derive(Debug, Clone)]
@@ -971,9 +982,8 @@ pub struct TerminalGrid {
     evicted_text: Option<String>,
     /// The style printing last interned, and its id: printed runs share one style.
     interned_style: Option<(Style, StyleId)>,
-    /// A synchronized update (DEC mode 2026) is open: the program began a frame and has not
-    /// finished it. Kept by the source grid; replicas are told it with each frame.
-    synchronized_update: bool,
+    /// Kept by the source grid; replicas are told it with each frame.
+    synchronized: SynchronizedUpdates,
     main_history_projected_rows: OnceLock<usize>,
     pending_history_cells: Vec<Cell>,
     main_rows: VecDeque<PhysicalRow>,
@@ -1374,7 +1384,7 @@ impl TerminalGrid {
             history_truncated: false,
             evicted_text: None,
             interned_style: None,
-            synchronized_update: false,
+            synchronized: SynchronizedUpdates::default(),
             main_history_projected_rows: OnceLock::from(0),
             pending_history_cells: Vec::new(),
             main_rows,
@@ -1482,7 +1492,7 @@ impl TerminalGrid {
             // Collection is the caller's runtime choice, not snapshotted state.
             evicted_text: None,
             interned_style: None,
-            synchronized_update: false,
+            synchronized: SynchronizedUpdates::default(),
             main_history,
             main_history_projected_rows: OnceLock::from(main_history_projected_rows),
             pending_history_cells,
@@ -2564,11 +2574,27 @@ impl TerminalGrid {
     /// Whether the output applied so far leaves a synchronized update (DEC mode 2026) open.
     #[must_use]
     pub const fn synchronized_update(&self) -> bool {
-        self.synchronized_update
+        self.synchronized.open
     }
 
-    pub(crate) const fn set_synchronized_update(&mut self, open: bool) {
-        self.synchronized_update = open;
+    /// How many synchronized updates (DEC mode 2026) the output applied so far has finished.
+    #[must_use]
+    pub const fn synchronized_updates_ended(&self) -> u64 {
+        self.synchronized.ended
+    }
+
+    /// Open or close a synchronized update. Either is a change replicas are sent a frame for,
+    /// even with no cell changed: a replica holding its last finished frame learns this way that
+    /// the next one finished, before the program begins drawing another.
+    pub(crate) fn set_synchronized_update(&mut self, open: bool) {
+        if self.synchronized.open == open {
+            return;
+        }
+        if !open {
+            self.synchronized.ended = self.synchronized.ended.wrapping_add(1);
+        }
+        self.synchronized.open = open;
+        self.bump_revision();
     }
 
     pub(crate) fn bump_revision(&mut self) {
@@ -4248,7 +4274,7 @@ impl TerminalGrid {
             // A bounded copy for presentation does not carry collected text.
             evicted_text: None,
             interned_style: None,
-            synchronized_update: false,
+            synchronized: SynchronizedUpdates::default(),
             main_history,
             main_history_projected_rows: OnceLock::new(),
             pending_history_cells: try_clone_cells(&self.pending_history_cells)?,

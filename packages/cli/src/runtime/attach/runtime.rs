@@ -2807,7 +2807,11 @@ fn apply_pane_frames(
                 continue;
             }
         };
-        buffer.set_sync_update(frame.sync_update_active, Instant::now());
+        buffer.note_frame_sync_update(
+            frame.sync_update_active,
+            frame.sync_updates_ended,
+            Instant::now(),
+        );
         update_protocol_hints_from_state(
             &mut view_state.pane_mouse_protocol_hints,
             &mut view_state.pane_input_mode_hints,
@@ -3017,6 +3021,8 @@ pub struct AttachFrameRenderStats {
     pub scene_render: AttachSceneRenderStats,
     pub status_rendered: bool,
     pub overlay_rendered: bool,
+    /// Plugin surfaces (a status bar, a sidebar, an overlay) the frame repainted.
+    pub plugin_surface_repaints: usize,
     pub synchronized_update: bool,
     pub dirty_event_count: usize,
 }
@@ -4355,6 +4361,7 @@ fn attach_frame_trace_payload(
         "full_frame_fallback": frame_stats.full_frame_fallback,
         "status_rendered": frame_stats.status_rendered,
         "overlay_rendered": frame_stats.overlay_rendered,
+        "plugin_surface_repaints": frame_stats.plugin_surface_repaints,
         "synchronized_update": frame_stats.synchronized_update,
         "dirty_event_count": frame_stats.dirty_event_count,
         "dirty_reasons": dirty_reasons.labels(),
@@ -12329,6 +12336,78 @@ fn retained_full_surface_repaint(surface: &RetainedSurface) -> RetainedRepaintSu
     }
 }
 
+const fn damage_rects_overlap(a: DamageRect, b: DamageRect) -> bool {
+    !a.is_empty()
+        && !b.is_empty()
+        && a.x < b.right()
+        && b.x < a.right()
+        && a.y < b.bottom()
+        && b.y < a.bottom()
+}
+
+/// The plugin surfaces a frame repaints, each with what of it to repaint: what the frame's
+/// damage reaches, and the whole of any plugin surface overlapping a scene surface the frame
+/// paints, since painting the scene (a pane and its extensions) can draw over what sits on it.
+/// A plugin surface beside the repainted scene, such as a status bar beside a pane whose output
+/// changed, is left as it is.
+fn retained_plugin_repaints_for_frame(
+    view_state: &AttachViewState,
+    frame_plan: &RenderFramePlan,
+    scene: &bmux_attach_layout_protocol::AttachScene,
+    frame_damage: &bmux_attach_pipeline::FrameDamage,
+) -> Vec<(RetainedSurface, RetainedRepaintSurface)> {
+    let surfaces = view_state.retained_compositor.surfaces();
+    let plugin_ids = &view_state.retained_plugin_surface_ids;
+    let repaint_plan = &frame_plan.retained.repaint_plan;
+    let mut repaints = repaint_plan
+        .iter()
+        .filter(|repaint| plugin_ids.contains(&repaint.surface_id))
+        .filter_map(|repaint| {
+            surfaces
+                .get(&repaint.surface_id)
+                .map(|surface| (repaint.surface_id, (surface.clone(), repaint.clone())))
+        })
+        .collect::<BTreeMap<_, _>>();
+    if frame_plan.render_scene {
+        let scene_ids = scene
+            .surfaces
+            .iter()
+            .map(|surface| surface.id)
+            .collect::<BTreeSet<_>>();
+        // A full frame or an extension query paints every scene surface; otherwise the scene
+        // paints the surfaces the repaint plan holds.
+        let painted_scene =
+            if frame_damage.is_full_frame() || frame_damage.extension_query_requested() {
+                scene_ids
+                    .iter()
+                    .filter_map(|id| surfaces.get(id).map(|surface| surface.rect))
+                    .collect::<Vec<_>>()
+            } else {
+                repaint_plan
+                    .iter()
+                    .filter(|repaint| scene_ids.contains(&repaint.surface_id))
+                    .map(|repaint| repaint.rect)
+                    .collect::<Vec<_>>()
+            };
+        for surface in surfaces
+            .values()
+            .filter(|surface| plugin_ids.contains(&surface.id))
+        {
+            let reach = surface.clip_rect.unwrap_or(surface.rect);
+            if painted_scene
+                .iter()
+                .any(|painted| damage_rects_overlap(*painted, reach))
+            {
+                repaints.insert(
+                    surface.id,
+                    (surface.clone(), retained_full_surface_repaint(surface)),
+                );
+            }
+        }
+    }
+    repaints.into_values().collect()
+}
+
 fn render_damage_from_retained_damage_rects(rects: &[DamageRect]) -> RenderDamage {
     RenderDamage::from_rects(
         rects
@@ -13161,6 +13240,7 @@ fn acknowledge_plugin_surface_output(view_state: &AttachViewState) {
 struct PaintedFrame {
     scene_render_stats: AttachSceneRenderStats,
     overlay_rendered: bool,
+    plugin_surface_repaints: usize,
     pending_cursor_state: Option<bmux_attach_pipeline::AttachCursorState>,
 }
 
@@ -13368,41 +13448,15 @@ fn render_attach_frame_inner(
             .prepared_extensions
             .clone()
             .expect("entry prepares retained extension intent");
-        let retained_plugin_repaints = if frame_plan.render_scene {
-            view_state
-                .retained_compositor
-                .surfaces()
-                .values()
-                .filter(|surface| view_state.retained_plugin_surface_ids.contains(&surface.id))
-                .cloned()
-                .map(|surface| {
-                    let repaint = retained_full_surface_repaint(&surface);
-                    (surface, repaint)
-                })
-                .collect::<Vec<_>>()
-        } else {
-            frame_plan
-                .retained
-                .repaint_plan
-                .iter()
-                .filter(|repaint| {
-                    view_state
-                        .retained_plugin_surface_ids
-                        .contains(&repaint.surface_id)
-                })
-                .filter_map(|repaint| {
-                    view_state
-                        .retained_compositor
-                        .surfaces()
-                        .get(&repaint.surface_id)
-                        .cloned()
-                        .map(|surface| (surface, repaint.clone()))
-                })
-                .collect::<Vec<_>>()
-        };
+        let mut retained_plugin_repaints = retained_plugin_repaints_for_frame(
+            view_state,
+            &frame_plan,
+            &layout_state.scene,
+            &frame_damage,
+        );
         // Paint in stacking order, as hit testing and occlusion see it.
-        let mut retained_plugin_repaints = retained_plugin_repaints;
         retained_plugin_repaints.sort_by_key(|(surface, _)| (surface.layer, surface.z, surface.id));
+        let plugin_surface_repaints = retained_plugin_repaints.len();
         for (surface, repaint) in retained_plugin_repaints {
             overlay_rendered |=
                 queue_retained_render_ops(canvas, &surface, &repaint, retained_capabilities)?;
@@ -13513,6 +13567,7 @@ fn render_attach_frame_inner(
         Ok(PaintedFrame {
             scene_render_stats,
             overlay_rendered,
+            plugin_surface_repaints,
             pending_cursor_state,
         })
     });
@@ -13522,6 +13577,7 @@ fn render_attach_frame_inner(
             PaintedFrame {
                 scene_render_stats,
                 overlay_rendered,
+                plugin_surface_repaints,
                 pending_cursor_state,
             },
         presented,
@@ -13680,6 +13736,7 @@ fn render_attach_frame_inner(
         scene_render: scene_render_stats,
         status_rendered,
         overlay_rendered,
+        plugin_surface_repaints,
         synchronized_update: frame_plan.use_synchronized_update,
         dirty_event_count: view_state.dirty.dirty_events().len(),
     };
@@ -24470,6 +24527,7 @@ mod tests {
             scene_render,
             status_rendered: false,
             overlay_rendered: false,
+            plugin_surface_repaints: 0,
             synchronized_update: false,
             dirty_event_count: 1,
         }
@@ -25269,6 +25327,147 @@ mod tests {
         assert_eq!(view_state.retained_compositor, previous);
         test_surfaces.remove_owner(OWNER);
         test_layouts.remove_owner(OWNER);
+    }
+
+    /// One pane filling a 100x24 terminal below its top row, its view rendering plugin surfaces
+    /// from `surfaces`.
+    fn single_pane_view_fixture(
+        surfaces: &std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
+    ) -> (AttachViewState, AttachLayoutState, Uuid) {
+        let session_id = Uuid::new_v4();
+        let pane_id = Uuid::new_v4();
+        let pane_rect = AttachRect {
+            x: 0,
+            y: 1,
+            w: 100,
+            h: 23,
+        };
+        let layout_state = AttachLayoutState {
+            context_id: None,
+            session_id,
+            focused_pane_id: pane_id,
+            panes: Vec::new(),
+            layout_root: PaneLayoutNode::Leaf { pane_id },
+            scene: AttachScene {
+                session_id,
+                focus: AttachFocusTarget::Pane { pane_id },
+                surfaces: vec![test_pane_surface(pane_id, pane_rect)],
+            },
+            zoomed: false,
+        };
+        let mut view_state = AttachViewState::new(AttachOpenInfo {
+            context_id: None,
+            session_id,
+            can_write: true,
+        });
+        view_state.presentation_layouts =
+            std::sync::Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(64));
+        view_state.presentation_surfaces = surfaces.clone();
+        view_state
+            .pane_buffers
+            .insert(pane_id, PaneRenderBuffer::default());
+        (view_state, layout_state, pane_id)
+    }
+
+    /// A pane's output repaints the pane and the plugin surfaces drawn over it, which painting
+    /// the pane could cover, but not a plugin surface beside it: a status bar is not rewritten
+    /// for every line a program prints.
+    #[test]
+    fn pane_output_repaints_plugin_surfaces_over_the_pane_but_not_beside_it() {
+        use bmux_plugin::surface::{
+            PluginSurface, PluginSurfaceId, PluginSurfaceSnapshot, PluginSurfaceTarget,
+        };
+
+        const OWNER: &str = "test.pane-output-plugin-repaint";
+        let test_surfaces =
+            std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64));
+        let (mut view_state, layout_state, pane_id) = single_pane_view_fixture(&test_surfaces);
+        let surface = |id: u128, rect: ExtensionRect, layer: i16, label: &str| PluginSurface {
+            items: Vec::new(),
+            id: PluginSurfaceId::new(OWNER, "surface", Uuid::from_u128(id)),
+            revision: 1,
+            target: PluginSurfaceTarget::Explicit(rect),
+            clip_rect: Some(ExtensionRect::new(0, 0, rect.w, rect.h)),
+            metadata: None,
+            interactive_regions: Vec::new(),
+            accepts_input: false,
+            layer,
+            z: 0,
+            opaque: true,
+            modal: false,
+            visible: true,
+            // Surface-local cells.
+            ops: vec![RenderOp::text_run(0, 0, label, RenderStyle::new())],
+        };
+        test_surfaces
+            .publish(
+                OWNER,
+                PluginSurfaceSnapshot {
+                    revision: 1,
+                    surfaces: vec![
+                        // Beside the pane, as a status bar is.
+                        surface(1, ExtensionRect::new(0, 0, 100, 1), 0, "STRIP-LABEL"),
+                        // Floating over the pane.
+                        surface(2, ExtensionRect::new(40, 10, 20, 1), 10, "OVERLAY-LABEL"),
+                    ],
+                },
+            )
+            .expect("publish test presentation");
+        let render = |view_state: &mut AttachViewState| {
+            let mut output = Vec::new();
+            let stats = render_attach_frame_to_writer(
+                &mut output,
+                view_state,
+                &layout_state,
+                &RuntimeAppearance::default(),
+                &[],
+                0,
+                &bmux_config::DamageBehaviorConfig::default(),
+                u64::MAX,
+                &mut DisplayCaptureFanout::default(),
+                TerminalGeometry {
+                    cols: 100,
+                    rows: 24,
+                },
+                None,
+            )
+            .expect("frame");
+            (String::from_utf8_lossy(&output).into_owned(), stats)
+        };
+        let (first, first_stats) = render(&mut view_state);
+        assert_eq!(first_stats.plugin_surface_repaints, 2);
+        assert!(
+            first.contains("STRIP-LABEL") && first.contains("OVERLAY-LABEL"),
+            "{first:?}"
+        );
+
+        view_state
+            .pane_buffers
+            .get_mut(&pane_id)
+            .unwrap()
+            .terminal_grid
+            .process(format!("program output\x1b[10;1H{}", "X".repeat(80)).as_bytes());
+        view_state
+            .dirty
+            .mark_pane_dirty(pane_id, AttachDirtySource::PaneOutput);
+        let (output, stats) = render(&mut view_state);
+        assert!(output.contains("program output"), "{output:?}");
+        assert_eq!(
+            stats.plugin_surface_repaints, 1,
+            "only the surface over the pane is repainted"
+        );
+        // The pane's row 10 is the screen's row 11 (index 10), under the overlay.
+        let row = shown_row(&view_state, 10);
+        assert!(
+            row.starts_with(&"X".repeat(40)) && row[40..].starts_with("OVERLAY-LABEL"),
+            "the surface over the pane stays over what the pane drew: {row:?}"
+        );
+        assert!(
+            !output.contains("STRIP-LABEL") && !output.contains("\x1b[1;"),
+            "the surface beside the pane is left as it is: {output:?}"
+        );
+        assert!(shown_row(&view_state, 0).starts_with("STRIP-LABEL"));
+        test_surfaces.remove_owner(OWNER);
     }
 
     #[test]
@@ -26143,6 +26342,7 @@ mod tests {
             crate::pane_runtime_client::PaneFrameResult {
                 pane_id,
                 sync_update_active: false,
+                sync_updates_ended: 0,
                 encoded: {
                     let mut bytes = Vec::new();
                     source.grid_mut().write_frame_since(cursor, 0, &mut bytes);

@@ -713,6 +713,7 @@ pub(super) fn frames_record(
             .map(|frame| PaneFrame {
                 pane_id: frame.pane_id,
                 sync_update_active: frame.sync_update_active,
+                sync_updates_ended: frame.sync_updates_ended,
                 encoded: frame.encoded,
                 replay_markers: frame.replay_markers,
                 clipboard_writes: frame

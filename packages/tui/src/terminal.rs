@@ -1611,6 +1611,41 @@ mod tests {
             .collect()
     }
 
+    /// Painted over the last frame, a fill that leaves cells as they were writes nothing for
+    /// them: a surface repainted with the same background (a status bar's blank stretch) costs
+    /// the host nothing, and one that changes some of its cells writes only those.
+    #[test]
+    fn fills_over_the_last_frame_write_only_the_cells_they_change() {
+        use crate::paint::LocalRect;
+        use crate::style::Color;
+        let mut terminal = Terminal::new(Vec::new(), Rect::new(0, 0, 20, 2));
+        let bar = Style::new().bg(Color::Indexed(236));
+        let fill = |terminal: &mut Terminal<Vec<u8>>, x: i32, width: u16, style: Style| {
+            terminal.try_draw_over_with_output_hooks(
+                |cx| {
+                    cx.fill(LocalRect::new(x, 1, width, 1), " ", style);
+                    Ok::<_, &str>(false)
+                },
+                |_, _| Ok(false),
+                |_, _, _, _| Ok(()),
+            )
+        };
+        assert!(matches!(fill(&mut terminal, 0, 20, bar), Ok(Some(_))));
+        terminal.writer_mut().clear();
+        assert!(
+            matches!(fill(&mut terminal, 0, 20, bar), Ok(None)),
+            "the same fill again changes nothing"
+        );
+        assert_eq!(terminal.writer().as_slice(), b"");
+
+        let other = Style::new().bg(Color::Indexed(52));
+        let stats = fill(&mut terminal, 15, 5, other).unwrap().unwrap();
+        assert_eq!(
+            stats.changed_cells, 5,
+            "only the refilled cells are written"
+        );
+    }
+
     /// A rejected frame writes and commits nothing, and the next frame repaints in full; an
     /// unchanged frame with no other output writes nothing; other output is always written.
     #[test]

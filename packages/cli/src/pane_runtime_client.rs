@@ -13,7 +13,7 @@ use bmux_context_state::ContextSelector;
 use bmux_ipc::ErrorCode;
 use bmux_pane_runtime_plugin_api::{
     attach_runtime_commands as AttachCommands, attach_runtime_state as AttachState,
-    pane_runtime_commands as PaneCommands, pane_runtime_pointer_grid_v2 as PointerGrid,
+    pane_runtime_commands as PaneCommands, pane_runtime_pointer_grid_v3 as PointerGrid,
     pane_runtime_state as PaneState,
 };
 use bmux_session_models::SessionSelector;
@@ -36,7 +36,7 @@ async fn pointer_grid_available(
         Err(bmux_plugin_sdk::TypedServiceClientError::Dispatch(
             bmux_plugin_sdk::TypedDispatchClientError::Server { details, .. },
         ))
-            if details.contains("no provider for service capability='bmux.pane_runtime.pointer_grid.v1' kind='Command' interface='pane-runtime-pointer-grid-v2' operation='capabilities'") => Ok(false),
+            if details.contains("no provider for service capability='bmux.pane_runtime.pointer_grid.v1' kind='Command' interface='pane-runtime-pointer-grid-v3' operation='capabilities'") => Ok(false),
         Err(error) => typed_dispatch_error("pointer-grid capabilities", &error),
     }
 }
@@ -144,7 +144,7 @@ mod pointer_grid_negotiation_tests {
         {
             switchy_async::future::lazy(move |_| {
                 assert_eq!(capability, "bmux.pane_runtime.pointer_grid.v1");
-                assert_eq!(interface, "pane-runtime-pointer-grid-v2");
+                assert_eq!(interface, "pane-runtime-pointer-grid-v3");
                 assert_eq!(operation, "capabilities");
                 match self.0 {
                     0 | 1 => Ok(bmux_plugin_sdk::encode_service_message(
@@ -156,7 +156,7 @@ mod pointer_grid_negotiation_tests {
                     2 => Err(bmux_plugin_sdk::TypedDispatchClientError::server(
                         interface,
                         operation,
-                        "no provider for service capability='bmux.pane_runtime.pointer_grid.v1' kind='Command' interface='pane-runtime-pointer-grid-v2' operation='capabilities'",
+                        "no provider for service capability='bmux.pane_runtime.pointer_grid.v1' kind='Command' interface='pane-runtime-pointer-grid-v3' operation='capabilities'",
                     )),
                     _ => Err(bmux_plugin_sdk::TypedDispatchClientError::transport(
                         interface,
@@ -193,6 +193,8 @@ pub struct PaneGridSnapshotResult {
 pub struct PaneFrameResult {
     pub pane_id: Uuid,
     pub sync_update_active: bool,
+    /// How many synchronized updates the pane's program has finished as of this frame.
+    pub sync_updates_ended: u64,
     pub encoded: Vec<u8>,
     /// `bmux-bench replay` markers written since the last frame, as written.
     pub replay_markers: Vec<u8>,
@@ -4093,6 +4095,7 @@ pub async fn attach_pane_frames_streaming(
                 .map(|frame| PaneFrameResult {
                     pane_id: frame.pane_id,
                     sync_update_active: frame.sync_update_active,
+                    sync_updates_ended: frame.sync_updates_ended,
                     encoded: frame.encoded,
                     replay_markers: frame.replay_markers,
                     clipboard_writes: frame
@@ -5188,6 +5191,7 @@ pub fn decode_pushed_frames(payload: &[u8]) -> Option<Vec<PaneFrameResult>> {
             .map(|frame| PaneFrameResult {
                 pane_id: frame.pane_id,
                 sync_update_active: frame.sync_update_active,
+                sync_updates_ended: frame.sync_updates_ended,
                 encoded: frame.encoded,
                 replay_markers: frame.replay_markers,
                 clipboard_writes: frame

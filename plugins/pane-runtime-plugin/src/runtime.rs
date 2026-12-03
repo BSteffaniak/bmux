@@ -11476,6 +11476,7 @@ fn frames_for_panes(
             grid.grid_mut()
                 .write_frame_since(replica.cursor, max_history_lines, &mut encoded);
         let sync_update_active = grid.grid().synchronized_update();
+        let sync_updates_ended = grid.grid().synchronized_updates_ended();
         drop(grid);
         if encoded.len() > remaining && !frames.is_empty() {
             still_pending = true;
@@ -11499,6 +11500,7 @@ fn frames_for_panes(
         frames.push(bmux_pane_runtime_state::AttachPaneFrame {
             pane_id: pane.pane_id,
             sync_update_active,
+            sync_updates_ended,
             encoded,
             replay_markers,
             clipboard_writes,

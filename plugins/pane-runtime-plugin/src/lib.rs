@@ -119,11 +119,11 @@ mod contract_tests {
             bmux_plugin::PluginManifest::from_toml_str(crate::declaration::PLUGIN_MANIFEST)
                 .unwrap();
         assert!(services.iter().any(|service| service.interface_id
-            == "pane-runtime-pointer-grid-v2"
+            == "pane-runtime-pointer-grid-v3"
             && service.capability.as_str() == "bmux.pane_runtime.pointer_grid.v1"
             && service.kind == bmux_plugin_sdk::ServiceKind::Command));
         assert!(manifest.services.iter().any(|service| service.interface_id
-            == "pane-runtime-pointer-grid-v2"
+            == "pane-runtime-pointer-grid-v3"
             && service.kind == bmux_plugin_sdk::ServiceKind::Command));
     }
 

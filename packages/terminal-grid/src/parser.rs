@@ -381,6 +381,8 @@ pub struct TerminalProtocolTracker {
     /// Inside a synchronized update (DEC mode 2026): the application has begun a frame and not
     /// finished it. Transient presentation state, not part of [`ProtocolState`].
     synchronized_update: bool,
+    /// Advances with each processed chunk that finished a synchronized update.
+    synchronized_updates_ended: u64,
     pending_bytes: Vec<u8>,
 }
 
@@ -398,6 +400,7 @@ impl TerminalProtocolTracker {
             protocol: ProtocolState::default(),
             alternate_screen: false,
             synchronized_update: false,
+            synchronized_updates_ended: 0,
             pending_bytes: Vec::new(),
         }
     }
@@ -416,6 +419,13 @@ impl TerminalProtocolTracker {
     #[must_use]
     pub const fn synchronized_update(&self) -> bool {
         self.synchronized_update
+    }
+
+    /// A count that changes whenever processed bytes finish a synchronized update: one open now,
+    /// with the count changed since a reader last looked, began after that reader looked.
+    #[must_use]
+    pub const fn synchronized_updates_ended(&self) -> u64 {
+        self.synchronized_updates_ended
     }
 
     /// Set whether a synchronized update is open, from an authoritative watermark (a snapshot
@@ -461,7 +471,11 @@ impl TerminalProtocolTracker {
             ended_synchronized_update: false,
         };
         self.parser.advance(&mut performer, bytes);
+        let ended_synchronized_update = performer.ended_synchronized_update;
         self.parser.write_replay_prefix(&mut self.pending_bytes);
+        if ended_synchronized_update {
+            self.synchronized_updates_ended = self.synchronized_updates_ended.wrapping_add(1);
+        }
         ProtocolProcessOutcome {
             toggled_alternate: performer.toggled_alternate,
             ended_synchronized_update: performer.ended_synchronized_update,
@@ -1883,6 +1897,26 @@ mod tests {
             stream.grid_mut().take_viewport_scroll(),
             ViewportScroll::Unknown
         );
+    }
+
+    /// The source grid counts the synchronized updates its program finishes, so a frame can tell
+    /// a replica that one finished and the next began since its last frame.
+    #[test]
+    fn grid_counts_finished_synchronized_updates() {
+        let mut stream = crate::TerminalGridStream::new(10, 2, GridLimits::default()).unwrap();
+        stream.process(b"\x1b[?2026hone");
+        assert!(stream.grid().synchronized_update());
+        assert_eq!(stream.grid().synchronized_updates_ended(), 0);
+        stream.process(b"\x1b[?2026l\x1b[?2026htwo");
+        assert!(stream.grid().synchronized_update());
+        assert_eq!(stream.grid().synchronized_updates_ended(), 1);
+        // Finishing one changes nothing drawn, but is still a change replicas hear of.
+        let revision = stream.grid().revision();
+        stream.process(b"\x1b[?2026l");
+        assert!(stream.grid().revision() > revision);
+        // Re-enabling an open update or disabling a closed one finishes nothing.
+        stream.process(b"\x1b[?2026h\x1b[?2026h\x1b[?2026l\x1b[?2026l");
+        assert_eq!(stream.grid().synchronized_updates_ended(), 3);
     }
 
     #[test]

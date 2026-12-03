@@ -82,7 +82,7 @@ plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-events d3f0
 plugins/decoration-plugin-api/bpdl/decoration-plugin.bpdl decoration-input-hooks/v3 c368c9a1471ea947842dc45fadfd6fee4cce4ca2e719d31056c57e4b6947e2e2
 plugins/feedback-plugin/bpdl/feedback-plugin.bpdl feedback-commands/v1 dd7d57ee47a56366ce03387c1e4343b208c83f7f165b2bf0d567772f550ae511
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
-plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v2 90d51612718b9ba8e146ea20709cc531d8b071226a555760069e3746564430b8
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-live-presentation-v1 8a848aa432552b7966713ce9528ee9a11caf9e4436f1e671d4a2c34f4c50f303
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-human-input-v1 52d99d0105730bf989c9007bd462e7ea6b52d0506f84ef3c47cada36fa60bea2
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-execution-v4 9a425091576c65b48b382983c72a26a5eed9d3828fe619b18e224d16ae18a163
@@ -95,7 +95,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-readi
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-state 2f4f210ce04f3909e76b2b7556aae36f0c1071c0366bc4cf356feca8c6e7d358
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-commands cf3ea011fbc49ff4b215b2eac44724b6790bf0e1ae8db7cbc604d0d315c77673
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-commands 3daaaa8cb32e29a149a6fc26f20ce424d52f250a965d38b9ec05b81bf6ba4eba
-plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-state/v2 8901ba89caee7ca1934503217b05916859b33be0c667179345639e5b1ae06c64
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl attach-runtime-state/v3 5a641eab3abb0ff8a1af00723fe2971b52fb5a2d92913d98fb55d34d6aaebcb3
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-events 8e1c94e1d616a65368d8ca08da724692aec2c37dad080f818f82ac8ef3a506bd
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-terminal-events 4a58009c6aade359746617a1757979c5af033e5e1c1f4aacc6a5304635e9a2a6
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-focus 4726b830d0102d890c1ad1db4c4cfb16dbe747278f53324f5957a4ff46f3364e

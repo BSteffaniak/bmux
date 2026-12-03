@@ -182,6 +182,9 @@ pub struct AttachPaneFrame {
     /// The program is inside a synchronized update (DEC mode 2026) as of this frame: a client
     /// holds rendering until it ends or times out.
     pub sync_update_active: bool,
+    /// How many synchronized updates the program has finished as of this frame: a change while
+    /// one is open means the next frame began since the client's last one.
+    pub sync_updates_ended: u64,
     /// The frame, as `bmux_terminal_grid::TerminalGrid::write_frame_since` writes it.
     pub encoded: Vec<u8>,
     /// `bmux-bench replay` markers the program wrote since the client's last frame, as written

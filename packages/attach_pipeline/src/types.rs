@@ -5,10 +5,19 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How long a pane's synchronized update (DEC mode 2026) may hold its last finished frame on
-/// screen before what it has drawn is shown anyway, so an application that never ends one
-/// cannot freeze its pane.
-pub const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
+/// How long a pane's synchronized update (DEC mode 2026) may hold its last finished frame.
+///
+/// After it, what the application has drawn is shown anyway, so one that never ends an update
+/// cannot freeze its pane. Ghostty waits as long (its `sync_reset_ms`, restarted as each update
+/// begins): applications draw large frames over hundreds of milliseconds (agy writes one in
+/// kilobyte pieces about 16 ms apart), and a shorter bound shows them half drawn.
+pub const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long a run of synchronized updates, each beginning as the last finished, may hold a frame.
+///
+/// After it, what the application has drawn is shown anyway: one that finishes frames but is
+/// always inside the next when the client looks still gets drawn.
+pub const SYNC_UPDATE_RUN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long a pane's open synchronized update holds its frame back.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -16,7 +25,8 @@ pub enum SyncUpdateHold {
     /// Until it ends (set without a time, as from a snapshot).
     #[default]
     Untimed,
-    /// Until [`SYNC_UPDATE_TIMEOUT`] after it began, when the client expires it.
+    /// Until [`SYNC_UPDATE_TIMEOUT`] after it began (or [`SYNC_UPDATE_RUN_TIMEOUT`] after the
+    /// run of updates it continues began), when the client expires it.
     Since(Instant),
     /// No longer: it outlived its bound.
     Expired,
@@ -258,6 +268,12 @@ pub struct PaneRenderBuffer {
     /// How long the open synchronized update holds the pane's frame back. Rendering reads this,
     /// not the clock: the client expires it ([`Self::expire_sync_update`]).
     pub sync_update_hold: SyncUpdateHold,
+    /// When the run of synchronized updates holding the pane began: the first of updates each
+    /// beginning before the client saw none open.
+    pub sync_update_run_since: Option<Instant>,
+    /// How many synchronized updates the pane's program had finished as of its last frame, as
+    /// the server counts them.
+    pub sync_updates_ended: Option<u64>,
     /// The pane's cursor as of its last drawn (not sync-deferred) live rows, relative to its
     /// content origin (`x` is the column, `y` the row). Recorded whether or not the pane has
     /// focus, and shown in place of the grid's cursor while `sync_update_deferring()` is true,
@@ -676,12 +692,33 @@ impl PaneRenderBuffer {
 
     /// Note whether a synchronized update is open after the output applied so far.
     pub const fn set_sync_update(&mut self, open: bool, now: Instant) {
-        if open && !self.sync_update_in_progress {
+        self.note_sync_update(open, false, now);
+    }
+
+    /// Note whether a synchronized update is open after the output applied so far, and whether
+    /// one finished in it (`finished_one`): an update open now then began after that one, and
+    /// holds the frame for its own [`SYNC_UPDATE_TIMEOUT`], not what is left of the last one's.
+    pub const fn note_sync_update(&mut self, open: bool, finished_one: bool, now: Instant) {
+        if open && (!self.sync_update_in_progress || finished_one) {
             self.sync_update_hold = SyncUpdateHold::Since(now);
+            if self.sync_update_run_since.is_none() {
+                self.sync_update_run_since = Some(now);
+            }
         } else if !open {
             self.sync_update_hold = SyncUpdateHold::Untimed;
+            self.sync_update_run_since = None;
         }
         self.sync_update_in_progress = open;
+    }
+
+    /// Note a frame's synchronized-update state from the server: whether one is open, and how
+    /// many its program has finished (a change since the last frame means one finished).
+    pub fn note_frame_sync_update(&mut self, open: bool, finished: u64, now: Instant) {
+        let finished_one = self
+            .sync_updates_ended
+            .replace(finished)
+            .is_some_and(|seen| seen != finished);
+        self.note_sync_update(open, finished_one, now);
     }
 
     /// Adopt an authoritative synchronized-update state for a stream position (a snapshot or
@@ -715,7 +752,11 @@ impl PaneRenderBuffer {
     pub fn sync_update_deadline(&self) -> Option<Instant> {
         match self.sync_update_hold {
             SyncUpdateHold::Since(since) if self.sync_update_in_progress => {
-                Some(since + SYNC_UPDATE_TIMEOUT)
+                let deadline = since + SYNC_UPDATE_TIMEOUT;
+                Some(
+                    self.sync_update_run_since
+                        .map_or(deadline, |run| deadline.min(run + SYNC_UPDATE_RUN_TIMEOUT)),
+                )
             }
             _ => None,
         }
@@ -744,6 +785,8 @@ impl Default for PaneRenderBuffer {
             text_scratch: crate::render::RowTextScratch::default(),
             sync_update_in_progress: false,
             sync_update_hold: SyncUpdateHold::Untimed,
+            sync_update_run_since: None,
+            sync_updates_ended: None,
             last_committed_cursor: None,
             expected_stream_start: None,
             retained_screen_copy: false,
@@ -1042,7 +1085,7 @@ mod tests {
 
 #[cfg(test)]
 mod sync_update_tests {
-    use super::{PaneRenderBuffer, SYNC_UPDATE_TIMEOUT};
+    use super::{PaneRenderBuffer, SYNC_UPDATE_RUN_TIMEOUT, SYNC_UPDATE_TIMEOUT};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1074,5 +1117,89 @@ mod sync_update_tests {
         // A snapshot's state also reaches the parser that follows the stream.
         buffer.adopt_sync_update(true, start);
         assert!(buffer.protocol_tracker.synchronized_update());
+    }
+
+    /// An application drawing frame after frame is often inside the next one when the client
+    /// looks. Each frame it finished restarts the hold, so the half-drawn next frame is not shown
+    /// once the first frame's time is up; a run that never lets the client see none open is
+    /// still drawn after [`SYNC_UPDATE_RUN_TIMEOUT`].
+    #[test]
+    fn each_finished_frame_restarts_the_hold_within_a_bounded_run() {
+        let start = Instant::now();
+        let step = SYNC_UPDATE_TIMEOUT / 4;
+        let at = |steps: u32| start + step * steps;
+        let mut buffer = PaneRenderBuffer::default();
+        buffer.note_frame_sync_update(true, 0, at(0));
+        assert_eq!(
+            buffer.sync_update_deadline(),
+            Some(at(0) + SYNC_UPDATE_TIMEOUT)
+        );
+        // Still the same frame: the clock keeps running.
+        buffer.note_frame_sync_update(true, 0, at(2));
+        assert_eq!(
+            buffer.sync_update_deadline(),
+            Some(at(0) + SYNC_UPDATE_TIMEOUT)
+        );
+        // A frame finished and the next began: it gets its own time.
+        buffer.note_frame_sync_update(true, 1, at(3));
+        assert_eq!(
+            buffer.sync_update_deadline(),
+            Some(at(3) + SYNC_UPDATE_TIMEOUT)
+        );
+        assert!(!buffer.expire_sync_update(at(0) + SYNC_UPDATE_TIMEOUT));
+        assert!(buffer.sync_update_deferring());
+        // An expired hold is restored by the next frame.
+        assert!(buffer.expire_sync_update(at(3) + SYNC_UPDATE_TIMEOUT));
+        assert!(!buffer.sync_update_deferring());
+        buffer.note_frame_sync_update(true, 2, at(8));
+        assert!(buffer.sync_update_deferring());
+        // Frame after frame, never seen closed: bounded by the run's start.
+        let run_end = start + SYNC_UPDATE_RUN_TIMEOUT;
+        let mut finished = 2;
+        let mut steps = 9;
+        while at(steps) < run_end + SYNC_UPDATE_TIMEOUT {
+            finished += 1;
+            buffer.note_frame_sync_update(true, finished, at(steps));
+            assert!(
+                buffer.sync_update_deadline() <= Some(run_end),
+                "at step {steps}"
+            );
+            steps += 1;
+        }
+        assert!(buffer.expire_sync_update(run_end));
+        // Seen closed, the run is over: the next update starts a new one.
+        buffer.note_frame_sync_update(false, finished + 1, at(steps));
+        buffer.note_frame_sync_update(true, finished + 1, at(steps + 1));
+        assert_eq!(
+            buffer.sync_update_deadline(),
+            Some(at(steps + 1) + SYNC_UPDATE_TIMEOUT)
+        );
+    }
+
+    /// The byte path (chunks the client parses itself) counts finished frames the same way.
+    #[test]
+    fn the_protocol_tracker_counts_finished_frames() {
+        let mut buffer = PaneRenderBuffer::default();
+        let start = Instant::now();
+        let mut apply = |bytes: &[u8], ms: u64| {
+            let _ = buffer.protocol_tracker.process(bytes);
+            let open = buffer.protocol_tracker.synchronized_update();
+            let finished = buffer.protocol_tracker.synchronized_updates_ended();
+            buffer.note_frame_sync_update(open, finished, start + Duration::from_millis(ms));
+            buffer.sync_update_deadline()
+        };
+        assert_eq!(
+            apply(b"\x1b[?2026hone", 0),
+            Some(start + SYNC_UPDATE_TIMEOUT)
+        );
+        assert_eq!(
+            apply(b" frame\x1b[?2026l\x1b[?2026hnext", 100),
+            Some(start + Duration::from_millis(100) + SYNC_UPDATE_TIMEOUT)
+        );
+        // Bytes that finish no frame keep the clock running.
+        assert_eq!(
+            apply(b" more", 200),
+            Some(start + Duration::from_millis(100) + SYNC_UPDATE_TIMEOUT)
+        );
     }
 }
