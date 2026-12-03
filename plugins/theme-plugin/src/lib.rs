@@ -1137,6 +1137,7 @@ async fn pick_theme(
     cx: &Call,
     context: NativeCommandContext,
     ports: Ports,
+    pending: PendingRestores,
 ) -> Result<i32, PluginCommandError> {
     if !bmux_plugin_sdk::rt::runtime_available() {
         return Err(PluginCommandError::unavailable(
@@ -1159,7 +1160,7 @@ async fn pick_theme(
         .await??;
     drop(bmux_plugin_sdk::rt::spawn_named(
         "theme-picker",
-        run_theme_picker_with(inputs, PickerTransport::Route(route), ports),
+        run_theme_picker_with(inputs, PickerTransport::Route(route), ports, pending),
     ));
     Ok(EXIT_OK)
 }
@@ -1440,31 +1441,81 @@ impl bmux_plugin_sdk::TypedDispatchClient for PickerControl {
     }
 }
 
+/// Previews whose picker ended without restoring them (its task was aborted
+/// or dropped), each with the picker's transport: the issuing command's
+/// captured route, which the kept instance retains until it is torn down.
+///
+/// Whichever runs first restores an entry, exactly once: the cleanup task
+/// the dropped picker spawns, or the kept instance's deactivation, which
+/// runs when the instance is torn down while its attachment stays connected
+/// and can no longer spawn work.
+#[derive(Clone, Default)]
+pub(crate) struct PendingRestores(std::sync::Arc<std::sync::Mutex<BTreeMap<u64, PickerTransport>>>);
+
+impl PendingRestores {
+    fn add(&self, token: u64, transport: PickerTransport) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(token, transport);
+    }
+
+    fn take(&self, token: u64) -> Option<PickerTransport> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&token)
+    }
+
+    fn take_all(&self) -> Vec<(u64, PickerTransport)> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .collect()
+    }
+
+    async fn restore(token: u64, transport: PickerTransport) {
+        let mut control = PickerControl { transport };
+        let result =
+            control_contract::theme_control_v1::client::cancel_preview(&mut control, token).await;
+        if !matches!(result, Ok(Ok(()))) {
+            warn!(?result, "cancelled picker preview requires recovery");
+        }
+    }
+
+    /// Restore every preview still pending, through its picker's route.
+    pub(crate) async fn restore_all(&self) {
+        for (token, transport) in self.take_all() {
+            Self::restore(token, transport).await;
+        }
+    }
+}
+
 struct PickerPreviewGuard {
     transport: PickerTransport,
     token: Option<u64>,
+    pending: PendingRestores,
 }
 
 impl Drop for PickerPreviewGuard {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
+            // Recorded first: if the cleanup task below cannot run (the kept
+            // instance is being torn down), its deactivation restores it.
+            self.pending.add(token, self.transport.clone());
             if !bmux_plugin_sdk::rt::runtime_available() {
-                warn!("picker cleanup requires server lease recovery");
                 return;
             }
-            let mut control = PickerControl {
-                transport: self.transport.clone(),
-            };
+            let pending = self.pending.clone();
             drop(bmux_plugin_sdk::rt::spawn_named(
                 "theme-picker-cleanup",
                 async move {
-                    let result = control_contract::theme_control_v1::client::cancel_preview(
-                        &mut control,
-                        token,
-                    )
-                    .await;
-                    if !matches!(result, Ok(Ok(()))) {
-                        warn!(?result, "cancelled picker preview requires recovery");
+                    if let Some(transport) = pending.take(token) {
+                        PendingRestores::restore(token, transport).await;
                     }
                 },
             ));
@@ -1518,7 +1569,13 @@ async fn run_theme_picker(context: NativeCommandContext, ports: Ports) {
     else {
         return;
     };
-    run_theme_picker_with(inputs, PickerTransport::Context(Box::new(context)), ports).await;
+    run_theme_picker_with(
+        inputs,
+        PickerTransport::Context(Box::new(context)),
+        ports,
+        PendingRestores::default(),
+    )
+    .await;
 }
 
 #[allow(clippy::too_many_lines)] // One prompt transaction: preview, renew, settle.
@@ -1526,6 +1583,7 @@ async fn run_theme_picker_with(
     inputs: PickerInputs,
     transport: PickerTransport,
     (prompt, actions): Ports,
+    pending: PendingRestores,
 ) {
     let settings = &inputs.settings;
     let catalog = &inputs.catalog;
@@ -1559,6 +1617,7 @@ async fn run_theme_picker_with(
     let mut preview_guard = PickerPreviewGuard {
         transport,
         token: None,
+        pending,
     };
     let mut preview_token = None;
     let mut heartbeat = bmux_plugin_sdk::rt::time::interval(std::time::Duration::from_secs(5));
@@ -3914,6 +3973,111 @@ mod tests {
         );
     }
 
+    /// The kept instance is torn down while its picker holds a preview and
+    /// its attachment stays connected: the picker's task is aborted inside
+    /// the closing instance scope, where it can no longer spawn its cleanup,
+    /// and the instance's deactivation restores the preview through the
+    /// route the picker captured, exactly once.
+    #[switchy_async::test]
+    #[serial_test::serial(theme_prompt_host)]
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    async fn tearing_down_the_kept_instance_mid_preview_restores_it() {
+        let operations = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = operations.clone();
+        let router: TestServiceRouter = Arc::new(
+            move |_, _, capability, _, _, operation, payload| match (capability, operation) {
+                ("bmux.theme.write", "current") => {
+                    encode_service_message(&control_contract::theme_control_v1::Snapshot {
+                        revision: 0,
+                        selection: ThemeSelection::Configured,
+                    })
+                }
+                ("bmux.theme.write", "begin-preview") => {
+                    observed.lock().expect("operations").push(operation.into());
+                    encode_service_message(&Ok::<u64, String>(7))
+                }
+                ("bmux.theme.write", "preview") => {
+                    observed.lock().expect("operations").push(operation.into());
+                    encode_service_message(&Ok::<(), String>(()))
+                }
+                ("bmux.theme.write", "cancel-preview") => {
+                    let request: control_contract::theme_control_v1::client::CancelPreviewRequest =
+                        decode_service_message(&payload).expect("request");
+                    observed
+                        .lock()
+                        .expect("operations")
+                        .push(format!("cancel-preview {}", request.token));
+                    encode_service_message(&Ok::<(), String>(()))
+                }
+                ("bmux.storage", "get") => {
+                    encode_service_message(&StorageGetResponse { value: None })
+                }
+                _ => encode_service_message(&()),
+            },
+        );
+        let _router = install_test_service_router(checked_test_router(router));
+        let (ports, mut prompts, _frontend) = picker_ports();
+        let pending = PendingRestores::default();
+        let instance_tasks = bmux_plugin_runtime::background::BackgroundTasks::new();
+        let inputs = PickerInputs::gather(&picker_context()).expect("inputs");
+        let mut picker = Box::pin(instance_tasks.scoped(run_theme_picker_with(
+            inputs,
+            PickerTransport::Context(Box::new(picker_context())),
+            ports,
+            pending.clone(),
+        )));
+        // The user moves to a theme: the picker begins and shows a preview,
+        // then waits for the next prompt event.
+        let request = switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::select! {
+                () = picker.as_mut() => panic!("the picker ended before its prompt"),
+                request = prompts.recv() => request.expect("prompt"),
+            }
+        })
+        .await
+        .expect("prompt opens");
+        request
+            .emit(PromptEvent::SelectionChanged {
+                index: 1,
+                value: "preset:cyberpunk".into(),
+            })
+            .expect("event");
+        switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
+            switchy_async::select! {
+                () = picker.as_mut() => panic!("the picker ended mid-preview"),
+                () = async {
+                    while operations.lock().expect("operations").len() < 2 {
+                        bmux_plugin_sdk::rt::yield_now().await;
+                    }
+                } => {}
+            }
+        })
+        .await
+        .expect("preview shown");
+        // Teardown: the instance scope closes, then its tasks are aborted.
+        instance_tasks.cancel().expect("close instance scope");
+        {
+            let _scope = instance_tasks.enter();
+            drop(picker);
+        }
+        for _ in 0..8 {
+            bmux_plugin_sdk::rt::yield_now().await;
+        }
+        assert_eq!(
+            &*operations.lock().expect("operations"),
+            &["begin-preview", "preview"],
+            "the aborted picker cannot restore its preview itself"
+        );
+        // The kept instance's deactivation.
+        pending.restore_all().await;
+        pending.restore_all().await;
+        assert_eq!(
+            &*operations.lock().expect("operations"),
+            &["begin-preview", "preview", "cancel-preview 7"]
+        );
+        drop(request);
+    }
+
     #[switchy_async::test]
     #[serial_test::serial(theme_prompt_host)]
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
@@ -4471,10 +4635,12 @@ mod tests {
         drop(PickerPreviewGuard {
             transport: PickerTransport::Context(Box::new(picker_context())),
             token: Some(7),
+            pending: PendingRestores::default(),
         });
         drop(PickerPreviewGuard {
             transport: PickerTransport::Context(Box::new(picker_context())),
             token: None,
+            pending: PendingRestores::default(),
         });
         // Cleanup runs as a task on this runtime once the test yields.
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {

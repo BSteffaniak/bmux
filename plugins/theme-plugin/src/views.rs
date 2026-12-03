@@ -39,6 +39,9 @@ pub struct ThemePlugin {
     /// The frontend activation's prompt and action ports (an attachment's
     /// kept instance, which runs the picker).
     frontend: bmux_plugin::activation_ports::ActivationPorts,
+    /// Previews the kept instance's pickers left unrestored, restored at the
+    /// latest when the instance is torn down.
+    pending_restores: super::PendingRestores,
 }
 
 fn slot_mut<T>(
@@ -322,11 +325,19 @@ impl Plugin for ThemePlugin {
         cx: &mut Deactivation,
     ) -> impl std::future::Future<Output = author::Result<()>> + Send {
         // The host aborted this activation's picker tasks before this hook.
+        // A picker aborted mid-preview could not spawn its cleanup; restore
+        // its preview now through the route it captured from its command,
+        // which this instance still retains, so an attachment that stays
+        // connected gets its theme back.
         let released = self
             .frontend
             .close(cx.lifecycle())
             .and_then(|()| self.frontend.drained(cx.lifecycle()));
-        std::future::ready(released)
+        let pending = self.pending_restores.clone();
+        async move {
+            pending.restore_all().await;
+            released
+        }
     }
 }
 
@@ -349,7 +360,7 @@ impl control_contract::Commands for ThemePlugin {
                 error.message
             ))
         })?;
-        super::pick_theme(cx, context, ports).await
+        super::pick_theme(cx, context, ports, self.pending_restores.clone()).await
     }
 
     async fn show_theme(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
