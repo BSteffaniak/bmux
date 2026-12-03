@@ -34,31 +34,6 @@ pub(crate) fn program_name_is_on_path(program: &str) -> bool {
     simulator::program_registered(program)
 }
 
-/// The kernel's processes, as `ps` would list them (Windows has no groups to list).
-pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
-    if windows() {
-        return None;
-    }
-    Some(
-        simulator::snapshot()
-            .processes
-            .into_iter()
-            .filter_map(|process| {
-                Some(PsProcessEntry {
-                    pid: process.pid,
-                    pgid: i32::try_from(process.group).ok()?,
-                    state: if process.state == ProcessState::Running {
-                        "S".to_owned()
-                    } else {
-                        "Z".to_owned()
-                    },
-                    command: process.program,
-                })
-            })
-            .collect(),
-    )
-}
-
 /// The live processes of process group `group`, as the native target of the
 /// run's personality lists them (Windows has no groups to list).
 pub(crate) fn foreground_group_members(

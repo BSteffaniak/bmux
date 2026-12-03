@@ -14141,7 +14141,7 @@ fn inspect_process_group_command_and_cwd(
     shell_path: &str,
 ) -> Option<ProcessInspectionResult> {
     let process_group_id = process_group_id?;
-    let entries = crate::platform::process_table()?;
+    let entries = crate::platform::foreground_group_members(process_group_id).ok()?;
     inspect_process_group_entries_with_resolver(
         &entries,
         process_group_id,
@@ -18076,6 +18076,43 @@ exit 7"#
             assert!(Instant::now() < deadline, "inspection child was not reaped");
             switchy_thread::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// A running job's command and directory are read from its own process
+    /// group: the job a restored pane resumes.
+    #[cfg(unix)]
+    #[test]
+    fn a_running_jobs_command_and_directory_are_inspected() {
+        use std::os::unix::process::CommandExt as _;
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exec sleep 31"])
+            .current_dir(directory.path())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i32::try_from(child.id()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let observed = loop {
+            let observed = inspect_process_group_command_and_cwd(Some(group), None, "/bin/zsh");
+            if observed
+                .as_ref()
+                .is_some_and(|observed| observed.command.as_deref() == Some("sleep 31"))
+                || std::time::Instant::now() > deadline
+            {
+                break observed;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let observed = observed.expect("the job was inspected");
+        assert_eq!(observed.command.as_deref(), Some("sleep 31"));
+        assert_eq!(
+            std::fs::canonicalize(observed.cwd.unwrap()).unwrap(),
+            directory.path().canonicalize().unwrap()
+        );
+        assert!(inspect_process_group_command_and_cwd(Some(group), None, "/bin/zsh").is_none());
     }
 
     #[cfg(target_os = "macos")]

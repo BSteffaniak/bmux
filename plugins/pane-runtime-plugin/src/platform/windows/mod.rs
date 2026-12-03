@@ -11,11 +11,6 @@ pub(crate) const fn baseline_shell() -> &'static str {
     "cmd.exe"
 }
 
-/// Windows has no process groups to inspect.
-pub(crate) const fn process_table() -> Option<Vec<PsProcessEntry>> {
-    None
-}
-
 /// Windows has no process groups: a pane's foreground job is never observed.
 pub(crate) const fn foreground_group_members(
     _group: i32,

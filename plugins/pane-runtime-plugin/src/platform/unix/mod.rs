@@ -2,19 +2,22 @@
 mod crash_guard;
 mod inspection;
 mod members;
+#[cfg(any(not(target_os = "macos"), test))]
 mod probe;
 mod process;
 pub(crate) mod session;
 mod session_sweep;
 
-use super::{ProcessStartIdentity, PsProcessEntry};
-use std::time::Duration;
+use super::ProcessStartIdentity;
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
+use super::PsProcessEntry;
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 #[cfg(test)]
 pub(crate) use inspection::send_process_signal_command;
 pub(crate) use inspection::{resolve_process_working_directory, send_process_signal};
 pub(crate) use members::foreground_group_members;
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) use probe::bounded_probe_output;
 pub(crate) use process::{stop_foreground_group, supports_cooperative_stop};
 
@@ -22,11 +25,13 @@ pub(crate) const fn baseline_shell() -> &'static str {
     "/bin/sh"
 }
 
-/// Every process's pid, group, state and command, from `ps`.
+/// Every process's pid, group, state and command, from `ps`: only where the
+/// kernel offers no per-group listing this target reads.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
     let bytes = bounded_probe_output(
         std::process::Command::new("ps").args(["-A", "-o", "pid=,pgid=,state=,command="]),
-        Duration::from_millis(200),
+        std::time::Duration::from_millis(200),
     )
     .ok()?;
     Some(
@@ -37,6 +42,7 @@ pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
     )
 }
 
+#[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
 pub(crate) fn parse_ps_process_entry(line: &str) -> Option<PsProcessEntry> {
     let mut parts = line.split_whitespace();
     let pid = parts.next()?.parse::<u32>().ok()?;
