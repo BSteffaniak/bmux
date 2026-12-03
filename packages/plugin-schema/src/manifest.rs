@@ -494,7 +494,11 @@ fn cli_command(command: &CliCommand) -> bmux_toml::Value {
         "execution",
         command.execution.map(CliExecution::as_str),
     );
-    entry.insert("expose_in_cli".into(), (!command.hidden).into());
+    entry.insert(
+        "expose_in_cli".into(),
+        (!command.hidden && !command.internal).into(),
+    );
+    flag(&mut entry, "internal", command.internal);
     flag(&mut entry, "accepts_repeat", command.accepts_repeat);
     flag(&mut entry, "forward_help", command.forward_help);
     flag(&mut entry, "host_instance", command.host_instance);
@@ -517,12 +521,12 @@ fn claim_cli(table: &mut bmux_toml::Table, package: &Package) {
     for command in &package.commands {
         paths.insert(vec![command.name.clone()]);
     }
-    // A hidden command without a `path` is reached only through
+    // A hidden or internal command without a `path` is reached only through
     // `bmux plugin run`: it has no CLI path to claim.
     for command in surface
         .cli_commands
         .iter()
-        .filter(|command| !(command.hidden && command.path.is_empty()))
+        .filter(|command| !((command.hidden || command.internal) && command.path.is_empty()))
     {
         for path in command.paths() {
             if surface.cli_shared_namespaces.contains(&path[0]) {
@@ -1117,6 +1121,9 @@ mod tests {
             host-instance;
             hidden;
         }
+        cli-command server-plumbing \"Plumbing\" {
+            internal;
+        }
         cli-help \"file\" { summary \"File commands\"; order 2; }
         keybinding runtime \"o\" = open-file \"--mode write\";
         keybinding global \"ctrl+o\" = open-file;";
@@ -1189,6 +1196,9 @@ mod tests {
         );
         assert_eq!(commands[1]["execution"].as_str(), Some("caller_process"));
         assert_eq!(commands[1]["expose_in_cli"].as_bool(), Some(false));
+        assert!(commands[1].get("internal").is_none());
+        assert_eq!(commands[2]["internal"].as_bool(), Some(true));
+        assert_eq!(commands[2]["expose_in_cli"].as_bool(), Some(false));
     }
 
     #[test]

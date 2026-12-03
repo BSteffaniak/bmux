@@ -168,6 +168,7 @@ mod tests {
             arguments: Vec::new(),
             execution: CommandExecutionKind::ProviderExec,
             expose_in_cli: false,
+            internal: false,
             accepts_repeat: false,
             forward_help: false,
             host_instance: false,

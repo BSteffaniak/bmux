@@ -1,6 +1,7 @@
-// Contract surface of the `bmux.feedback` plugin: the frontend opens a draft when the
-// person starts giving feedback and submits it once they have written it; the server sends
-// it to Bcode.
+// Contract surface of the `bmux.feedback` plugin: when the person opens the feedback prompt,
+// the frontend opens a draft (the moment and the focused pane's facts, held by the server while
+// the prompt is open) and submits it with the text once they have written it; the server sends
+// it to Bcode. Drafts are bookkeeping for one open prompt, not something people see or resume.
 plugin bmux.feedback version 1;
 
 import clients = bmux.clients;
@@ -27,10 +28,12 @@ interface feedback-commands {
     // moment in the rolling recording. Returns the draft's id.
     command begin(opened_epoch_ms: u64, facets: list<facet>) -> u64;
 
-    // Send a draft's text to Bcode. Returns at once; the result arrives as a notification.
+    // Send the text to Bcode with the draft's facts. Returns at once; the result arrives as a
+    // notification. Returns `false` when the draft expired: the text is still sent, without
+    // the facts.
     command submit(draft: u64, text: string) -> bool;
 
-    // Forget a draft the person abandoned.
+    // Forget the draft of a prompt the person cancelled.
     command discard(draft: u64) -> bool;
 }
 
@@ -56,25 +59,30 @@ component {
     bundled-only "keeps a Bcode session bridge on Tokio tasks and opens prompts from Tokio tasks";
 }
 
-cli-command give "Give feedback about what is on screen to Bcode" {
+// The one way to give feedback: opens the feedback prompt.
+cli-command give "Give feedback about what's on screen" {
     path feedback give;
     execution caller-process;
     host-instance;
     hidden;
 }
 
-cli-command submit "Send a feedback draft to Bcode" {
+// `submit` and `discard` deliver the feedback prompt's answer to the server after `give`
+// has returned. They are plumbing, not ways to give feedback.
+cli-command submit "Deliver the feedback prompt's text" {
     path feedback submit;
     execution caller-process;
     hidden;
+    internal;
     option draft: string value-name "DRAFT";
     option text: string value-name "TEXT";
 }
 
-cli-command discard "Forget a feedback draft" {
+cli-command discard "Close a cancelled feedback prompt" {
     path feedback discard;
     execution caller-process;
     hidden;
+    internal;
     option draft: string value-name "DRAFT";
 }
 

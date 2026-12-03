@@ -1,4 +1,8 @@
 //! The server instance: open drafts, and the worker that keeps the Bcode connection.
+//!
+//! A draft is the server's bookkeeping for one open feedback prompt: when the person started
+//! and the focused pane's facts. People never see drafts; they see the prompt and then the
+//! notifications that say the feedback is being sent and where it ended up.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -25,6 +29,11 @@ const MAX_DRAFTS: usize = 16;
 const DRAFT_LIFETIME: Duration = Duration::from_hours(1);
 /// Facet naming when the person started giving the feedback, in Unix epoch milliseconds.
 pub const OPENED_FACET: &str = "bmux.opened_epoch_ms";
+/// How long the notice that feedback is being sent may stay up; it is dismissed as soon as
+/// the outcome is known.
+const SENDING_TTL_MS: u64 = 60_000;
+/// How long the outcome stays up, long enough to read the item's id.
+const OUTCOME_TTL_MS: u64 = 15_000;
 
 /// Milliseconds since the Unix epoch.
 #[must_use]
@@ -99,12 +108,27 @@ impl Server {
         id
     }
 
-    /// Queue `draft` with its text; `false` when the draft is unknown or expired.
+    /// Queue `text` with the facts of `draft`. Text the person wrote is never dropped: when
+    /// the draft is unknown or expired it is queued without the facts, timed from now, and
+    /// this returns `false`.
     pub fn submit(&self, draft: u64, text: String) -> bool {
-        let Some(draft) = self.take(draft) else {
-            return false;
-        };
-        self.jobs.send(Submission { draft, text }).is_ok()
+        let (draft, known) = self.take(draft).map_or_else(
+            || {
+                (
+                    Draft {
+                        opened_epoch_ms: epoch_millis(),
+                        facets: Vec::new(),
+                        opened: Instant::now(),
+                    },
+                    false,
+                )
+            },
+            |draft| (draft, true),
+        );
+        if let Err(error) = self.jobs.send(Submission { draft, text }) {
+            switchy_log::warn!(text = %error.0.text, "bmux.feedback: feedback not sent: the server is stopping");
+        }
+        known
     }
 
     /// Forget `draft`; `false` when it is unknown or expired.
@@ -210,19 +234,32 @@ async fn submit(
     connection: &mut Option<Connection>,
     job: Submission,
 ) {
+    let sending = notify(host, &Notice::sending(), Some(SENDING_TTL_MS)).await;
+    let notice = deliver(settings, connection, job).await;
+    if let Some(sending) = sending {
+        dismiss(host, sending).await;
+    }
+    notify(host, &notice, Some(OUTCOME_TTL_MS)).await;
+}
+
+/// Connect to Bcode if needed and record `job`; the notice saying how it went.
+async fn deliver(
+    settings: &Settings,
+    connection: &mut Option<Connection>,
+    job: Submission,
+) -> Notice {
     if connection.is_none() {
         match connect(settings).await {
             Ok(open) => *connection = Some(open),
             Err(error) => {
                 // The text is not lost: it stays in the log.
                 switchy_log::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
-                notify(host, "Feedback not sent", &error, Severity::Warning).await;
-                return;
+                return Notice::not_saved(&error);
             }
         }
     }
     let Some(open) = connection.as_ref() else {
-        return;
+        return Notice::not_saved("the Bcode connection closed");
     };
     let item = RecordFeedbackRequest {
         app: crate::APP_ID.to_owned(),
@@ -244,21 +281,15 @@ async fn submit(
                     "bmux.feedback: feedback saved, triage not started"
                 );
             }
-            notify(host, &notice.title, &notice.body, notice.severity).await;
+            notice
         }
         Err(error) => {
             switchy_log::warn!(%error, text = %job.text, "bmux.feedback: feedback not sent");
-            notify(
-                host,
-                "Feedback not sent",
-                &error.to_string(),
-                Severity::Warning,
-            )
-            .await;
             if error.code().is_none() {
                 // The transport failed: connect again next time.
                 *connection = None;
             }
+            Notice::not_saved(&error.to_string())
         }
     }
 }
@@ -273,6 +304,28 @@ struct Notice {
 }
 
 impl Notice {
+    /// Shown from the moment the prompt is submitted until the outcome is known, which can
+    /// take a while when Bcode has to start first.
+    fn sending() -> Self {
+        Self {
+            title: "Sending feedback…".to_owned(),
+            body: "Saving it to Bcode. A notice follows with its id.".to_owned(),
+            severity: Severity::Info,
+        }
+    }
+
+    /// The feedback was not recorded.
+    fn not_saved(error: &str) -> Self {
+        Self {
+            title: "Feedback not saved".to_owned(),
+            body: format!(
+                "{}. Give the feedback again to retry; the text is in the bmux server log.",
+                error.trim_end_matches('.')
+            ),
+            severity: Severity::Warning,
+        }
+    }
+
     fn of(submission: &FeedbackSubmission, runtime: &str) -> Self {
         let id = submission.item.id;
         let dispatch = submission.item.triage_dispatch.as_ref();
@@ -281,19 +334,23 @@ impl Notice {
             .as_ref()
             .map(|error| error.message.as_str());
         let state = dispatch.map(|dispatch| dispatch.state);
+        let find = format!("See it with `bcode feedback show {id}`.");
         match (state, &submission.intake, error) {
             (Some(TriageDispatchState::Started | TriageDispatchState::Completed), ..)
             | (None, Some(_), None) => Self {
-                title: format!("Feedback {id} saved"),
-                body: format!("Triage started: Bcode is triaging it ({runtime})."),
+                title: format!("Feedback {id} saved · triage running"),
+                body: format!("Bcode is triaging it now ({runtime}). {find}"),
                 severity: Severity::Success,
             },
             (Some(TriageDispatchState::Queued), ..) => Self {
                 title: format!("Feedback {id} saved · triage queued"),
                 body: error.map_or_else(
-                    || "Bcode will triage it as soon as it can.".to_owned(),
+                    || format!("Bcode will triage it as soon as it can. {find}"),
                     |error| {
-                        format!("Bcode keeps retrying on its own, even if bmux closes. Last error: {error}")
+                        format!(
+                            "Bcode keeps retrying on its own, even if bmux closes. Last error: {}. {find}",
+                            error.trim_end_matches('.')
+                        )
                     },
                 ),
                 severity: Severity::Info,
@@ -312,7 +369,7 @@ impl Notice {
             },
             (Some(TriageDispatchState::Skipped), ..) | (None, None, None) => Self {
                 title: format!("Feedback {id} saved"),
-                body: "Saved without triage.".to_owned(),
+                body: format!("Saved without triage. {find}"),
                 severity: Severity::Success,
             },
             // A Bcode that predates durable triage: nothing retries it.
@@ -375,13 +432,41 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 type Severity = bmux_tab_bar_plugin_api::status_items_list::Severity;
+type NotificationId = switchy_uuid::Uuid;
 
-async fn notify(host: &PluginHostServices, title: &str, body: &str, severity: Severity) {
+/// Show `notice`; its id, to dismiss it, when it was shown.
+async fn notify(
+    host: &PluginHostServices,
+    notice: &Notice,
+    ttl_ms: Option<u64>,
+) -> Option<NotificationId> {
     let notified = notifications::v1::Client::remote(host.clone())
-        .notify(title.to_owned(), Some(body.to_owned()), severity, None)
+        .notify(
+            notice.title.clone(),
+            Some(notice.body.clone()),
+            notice.severity,
+            ttl_ms,
+        )
         .await;
-    if let Err(error) = notified {
-        switchy_log::debug!(?error, "bmux.feedback: notification not shown");
+    match notified {
+        Ok(Ok(id)) => Some(id),
+        Ok(Err(error)) => {
+            switchy_log::debug!(?error, "bmux.feedback: notification refused");
+            None
+        }
+        Err(error) => {
+            switchy_log::debug!(?error, "bmux.feedback: notification not shown");
+            None
+        }
+    }
+}
+
+async fn dismiss(host: &PluginHostServices, id: NotificationId) {
+    let dismissed = notifications::v1::Client::remote(host.clone())
+        .dismiss(id)
+        .await;
+    if let Err(error) = dismissed {
+        switchy_log::debug!(?error, "bmux.feedback: notification not dismissed");
     }
 }
 
@@ -458,8 +543,11 @@ mod tests {
                 &submission(Some(TriageDispatchState::Started), true, None),
                 "embedded Bcode",
             );
-            assert_eq!(started.title, "Feedback fb-3 saved");
-            assert!(started.body.starts_with("Triage started"), "{started:?}");
+            assert_eq!(started.title, "Feedback fb-3 saved · triage running");
+            assert_eq!(
+                started.body,
+                "Bcode is triaging it now (embedded Bcode). See it with `bcode feedback show fb-3`."
+            );
             assert_eq!(started.severity, Severity::Success);
 
             let queued = Notice::of(
@@ -473,6 +561,12 @@ mod tests {
             assert_eq!(queued.title, "Feedback fb-3 saved · triage queued");
             assert!(queued.body.contains("model unavailable"), "{queued:?}");
             assert!(queued.body.contains("even if bmux closes"), "{queued:?}");
+            assert!(
+                queued
+                    .body
+                    .ends_with("See it with `bcode feedback show fb-3`."),
+                "{queued:?}"
+            );
             assert_eq!(queued.severity, Severity::Info);
 
             let blocked = Notice::of(
@@ -495,7 +589,25 @@ mod tests {
                 "embedded Bcode",
             );
             assert_eq!(saved.title, "Feedback fb-3 saved");
-            assert_eq!(saved.body, "Saved without triage.");
+            assert_eq!(
+                saved.body,
+                "Saved without triage. See it with `bcode feedback show fb-3`."
+            );
+        }
+
+        #[test]
+        fn sending_and_failure_say_what_happened_to_the_text() {
+            let sending = Notice::sending();
+            assert_eq!(sending.title, "Sending feedback…");
+            assert_eq!(sending.severity, Severity::Info);
+
+            let failed = Notice::not_saved("Bcode is not installed.");
+            assert_eq!(failed.title, "Feedback not saved");
+            assert_eq!(
+                failed.body,
+                "Bcode is not installed. Give the feedback again to retry; the text is in the bmux server log."
+            );
+            assert_eq!(failed.severity, Severity::Warning);
         }
 
         #[test]
@@ -517,10 +629,24 @@ mod tests {
         assert!(server.discard(first));
         assert!(!server.discard(first));
         assert!(server.submit(second, "slow".to_owned()));
-        assert!(!server.submit(second, "again".to_owned()));
         let job = jobs.try_recv().unwrap();
         assert_eq!(job.text, "slow");
         assert_eq!(job.draft.opened_epoch_ms, 2);
+    }
+
+    #[test]
+    fn text_for_an_expired_draft_is_still_sent_without_its_facts() {
+        let (server, mut jobs) = Server::new();
+        let draft = server.open(5, vec![wire_facet("bmux.pane_name", "editor", false)]);
+        assert!(server.submit(draft, "first".to_owned()));
+        assert_eq!(jobs.try_recv().unwrap().draft.facets.len(), 1);
+
+        let before = epoch_millis();
+        assert!(!server.submit(draft, "the pane froze".to_owned()));
+        let job = jobs.try_recv().unwrap();
+        assert_eq!(job.text, "the pane froze");
+        assert_eq!(job.draft.facets.len(), 0);
+        assert!(job.draft.opened_epoch_ms >= before);
     }
 
     #[test]

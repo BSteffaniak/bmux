@@ -103,7 +103,7 @@ cli_item   := ( "path" word+ | "alias" word+ | "description" string
               | "execution" ( "provider-exec" | "background-task"
                             | "caller-process" | "runtime-hook" )
               | "accepts-repeat" | "forward-help" | "host-instance"
-              | "hidden" ) ";"
+              | "hidden" | "internal" ) ";"
             | ( "option" | "positional" integer | "arg" ) word ":" arg_kind
                   arg_modifier* ";"
 arg_kind   := "string" | "integer" | "boolean" | "path" | "choice"
@@ -595,6 +595,8 @@ provides or requires. Removing the constraint is deleting that one line.
 (`native_command`); typed commands use plugin-level `command`. The summary
 follows the name. `path` sets the CLI path (default: the name), `alias` adds
 paths, `hidden` keeps the command out of the CLI (`bmux plugin run` only),
+`internal` marks plumbing the plugin dispatches to itself (such as delivering
+a prompt's answer) and keeps it out of the CLI and the command palette,
 `execution` picks where it runs, `accepts-repeat` allows keyboard
 auto-repeat and `forward-help` passes `--help` to the command.
 `host-instance` runs the command on the invoking host's own instance of the

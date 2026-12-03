@@ -166,6 +166,10 @@ pub struct CliCommand {
     pub host_instance: bool,
     /// `hidden;` — reachable through `bmux plugin run` only.
     pub hidden: bool,
+    /// `internal;` — plumbing the plugin dispatches to itself, not a command
+    /// for people: kept out of the CLI like `hidden` and out of the command
+    /// palette.
+    pub internal: bool,
     pub arguments: Vec<CliArgument>,
     pub docs: Vec<String>,
 }

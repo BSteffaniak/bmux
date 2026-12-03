@@ -4,12 +4,15 @@
 
 //! Feedback to Bcode about what is on screen.
 //!
-//! `give` (bound to `shift+b` in runtime mode) notes when the person started, gathers facts
-//! about the focused pane and opens a draft in the server, which marks that moment in the
-//! rolling recording. The person writes the feedback in a prompt; the server sends it to the
-//! Bcode feedback store and its intake session through Bcode's session bridge
-//! (`bcode_session_bridge_runtime`), and reports the outcome as a notification: saved, and
-//! whether triage started, is queued for Bcode to retry on its own, or is blocked.
+//! `give` (bound to `shift+b` in runtime mode, and the plugin's one command palette entry) is
+//! the only way to give feedback. It notes when the person started, gathers facts about the
+//! focused pane and opens a draft in the server, which marks that moment in the rolling
+//! recording. The person writes the feedback in a prompt; submitting it shows that it is being
+//! sent, the server records it in the Bcode feedback store and its intake session through
+//! Bcode's session bridge (`bcode_session_bridge_runtime`), and a notification gives the
+//! item's id and whether triage is running, queued for Bcode to retry on its own, or blocked.
+//! The prompt's answer reaches the server through the internal `submit` and `discard`
+//! commands, which are kept out of the command palette.
 //!
 //! While the intake agent triages, it may call two tools this plugin offers in the intake
 //! session: `bmux.recording_timeline`, which says which span of the rolling recording is
@@ -164,25 +167,41 @@ impl FeedbackPlugin {
             PluginCommandError::unavailable(format!("feedback is unavailable: {error}"))
         })?;
         if !known {
-            return Err(PluginCommandError::failed(format!(
-                "feedback draft {draft} expired; give the feedback again"
-            )));
+            // The text was still sent; only the pane's facts were lost.
+            switchy_log::info!(
+                draft,
+                command = %context.command,
+                "bmux.feedback: the feedback prompt outlived its draft"
+            );
         }
         Ok(EXIT_OK)
     }
 }
 
-/// Ask for the feedback of `draft`, then submit or discard it.
-async fn ask((prompt, actions): bmux_plugin::activation_ports::Ports, draft: u64) {
-    let request = PromptRequest::text_input("Feedback for Bcode")
-        .message("What should Bcode know about what is on screen?")
-        .submit_label("Send")
+/// The feedback prompt's title.
+const PROMPT_TITLE: &str = "Give feedback";
+/// What the prompt asks for, and what is sent with the answer.
+const PROMPT_MESSAGE: &str = "What's wrong or what would you change? Submitting saves it to \
+Bcode's feedback list with details of the focused pane; while triaging, Bcode may attach a \
+clip of the screen from just before you opened this (never what you type).";
+/// The prompt's submit button.
+const PROMPT_SUBMIT: &str = "Submit";
+
+/// The feedback prompt.
+fn prompt_request() -> PromptRequest {
+    PromptRequest::text_input(PROMPT_TITLE)
+        .message(PROMPT_MESSAGE)
+        .submit_label(PROMPT_SUBMIT)
         .owner_plugin_id("bmux.feedback")
         .modal_id("feedback")
         .policy(PromptPolicy::Enqueue)
         .input_required(true)
-        .input_validation(PromptValidation::NonEmpty);
-    let action = match prompt.request(request).await {
+        .input_validation(PromptValidation::NonEmpty)
+}
+
+/// Ask for the feedback of `draft`, then submit or discard it.
+async fn ask((prompt, actions): bmux_plugin::activation_ports::Ports, draft: u64) {
+    let action = match prompt.request(prompt_request()).await {
         Ok(PromptResponse::Submitted(PromptValue::Text(text))) => submit_action(draft, &text),
         Ok(_) => format!("plugin:bmux.feedback:discard --draft {draft}"),
         Err(error) => {
@@ -191,7 +210,7 @@ async fn ask((prompt, actions): bmux_plugin::activation_ports::Ports, draft: u64
         }
     };
     if let Err(error) = actions.dispatch(action) {
-        switchy_log::warn!(%error, "bmux.feedback: could not finish the feedback draft");
+        switchy_log::warn!(%error, "bmux.feedback: could not deliver the feedback prompt's answer");
     }
 }
 
@@ -335,6 +354,39 @@ mod tests {
             Some("hi there")
         );
         assert_eq!(option_value(&arguments, "missing"), None);
+    }
+
+    /// The prompt says what happens on submit and what is captured, and no person-facing
+    /// text mentions drafts.
+    #[test]
+    fn the_prompt_describes_what_submitting_saves() {
+        let request = prompt_request();
+        assert_eq!(request.title, "Give feedback");
+        let message = request.message.as_deref().unwrap_or_default();
+        assert!(message.contains("Bcode's feedback list"), "{message}");
+        assert!(message.contains("focused pane"), "{message}");
+        assert!(message.contains("never what you type"), "{message}");
+        assert!(!message.to_lowercase().contains("draft"), "{message}");
+    }
+
+    /// The command palette offers one way to give feedback: the plumbing that delivers the
+    /// prompt's answer is internal.
+    #[test]
+    fn only_give_is_a_command_for_people() {
+        let definition = plugin_definition();
+        let commands = definition.declarations().expect("declarations").commands;
+        let offered = commands
+            .iter()
+            .filter(|command| !command.internal)
+            .map(|command| (command.name.as_str(), command.summary.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(offered, [("give", "Give feedback about what's on screen")]);
+        assert!(
+            commands
+                .iter()
+                .filter(|command| command.internal)
+                .all(|command| !command.expose_in_cli)
+        );
     }
 
     #[test]

@@ -1280,6 +1280,7 @@ impl Parser<'_> {
             forward_help: false,
             host_instance: false,
             hidden: false,
+            internal: false,
             arguments: Vec::new(),
             docs,
         };
@@ -1337,6 +1338,7 @@ impl Parser<'_> {
             "forward-help" if !command.forward_help => command.forward_help = true,
             "host-instance" if !command.host_instance => command.host_instance = true,
             "hidden" if !command.hidden => command.hidden = true,
+            "internal" if !command.internal => command.internal = true,
             other => {
                 return Err(parse_error(
                     span,

@@ -33,6 +33,12 @@ pub struct PluginCommand {
     pub execution: CommandExecutionKind,
     #[serde(default = "default_expose_in_cli")]
     pub expose_in_cli: bool,
+    /// Whether the command is plumbing the plugin dispatches to itself (for
+    /// example, to deliver a prompt's answer) rather than something a person
+    /// runs. Internal commands stay out of people-facing command lists such
+    /// as the command palette.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     /// Whether this command is safe to fire repeatedly under
     /// keyboard auto-repeat. Navigation and resize commands set this
     /// to `true`; mutating / destructive / one-shot commands leave it
@@ -126,6 +132,7 @@ impl PluginCommand {
             arguments: Vec::new(),
             execution: default_execution_kind(),
             expose_in_cli: default_expose_in_cli(),
+            internal: false,
             accepts_repeat: false,
             forward_help: false,
             host_instance: false,
@@ -167,6 +174,12 @@ impl PluginCommand {
     #[must_use]
     pub const fn expose_in_cli(mut self, expose_in_cli: bool) -> Self {
         self.expose_in_cli = expose_in_cli;
+        self
+    }
+
+    #[must_use]
+    pub const fn internal(mut self, internal: bool) -> Self {
+        self.internal = internal;
         self
     }
 

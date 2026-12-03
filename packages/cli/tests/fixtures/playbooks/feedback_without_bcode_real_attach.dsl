@@ -7,8 +7,8 @@
 new-session name='feedback'
 # Feedback given without a usable Bcode is reported, not lost silently.
 send-attach key='alt+g'
-wait-rendered contains='Feedback for Bcode' timeout=60000
+wait-rendered contains='Give feedback' timeout=60000
 send-attach key='h'
 send-attach key='i'
 send-attach key='enter'
-wait-rendered contains='Feedback not sent' timeout=60000
+wait-rendered contains='Feedback not saved' timeout=60000

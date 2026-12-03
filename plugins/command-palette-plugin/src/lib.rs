@@ -262,16 +262,24 @@ fn plugin_command_entries(
         .iter()
         .filter(|plugin| enabled.contains(&plugin.id))
         .flat_map(|plugin| {
-            plugin.command_schemas.iter().map(|command| PaletteEntry {
-                label: command_label(plugin, command),
-                detail: format!("{}:{}", plugin.id, command.name),
-                key_hint: plugin_command_key_hint(active_keybindings, &plugin.id, &command.name),
-                kind: PaletteEntryKind::PluginCommand {
-                    plugin_id: plugin.id.clone(),
-                    command_name: command.name.clone(),
-                    schema: command.clone(),
-                },
-            })
+            plugin
+                .command_schemas
+                .iter()
+                .filter(|command| !command.internal)
+                .map(|command| PaletteEntry {
+                    label: command_label(plugin, command),
+                    detail: format!("{}:{}", plugin.id, command.name),
+                    key_hint: plugin_command_key_hint(
+                        active_keybindings,
+                        &plugin.id,
+                        &command.name,
+                    ),
+                    kind: PaletteEntryKind::PluginCommand {
+                        plugin_id: plugin.id.clone(),
+                        command_name: command.name.clone(),
+                        schema: command.clone(),
+                    },
+                })
         })
         .collect()
 }
@@ -761,6 +769,38 @@ mod tests {
         assert_eq!(
             super::palette_option(0, &entry).search_text.as_deref(),
             Some("Output: Pause output pause-output")
+        );
+    }
+
+    /// A plugin's plumbing (such as delivering a prompt's answer) is not
+    /// offered as something to run; hidden-from-CLI commands still are.
+    #[test]
+    fn internal_commands_stay_out_of_the_palette() {
+        let plugin = bmux_plugin_sdk::RegisteredPluginInfo {
+            id: "bmux.feedback".into(),
+            display_name: "bmux Feedback".into(),
+            version: "1".into(),
+            bundled_static: true,
+            required_capabilities: Vec::new(),
+            provided_capabilities: Vec::new(),
+            commands: vec!["give".into(), "submit".into()],
+            command_schemas: vec![
+                PluginCommand::new("give", "Give feedback about what's on screen"),
+                PluginCommand::new("submit", "Deliver a feedback prompt's answer").internal(true),
+            ],
+        };
+        let entries = plugin_command_entries(
+            std::slice::from_ref(&plugin),
+            std::slice::from_ref(&plugin.id),
+            &[],
+        );
+        let labels = entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["bmux Feedback: Give feedback about what's on screen"]
         );
     }
 

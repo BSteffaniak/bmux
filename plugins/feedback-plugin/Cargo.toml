@@ -13,8 +13,6 @@ version     = { workspace = true }
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
-bmux_toml                     = { workspace = true }
-switchy_async = { workspace = true, features = ["tokio"] }
 bcode_bundled_plugins         = { workspace = true, optional = true }
 bcode_session_bridge          = { workspace = true }
 bcode_session_bridge_embedded = { workspace = true, optional = true }
@@ -28,10 +26,13 @@ bmux_plugin_schema_macros     = { workspace = true }
 bmux_plugin_sdk               = { workspace = true }
 bmux_recording_plugin_api     = { workspace = true }
 bmux_tab_bar_plugin_api       = { workspace = true }
+bmux_toml                     = { workspace = true }
 serde                         = { workspace = true, features = ["derive", "std"] }
 serde_json                    = { workspace = true, features = ["std"] }
-tokio                         = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+switchy_async                 = { workspace = true, features = ["tokio"] }
 switchy_log                   = { workspace = true }
+switchy_uuid                  = { workspace = true }
+tokio                         = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [package.metadata.cargo-machete]
 # The BPDL bindings of the imported interfaces name bmux_ipc types; the embedded
@@ -45,7 +46,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 [features]
 # Package this crate as a dynamic library for one component. Only the
 # plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
-dynamic-backend = []
+dynamic-backend  = []
 dynamic-frontend = []
 # Host Bcode inside the bmux server, so feedback works without an installed Bcode.
 embedded-bcode = [
