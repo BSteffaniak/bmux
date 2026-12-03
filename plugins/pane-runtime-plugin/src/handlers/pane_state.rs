@@ -206,6 +206,14 @@ pub fn list_foreground_jobs(
             pane_id: job.pane_id,
             process_group_id: job.process_group_id,
             commands: job.commands,
+            observation: match job.observation {
+                bmux_pane_runtime_state::ForegroundObservation::Known => {
+                    bmux_pane_runtime_plugin_api::pane_runtime_state::ForegroundObservation::Known
+                }
+                bmux_pane_runtime_state::ForegroundObservation::Unknown => {
+                    bmux_pane_runtime_plugin_api::pane_runtime_state::ForegroundObservation::Unknown
+                }
+            },
         })
         .collect())
 }
@@ -238,6 +246,7 @@ pub fn list_pane_signals(
             }),
             reports: signals.reports,
             screen_revision: signals.screen_revision,
+            foreground_revision: signals.foreground_revision,
         })
         .collect())
 }

@@ -599,6 +599,10 @@ interface pane-runtime-state {
         panes: list<pane-process-identity>,
     }
 
+    // Whether a pane's foreground job was observed. An unknown one may or
+    // may not still run: it has no group or commands.
+    enum foreground-observation { known, unknown }
+
     // What runs in the foreground of a pane's terminal when that is not the
     // pane's own shell (a job the shell started, or the pane's launched
     // program): the command line of each process in the terminal's
@@ -608,6 +612,7 @@ interface pane-runtime-state {
         pane_id: uuid,
         process_group_id: i32,
         commands: list<string>,
+        observation: foreground-observation,
     }
 
     // What a pane's program last signalled beyond its screen, kept as state:
@@ -638,6 +643,8 @@ interface pane-runtime-state {
         report: pane-agent-report?,
         reports: u64,
         screen-revision: u64,
+        // Changes whenever the pane's foreground job does.
+        foreground-revision: u64,
     }
 
     // A program's report of its own state: `state` as sent (`working`,
@@ -719,9 +726,11 @@ interface pane-runtime-state {
     query list-pane-processes() -> result<pane-process-list, pane-state-error>;
     query get-pane-process(session_id: uuid, pane_id: uuid)
         -> result<pane-process-identity, pane-state-error>;
-    // Every pane's foreground job; panes whose shell is in the foreground
-    // are left out. Fails with `processes-unavailable` rather than listing
-    // no jobs when the processes cannot be observed.
+    // Every pane's foreground job, as last observed (it never waits on the
+    // operating system); panes whose shell is in the foreground are left
+    // out, and a pane whose foreground cannot be observed is listed as
+    // unknown. Fails with `processes-unavailable` when the panes cannot be
+    // read at all.
     query list-foreground-jobs() -> result<list<foreground-job>, pane-state-error>;
     // Every pane's retained signals.
     query list-pane-signals() -> result<list<pane-signals>, pane-state-error>;

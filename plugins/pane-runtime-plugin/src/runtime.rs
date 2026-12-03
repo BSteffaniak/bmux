@@ -2289,6 +2289,8 @@ struct PaneRuntimeHandle {
     terminal_grid: Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
     /// What the pane's program last signalled beyond its screen.
     signals: Arc<switchy_thread::sync::Mutex<RetainedPaneSignals>>,
+    /// What runs in the pane's terminal foreground, as last observed.
+    foreground: Arc<crate::foreground::PaneForeground>,
     /// Each attached client's replica of the grid: what it was last sent frames from.
     frame_replicas: Arc<switchy_thread::sync::Mutex<BTreeMap<ClientId, PaneFrameReplica>>>,
     exited: Arc<AtomicBool>,
@@ -7750,6 +7752,8 @@ impl SessionRuntimeManager {
             RetainedPaneSignals::default(),
         ));
         let signals_for_reader = Arc::clone(&signals);
+        let foreground = crate::foreground::PaneForeground::new();
+        let foreground_for_reader = Arc::clone(&foreground);
         let last_requested_size = Arc::new(switchy_thread::sync::Mutex::new((
             initial_rows,
             initial_cols,
@@ -8850,6 +8854,9 @@ impl SessionRuntimeManager {
                                         notify_pane_metadata_changed(&host, session_id, pane_id, before);
                                     }
                                 }
+                                // Output (a program drawing, a prompt) is when a
+                                // foreground job starts or ends: look again.
+                                foreground_for_reader.request();
                                 // Notify streaming clients that new output is available.
                                 // Only emit when transitioning false→true to coalesce
                                 // thousands of per-chunk writes into ~1 event per fetch cycle.
@@ -9285,6 +9292,7 @@ impl SessionRuntimeManager {
             output_buffer,
             terminal_grid,
             signals,
+            foreground,
             frame_replicas,
             exited,
             last_requested_size,
@@ -11847,45 +11855,49 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     }
 
     fn foreground_jobs(&self) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
-        // The live terminal names its foreground group: a job is any group
-        // but the shell's own (a launched program is its pane's job). Copy
-        // the panes' handles out so no terminal is asked under the manager.
-        let panes = self
-            .with_lock_read_named("foreground_jobs", |manager| {
-                manager
-                    .runtimes
-                    .iter()
-                    .flat_map(|(session_id, runtime)| {
-                        runtime.panes.iter().map(|(pane_id, pane)| {
-                            (
-                                *session_id,
-                                *pane_id,
-                                Arc::clone(&pane.execution),
-                                Arc::clone(&pane.process_group_id),
-                                Arc::clone(&pane.exited),
-                                pane.meta.launch.is_some(),
-                            )
+        use crate::foreground::Foreground;
+        use bmux_pane_runtime_state::{ForegroundJob, ForegroundObservation};
+        // The retained foregrounds (see `observe_foregrounds`): reading them
+        // never waits on a terminal or the process table.
+        let panes = self.with_lock_read_named("foreground_jobs", |manager| {
+            manager
+                .runtimes
+                .iter()
+                .flat_map(|(session_id, runtime)| {
+                    runtime
+                        .panes
+                        .iter()
+                        .filter(|(_, pane)| !pane.exited.load(Ordering::SeqCst))
+                        .map(|(pane_id, pane)| {
+                            (*session_id, *pane_id, Arc::clone(&pane.foreground))
                         })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let groups = panes
-            .into_iter()
-            .filter(|(.., exited, _)| !exited.load(Ordering::SeqCst))
-            .filter_map(|(session_id, pane_id, execution, own_group, _, launched)| {
-                let group = execution.master.lock().ok().and_then(|master| {
-                    master
-                        .as_ref()?
-                        .foreground_process_group()
-                        .filter(|group| *group > 0)
-                })?;
-                let own = own_group.lock().ok().and_then(|group| *group);
-                (launched || own != Some(group)).then_some((session_id, pane_id, group))
-            })
-            .collect::<Vec<_>>();
-        // Each foreground group's own processes, outside the manager lock.
-        foreground_jobs_in(groups, crate::platform::foreground_group_members)
+                })
+                .collect::<Vec<_>>()
+        })?;
+        Some(
+            panes
+                .into_iter()
+                .filter_map(
+                    |(session_id, pane_id, foreground)| match foreground.current().1 {
+                        Foreground::Shell => None,
+                        Foreground::Job { group, commands } => Some(ForegroundJob {
+                            session_id,
+                            pane_id,
+                            process_group_id: group,
+                            commands,
+                            observation: ForegroundObservation::Known,
+                        }),
+                        Foreground::Unknown => Some(ForegroundJob {
+                            session_id,
+                            pane_id,
+                            process_group_id: 0,
+                            commands: Vec::new(),
+                            observation: ForegroundObservation::Unknown,
+                        }),
+                    },
+                )
+                .collect(),
+        )
     }
 
     fn pane_signals(&self) -> Vec<bmux_pane_runtime_state::PaneSignals> {
@@ -11902,6 +11914,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                                 *pane_id,
                                 Arc::clone(&pane.signals),
                                 Arc::clone(&pane.terminal_grid),
+                                Arc::clone(&pane.foreground),
                             )
                         })
                     })
@@ -11910,7 +11923,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .unwrap_or_default();
         panes
             .into_iter()
-            .filter_map(|(session_id, pane_id, signals, grid)| {
+            .filter_map(|(session_id, pane_id, signals, grid, foreground)| {
                 let signals = signals.lock().ok()?.clone();
                 // Content, not cursor moves or redraws that change nothing.
                 let screen_revision = grid.lock().ok()?.grid().content_revision();
@@ -11928,6 +11941,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     report: signals.report,
                     reports: signals.reports,
                     screen_revision,
+                    foreground_revision: foreground.current().0,
                 })
             })
             .collect()
@@ -14091,6 +14105,87 @@ where
     Some(ProcessInspectionResult { command, cwd })
 }
 
+/// One pane as the foreground observer looks at it.
+struct ForegroundTarget {
+    foreground: Arc<crate::foreground::PaneForeground>,
+    execution: Arc<execution::ExecutionCapture>,
+    own_group: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
+    launched: bool,
+}
+
+/// Keep every pane's retained foreground current: look at a pane whenever it
+/// asks (its output), and at every pane every
+/// [`crate::foreground::REFRESH_INTERVAL`], until the runtime is gone.
+async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRuntimeManager>>) {
+    use crate::foreground::{MIN_INTERVAL, REFRESH_INTERVAL};
+    let wake = crate::foreground::wake();
+    let mut refresh_at = Instant::now();
+    loop {
+        let wait = refresh_at.saturating_duration_since(Instant::now());
+        switchy_async::select! {
+            () = wake.notified() => {}
+            () = switchy_async::time::sleep(wait) => {}
+        }
+        let now = Instant::now();
+        let refresh = now >= refresh_at;
+        if refresh {
+            refresh_at = now + REFRESH_INTERVAL;
+        }
+        let Some(manager) = manager.upgrade() else {
+            return;
+        };
+        let targets = manager
+            .lock()
+            .map(|manager| {
+                manager
+                    .runtimes
+                    .values()
+                    .flat_map(|runtime| runtime.panes.values())
+                    .filter(|pane| !pane.exited.load(Ordering::SeqCst))
+                    .map(|pane| ForegroundTarget {
+                        foreground: Arc::clone(&pane.foreground),
+                        execution: Arc::clone(&pane.execution),
+                        own_group: Arc::clone(&pane.process_group_id),
+                        launched: pane.meta.launch.is_some(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        drop(manager);
+        for target in targets {
+            // Every pane's request is taken, so output before a refresh does
+            // not cause a second look right after it.
+            if target.foreground.take_request() | refresh {
+                observe_foreground(&target, refresh);
+            }
+        }
+        switchy_async::time::sleep(MIN_INTERVAL).await;
+    }
+}
+
+/// Look at one pane's terminal foreground and retain what it runs.
+fn observe_foreground(target: &ForegroundTarget, refresh: bool) {
+    let group = target
+        .execution
+        .master
+        .lock()
+        .ok()
+        .and_then(|master| master.as_ref()?.foreground_process_group());
+    let terminal = crate::foreground::Terminal {
+        group,
+        own_group: target.own_group.lock().ok().and_then(|group| *group),
+        launched: target.launched,
+    };
+    let previous = target.foreground.current().1;
+    target.foreground.set(crate::foreground::next(
+        &previous,
+        terminal,
+        refresh,
+        crate::platform::foreground_group_members,
+        foreground_group_commands,
+    ));
+}
+
 /// How many of a foreground group's processes a job lists.
 const MAX_FOREGROUND_COMMANDS: usize = 8;
 
@@ -14109,29 +14204,6 @@ fn foreground_group_commands(entries: &[PsProcessEntry], group: i32) -> Vec<Stri
         .take(MAX_FOREGROUND_COMMANDS)
         .map(|entry| entry.command.clone())
         .collect()
-}
-
-/// The jobs of the terminals' foreground `groups` (each pane's), each group's
-/// processes as `members` lists them. When a group cannot be observed, the
-/// jobs are unknown, not absent: `None`, so no reader takes a pane's job for
-/// ended.
-fn foreground_jobs_in(
-    groups: Vec<(SessionId, Uuid, i32)>,
-    members: impl Fn(i32) -> Result<Vec<PsProcessEntry>, crate::platform::Unobservable>,
-) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
-    let mut jobs = Vec::with_capacity(groups.len());
-    for (session_id, pane_id, group) in groups {
-        let commands = foreground_group_commands(&members(group).ok()?, group);
-        if !commands.is_empty() {
-            jobs.push(bmux_pane_runtime_state::ForegroundJob {
-                session_id,
-                pane_id,
-                process_group_id: group,
-                commands,
-            });
-        }
-    }
-    Some(jobs)
 }
 
 /// The command and working directory of what runs in process group `process_group_id`.
@@ -14583,6 +14655,8 @@ pub(crate) fn activate_pane_runtime(
             }
         }
     });
+
+    switchy_async::task::spawn(observe_foregrounds(Arc::downgrade(&manager)));
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let exit_manager = Arc::clone(&manager);
@@ -15057,6 +15131,80 @@ mod tests {
         assert_eq!(pane.execution.outcome.lock().unwrap().0, Some(0));
         assert_eq!(*pane.last_requested_size.lock().unwrap(), (17, 73));
         assert!(pane.meta.launch.is_some());
+    }
+
+    /// A job the pane's shell runs in its own group is retained as the pane's
+    /// foreground while it runs, even silently, and the pane is back at its
+    /// shell soon after the job ends.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_shell_job_is_the_panes_foreground_while_it_runs() {
+        use crate::foreground::Foreground;
+        use std::os::unix::fs::PermissionsExt;
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let shell = root.path().join("job-shell");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nset -m\nsleep 37\necho done\nexec sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            shell.to_str().unwrap().into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let session_id = SessionId(crate::ids::new_uuid());
+        let mut prepared = manager
+            .prepare_fresh_program_runtime(session_id, None, None, (24, 80))
+            .unwrap();
+        let pane = prepared.runtime.as_ref().unwrap().panes.values().next().unwrap();
+        let execution = Arc::clone(&pane.execution);
+        let foreground = Arc::clone(&pane.foreground);
+        let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
+        prepared.wait_until_ready().await.unwrap();
+        manager
+            .commit_fresh_runtime(session_id, &mut prepared, || Ok(()))
+            .unwrap();
+        let manager = Arc::new(Mutex::new(manager));
+        let observer = switchy_async::task::spawn(observe_foregrounds(Arc::downgrade(&manager)));
+
+        let wait_for = |done: fn(&Foreground) -> bool| {
+            let foreground = Arc::clone(&foreground);
+            async move {
+                let started = Instant::now();
+                switchy_async::time::timeout(Duration::from_secs(10), async {
+                    while !done(&foreground.current().1) {
+                        switchy_async::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .map(|()| started.elapsed())
+            }
+        };
+        let job = |foreground: &Foreground| {
+            matches!(foreground, Foreground::Job { commands, .. } if commands == &["sleep 37"])
+        };
+        wait_for(job)
+            .await
+            .unwrap_or_else(|_| panic!("the job never showed: {:?}", foreground.current()));
+        let Foreground::Job { group, .. } = foreground.current().1 else {
+            unreachable!("the job showed");
+        };
+        // SAFETY: signals the job group this test's shell started.
+        assert_eq!(unsafe { libc::kill(-group, libc::SIGKILL) }, 0);
+        let ended = wait_for(|foreground| *foreground == Foreground::Shell)
+            .await
+            .unwrap_or_else(|_| panic!("the job never ended: {:?}", foreground.current()));
+        eprintln!("job end seen after {ended:?}");
+        observer.abort();
     }
 
     #[cfg(unix)]
@@ -18211,6 +18359,7 @@ exit 7"#
             signals: Arc::new(switchy_thread::sync::Mutex::new(
                 RetainedPaneSignals::default(),
             )),
+            foreground: crate::foreground::PaneForeground::new(),
             frame_replicas: Arc::new(switchy_thread::sync::Mutex::new(BTreeMap::new())),
             exited: Arc::new(AtomicBool::new(false)),
             last_requested_size: Arc::new(switchy_thread::sync::Mutex::new((1, 1))),
@@ -22631,38 +22780,6 @@ exit 7"#
             ["node /opt/claude/cli.js", "tee log"]
         );
         assert_eq!(foreground_group_commands(&table, 99).len(), 0);
-    }
-
-    /// A group that cannot be observed leaves the panes' jobs unknown:
-    /// reporting no jobs instead made every agent's pane look like it had
-    /// ended and come back on the next listing.
-    #[test]
-    fn foreground_jobs_are_unknown_while_a_group_is_unobservable() {
-        use crate::platform::Unobservable;
-        let session = SessionId(Uuid::new_v4());
-        let pane = Uuid::new_v4();
-        let claude = || {
-            Ok(vec![PsProcessEntry {
-                pid: 10,
-                pgid: 10,
-                state: "S".into(),
-                command: "claude".into(),
-            }])
-        };
-        let listed = |members: Result<Vec<PsProcessEntry>, Unobservable>| {
-            foreground_jobs_in(vec![(session, pane, 10)], |_| members.clone())
-                .map(|jobs| jobs.into_iter().map(|job| job.commands).collect::<Vec<_>>())
-        };
-
-        assert_eq!(listed(claude()), Some(vec![vec!["claude".to_string()]]));
-        assert_eq!(listed(Err(Unobservable)), None);
-        assert_eq!(listed(claude()), Some(vec![vec!["claude".to_string()]]));
-        // A group with no live member runs nothing, which is known.
-        assert_eq!(listed(Ok(Vec::new())), Some(Vec::new()));
-        assert_eq!(
-            foreground_jobs_in(Vec::new(), |_| Err(Unobservable)).map(|jobs| jobs.len()),
-            Some(0)
-        );
     }
 
     /// A chunk carrying no metadata (escapes, but no OSC) passes through without being copied,

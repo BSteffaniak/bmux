@@ -36,6 +36,7 @@ switchy_async::inject_yields_mod! { mod capture_handshake; }
 switchy_async::inject_yields_mod! { mod commands; }
 switchy_async::inject_yields_mod! { mod dir_order; }
 switchy_async::inject_yields_mod! { mod files; }
+switchy_async::inject_yields_mod! { mod foreground; }
 switchy_async::inject_yields_mod! { mod handlers; }
 switchy_async::inject_yields_mod! { mod ids; }
 switchy_async::inject_yields_mod! { pub mod observation; }

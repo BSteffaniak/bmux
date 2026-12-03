@@ -213,13 +213,23 @@ pub struct PaneProcessIdentity {
 
 /// What runs in the foreground of a pane's terminal when that is not the
 /// pane's own shell: each process of the terminal's foreground process group
-/// by its command line, the group leader first.
+/// by its command line, the group leader first. A pane whose foreground
+/// cannot be observed now is listed as [`ForegroundObservation::Unknown`],
+/// with no group or commands: its job may or may not still run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundJob {
     pub session_id: SessionId,
     pub pane_id: Uuid,
     pub process_group_id: i32,
     pub commands: Vec<String>,
+    pub observation: ForegroundObservation,
+}
+
+/// Whether a pane's foreground job was observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundObservation {
+    Known,
+    Unknown,
 }
 
 /// What a pane's program last signalled beyond its screen, kept as state so
@@ -251,6 +261,9 @@ pub struct PaneSignals {
     pub report: Option<PaneAgentReport>,
     pub reports: u64,
     pub screen_revision: u64,
+    /// Changes whenever the pane's foreground job does (see
+    /// [`ForegroundJob`]).
+    pub foreground_revision: u64,
 }
 
 /// A program's report of its own state: `state` as sent (`working`,
