@@ -1272,7 +1272,7 @@ impl LoadedExecution {
         // Consume the caller's context without changing the public value API.
         let _ = context.host_service_port.take();
         let activation = self.activation()?;
-        let services = self.activation_host_services(&activation, None)?;
+        let services = self.activation_host_services(&activation)?;
         let context = bmux_plugin_sdk::TypedServiceRegistrationContext {
             host_service_port: services.as_ref(),
             ..context
@@ -1435,21 +1435,19 @@ impl LoadedExecution {
         activation: ActivationScope,
         dispatch: Arc<dyn bmux_plugin_sdk::HostServiceDispatch>,
     ) -> bmux_plugin_sdk::PluginHostServices {
-        Self::activation_services(activation, dispatch, None)
+        Self::activation_services(activation, dispatch)
     }
 
     fn activation_services(
         activation: ActivationScope,
         dispatch: Arc<dyn bmux_plugin_sdk::HostServiceDispatch>,
-        setup: Option<InvocationScope>,
     ) -> bmux_plugin_sdk::PluginHostServices {
-        activation_ports::services(activation, dispatch, setup)
+        activation_ports::services(activation, dispatch)
     }
 
     fn activation_host_services(
         &self,
         activation: &ActivationScope,
-        setup: Option<&InvocationScope>,
     ) -> Result<Option<bmux_plugin_sdk::PluginHostServices>> {
         let dispatch = self
             .host_dispatch
@@ -1462,16 +1460,17 @@ impl LoadedExecution {
             .map_err(|_| failure("kernel dispatch poisoned"))?
             .clone();
         Ok(Self::activation_host_services_with(
-            activation, setup, dispatch, kernel,
+            activation, dispatch, kernel,
         ))
     }
 
-    /// Activation services over an explicit dispatch: calls during setup use
-    /// the lifecycle invocation, later calls mint fresh activation invocations,
-    /// and nothing is admitted once deactivation closes the activation.
+    /// Activation services over an explicit dispatch: every call, from the
+    /// `activate` body or from work the activation started, mints a fresh
+    /// invocation of the activation itself (admitted from the start of
+    /// activation through its settlement), and nothing is admitted once
+    /// deactivation closes the activation.
     fn activation_host_services_with(
         activation: &ActivationScope,
-        setup: Option<&InvocationScope>,
         dispatch: Option<Arc<dyn bmux_plugin_sdk::HostServiceDispatch>>,
         kernel: Option<Arc<dyn crate::InvocationKernelDispatch>>,
     ) -> Option<bmux_plugin_sdk::PluginHostServices> {
@@ -1484,13 +1483,12 @@ impl LoadedExecution {
                     Err(failure("host services not bound"))
                 })
             },
-            |dispatch| Self::activation_services(activation.clone(), dispatch, setup.cloned()),
+            |dispatch| Self::activation_services(activation.clone(), dispatch),
         );
         Some(if let Some(kernel) = kernel {
             let activation = activation.clone();
-            let setup = setup.cloned();
             services.with_kernel(move |request| {
-                activation_ports::kernel(&activation, setup.as_ref(), kernel.clone(), request)
+                activation_ports::kernel(&activation, kernel.clone(), request)
             })
         } else {
             services
@@ -1689,7 +1687,7 @@ impl LoadedExecution {
             .begin_lifecycle_invocation(LifecycleInvocationKind::Activation)
             .map_err(scope_error)?;
         context.native.host_service_port = self
-            .activation_host_services(&activation, Some(&invocation))?
+            .activation_host_services(&activation)?
             .map(|services| self.with_event_route(services))
             .transpose()?;
         let admission = invocation.try_admit().map_err(scope_error)?;
@@ -2653,7 +2651,6 @@ impl LoadedExecution {
             NativeOperation::Activate(context) => {
                 let services = Self::activation_host_services_with(
                     &self.activation()?,
-                    Some(scope),
                     activation_dispatch,
                     activation_kernel,
                 );
@@ -4440,8 +4437,14 @@ mod tests {
         invocation.finish().unwrap();
     }
 
+    /// Calls through an activation's services, from its `activate` body or
+    /// from background work it started, each take a fresh invocation of the
+    /// activation itself, never the setup invocation. A background call made
+    /// while the activation is finishing (its setup invocation already
+    /// retired, the activation not yet marked active) therefore succeeds;
+    /// nothing is admitted once the activation closes.
     #[test]
-    fn lifecycle_port_uses_setup_only_until_activation_settles() {
+    fn activation_calls_succeed_while_the_activation_is_finishing() {
         struct Capture(Arc<Mutex<Vec<bmux_plugin_runtime::RuntimeInvocationId>>>);
         impl bmux_plugin_sdk::HostServiceDispatch for Capture {
             fn invoke(
@@ -4449,6 +4452,9 @@ mod tests {
                 invocation: &InvocationScope,
                 _: bmux_plugin_sdk::HostServiceRequest<'_>,
             ) -> Result<Vec<u8>> {
+                // The dispatcher admits the call on its invocation, as the
+                // selected host dispatcher does.
+                let _admission = invocation.try_admit().map_err(scope_error)?;
                 self.0.lock().unwrap().push(invocation.id());
                 Ok(vec![])
             }
@@ -4465,7 +4471,6 @@ mod tests {
         let port = LoadedExecution::activation_services(
             activation.clone(),
             Arc::new(Capture(calls.clone())),
-            Some(setup.clone()),
         );
         let invoke = || {
             port.invoke(bmux_plugin_sdk::HostServiceRequest {
@@ -4476,20 +4481,27 @@ mod tests {
                 payload: &[],
             })
         };
+        // During `activate`.
         invoke().unwrap();
+        // `activate` returned: setup retired, settlement still pending.
         setup.close().unwrap();
         setup.finish().unwrap();
-        assert!(invoke().is_err());
+        invoke().unwrap();
         activation.mark_active().unwrap();
         invoke().unwrap();
         {
             let calls = calls.lock().unwrap();
-            assert_eq!(calls[0], setup.id());
-            assert_ne!(calls[1], setup.id());
+            assert_eq!(calls.len(), 3);
+            assert!(calls.iter().all(|call| *call != setup.id()));
+            assert_ne!(calls[0], calls[1]);
+            assert_ne!(calls[1], calls[2]);
         }
         activation.close().unwrap();
-        assert!(invoke().is_err());
-        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(matches!(
+            invoke(),
+            Err(bmux_plugin_sdk::PluginError::InvocationCancelled)
+        ));
+        assert_eq!(calls.lock().unwrap().len(), 3);
     }
 
     #[test]

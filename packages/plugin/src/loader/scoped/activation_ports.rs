@@ -2,10 +2,7 @@
 #[cfg(test)]
 #[path = "activation_ports_tests.rs"]
 mod tests;
-use super::{ActivationScope, Arc, InvocationScope, Result, failure, scope_error};
-
-/// Upper bound for the setup-to-active transition a call may wait out.
-const SETTLEMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+use super::{ActivationScope, Arc, InvocationScope, Result, scope_error};
 
 struct CallScope {
     invocation: InvocationScope,
@@ -15,47 +12,12 @@ struct CallScope {
     activation_admission: Option<bmux_plugin_runtime::AdmissionGuard>,
 }
 impl CallScope {
-    fn new(activation: &ActivationScope, setup: Option<&InvocationScope>) -> Result<Self> {
-        // Background work started by `activate` may call after the setup
-        // invocation closed but before the loader marks the activation active
-        // (both happen in the same settlement step). Wait out that bounded
-        // transition instead of rejecting through the closed setup caller.
-        let deadline = std::time::Instant::now() + SETTLEMENT_WAIT;
-        // Subscribed before the first state check, so the setup-to-active
-        // transition wakes this wait instead of being polled for.
-        let mut changes = activation.changes();
-        while activation.state().map_err(scope_error)?
-            == bmux_plugin_runtime::LifecycleState::Activating
-        {
-            let setup = setup
-                .cloned()
-                .ok_or_else(|| failure("activation setup port unavailable"))?;
-            match setup.try_admit() {
-                Ok(_) => {
-                    return Ok(Self {
-                        invocation: setup,
-                        owned: false,
-                        activation_admission: None,
-                    });
-                }
-                Err(bmux_plugin_runtime::ScopeError::Closed)
-                    if std::time::Instant::now() < deadline =>
-                {
-                    changes.wait_blocking_until(deadline);
-                }
-                // The settlement outlasted the wait: nothing was dispatched.
-                // Typed as a pre-dispatch rejection, a dynamic caller's port
-                // reports it to the plugin as an error and stays healthy; an
-                // untyped failure here would poison the activation's port
-                // and fail its later deactivation.
-                Err(bmux_plugin_runtime::ScopeError::Closed) => {
-                    return Err(bmux_plugin_sdk::PluginError::RejectedBeforeDispatch {
-                        details: "activation still settling; call refused before dispatch".into(),
-                    });
-                }
-                Err(error) => return Err(scope_error(error)),
-            }
-        }
+    /// A fresh invocation of the activation itself for one call. Work an
+    /// activation starts (its background tasks) lives as long as the
+    /// activation, so its calls never go through the setup invocation, which
+    /// closes when `activate` returns: they are admitted from the start of
+    /// activation, through its settlement, until deactivation closes it.
+    fn new(activation: &ActivationScope) -> Result<Self> {
         // A closed activation rejects before dispatch: no effect started.
         let rejected = |error| match error {
             bmux_plugin_runtime::ScopeError::Closed => {
@@ -64,7 +26,7 @@ impl CallScope {
             error => scope_error(error),
         };
         let activation_admission = activation.try_admit().map_err(rejected)?;
-        let invocation = activation.begin_invocation().map_err(rejected)?;
+        let invocation = activation.begin_activation_call().map_err(rejected)?;
         Ok(Self {
             invocation,
             owned: true,
@@ -170,12 +132,11 @@ impl Drop for CallScope {
 }
 struct Calls {
     activation: ActivationScope,
-    setup: Option<InvocationScope>,
     dispatch: Arc<dyn bmux_plugin_sdk::HostServiceDispatch>,
 }
 impl Calls {
     fn port(&self) -> Result<(CallScope, bmux_plugin_sdk::BoundHostServicePort)> {
-        let scope = CallScope::new(&self.activation, self.setup.as_ref())?;
+        let scope = CallScope::new(&self.activation)?;
         let port = bmux_plugin_sdk::BoundHostServicePort::new(
             scope.invocation.clone(),
             self.dispatch.clone(),
@@ -186,11 +147,9 @@ impl Calls {
 pub(super) fn services(
     activation: ActivationScope,
     dispatch: Arc<dyn bmux_plugin_sdk::HostServiceDispatch>,
-    setup: Option<InvocationScope>,
 ) -> bmux_plugin_sdk::PluginHostServices {
     let calls = Arc::new(Calls {
         activation,
-        setup,
         dispatch,
     });
     let synchronous = calls.clone();
@@ -247,11 +206,10 @@ pub(super) fn services(
 
 pub(super) fn kernel(
     activation: &ActivationScope,
-    setup: Option<&InvocationScope>,
     dispatch: Arc<dyn crate::InvocationKernelDispatch>,
     request: &[u8],
 ) -> Result<Vec<u8>> {
-    let scope = CallScope::new(activation, setup)?;
+    let scope = CallScope::new(activation)?;
     let result = crate::InvocationKernelPort::new(scope.invocation.clone(), dispatch)
         .execute_encoded(request);
     scope.finish()?;

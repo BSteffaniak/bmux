@@ -511,7 +511,10 @@ impl Scope {
         Ok(())
     }
 
-    async fn drain(&self, deadline: Option<switchy_async::time::Instant>) -> Result<(), ScopeError> {
+    async fn drain(
+        &self,
+        deadline: Option<switchy_async::time::Instant>,
+    ) -> Result<(), ScopeError> {
         self.close()?;
         let tasks = self
             .tree
@@ -996,6 +999,50 @@ impl ActivationScope {
         let count = nodes
             .values()
             .filter(|node| node.parent == Some(self.0.key))
+            .count();
+        if count >= limit(nodes[&self.0.key].policy) {
+            return Err(ScopeError::Busy);
+        }
+        if count >= 1024 || nodes.len() >= 1026 {
+            return Err(ScopeError::Capacity);
+        }
+        let key = Key::Invocation(RuntimeInvocationId::fresh());
+        nodes.insert(
+            key,
+            Node::new(
+                Some(self.0.key),
+                LifecycleState::Active,
+                PluginConcurrencyConfig::Concurrent,
+                Location::caller(),
+            ),
+        );
+        Ok(InvocationScope(Scope {
+            tree: self.0.tree.clone(),
+            key,
+        }))
+    }
+
+    /// Mint an invocation for one host call the activation makes itself (its
+    /// `activate` body or work it started), from the start of activation
+    /// until it closes.
+    ///
+    /// Unlike [`Self::begin_invocation`] this is admitted while the
+    /// activation is still `Activating`: work an activation starts lives as
+    /// long as the activation, not as long as its setup call, so its calls
+    /// must not depend on the setup invocation still accepting work. The
+    /// setup invocation does not take this call's concurrency slot. It never
+    /// admits work into the plugin; closing the activation fences it.
+    #[track_caller]
+    pub fn begin_activation_call(&self) -> Result<InvocationScope, ScopeError> {
+        let mut nodes = self.0.tree.lock()?;
+        for key in ancestry(&nodes, self.0.key)? {
+            if !nodes[&key].accepts() {
+                return Err(ScopeError::Closed);
+            }
+        }
+        let count = nodes
+            .values()
+            .filter(|node| node.parent == Some(self.0.key) && node.lifecycle_authority.is_none())
             .count();
         if count >= limit(nodes[&self.0.key].policy) {
             return Err(ScopeError::Busy);

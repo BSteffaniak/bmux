@@ -1,5 +1,6 @@
 use super::*;
 use crate::ServiceCaller as _;
+use crate::loader::scoped::failure;
 use bmux_plugin_sdk::typed_dispatch::{SelectedServiceAvailability, ServiceAvailabilityKey};
 use bmux_plugin_sdk::{HostServiceDispatch, HostServiceRequest, PluginHostServices};
 use std::sync::Mutex;
@@ -166,11 +167,7 @@ async fn activation_callbacks_preserve_async_and_retained_routes_after_setup_ret
         .begin_lifecycle_invocation(bmux_plugin_runtime::LifecycleInvocationKind::Activation)
         .unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let port = services(
-        activation.clone(),
-        Arc::new(Dispatch(calls.clone())),
-        Some(setup.clone()),
-    );
+    let port = services(activation.clone(), Arc::new(Dispatch(calls.clone())));
     setup.close().unwrap();
     setup.finish().unwrap();
     activation.mark_active().unwrap();
@@ -247,7 +244,7 @@ async fn activation_call_drains_settling_callee_work_before_retiring_its_caller(
         .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
         .unwrap();
     activation.mark_active().unwrap();
-    let port = services(activation.clone(), Arc::new(Lingering), None);
+    let port = services(activation.clone(), Arc::new(Lingering));
     let request = bmux_plugin_sdk::HostServiceOwnedRequest {
         capability: "example.read".into(),
         kind: bmux_plugin_sdk::ServiceKind::Query,
@@ -290,7 +287,7 @@ async fn unsupported_activation_lookup_never_becomes_absent() {
         .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
         .unwrap();
     activation.mark_active().unwrap();
-    let port = services(activation.clone(), Arc::new(Unsupported), None);
+    let port = services(activation.clone(), Arc::new(Unsupported));
     assert!(matches!(
         port.selected_service_availability(key("absent/v1")).await,
         Err(bmux_plugin_sdk::PluginError::UnsupportedHostOperation { .. })
@@ -359,7 +356,6 @@ async fn native_context_availability_preserves_selected_activation_and_errors() 
     context.host_service_port = Some(services(
         activation.clone(),
         Arc::new(Dispatch(calls.clone())),
-        Some(setup.clone()),
     ));
     setup.close().unwrap();
     setup.finish().unwrap();
@@ -513,13 +509,25 @@ async fn selected_static_service_context_reaches_availability_after_setup_retire
     activation.close().unwrap();
 }
 
-/// A background call made after the setup invocation closed, while the
-/// activation is still settling, waits out the bounded transition. If the
-/// settlement outlasts it, the call is refused with the typed pre-dispatch
-/// rejection (a dynamic caller's port then stays healthy), never an untyped
-/// failure that poisons the port and later fails the plugin's deactivation.
+/// `activate` returning while a background call is already on its way (the
+/// setup invocation closes between the call's admission and the dispatcher's
+/// own admission check) does not refuse the call: the call holds a fresh
+/// invocation of the activation, not the setup invocation.
 #[switchy_async::test]
-async fn a_call_outlasting_activation_settlement_is_rejected_before_dispatch() {
+async fn a_background_call_survives_activate_returning_mid_call() {
+    struct ClosesSetup {
+        setup: InvocationScope,
+        calls: Arc<Mutex<Vec<InvocationScope>>>,
+    }
+    impl HostServiceDispatch for ClosesSetup {
+        fn invoke(&self, scope: &InvocationScope, _: HostServiceRequest<'_>) -> Result<Vec<u8>> {
+            // `activate` returns exactly now.
+            let _ = self.setup.close();
+            let _admission = scope.try_admit().map_err(scope_error)?;
+            self.calls.lock().unwrap().push(scope.clone());
+            Ok(vec![42])
+        }
+    }
     let instance =
         bmux_plugin_runtime::InstanceScope::new(bmux_plugin_runtime::PluginRuntimeScopeId::new());
     let activation = instance
@@ -531,27 +539,27 @@ async fn a_call_outlasting_activation_settlement_is_rejected_before_dispatch() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let port = services(
         activation.clone(),
-        Arc::new(Dispatch(calls.clone())),
-        Some(setup.clone()),
+        Arc::new(ClosesSetup {
+            setup: setup.clone(),
+            calls: calls.clone(),
+        }),
     );
-    // Setup retired, but the activation is not marked active yet.
-    setup.close().unwrap();
-    setup.finish().unwrap();
-    let request = bmux_plugin_sdk::HostServiceOwnedRequest {
-        capability: "example.read".into(),
+    let answer = port.invoke(HostServiceRequest {
+        capability: "example.read",
         kind: bmux_plugin_sdk::ServiceKind::Query,
-        interface: "example/v1".into(),
-        operation: "read".into(),
-        payload: vec![42],
-    };
-    let refused = port.call_service_async(request).await;
+        interface: "example/v1",
+        operation: "read",
+        payload: &[42],
+    });
+    assert_eq!(answer.unwrap(), vec![42]);
     assert!(
-        matches!(
-            refused,
-            Err(bmux_plugin_sdk::PluginError::RejectedBeforeDispatch { .. })
-        ),
-        "{refused:?}"
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call.id() != setup.id())
     );
-    assert!(calls.lock().unwrap().is_empty());
+    setup.finish().unwrap();
+    activation.mark_active().unwrap();
     activation.close().unwrap();
 }

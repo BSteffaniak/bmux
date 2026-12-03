@@ -1170,11 +1170,8 @@ async fn activation_port_call_in_the_settlement_window_never_holds_setup_open() 
     let setup = activation
         .begin_lifecycle_invocation(bmux_plugin_runtime::LifecycleInvocationKind::Activation)
         .unwrap();
-    let services = crate::loader::scoped::activation_ports::services(
-        activation.clone(),
-        Arc::new(Echo),
-        Some(setup.clone()),
-    );
+    let services =
+        crate::loader::scoped::activation_ports::services(activation.clone(), Arc::new(Echo));
     let (events, steps) = std::sync::mpsc::channel::<Step>();
     let entered = Mutex::new(events.clone());
     let returning = setup.clone();
