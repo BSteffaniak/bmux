@@ -56,7 +56,7 @@ pub(crate) use target::{
     baseline_shell, foreground_group_members, path_is_usable_program, process_directory,
     process_start_identity,
     program_name_is_on_path, resolve_process_working_directory, send_process_signal,
-    stop_foreground_group, supports_cooperative_stop, wait_for_exit_without_reaping,
+    stop_foreground_group, supports_cooperative_stop, wait_for_exit_without_reaping, watch_process,
 };
 #[cfg(all(unix, test, not(feature = "simulator")))]
 pub(crate) use target::{
@@ -104,6 +104,10 @@ pub(crate) struct PsProcessEntry {
 /// unknown, which is not the same as nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Unobservable;
+
+/// What to run when a watched process exits or runs another program (see
+/// `watch_process`).
+pub(crate) type ProcessEvent = switchy_thread::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// How hard to stop a terminal's foreground job.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -7,6 +7,7 @@ mod probe;
 mod process;
 pub(crate) mod session;
 mod session_sweep;
+mod watch;
 
 use super::ProcessStartIdentity;
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
@@ -17,6 +18,7 @@ pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 pub(crate) use inspection::send_process_signal_command;
 pub(crate) use inspection::{resolve_process_working_directory, send_process_signal};
 pub(crate) use members::foreground_group_members;
+pub(crate) use watch::watch_process;
 #[cfg(any(not(target_os = "macos"), test))]
 pub(crate) use probe::bounded_probe_output;
 pub(crate) use process::{stop_foreground_group, supports_cooperative_stop};

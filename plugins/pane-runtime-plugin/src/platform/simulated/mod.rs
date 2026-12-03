@@ -58,6 +58,12 @@ pub(crate) fn foreground_group_members(
         .collect())
 }
 
+/// The simulated kernel tells nobody about exits or execs: foreground changes
+/// are seen by looking, as on a system without a process watch.
+pub(crate) fn watch_process(_pid: u32, _event: super::ProcessEvent) -> bool {
+    false
+}
+
 /// Block until `pid` (our child) has exited, without reaping it.
 pub(crate) fn wait_for_exit_without_reaping(pid: u32) {
     // Polled on the run's clock: the simulated kernel has no waitid.

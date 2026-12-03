@@ -14155,8 +14155,9 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
         for target in targets {
             // Every pane's request is taken, so output before a refresh does
             // not cause a second look right after it.
-            if target.foreground.take_request() | refresh {
-                observe_foreground(&target, refresh);
+            let reread = target.foreground.take_reread();
+            if target.foreground.take_request() | refresh | reread {
+                observe_foreground(&target, refresh | reread);
             }
         }
         switchy_async::time::sleep(MIN_INTERVAL).await;
@@ -14177,13 +14178,29 @@ fn observe_foreground(target: &ForegroundTarget, refresh: bool) {
         launched: target.launched,
     };
     let previous = target.foreground.current().1;
-    target.foreground.set(crate::foreground::next(
+    let next = crate::foreground::next(
         &previous,
         terminal,
         refresh,
         crate::platform::foreground_group_members,
         foreground_group_commands,
-    ));
+    );
+    // Be told when the job's leader (its group's id) exits or runs another
+    // program, rather than waiting for output or the refresh to show it.
+    if let crate::foreground::Foreground::Job { group, .. } = &next
+        && let Ok(leader) = u32::try_from(*group)
+    {
+        let foreground = Arc::downgrade(&target.foreground);
+        crate::platform::watch_process(
+            leader,
+            Arc::new(move || {
+                if let Some(foreground) = foreground.upgrade() {
+                    foreground.request_reread();
+                }
+            }),
+        );
+    }
+    target.foreground.set(next);
 }
 
 /// How many of a foreground group's processes a job lists.
@@ -15134,8 +15151,8 @@ mod tests {
     }
 
     /// A job the pane's shell runs in its own group is retained as the pane's
-    /// foreground while it runs, even silently, and the pane is back at its
-    /// shell soon after the job ends.
+    /// foreground while it runs, and the pane is back at its shell soon after
+    /// the job ends, though neither prints anything.
     #[cfg(unix)]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shell_job_is_the_panes_foreground_while_it_runs() {
@@ -15146,7 +15163,7 @@ mod tests {
         let shell = root.path().join("job-shell");
         std::fs::write(
             &shell,
-            "#!/bin/sh\nset -m\nsleep 37\necho done\nexec sleep 60\n",
+            "#!/bin/sh\nset -m\nsleep 37\nexec sleep 60\n",
         )
         .unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -15192,9 +15209,10 @@ mod tests {
         let job = |foreground: &Foreground| {
             matches!(foreground, Foreground::Job { commands, .. } if commands == &["sleep 37"])
         };
-        wait_for(job)
+        let started = wait_for(job)
             .await
             .unwrap_or_else(|_| panic!("the job never showed: {:?}", foreground.current()));
+        eprintln!("job start seen after {started:?}");
         let Foreground::Job { group, .. } = foreground.current().1 else {
             unreachable!("the job showed");
         };

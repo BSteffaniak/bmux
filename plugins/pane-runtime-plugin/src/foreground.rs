@@ -6,8 +6,9 @@
 //! (its output, which includes the shell's command and prompt marks), at
 //! most every [`MIN_INTERVAL`], and at least every [`REFRESH_INTERVAL`] for
 //! programs that run silently. A group that stays the same is not read
-//! again until that refresh; a new one is read through the platform's
-//! per-group listing. Readers take the retained state, so a listing never
+//! again until that refresh, or until its leader exits or runs another
+//! program where the platform tells (`watch_process`); a new one is read
+//! through the platform's per-group listing. Readers take the retained state, so a listing never
 //! waits on the operating system and never mistakes a read that failed for a
 //! job that ended: that pane's foreground is [`Foreground::Unknown`].
 
@@ -41,6 +42,8 @@ pub(crate) enum Foreground {
 pub(crate) struct PaneForeground {
     wake: Arc<switchy_async::sync::Notify>,
     requested: AtomicBool,
+    /// The job's leader exited or ran another program: read its group again.
+    reread: AtomicBool,
     record: switchy_thread::sync::Mutex<(u64, Foreground)>,
 }
 
@@ -58,6 +61,7 @@ impl PaneForeground {
         Arc::new(Self {
             wake: wake(),
             requested: AtomicBool::new(true),
+            reread: AtomicBool::new(false),
             record: switchy_thread::sync::Mutex::new((0, Foreground::Shell)),
         })
     }
@@ -67,6 +71,19 @@ impl PaneForeground {
         if !self.requested.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
+    }
+
+    /// The job's leader exited or ran another program: look again, and read
+    /// its group although the group is unchanged.
+    pub(crate) fn request_reread(&self) {
+        self.reread.store(true, Ordering::Release);
+        self.request();
+    }
+
+    /// Whether the job's group should be read again although unchanged;
+    /// clears it.
+    pub(crate) fn take_reread(&self) -> bool {
+        self.reread.swap(false, Ordering::AcqRel)
     }
 
     /// Whether a look was requested since the last one; clears the request.
@@ -280,6 +297,11 @@ mod tests {
         foreground.request();
         assert!(foreground.take_request());
         assert!(!foreground.take_request());
+        assert!(!foreground.take_reread());
+        foreground.request_reread();
+        assert!(foreground.take_request(), "a reread is a request");
+        assert!(foreground.take_reread());
+        assert!(!foreground.take_reread());
 
         let (revision, state) = foreground.current();
         assert_eq!(state, Foreground::Shell);

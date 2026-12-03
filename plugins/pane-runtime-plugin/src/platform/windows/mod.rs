@@ -18,6 +18,11 @@ pub(crate) const fn foreground_group_members(
     Err(super::Unobservable)
 }
 
+/// Windows panes have no foreground group to watch.
+pub(crate) fn watch_process(_pid: u32, _event: super::ProcessEvent) -> bool {
+    false
+}
+
 /// Windows process handles stay valid after exit, so there is no pid to fence.
 pub(crate) const fn wait_for_exit_without_reaping(_pid: u32) {}
 
