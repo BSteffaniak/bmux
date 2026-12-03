@@ -11,7 +11,7 @@ mod watch;
 
 use super::ProcessStartIdentity;
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
-use super::PsProcessEntry;
+use super::ProcessEntry;
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 #[cfg(test)]
@@ -30,7 +30,7 @@ pub(crate) const fn baseline_shell() -> &'static str {
 /// Every process's pid, group, state and command, from `ps`: only where the
 /// kernel offers no per-group listing this target reads.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
+pub(crate) fn process_table() -> Option<Vec<ProcessEntry>> {
     let bytes = bounded_probe_output(
         std::process::Command::new("ps").args(["-A", "-o", "pid=,pgid=,state=,command="]),
         std::time::Duration::from_millis(200),
@@ -45,14 +45,14 @@ pub(crate) fn process_table() -> Option<Vec<PsProcessEntry>> {
 }
 
 #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
-pub(crate) fn parse_ps_process_entry(line: &str) -> Option<PsProcessEntry> {
+pub(crate) fn parse_ps_process_entry(line: &str) -> Option<ProcessEntry> {
     let mut parts = line.split_whitespace();
     let pid = parts.next()?.parse::<u32>().ok()?;
     let process_group = parts.next()?.parse::<i32>().ok()?;
     let state = parts.next()?.to_string();
     let command = parts.collect::<Vec<_>>().join(" ");
 
-    Some(PsProcessEntry {
+    Some(ProcessEntry {
         pid,
         pgid: process_group,
         state,

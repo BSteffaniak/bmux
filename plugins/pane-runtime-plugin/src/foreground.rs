@@ -17,7 +17,7 @@ use std::time::Duration;
 use switchy_thread::sync::Arc;
 use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
-use crate::platform::{PsProcessEntry, Unobservable};
+use crate::platform::{ProcessEntry, Unobservable};
 
 /// The least time between two looks at the panes' foregrounds: output in a
 /// burst asks once per this, not once per chunk.
@@ -133,8 +133,8 @@ pub(crate) fn next(
     previous: &Foreground,
     terminal: Terminal,
     refresh: bool,
-    members: impl FnOnce(i32) -> Result<Vec<PsProcessEntry>, Unobservable>,
-    commands: impl FnOnce(&[PsProcessEntry], i32) -> Vec<String>,
+    members: impl FnOnce(i32) -> Result<Vec<ProcessEntry>, Unobservable>,
+    commands: impl FnOnce(&[ProcessEntry], i32) -> Vec<String>,
 ) -> Foreground {
     let Some(group) = terminal.group.filter(|group| *group > 0) else {
         return Foreground::Unknown;
@@ -165,8 +165,8 @@ pub(crate) fn next(
 mod tests {
     use super::*;
 
-    fn entry(pid: u32, group: i32, command: &str) -> PsProcessEntry {
-        PsProcessEntry {
+    fn entry(pid: u32, group: i32, command: &str) -> ProcessEntry {
+        ProcessEntry {
             pid,
             pgid: group,
             state: "S".into(),
@@ -174,7 +174,7 @@ mod tests {
         }
     }
 
-    fn commands(entries: &[PsProcessEntry], group: i32) -> Vec<String> {
+    fn commands(entries: &[ProcessEntry], group: i32) -> Vec<String> {
         entries
             .iter()
             .filter(|entry| entry.pgid == group)
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn the_shells_own_group_runs_nothing_and_another_group_is_a_job() {
-        let unread = |_| -> Result<Vec<PsProcessEntry>, Unobservable> {
+        let unread = |_| -> Result<Vec<ProcessEntry>, Unobservable> {
             panic!("the shell's group is not read")
         };
         assert_eq!(
@@ -266,7 +266,7 @@ mod tests {
             ),
             Foreground::Unknown
         );
-        let unread = |_| -> Result<Vec<PsProcessEntry>, Unobservable> {
+        let unread = |_| -> Result<Vec<ProcessEntry>, Unobservable> {
             panic!("an unchanged group waits for its refresh")
         };
         assert_eq!(next(&claude, running(20), false, unread, commands), claude);

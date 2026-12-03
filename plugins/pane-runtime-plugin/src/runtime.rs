@@ -22,7 +22,7 @@ pub mod simulation;
 mod startup_capture;
 
 use crate::platform::{
-    ProcessStartIdentity, PsProcessEntry, process_start_identity as process_start_identity_for_pid,
+    ProcessStartIdentity, ProcessEntry, process_start_identity as process_start_identity_for_pid,
     resolve_process_working_directory, send_process_signal,
 };
 
@@ -14053,7 +14053,7 @@ struct ProcessInspectionResult {
 }
 
 fn inspect_process_group_entries_with_resolver<F>(
-    entries: &[PsProcessEntry],
+    entries: &[ProcessEntry],
     process_group_id: i32,
     shell_pid: Option<u32>,
     shell_path: &str,
@@ -14208,7 +14208,7 @@ const MAX_FOREGROUND_COMMANDS: usize = 8;
 
 /// The command lines of process group `group`'s live processes, its leader
 /// first, then by pid.
-fn foreground_group_commands(entries: &[PsProcessEntry], group: i32) -> Vec<String> {
+fn foreground_group_commands(entries: &[ProcessEntry], group: i32) -> Vec<String> {
     let mut members = entries
         .iter()
         .filter(|entry| {
@@ -22560,13 +22560,13 @@ exit 7"#
     #[test]
     fn inspection_fallback_prefers_non_shell_process_for_command() {
         let entries = vec![
-            PsProcessEntry {
+            ProcessEntry {
                 pid: 120,
                 pgid: 88,
                 state: "Ss".to_string(),
                 command: "nu".to_string(),
             },
-            PsProcessEntry {
+            ProcessEntry {
                 pid: 121,
                 pgid: 88,
                 state: "R+".to_string(),
@@ -22780,7 +22780,7 @@ exit 7"#
 
     #[test]
     fn foreground_jobs_list_their_leader_first_and_skip_zombies() {
-        let entry = |pid, pgid, state: &str, command: &str| PsProcessEntry {
+        let entry = |pid, pgid, state: &str, command: &str| ProcessEntry {
             pid,
             pgid,
             state: state.into(),

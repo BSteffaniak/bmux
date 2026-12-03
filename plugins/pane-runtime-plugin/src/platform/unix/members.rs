@@ -1,13 +1,13 @@
 //! The processes of one process group, read from the kernel for that group
 //! only: no process-table subprocess, so a loaded machine slows a reading by
 //! its scheduling, never into a timeout.
-use crate::platform::{PsProcessEntry, Unobservable};
+use crate::platform::{ProcessEntry, Unobservable};
 
 /// Every live process of process group `group`, by its command line as `ps`
 /// shows it. A group that no longer exists has no members; `Unobservable`
 /// when the group cannot be read.
 #[cfg(target_os = "macos")]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<PsProcessEntry>, Unobservable> {
+pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
     Ok(group_pids(group)?
         .into_iter()
         .filter_map(|pid| macos_member(pid, group))
@@ -42,7 +42,7 @@ fn group_pids(group: i32) -> Result<Vec<libc::pid_t>, Unobservable> {
 /// `pid` as a member of `group`: `None` when it has exited (or is a zombie)
 /// or has left the group since it was listed.
 #[cfg(target_os = "macos")]
-fn macos_member(pid: libc::pid_t, group: i32) -> Option<PsProcessEntry> {
+fn macos_member(pid: libc::pid_t, group: i32) -> Option<ProcessEntry> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
     let size = i32::try_from(std::mem::size_of::<libc::proc_bsdshortinfo>()).ok()?;
     // SAFETY: the writable buffer has exactly the advertised record size.
@@ -74,7 +74,7 @@ fn macos_member(pid: libc::pid_t, group: i32) -> Option<PsProcessEntry> {
                 .collect::<Vec<_>>();
             String::from_utf8_lossy(&comm).into_owned()
         });
-    Some(PsProcessEntry {
+    Some(ProcessEntry {
         pid: u32::try_from(pid).ok()?,
         pgid: group,
         state: "S".to_owned(),
@@ -168,7 +168,7 @@ pub(crate) fn procargs_command(record: &[u8]) -> Option<String> {
 /// shows it, from `/proc`. A group that no longer exists has no members;
 /// `Unobservable` when `/proc` cannot be read.
 #[cfg(target_os = "linux")]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<PsProcessEntry>, Unobservable> {
+pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
     let entries = std::fs::read_dir("/proc").map_err(|_| Unobservable)?;
     let mut members = Vec::new();
     for entry in entries.flatten() {
@@ -193,7 +193,7 @@ pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<PsProcessEntry>
             .ok()
             .and_then(|bytes| cmdline_command(&bytes))
             .unwrap_or_else(|| format!("[{name}]"));
-        members.push(PsProcessEntry {
+        members.push(ProcessEntry {
             pid,
             pgid: group,
             state: state.to_string(),
@@ -231,7 +231,7 @@ pub(crate) fn cmdline_command(bytes: &[u8]) -> Option<String> {
 /// Every live process of process group `group`, from `ps`, where the kernel
 /// offers no per-group listing this target reads.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<PsProcessEntry>, Unobservable> {
+pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
     Ok(super::process_table()
         .ok_or(Unobservable)?
         .into_iter()

@@ -14,8 +14,12 @@ bmux agents status --json
 
 ## Which program is an agent
 
-Every second or so the plugin lists each pane's foreground job: the processes
-in its terminal's foreground process group. A job is an agent when one of its
+The pane runtime keeps each pane's foreground job: the processes in its
+terminal's foreground process group, read from the kernel for that group alone
+(no `ps`), looked at again whenever the pane prints, when the job's leader exits
+or runs another program, and at least every second. The plugin reads those jobs
+whenever one changes. A pane whose job cannot be observed keeps its agent as it
+was. A job is an agent when one of its
 programs is named by an agent's rule file (its `id` or `aliases`), when a
 runtime runs one (`node …/@anthropic-ai/claude-code/cli.js`, `npx
 @openai/codex`, `uv run aider`), or when it is in `agents` or `aliases`

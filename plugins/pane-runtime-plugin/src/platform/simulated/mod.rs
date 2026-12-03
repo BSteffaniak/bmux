@@ -4,7 +4,7 @@
 mod process;
 pub(crate) mod session;
 
-use super::{ProcessStartIdentity, PsProcessEntry};
+use super::{ProcessStartIdentity, ProcessEntry};
 use std::path::Path;
 use std::time::Duration;
 use switchy_pty::simulator::{self, ProcessState};
@@ -38,7 +38,7 @@ pub(crate) fn program_name_is_on_path(program: &str) -> bool {
 /// run's personality lists them (Windows has no groups to list).
 pub(crate) fn foreground_group_members(
     group: i32,
-) -> Result<Vec<PsProcessEntry>, super::Unobservable> {
+) -> Result<Vec<ProcessEntry>, super::Unobservable> {
     if windows() {
         return Err(super::Unobservable);
     }
@@ -48,7 +48,7 @@ pub(crate) fn foreground_group_members(
         .into_iter()
         .filter(|process| process.group == group && process.state == ProcessState::Running)
         .filter_map(|process| {
-            Some(PsProcessEntry {
+            Some(ProcessEntry {
                 pid: process.pid,
                 pgid: i32::try_from(process.group).ok()?,
                 state: "S".to_owned(),

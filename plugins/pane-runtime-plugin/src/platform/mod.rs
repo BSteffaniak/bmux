@@ -90,9 +90,10 @@ pub(crate) enum RecordRecovery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProcessStartIdentity(pub(crate) u64, pub(crate) u64);
 
-/// One process in the process table.
+/// One process, as `ps` shows it: a process group's member, or a row of the
+/// process table where a target still reads one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PsProcessEntry {
+pub(crate) struct ProcessEntry {
     pub(crate) pid: u32,
     pub(crate) pgid: i32,
     /// Its state as `ps` spells it (`Z` for a zombie).

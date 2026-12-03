@@ -2,7 +2,7 @@
 mod process;
 pub(crate) mod session;
 
-use super::{ProcessStartIdentity, PsProcessEntry};
+use super::{ProcessStartIdentity, ProcessEntry};
 
 pub(crate) use super::native::{path_is_usable_program, program_name_is_on_path};
 pub(crate) use process::{send_process_signal, stop_foreground_group, supports_cooperative_stop};
@@ -14,7 +14,7 @@ pub(crate) const fn baseline_shell() -> &'static str {
 /// Windows has no process groups: a pane's foreground job is never observed.
 pub(crate) const fn foreground_group_members(
     _group: i32,
-) -> Result<Vec<PsProcessEntry>, super::Unobservable> {
+) -> Result<Vec<ProcessEntry>, super::Unobservable> {
     Err(super::Unobservable)
 }
 

@@ -25,6 +25,26 @@ status lost.
 
 Processes that leave the pane's session on purpose (`setsid`) are never touched.
 
+## What runs in a pane
+
+The pane runtime keeps, for every pane, what runs in its terminal's foreground:
+the pane's shell, a job (the command lines of the terminal's foreground process
+group, its leader first), or unknown. `bmux.agents` names agents from it.
+
+Nothing is polled per listing. The terminal's foreground group is asked for
+(one `tcgetpgrp`) when the pane prints, at most every 100ms, and for every pane
+once a second, which catches programs that run silently. A group that stays the
+same is not read again until that once-a-second refresh, or until its leader
+exits or runs another program: bmux watches the leader with kqueue on macOS
+(exit and exec) and a pidfd on Linux (exit). A new group is read from the kernel
+for that group alone: `proc_listpgrppids` and the arguments `ps` shows on macOS,
+`/proc` on Linux. Other Unix systems read `ps`.
+
+A pane whose terminal or group cannot be read is listed as unknown, never as
+running nothing, so a loaded machine delays what bmux sees without ever ending a
+job that still runs. Windows panes have no foreground group and are always
+unknown.
+
 ## Configuration
 
 ```toml
