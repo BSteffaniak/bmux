@@ -7,6 +7,7 @@ plugin bmux.connections version 1;
 capability CONNECTIONS_READ = bmux.connections.read;
 capability CONNECTIONS_INVOKE = bmux.connections.invoke;
 capability CONNECTIONS_HOSTING = bmux.connections.hosting;
+capability CONNECTIONS_FORWARD = bmux.connections.forward;
 
 interface connection-types {
     enum service-invoke-kind {
@@ -288,6 +289,46 @@ interface peer-trust-state {
     query transport-identity() -> peer-trust-types.transport-identity;
 }
 
+// What the target name of a forwarded stream means on this host. A paired
+// device names a target on each stream it opens on `bmux/forward/1`; the
+// connections plugin asks this interface once per stream, then copies the
+// stream's bytes to the address it answers. A plugin that names targets (an
+// app's port, say) provides it; without a provider, every target is not
+// found. Only the host resolves targets, so no remote stream reaches it.
+@capability(CONNECTIONS_FORWARD)
+@access(owner-local)
+interface forward-targets {
+    enum device-role {
+        full,
+        view-only,
+    }
+
+    // The active paired device that opened the stream.
+    record forward-device {
+        principal: uuid,
+        // The device's public key.
+        key: string,
+        // Untrusted display name chosen at approval.
+        name: string,
+        // The role last granted to the device on this host.
+        role: device-role,
+    }
+
+    variant forward-target {
+        // A TCP service at `address` (`ip:port`), connected to from the host.
+        tcp { address: string },
+    }
+
+    variant forward-refusal {
+        not-found,
+        forbidden,
+        unavailable { reason: string },
+    }
+
+    query resolve(device: forward-device, target: string)
+        -> result<forward-target, forward-refusal>;
+}
+
 /// What `bmux.connections` provides to and requires from the host and other plugins.
 world connections {
     provide connections-commands;
@@ -301,6 +342,7 @@ world connections {
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;
+    require optional forward-targets;
 
     provide feature bmux.connections;
 }

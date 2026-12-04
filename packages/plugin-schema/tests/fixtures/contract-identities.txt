@@ -73,6 +73,7 @@ plugins/connections-plugin-api/bpdl/connections-plugin.bpdl pairing-client-comma
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-types b906ac1a4bbbacc724bbac2e5967263649e536c7009ec8e010606845404cd264
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-commands b902cc0e8c80f6ec99d20bdd30dc63e49bbb78aeb04d4a62278ebed8fcc9067f
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-state 4b661ba39329ea66f9665858187e83e1313bff4dccffb95407068897f0aedbe3
+plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-targets 8c153ffadf8a34df974d9e9779fa3cbfcdad0ada2a74a8b52da5f6ca5f53c5c3
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-spawn-v1 93e07110bc168c8840f70f0fc23c711c50fa05185c659a185146482bdab3e85c
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-visits-v1 c7c2d63a52098d0b822c8764b3d46de40d8059d45344d208b166992ad3b834ed
 plugins/contexts-plugin-api/bpdl/contexts-plugin.bpdl contexts-state fc54b83c834e4dd5c1dc342aa68e13e32138167f9759d1ad03777b4c67787a1a

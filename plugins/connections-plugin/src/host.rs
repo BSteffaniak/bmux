@@ -145,6 +145,7 @@ pub struct Host {
     hosting: Mutex<Option<Hosting>>,
     warning: Mutex<Option<String>>,
     ingress: Mutex<Option<StreamIngressHandle>>,
+    forward: Mutex<Option<Arc<dyn bmux_remote_transport::transport::forward::Resolver>>>,
 }
 
 impl Host {
@@ -157,11 +158,21 @@ impl Host {
             hosting: Mutex::new(None),
             warning: Mutex::new(None),
             ingress: Mutex::new(None),
+            forward: Mutex::new(None),
         })
     }
 
     pub fn set_ingress(&self, ingress: Option<StreamIngressHandle>) {
         *lock(&self.ingress) = ingress;
+    }
+
+    /// What forward targets mean on this host. Applies from the next start:
+    /// hosting offers `bmux/forward/1` only with a resolver.
+    pub fn set_forward(
+        &self,
+        resolver: Option<Arc<dyn bmux_remote_transport::transport::forward::Resolver>>,
+    ) {
+        *lock(&self.forward) = resolver;
     }
 
     fn source(&self, preference: Option<bool>) -> &'static str {
@@ -233,6 +244,7 @@ impl Host {
             ingress,
             host_key: self.key.public(),
             refusals: Arc::default(),
+            forward: lock(&self.forward).clone(),
         };
         let listener = wait(Listener::start(builder, context))??;
         *hosting = Some(Hosting {

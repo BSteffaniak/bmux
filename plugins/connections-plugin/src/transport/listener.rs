@@ -4,9 +4,12 @@
 //! any bmux bytes are read. The device is the connection's endpoint key on
 //! `bmux/session/1`, and the key vouching for it on `bmux/session/2` (see
 //! [`super::delegation`]). `bmux/pair/1` is served only while a pairing
-//! session is open.
+//! session is open. `bmux/forward/1` is served when the host can resolve
+//! forward targets: its streams go to the resolver's targets, not to the
+//! server (see [`bmux_remote_transport::transport::forward`]).
 use super::{
-    PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, path_of, paths_of,
+    FORWARD_ALPN, PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, close, delegation, path_of,
+    paths_of,
 };
 use crate::audit::{Event as AuditEvent, Kind as AuditKind, RefusalLimiter};
 use crate::pairing::protocol::{self, DeviceMessage, HostMessage, Refusal};
@@ -16,6 +19,7 @@ use bmux_error::{Context, Result};
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngressError, StreamIngressHandle, StreamRevocation,
 };
+use bmux_remote_transport::transport::forward;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,6 +45,9 @@ const MAX_STREAMS_PER_CONNECTION: u32 = 32;
 /// connection limit is shared with local clients, so remote streams never
 /// take all of it: past this, a new remote stream is reset.
 pub const MAX_REMOTE_STREAMS: usize = 40;
+/// Forwarded streams joined at once, every device together. Each holds a
+/// socket to its target; browsers open several per page.
+pub const MAX_FORWARD_STREAMS: usize = 256;
 /// Bytes a peer may have unread in flight to the host on one connection.
 const RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
@@ -85,6 +92,9 @@ pub struct ListenerContext {
     pub host_key: iroh::PublicKey,
     /// Bounds refusals written to the audit log.
     pub refusals: Arc<RefusalLimiter>,
+    /// What forward targets mean on this host; `bmux/forward/1` is offered
+    /// only when set.
+    pub forward: Option<Arc<dyn forward::Resolver>>,
 }
 
 /// Append `event` to the audit log off the runtime workers (a redb commit).
@@ -104,9 +114,17 @@ struct LiveConnection {
     since: Instant,
 }
 
-/// The session ALPNs a host accepts, newest first.
-fn session_alpns() -> Vec<Vec<u8>> {
-    vec![SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()]
+/// The ALPNs a host accepts: the session ones, newest first, then forwarding
+/// when the host resolves targets and pairing while a session is open.
+fn alpns(forwarding: bool, pairing: bool) -> Vec<Vec<u8>> {
+    let mut alpns = vec![SESSION_V2_ALPN.to_vec(), SESSION_ALPN.to_vec()];
+    if forwarding {
+        alpns.push(FORWARD_ALPN.to_vec());
+    }
+    if pairing {
+        alpns.push(PAIR_ALPN.to_vec());
+    }
+    alpns
 }
 
 /// Live session connections by connection id.
@@ -193,6 +211,7 @@ impl LiveRegistry {
 
 pub struct Listener {
     endpoint: iroh::Endpoint,
+    forwarding: bool,
     live: Arc<LiveRegistry>,
     stop: tokio::sync::watch::Sender<bool>,
     tasks: Option<bmux_plugin_sdk::rt::JoinHandle<()>>,
@@ -201,8 +220,9 @@ pub struct Listener {
 impl Listener {
     /// Bind and start accepting. `builder` carries the host key.
     pub async fn start(builder: iroh::endpoint::Builder, context: ListenerContext) -> Result<Self> {
+        let forwarding = context.forward.is_some();
         let endpoint = builder
-            .alpns(session_alpns())
+            .alpns(alpns(forwarding, false))
             .transport_config(host_transport())
             .bind()
             .await
@@ -216,6 +236,7 @@ impl Listener {
         );
         Ok(Self {
             endpoint,
+            forwarding,
             live,
             stop,
             tasks: Some(tasks),
@@ -232,11 +253,7 @@ impl Listener {
 
     /// Accept `bmux/pair/1` only while a pairing session is open.
     pub fn set_pairing(&self, open: bool) {
-        let mut alpns = session_alpns();
-        if open {
-            alpns.push(PAIR_ALPN.to_vec());
-        }
-        self.endpoint.set_alpns(alpns);
+        self.endpoint.set_alpns(alpns(self.forwarding, open));
     }
 
     /// Close every connection and the endpoint.
@@ -375,8 +392,10 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for CountedStream<S
 #[derive(Clone)]
 struct Limits {
     pairing: Arc<tokio::sync::Semaphore>,
+    /// Live connections, session and forward together.
     sessions: Arc<tokio::sync::Semaphore>,
     streams: Arc<tokio::sync::Semaphore>,
+    forwards: Arc<tokio::sync::Semaphore>,
 }
 
 async fn run(
@@ -390,6 +409,7 @@ async fn run(
         pairing: Arc::new(tokio::sync::Semaphore::new(MAX_PAIRING_CONNECTIONS)),
         sessions: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
         streams: Arc::new(tokio::sync::Semaphore::new(MAX_REMOTE_STREAMS)),
+        forwards: Arc::new(tokio::sync::Semaphore::new(MAX_FORWARD_STREAMS)),
     };
     let handshakes = Arc::new(Handshakes::default());
     let mut connections = JoinSet::new();
@@ -467,6 +487,34 @@ async fn accept(
             &context,
             &live,
             &limits.streams,
+            stopped,
+        )
+        .await;
+    } else if alpn == FORWARD_ALPN
+        && let Some(resolver) = context.forward.clone()
+    {
+        // Admitted like `bmux/session/2`: the device vouches for this
+        // connection's endpoint key, read while a handshake slot is held.
+        let admission = match delegation::receive(&connection, &context.host_key).await {
+            Ok(admission) => admission,
+            Err(error) => {
+                switchy_log::debug!(error = %format!("{error:#}"), "connections.forward.delegation_refused");
+                connection.close(close::NOT_PAIRED.into(), b"invalid session delegation");
+                return Ok(());
+            }
+        };
+        drop(handshake);
+        let Ok(_slot) = limits.sessions.try_acquire() else {
+            connection.close(close::BUSY.into(), b"too many connections");
+            return Ok(());
+        };
+        serve_forward(
+            connection,
+            admission,
+            &context,
+            resolver,
+            &live,
+            &limits.forwards,
             stopped,
         )
         .await;
@@ -632,6 +680,71 @@ async fn serve_session(
         &context.trust,
         audited(AuditKind::Disconnected)
             .detail(format!("{reason} after {}s", since.elapsed().as_secs())),
+    );
+}
+
+/// Serve a forward connection from `device` (the device that vouched for
+/// it, told on `answer` once admitted): each stream goes to the target the
+/// resolver names, until the connection closes, the device is revoked, or
+/// hosting stops.
+async fn serve_forward(
+    connection: iroh::endpoint::Connection,
+    (device, answer): (iroh::PublicKey, iroh::endpoint::SendStream),
+    context: &ListenerContext,
+    resolver: Arc<dyn forward::Resolver>,
+    live: &Arc<LiveRegistry>,
+    forwards: &Arc<tokio::sync::Semaphore>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) {
+    let device_key = device.to_string();
+    let (Some(principal), Some(device)) = (
+        context.trust.active_principal(&device_key),
+        context.trust.get(&device_key),
+    ) else {
+        refuse(&connection, context, &device_key);
+        return;
+    };
+    delegation::admit(answer).await;
+    let connection_id = Uuid::new_v4();
+    // Forwarded streams never reach the server, so nothing holds this
+    // binding; its revocation only marks the connection revoked.
+    let (_binding, revocation) = StreamAdmissionBinding::new(principal, connection_id);
+    let since = Instant::now();
+    audit(
+        &context.trust,
+        AuditEvent::new(AuditKind::Connected)
+            .device(&device)
+            .detail(format!("forwarding, via {}", path_of(&connection).0)),
+    );
+    live.lock().insert(
+        connection_id,
+        LiveConnection {
+            device_key: device_key.clone(),
+            device_name: device.name.clone(),
+            connection: connection.clone(),
+            revocation,
+            since,
+        },
+    );
+    // A revocation between the check and registration must not be missed.
+    if context.trust.active_principal(&device_key) != Some(principal) {
+        live.revoke_device(&device_key, close::REVOKED, b"device revoked");
+    }
+    let audited = AuditEvent::new(AuditKind::Disconnected).device(&device);
+    tokio::select! {
+        () = forward::serve(connection.clone(), device, resolver, Arc::clone(forwards)) => {}
+        _ = stopped.changed() => {}
+    }
+    live.lock().remove(&connection_id);
+    if connection.close_reason().is_none() {
+        connection.close(close::STOPPING.into(), b"closed");
+    }
+    audit(
+        &context.trust,
+        audited.detail(format!(
+            "forwarding ended after {}s",
+            since.elapsed().as_secs()
+        )),
     );
 }
 

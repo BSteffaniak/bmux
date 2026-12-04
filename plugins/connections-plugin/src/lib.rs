@@ -23,6 +23,7 @@ pub mod declaration {
 mod cli;
 mod config;
 mod connector;
+mod forward;
 mod host;
 mod invoke;
 pub mod paired_hosts;
@@ -37,7 +38,7 @@ use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, storage
 
 pub use cli::kiosk::KioskAttachPort;
 
-use bmux_plugin_sdk::author::{Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::author::{Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use std::sync::{Arc, RwLock};
 
@@ -59,6 +60,8 @@ pub struct ClientHost {
 pub struct ConnectionsInstance {
     client: Option<ClientHost>,
     host: RwLock<Option<Arc<host::Host>>>,
+    /// The activation's host services, for calls made from the listener.
+    services: RwLock<Option<PluginHostServices>>,
 }
 
 impl ConnectionsInstance {
@@ -66,6 +69,7 @@ impl ConnectionsInstance {
         Self {
             client,
             host: RwLock::new(None),
+            services: RwLock::new(None),
         }
     }
 
@@ -90,6 +94,15 @@ impl ConnectionsInstance {
         .map_err(|error| {
             PluginCommandError::failed(format!("remote host key unavailable: {error:#}"))
         })?;
+        let services = self
+            .services
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        host.set_forward(services.map(|host| {
+            Arc::new(forward::Targets { host })
+                as Arc<dyn bmux_remote_transport::transport::forward::Resolver>
+        }));
         let states = bmux_plugin::activation_state_registry(context);
         host.set_ingress(
             bmux_plugin::stream_admission::StreamIngressHandle::from_host_registry(&states),
@@ -164,6 +177,7 @@ impl Plugin for ConnectionsInstance {
     fn declare(d: &mut Declarations<Self>) {
         // Activation and services stay synchronous: their permission and
         // invocation-origin host calls must run inside the callback entry.
+        d.require::<declaration::requires::forward_targets::v1::Client>();
         d.blocking_activate(|instance, context, _| instance.activate(context));
         for command in [
             "connect",
@@ -192,6 +206,25 @@ impl Plugin for ConnectionsInstance {
             |instance, context| service::invoke(instance.host().as_deref(), context),
             None,
         );
+    }
+
+    /// Keep the activation's host services for the listener's onward calls
+    /// (forward targets); the synchronous activation then starts hosting.
+    fn activate(
+        &self,
+        cx: &mut Activation,
+    ) -> impl std::future::Future<Output = Result<(), PluginCommandError>> + Send {
+        let kept = if self.client.is_none() {
+            cx.host().map(|host| {
+                *self
+                    .services
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(host);
+            })
+        } else {
+            Ok(())
+        };
+        std::future::ready(kept)
     }
 
     async fn deactivate(&self, _cx: &mut Deactivation) -> Result<(), PluginCommandError> {

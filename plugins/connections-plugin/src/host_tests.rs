@@ -10,7 +10,9 @@ use bmux_ipc::transport::ErasedIpcStream;
 use bmux_plugin::stream_admission::{
     StreamAdmissionBinding, StreamIngress, StreamIngressError, StreamIngressHandle,
 };
+use bmux_remote_transport::transport::forward::{Refusal, Resolution, Resolver, Target};
 use std::sync::atomic::Ordering;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type Accepted = (ErasedIpcStream, Arc<StreamAdmissionBinding>);
 
@@ -59,8 +61,14 @@ fn settings() -> RemoteSettings {
 }
 
 fn hosting() -> Fixture {
+    hosting_with(None)
+}
+
+/// A hosting fixture that resolves forward targets with `forward`.
+fn hosting_with(forward: Option<Arc<dyn Resolver>>) -> Fixture {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let host = Host::new(root.path(), settings()).unwrap();
+    host.set_forward(forward);
     let (sender, accepted) = tokio::sync::mpsc::unbounded_channel();
     host.set_ingress(Some(StreamIngressHandle::new(Arc::new(FakeIngress(
         sender,
@@ -729,4 +737,93 @@ async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
     assert_eq!(identity.host_key, own);
     assert_ne!(identity.device_key, identity.host_key);
     assert_ne!(identity.addrs, Vec::<std::net::SocketAddr>::new());
+}
+
+/// `echo` is a TCP echo service on the host; nothing else exists.
+struct EchoTarget(std::net::SocketAddr);
+
+impl Resolver for EchoTarget {
+    fn resolve<'a>(&'a self, device: &'a crate::trust::Device, target: &'a str) -> Resolution<'a> {
+        Box::pin(async move {
+            // The name the owner approved, not the one the device sent.
+            assert_eq!(device.name, "laptop");
+            if target == "echo" {
+                Ok(Target::Tcp(self.0))
+            } else {
+                Err(Refusal::NotFound)
+            }
+        })
+    }
+}
+
+async fn echo_service() -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = socket.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    address
+}
+
+/// A paired device reaches a host target over `bmux/forward/1` through the
+/// real listener; revoking the device ends its forwarded streams, and the
+/// host refuses its next forward connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
+    let mut fixture = hosting_with(Some(Arc::new(EchoTarget(echo_service().await))));
+    let manager = device();
+    pair_device(&fixture, &manager, true).await.unwrap();
+    let route = route(&fixture);
+    let mut stream = manager
+        .open_forward(&route, "echo", Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    stream.write_all(b"ping").await.unwrap();
+    let mut echoed = [0; 4];
+    stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"ping");
+    assert_eq!(
+        manager
+            .open_forward(&route, "nothing", Duration::from_secs(10))
+            .await
+            .unwrap()
+            .err(),
+        Some(Refusal::NotFound)
+    );
+    // Forwarded streams never reach the server.
+    assert!(fixture.accepted.try_recv().is_err());
+
+    fixture.host.revoke("laptop", &fixture.grants).unwrap();
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest))
+        .await
+        .expect("a revoked device's stream ends");
+    assert!(ended.is_err() || rest.is_empty());
+    let refused = manager
+        .open_forward(&route, "echo", Duration::from_secs(10))
+        .await
+        .unwrap_err();
+    assert!(format!("{refused:#}").contains("revoked"), "{refused:#}");
+}
+
+/// A host that resolves no forward targets does not offer `bmux/forward/1`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_without_forward_targets_refuses_forwarding() {
+    let fixture = hosting();
+    let manager = device();
+    pair_device(&fixture, &manager, true).await.unwrap();
+    let error = manager
+        .open_forward(&route(&fixture), "echo", Duration::from_secs(10))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("does not forward streams"),
+        "{error:#}"
+    );
 }

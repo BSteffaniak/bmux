@@ -4,8 +4,8 @@
 pub mod listener;
 
 pub use bmux_remote_transport::transport::{
-    PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, builder, close, delegation, describe_paths,
-    endpoint_addr, manager, path_of, paths_of,
+    FORWARD_ALPN, PAIR_ALPN, PathInfo, SESSION_ALPN, SESSION_V2_ALPN, builder, close, delegation,
+    describe_paths, endpoint_addr, manager, path_of, paths_of,
 };
 
 use bmux_error::Result;
