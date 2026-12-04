@@ -49,7 +49,8 @@ pub mod worker_runtime;
 pub(crate) mod workspace;
 pub(crate) mod workspace_service;
 
-use bmux_plugin_sdk::author::{Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::definition::ComponentRole;
 pub(crate) use commands::*;
 pub(crate) use events::*;
 pub(crate) use membership::*;
@@ -131,6 +132,12 @@ pub struct ClusterPlugin {
     activation_caller: std::sync::RwLock<Option<Arc<bmux_plugin::TypedServiceCaller>>>,
     /// This instance's gateway breaker, cooldown and history state.
     gateway: Arc<gateway::GatewayRuntime>,
+    /// The prompt and action ports a frontend host supplied this instance's
+    /// activation: the prompt failure policy asks through them.
+    frontend: bmux_plugin::activation_ports::ActivationPorts,
+    /// Whether this is a frontend instance: it binds the ports and hosts no
+    /// node identity or consensus runtime.
+    is_frontend: std::sync::atomic::AtomicBool,
     /// The worker registry, observing executions for connections (`cluster-worker-stream`), set
     /// when the typed services register.
     observer: std::sync::RwLock<Option<Arc<dyn worker_runtime::ExecutionObserver>>>,
@@ -476,8 +483,19 @@ async fn reconcile_member_trust(
 /// (gateway routing, then the command) off the async executor, since command
 /// bodies drive the host runtime with blocking typed calls.
 macro_rules! cluster_commands {
-    ($($method:ident),* $(,)?) => {
+    (prompting: [$($prompting:ident),* $(,)?]; $($method:ident),* $(,)?) => {
         impl declaration::Commands for ClusterPlugin {
+            $(
+                // The launch commands whose prompt failure policy awaits an
+                // answer: async bodies (see `run_prompting_command`).
+                async fn $prompting(
+                    &self,
+                    cx: &bmux_plugin_sdk::author::Call,
+                    context: NativeCommandContext,
+                ) -> bmux_plugin_sdk::author::Result<i32> {
+                    self.run_prompting_command(cx, context).await
+                }
+            )*
             $(
                 // `Commands` methods are async by signature; the router is
                 // synchronous and runs in place.
@@ -495,6 +513,7 @@ macro_rules! cluster_commands {
 }
 
 cluster_commands!(
+    prompting: [cluster_up, cluster_pane_retry];
     cluster_init,
     cluster_enrollment_token_create,
     cluster_enrollment_list,
@@ -509,7 +528,6 @@ cluster_commands!(
     cluster_workspace_attach,
     cluster_leave,
     cluster_members,
-    cluster_up,
     cluster_status,
     cluster_gateway_reset,
     cluster_doctor,
@@ -524,10 +542,41 @@ cluster_commands!(
     cluster_gateway_why,
     cluster_pane_new,
     cluster_pane_move,
-    cluster_pane_retry,
 );
 
 impl Plugin for ClusterPlugin {
+    /// Bind the prompt and action ports a frontend host supplied. A frontend
+    /// instance does nothing else; a backend instance without ports (the
+    /// server, a CLI process) asks no one and runs as before.
+    fn activate(
+        &self,
+        cx: &mut Activation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        let frontend = cx.lifecycle().scope.role == ComponentRole::Frontend;
+        let bound = match self.frontend.activate(cx.lifecycle()) {
+            Ok(()) if frontend => {
+                self.is_frontend
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+            Err(error) if frontend => Err(error),
+            Ok(()) | Err(_) => Ok(()),
+        };
+        std::future::ready(bound)
+    }
+
+    /// The host aborted this activation's tasks before this hook.
+    fn deactivate(
+        &self,
+        cx: &mut Deactivation,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        std::future::ready(
+            self.frontend
+                .close(cx.lifecycle())
+                .and_then(|()| self.frontend.drained(cx.lifecycle())),
+        )
+    }
+
     fn declare(d: &mut Declarations<Self>) {
         d.blocking_activate(Self::activate_with_async)
             .blocking_deactivate(Self::deactivate)
@@ -583,11 +632,18 @@ impl ClusterPlugin {
         Ok(())
     }
 
+    fn frontend_only(&self) -> bool {
+        self.is_frontend.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn activate_with_async(
         &self,
         context: &NativeLifecycleContext,
         async_handle: Option<bmux_plugin_sdk::HostAsyncHandle>,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         self.activate(&context.clone(), None)?;
         let Some(async_handle) = async_handle else {
             return Ok(());
@@ -617,6 +673,9 @@ impl ClusterPlugin {
         &self,
         _context: &bmux_plugin_sdk::NativeLifecycleContext,
     ) -> std::result::Result<(), PluginCommandError> {
+        if self.frontend_only() {
+            return Ok(());
+        }
         *slot_mut(&self.activation_caller)? = None;
         if let Some(identity) = self.node_identity().as_ref() {
             let node_id = *identity.node_id();
@@ -906,11 +965,40 @@ impl ClusterPlugin {
             "cluster-status" => run_cluster_status(context).map_err(PluginCommandError::from),
             "cluster-doctor" => run_cluster_doctor(context).map_err(PluginCommandError::from),
             "cluster-events" => run_cluster_events(context).map_err(PluginCommandError::from),
-            "cluster-up" => run_cluster_up(context).map_err(PluginCommandError::from),
             "cluster-pane-new" => run_cluster_pane_new(context).map_err(PluginCommandError::from),
-            "cluster-pane-move" => run_cluster_pane_move(context).map_err(PluginCommandError::from),
-            "cluster-pane-retry" => run_cluster_pane_retry(context).map_err(PluginCommandError::from)
+            "cluster-pane-move" => run_cluster_pane_move(context).map_err(PluginCommandError::from)
         })
+    }
+
+    /// `cluster-up` and `cluster-pane-retry`, whose prompt failure policy
+    /// waits for a person through this activation's prompt port. Without one
+    /// that policy aborts.
+    async fn run_prompting_command(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        durable_storage::configure(&context.connection.data_dir)
+            .map_err(PluginCommandError::failed)?;
+        let routed = gateway::run_command(
+            &self.gateway,
+            &context,
+            "bmux.cluster",
+            &context.command,
+            &context.arguments,
+        )
+        .await
+        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+        if let Some(code) = routed {
+            return Ok(i32::from(code));
+        }
+        let prompts = self.frontend.ports().ok().map(|(prompts, _)| prompts);
+        let result = if context.command == "cluster-up" {
+            run_cluster_up(&context, prompts.as_ref()).await
+        } else {
+            run_cluster_pane_retry(&context, prompts.as_ref()).await
+        };
+        result.map_err(PluginCommandError::from)
     }
 
     /// Serve one wire invocation. The worker's pane-runtime calls made while
@@ -974,8 +1062,9 @@ fn route_cluster_services(context: &NativeServiceContext) -> ServiceResponse {
         "cluster-command/v1", "up" => |req: ClusterCommandUpRequest, ctx| {
             let inventory = load_cluster_inventory_for_context(ctx, &ctx.connection.config_dir, ctx.settings.clone())
                 .map_err(|error| ServiceResponse::error("up_failed", error))?;
-            let result = execute_cluster_up(
+            let result = settle(execute_cluster_up(
                 ctx,
+                None,
                 &inventory,
                 ClusterUpArgs {
                     cluster: req.cluster,
@@ -983,7 +1072,7 @@ fn route_cluster_services(context: &NativeServiceContext) -> ServiceResponse {
                     on_failure: RetryFailurePolicy::Continue,
                     retries: 0,
                 },
-            )
+            ))
             .map_err(|error| ServiceResponse::error("up_failed", error))?;
             Ok(ClusterCommandUpResponse {
                 session_id: result.session_id,
@@ -991,35 +1080,35 @@ fn route_cluster_services(context: &NativeServiceContext) -> ServiceResponse {
             })
         },
         "cluster-command/v1", "pane_new" => |req: ClusterCommandPaneNewRequest, ctx| {
-            let result = execute_cluster_pane_new(
+            let result = settle(execute_cluster_pane_new(
                 ctx,
                 ClusterPaneNewArgs {
                     host: req.host,
                     name: req.name,
                 },
-            )
+            ))
             .map_err(|error| ServiceResponse::error("pane_new_failed", error))?;
             Ok(result)
         },
         "cluster-command/v1", "pane_retry" => |req: ClusterCommandPaneRetryRequest, ctx| {
             let pane = parse_pane_retry_ref(req.pane.unwrap_or_else(|| "active".to_string()));
-            let result = execute_cluster_pane_retry(ctx, &ClusterPaneRetryArgs {
+            let result = settle(execute_cluster_pane_retry(ctx, None, &ClusterPaneRetryArgs {
                 pane,
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
-            })
+            }))
                 .map_err(|error| ServiceResponse::error("pane_retry_failed", error))?;
             Ok(result)
         },
         "cluster-command/v1", "pane_move" => |req: ClusterCommandPaneMoveRequest, ctx| {
             let pane = parse_pane_retry_ref(req.pane.unwrap_or_else(|| "active".to_string()));
-            let result = execute_cluster_pane_move(
+            let result = settle(execute_cluster_pane_move(
                 ctx,
                 ClusterPaneMoveArgs {
                     pane,
                     host: req.host,
                 },
-            )
+            ))
             .map_err(|error| ServiceResponse::error("pane_move_failed", error))?;
             Ok(result)
         },
@@ -3907,8 +3996,9 @@ mod tests {
             )]),
             saved_hosts: BTreeSet::from(["db-a".to_string(), "db-b".to_string()]),
         };
-        let result = execute_cluster_up(
+        let result = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -3916,7 +4006,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        )
+        ))
         .expect("cluster up should complete with partial start");
 
         let ready = result
@@ -3976,8 +4066,9 @@ mod tests {
             ]),
         };
 
-        let result = execute_cluster_up(
+        let result = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -3985,7 +4076,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        )
+        ))
         .expect("continue policy should allow partial launch");
 
         let precheck_failed = result
@@ -4055,8 +4146,9 @@ mod tests {
             ]),
         };
 
-        let error = execute_cluster_up(
+        let error = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4064,7 +4156,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect_err("abort policy should stop cluster-up on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4090,8 +4182,9 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-launch-fail".to_string(), "db-ok".to_string()]),
         };
 
-        let error = execute_cluster_up(
+        let error = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4099,7 +4192,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Prompt,
                 retries: 0,
             },
-        )
+        ))
         .expect_err("prompt policy should abort when prompt runtime is unavailable");
         assert!(error.contains("pane launch failed"));
 
@@ -4111,6 +4204,63 @@ mod tests {
             panes.is_empty(),
             "prompt fallback abort should stop before launching db-ok"
         );
+    }
+
+    #[tokio::test]
+    async fn execute_cluster_up_prompt_policy_asks_through_the_activations_port() {
+        use bmux_plugin::prompt::{PromptPort, PromptResponse, PromptValue};
+        use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+        let runtime = FakeRuntime::default();
+        runtime.set_health("db-launch-fail", true);
+        runtime.set_health("db-ok", true);
+        runtime.fail_launch_for("db-launch-fail");
+        let inventory = ClusterInventory {
+            clusters: BTreeMap::from([(
+                "prod".to_string(),
+                vec!["db-launch-fail".to_string(), "db-ok".to_string()],
+            )]),
+            saved_hosts: BTreeSet::from(["db-launch-fail".to_string(), "db-ok".to_string()]),
+        };
+        let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+        let owner = instance
+            .begin_activation(PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        owner.mark_active().unwrap();
+        let (prompts, mut inbox) = PromptPort::channel(owner.clone(), 1).unwrap();
+        let person = tokio::spawn(async move {
+            let prompt = inbox.recv().await.unwrap();
+            let title = prompt.request().title.clone();
+            prompt
+                .respond(PromptResponse::Submitted(PromptValue::Single(
+                    "continue".to_string(),
+                )))
+                .unwrap();
+            title
+        });
+
+        let result = execute_cluster_up(
+            &runtime,
+            Some(&prompts),
+            &inventory,
+            ClusterUpArgs {
+                cluster: "prod".to_string(),
+                hosts: Vec::new(),
+                on_failure: RetryFailurePolicy::Prompt,
+                retries: 0,
+            },
+        )
+        .await
+        .expect("an answer to continue keeps launching the remaining hosts");
+
+        assert_eq!(person.await.unwrap(), "Retry host 'db-launch-fail'?");
+        assert!(matches!(
+            result.statuses[0].state,
+            ClusterHostState::Degraded
+        ));
+        assert!(result.statuses[1].pane_id.is_some());
+        owner.close().unwrap();
+        owner.drain().await.unwrap();
+        owner.finish().unwrap();
     }
 
     #[test]
@@ -4137,8 +4287,9 @@ mod tests {
             ]),
         };
 
-        let error = execute_cluster_up(
+        let error = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4146,7 +4297,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect_err("abort should stop cluster-up on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4173,8 +4324,9 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-a".to_string()]),
         };
 
-        let result = execute_cluster_up(
+        let result = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4182,7 +4334,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 1,
             },
-        )
+        ))
         .expect("post-launch retry should recover to ready");
         assert_eq!(result.statuses.len(), 1);
         assert!(matches!(result.statuses[0].state, ClusterHostState::Ready));
@@ -4218,14 +4370,15 @@ mod tests {
             ))
             .expect("seed corrupt pane metadata should succeed");
 
-        let result = execute_cluster_pane_retry(
+        let result = settle(execute_cluster_pane_retry(
             &runtime,
+            None,
             &ClusterPaneRetryArgs {
                 pane: PaneRetryRef::Active,
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect("retry should fall back to pane naming when metadata is corrupt");
 
         assert_eq!(result.target, "db-a");
@@ -4258,13 +4411,13 @@ mod tests {
         .expect("seed old pane binding should succeed");
         runtime.fail_close_for_pane(old_pane);
 
-        let error = execute_cluster_pane_move(
+        let error = settle(execute_cluster_pane_move(
             &runtime,
             ClusterPaneMoveArgs {
                 pane: PaneRetryRef::Active,
                 host: "db-b".to_string(),
             },
-        )
+        ))
         .expect_err("move should surface old pane close failure");
         assert!(error.contains("failed closing old pane"));
 
@@ -4336,14 +4489,15 @@ mod tests {
         )
         .expect("seed binding should succeed");
 
-        let result = execute_cluster_pane_retry(
+        let result = settle(execute_cluster_pane_retry(
             &runtime,
+            None,
             &ClusterPaneRetryArgs {
                 pane: PaneRetryRef::Active,
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect("retry should succeed");
 
         assert_eq!(result.target, "db-a");
@@ -4382,8 +4536,9 @@ mod tests {
             saved_hosts: BTreeSet::from(["db-a".to_string()]),
         };
 
-        let up = execute_cluster_up(
+        let up = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4391,7 +4546,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Continue,
                 retries: 0,
             },
-        )
+        ))
         .expect("cluster up should return partial success");
         assert_eq!(up.statuses.len(), 1);
         assert!(matches!(up.statuses[0].state, ClusterHostState::Degraded));
@@ -4400,14 +4555,15 @@ mod tests {
             .clone()
             .expect("degraded launch should keep pane for retry");
 
-        let retry = execute_cluster_pane_retry(
+        let retry = settle(execute_cluster_pane_retry(
             &runtime,
+            None,
             &ClusterPaneRetryArgs {
                 pane: PaneRetryRef::Active,
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect("retry should recover pane to ready");
         assert_eq!(retry.target, "db-a");
         assert_eq!(
@@ -4483,8 +4639,9 @@ mod tests {
             ]),
         };
 
-        let error = execute_cluster_up(
+        let error = settle(execute_cluster_up(
             &runtime,
+            None,
             &inventory,
             ClusterUpArgs {
                 cluster: "prod".to_string(),
@@ -4492,7 +4649,7 @@ mod tests {
                 on_failure: RetryFailurePolicy::Abort,
                 retries: 0,
             },
-        )
+        ))
         .expect_err("abort should stop on launch failure");
         assert!(error.contains("pane launch failed"));
 
@@ -4523,12 +4680,18 @@ mod tests {
 
     #[test]
     fn decide_failure_policy_action_non_prompt_modes_are_deterministic() {
+        let decide = |policy| {
+            settle(async {
+                Ok::<_, String>(decide_failure_policy_action(policy, None, "db-a", "boom").await)
+            })
+            .unwrap()
+        };
         assert_eq!(
-            decide_failure_policy_action(RetryFailurePolicy::Abort, "db-a", "boom"),
+            decide(RetryFailurePolicy::Abort),
             RetryPromptDecision::Abort
         );
         assert_eq!(
-            decide_failure_policy_action(RetryFailurePolicy::Continue, "db-a", "boom"),
+            decide(RetryFailurePolicy::Continue),
             RetryPromptDecision::Continue
         );
     }

@@ -22,8 +22,10 @@ pub struct ClusterLaunchOutcome {
     pub degraded_reason: Option<String>,
 }
 
-pub fn execute_cluster_up(
+/// `prompts` asks a person under the prompt failure policy.
+pub async fn execute_cluster_up(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&bmux_plugin::prompt::PromptPort>,
     inventory: &ClusterInventory,
     args: ClusterUpArgs,
 ) -> Result<ClusterUpExecution, String> {
@@ -61,12 +63,14 @@ pub fn execute_cluster_up(
 
     launch_ready_cluster_panes(
         caller,
+        prompts,
         &session_selector,
         &args.cluster,
         args.on_failure,
         args.retries,
         &mut statuses,
-    )?;
+    )
+    .await?;
 
     Ok(ClusterUpExecution {
         session_id: session_id_text,
@@ -108,8 +112,9 @@ pub fn build_cluster_launch_statuses(
     statuses
 }
 
-pub fn launch_ready_cluster_panes(
+pub async fn launch_ready_cluster_panes(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&bmux_plugin::prompt::PromptPort>,
     session_selector: &SessionSelector,
     cluster: &str,
     on_failure: RetryFailurePolicy,
@@ -126,12 +131,15 @@ pub fn launch_ready_cluster_panes(
         loop {
             match launch_cluster_host(
                 caller,
+                prompts,
                 session_selector,
                 cluster,
                 &target,
                 on_failure,
                 retries,
-            ) {
+            )
+            .await
+            {
                 Ok(outcome) => {
                     status.pane_id = Some(outcome.pane_id);
                     if let Some(reason) = outcome.degraded_reason {
@@ -148,7 +156,8 @@ pub fn launch_ready_cluster_panes(
                         retries_remaining -= 1;
                         continue;
                     }
-                    match decide_failure_policy_action(on_failure, &target, &failure) {
+                    match decide_failure_policy_action(on_failure, prompts, &target, &failure).await
+                    {
                         RetryPromptDecision::Retry => {}
                         RetryPromptDecision::Continue => {
                             status.state = ClusterHostState::Degraded;
@@ -164,8 +173,9 @@ pub fn launch_ready_cluster_panes(
     Ok(())
 }
 
-pub fn launch_cluster_host(
+pub async fn launch_cluster_host(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&bmux_plugin::prompt::PromptPort>,
     session_selector: &SessionSelector,
     cluster: &str,
     target: &str,
@@ -249,7 +259,8 @@ pub fn launch_cluster_host(
         },
     );
     let degraded_reason =
-        verify_launched_binding(caller, &pane_id, &mut binding, on_failure, retries)?;
+        verify_launched_binding(caller, prompts, &pane_id, &mut binding, on_failure, retries)
+            .await?;
     Ok(ClusterLaunchOutcome {
         pane_id,
         degraded_reason,

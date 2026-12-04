@@ -90,7 +90,7 @@ Current scope:
 
 - `cluster up --on-failure=abort` stops launching additional hosts after the first terminal failure but preserves any panes already launched successfully.
 - `cluster up --on-failure=continue` keeps launching remaining hosts and reports failed hosts as degraded.
-- `cluster up --on-failure=prompt` asks for interactive retry/continue/abort decisions when prompt runtime is available; if unavailable, it safely falls back to abort.
+- `cluster up --on-failure=prompt` asks for interactive retry/continue/abort decisions through the prompt port of the activation running it, which only an attachment supplies (to the instances it keeps); without one it safely falls back to abort.
 
 ## Gateway Failover Mode
 

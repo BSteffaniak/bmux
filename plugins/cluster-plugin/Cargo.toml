@@ -11,13 +11,13 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_error = { workspace = true }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
 bmux_cluster_plugin_api = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
+bmux_error = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
@@ -29,22 +29,22 @@ iroh = { workspace = true }
 redb = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
-switchy_digest = { workspace = true }
 switchy_async = { workspace = true, features = [
     "macros",
     "rt-multi-thread",
     "time",
     "tokio",
 ] }
+switchy_digest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std", "sync"] }
+switchy_log = { workspace = true }
+switchy_uuid = { workspace = true, features = ["native"] }
 tokio = { workspace = true, features = [
     "rt",
     "rt-multi-thread",
     "sync",
     "time",
 ] }
-switchy_log = { workspace = true }
-switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -67,5 +67,6 @@ fail-on-warnings = [
 ]
 
 [dev-dependencies]
-serial_test = { workspace = true }
-switchy_uuid = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
+serial_test         = { workspace = true }
+switchy_uuid        = { workspace = true }

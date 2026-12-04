@@ -8,6 +8,7 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_commands as api_pane_runtime_commands,
     pane_runtime_state as api_pane_runtime_state,
 };
+use bmux_plugin::prompt::PromptPort;
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
 use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest};
 use bmux_sessions_plugin_api::sessions_state as api_sessions_state;
@@ -122,7 +123,8 @@ pub struct PaneCloseResponse {
     pub session_closed: bool,
 }
 
-pub trait ClusterRuntimeOps {
+/// `Sync`: a launch holds its caller across a prompt's await.
+pub trait ClusterRuntimeOps: Sync {
     fn durable_mutation(&self) -> Result<crate::durable_storage::MutationGuard, String> {
         #[cfg(test)]
         {
@@ -481,7 +483,7 @@ pub struct ClusterPaneBinding {
     pub updated_at_unix_ms: u64,
 }
 
-pub fn execute_cluster_pane_new(
+pub async fn execute_cluster_pane_new(
     caller: &impl ClusterRuntimeOps,
     args: ClusterPaneNewArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
@@ -534,11 +536,13 @@ pub fn execute_cluster_pane_new(
     let mut binding = binding;
     let _ = verify_launched_binding(
         caller,
+        None,
         &response.id.to_string(),
         &mut binding,
         RetryFailurePolicy::Continue,
         0,
-    )?;
+    )
+    .await?;
 
     Ok(ClusterCommandPaneMutationResponse {
         target: host.to_string(),
@@ -549,8 +553,10 @@ pub fn execute_cluster_pane_new(
     })
 }
 
-pub fn execute_cluster_pane_retry(
+/// `prompts` asks a person under the prompt failure policy.
+pub async fn execute_cluster_pane_retry(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&PromptPort>,
     args: &ClusterPaneRetryArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
     let list = caller
@@ -564,7 +570,7 @@ pub fn execute_cluster_pane_retry(
         &pane_id_text,
         resolve_cluster_binding_for_pane(caller, pane)?,
     )?;
-    run_retry_probe_with_policy(caller, &pane_id_text, &binding, args)?;
+    run_retry_probe_with_policy(caller, prompts, &pane_id_text, &binding, args).await?;
 
     let launch = caller
         .pane_launch(&PaneLaunchRequest {
@@ -615,11 +621,13 @@ pub fn execute_cluster_pane_retry(
     let mut new_binding = new_binding;
     let _ = verify_launched_binding(
         caller,
+        prompts,
         &launch.id.to_string(),
         &mut new_binding,
         args.on_failure,
         args.retries,
-    )?;
+    )
+    .await?;
 
     caller
         .pane_close(&PaneCloseRequest {
@@ -702,8 +710,9 @@ pub enum RetryPromptDecision {
     Abort,
 }
 
-pub fn run_retry_probe_with_policy(
+pub async fn run_retry_probe_with_policy(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&PromptPort>,
     pane_id: &str,
     binding: &ClusterPaneBinding,
     args: &ClusterPaneRetryArgs,
@@ -752,7 +761,8 @@ pub fn run_retry_probe_with_policy(
                         return Ok(());
                     }
                     RetryFailurePolicy::Prompt => {
-                        match prompt_retry_decision(&binding.target, &error)
+                        match prompt_retry_decision(prompts, &binding.target, &error)
+                            .await
                             .unwrap_or(RetryPromptDecision::Abort)
                         {
                             RetryPromptDecision::Retry => {}
@@ -766,8 +776,9 @@ pub fn run_retry_probe_with_policy(
     }
 }
 
-pub fn verify_launched_binding(
+pub async fn verify_launched_binding(
     caller: &impl ClusterRuntimeOps,
+    prompts: Option<&PromptPort>,
     pane_id: &str,
     binding: &mut ClusterPaneBinding,
     on_failure: RetryFailurePolicy,
@@ -832,7 +843,14 @@ pub fn verify_launched_binding(
                     continue;
                 }
 
-                return match decide_failure_policy_action(on_failure, &binding.target, &reason) {
+                return match decide_failure_policy_action(
+                    on_failure,
+                    prompts,
+                    &binding.target,
+                    &reason,
+                )
+                .await
+                {
                     RetryPromptDecision::Retry => {
                         retries_remaining = 0;
                         continue;
@@ -845,22 +863,29 @@ pub fn verify_launched_binding(
     }
 }
 
-pub fn decide_failure_policy_action(
+pub async fn decide_failure_policy_action(
     policy: RetryFailurePolicy,
+    prompts: Option<&PromptPort>,
     target: &str,
     error: &str,
 ) -> RetryPromptDecision {
     match policy {
         RetryFailurePolicy::Abort => RetryPromptDecision::Abort,
         RetryFailurePolicy::Continue => RetryPromptDecision::Continue,
-        RetryFailurePolicy::Prompt => {
-            prompt_retry_decision(target, error).unwrap_or(RetryPromptDecision::Abort)
-        }
+        RetryFailurePolicy::Prompt => prompt_retry_decision(prompts, target, error)
+            .await
+            .unwrap_or(RetryPromptDecision::Abort),
     }
 }
 
-pub fn prompt_retry_decision(target: &str, error: &str) -> Option<RetryPromptDecision> {
-    let handle = tokio::runtime::Handle::try_current().ok()?;
+/// Ask a person whether to retry `target`, through the prompt port of the
+/// activation running the command. `None` without a port (no attachment
+/// serves this instance prompts) or when the prompt fails: the caller aborts.
+pub async fn prompt_retry_decision(
+    prompts: Option<&PromptPort>,
+    target: &str,
+    error: &str,
+) -> Option<RetryPromptDecision> {
     let request = prompt::PromptRequest::single_select(
         format!("Retry host '{target}'?"),
         vec![
@@ -873,8 +898,7 @@ pub fn prompt_retry_decision(target: &str, error: &str) -> Option<RetryPromptDec
     .submit_label("Apply")
     .cancel_label("Abort");
 
-    let response =
-        tokio::task::block_in_place(|| handle.block_on(prompt::request(request))).ok()?;
+    let response = prompts?.request(request).await.ok()?;
     match response {
         prompt::PromptResponse::Submitted(prompt::PromptValue::Single(choice)) => {
             match choice.as_str() {
@@ -890,7 +914,25 @@ pub fn prompt_retry_decision(target: &str, error: &str) -> Option<RetryPromptDec
     }
 }
 
-pub fn execute_cluster_pane_move(
+/// Run a cluster launch that no person decides. Without a prompt port no
+/// failure policy waits for an answer, and every host call a launch makes is
+/// synchronous, so it completes on its first poll.
+///
+/// # Errors
+/// The launch's own failure, or a launch that suspended anyway.
+pub fn settle<T>(
+    launch: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::future::Future::poll(std::pin::pin!(launch), &mut context) {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => {
+            Err("cluster launch waited for an answer no prompt port can give".to_string())
+        }
+    }
+}
+
+pub async fn execute_cluster_pane_move(
     caller: &impl ClusterRuntimeOps,
     args: ClusterPaneMoveArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
@@ -952,11 +994,13 @@ pub fn execute_cluster_pane_move(
     let mut new_binding = new_binding;
     let _ = verify_launched_binding(
         caller,
+        None,
         &launch.id.to_string(),
         &mut new_binding,
         RetryFailurePolicy::Continue,
         0,
-    )?;
+    )
+    .await?;
 
     caller
         .pane_close(&PaneCloseRequest {

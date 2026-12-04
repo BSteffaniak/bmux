@@ -752,10 +752,14 @@ fn run_membership_diagnostics(context: &NativeCommandContext, doctor: bool) -> R
     )
 }
 
-pub fn run_cluster_up(context: &NativeCommandContext) -> Result<i32, String> {
+/// `prompts` asks a person under `--on-failure prompt`.
+pub async fn run_cluster_up(
+    context: &NativeCommandContext,
+    prompts: Option<&bmux_plugin::prompt::PromptPort>,
+) -> Result<i32, String> {
     let inventory = load_cluster_inventory(context)?;
     let args = parse_cluster_up_args(&context.arguments)?;
-    let result = execute_cluster_up(context, &inventory, args.clone())?;
+    let result = execute_cluster_up(context, prompts, &inventory, args.clone()).await?;
 
     print_cluster_up_summary(&args.cluster, &result.session_id, &result.statuses);
     let launched_count = result
@@ -800,7 +804,7 @@ pub fn run_cluster_events(context: &NativeCommandContext) -> Result<i32, String>
 
 pub fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32, String> {
     let args = parse_cluster_pane_new_args(&context.arguments)?;
-    let response = execute_cluster_pane_new(context, args)?;
+    let response = settle(execute_cluster_pane_new(context, args))?;
 
     println!(
         "cluster pane new: target={} pane_id={} session_id={}",
@@ -809,9 +813,13 @@ pub fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32, Strin
     Ok(EXIT_OK)
 }
 
-pub fn run_cluster_pane_retry(context: &NativeCommandContext) -> Result<i32, String> {
+/// `prompts` asks a person under `--on-failure prompt`.
+pub async fn run_cluster_pane_retry(
+    context: &NativeCommandContext,
+    prompts: Option<&bmux_plugin::prompt::PromptPort>,
+) -> Result<i32, String> {
     let args = parse_cluster_pane_retry_args(&context.arguments)?;
-    let result = execute_cluster_pane_retry(context, &args)?;
+    let result = execute_cluster_pane_retry(context, prompts, &args).await?;
 
     println!(
         "cluster pane retry: target={} old_pane_id={} new_pane_id={} session_id={}",
@@ -825,7 +833,7 @@ pub fn run_cluster_pane_retry(context: &NativeCommandContext) -> Result<i32, Str
 
 pub fn run_cluster_pane_move(context: &NativeCommandContext) -> Result<i32, String> {
     let args = parse_cluster_pane_move_args(&context.arguments)?;
-    let result = execute_cluster_pane_move(context, args)?;
+    let result = settle(execute_cluster_pane_move(context, args))?;
 
     println!(
         "cluster pane move: old_pane_id={} new_pane_id={} old_name={:?} new_target={} session_id={}",
