@@ -4744,6 +4744,7 @@ dependencies = [
  "bmux_cluster_plugin_api",
  "bmux_cluster_plugin_client",
  "bmux_codec",
+ "bmux_color",
  "bmux_command_palette_plugin",
  "bmux_config",
  "bmux_connections_admin",
@@ -6005,6 +6006,15 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+]
+
+[[package]]
+name = "bmux_plugin_ui"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_plugin",
+ "bmux_presentation_scene",
+ "bmux_tui",
 ]
 
 [[package]]

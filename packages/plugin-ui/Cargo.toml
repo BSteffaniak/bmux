@@ -1,0 +1,24 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Declarative UI runtime for bmux plugins: views, typed messages and incremental publication"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "terminal", "ui"]
+license     = { workspace = true }
+name        = "bmux_plugin_ui"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_plugin             = { workspace = true, features = ["tui"] }
+bmux_presentation_scene = { workspace = true }
+bmux_tui                = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = [
+    "bmux_plugin/fail-on-warnings",
+    "bmux_presentation_scene/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+]

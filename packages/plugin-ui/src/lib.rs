@@ -1,0 +1,60 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! Declarative UI for bmux plugins.
+//!
+//! A plugin implements [`PluginUi`]: a `view` of its state and an `update` for
+//! its messages. The runtime does the rest:
+//!
+//! - paints the view into keyed items and publishes only the items that
+//!   changed, as change sets (no snapshots, ids or revisions to manage);
+//! - turns clicks, double clicks (counted by the host), wheel steps and keys on
+//!   an element into that element's message;
+//! - has the host paint hover, press and focus styles and tooltips, so hover
+//!   never costs the plugin anything;
+//! - makes every piece of text a view shows copyable;
+//! - lays out rows, columns and stacks in cells, with fixed, natural and fill
+//!   sizes, and follows the size the host gives the surface.
+//!
+//! For demanding UIs: [`Element::lazy`] reuses what a subtree painted while its
+//! inputs are unchanged, [`LiveHandle`] updates content many times a second
+//! without running the view, [`Element::canvas`] draws anything with render
+//! ops, and colors can be theme tokens ([`bmux_presentation_scene::ThemeToken`])
+//! the host resolves, so a theme change needs no republish.
+//!
+//! ```
+//! use bmux_plugin_ui::{Effects, Element, PluginUi, ViewCx};
+//! use bmux_plugin::RenderStyle;
+//!
+//! struct Counter(u32);
+//!
+//! #[derive(Clone)]
+//! enum Msg { Increment }
+//!
+//! impl PluginUi for Counter {
+//!     type Msg = Msg;
+//!     fn view(&self, _cx: &ViewCx) -> Element<Msg> {
+//!         Element::text(format!(" clicked {} times ", self.0), RenderStyle::new())
+//!             .on_click(Msg::Increment)
+//!     }
+//!     fn update(&mut self, msg: Msg, _fx: &mut Effects) {
+//!         match msg { Msg::Increment => self.0 += 1 }
+//!     }
+//! }
+//! ```
+//!
+//! In process, [`MountedUi::mount`] shows a UI in an attach presentation.
+//! Elsewhere, [`UiRuntime`] returns the change sets to publish and takes the
+//! input events the host delivers.
+
+mod attach;
+mod element;
+mod runtime;
+
+pub use attach::MountedUi;
+pub use element::{Element, Insets, Length, LiveHandle};
+pub use runtime::{Effects, Mount, PluginUi, UiRuntime, ViewCx};
+
+#[cfg(test)]
+mod tests;
