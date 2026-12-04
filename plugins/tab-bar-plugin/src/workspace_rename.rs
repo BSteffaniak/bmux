@@ -1,7 +1,4 @@
-use super::{
-    AttachInputEvent, AttachInputResult, CompanionHandle, CompanionState, Instant, Uuid,
-    command_invocation, republish_companion, workspaces_commands, workspaces_state,
-};
+use super::{CompanionState, Uuid, command_invocation, workspaces_commands, workspaces_state};
 
 pub fn invocation(id: Uuid, name: String) -> Option<super::AttachInputServiceInvocation> {
     command_invocation::<workspaces_commands::client::RenameWorkspaceEndpoint>(
@@ -13,27 +10,6 @@ pub fn invocation(id: Uuid, name: String) -> Option<super::AttachInputServiceInv
             name,
         },
     )
-}
-
-fn begin(companion: &mut CompanionState, id: Uuid, col: u16, row: u16) -> bool {
-    companion.last_left_click = None;
-    let now = Instant::now();
-    let interval = std::time::Duration::from_millis(companion.local_presentation.double_click_ms);
-    let double = !interval.is_zero()
-        && companion
-            .last_workspace_click
-            .is_some_and(|(last, x, y, at)| {
-                last == id && x == col && y == row && now.saturating_duration_since(at) <= interval
-            });
-    companion.last_workspace_click = if double {
-        None
-    } else {
-        Some((id, col, row, now))
-    };
-    if double {
-        start_editor(companion, id);
-    }
-    double
 }
 
 pub fn start_editor(companion: &mut CompanionState, id: Uuid) {
@@ -50,52 +26,44 @@ pub fn start_editor(companion: &mut CompanionState, id: Uuid) {
     companion.edit_buffer.select_all();
 }
 
-#[allow(clippy::significant_drop_tightening)] // Serialize the gesture and its retained publication.
-pub fn handle_pointer(
-    owner: &CompanionHandle,
-    event: &AttachInputEvent,
-) -> Option<AttachInputResult> {
-    let mut guard = owner.lock().ok()?;
-    let companion = guard.as_mut()?;
-    let Some(super::TabBarHit::Workspace(id)) = super::hit(companion, event) else {
-        return None;
-    };
-    if companion.workspace_id != Some(id) {
-        return None;
-    }
-    let editing = event.phase == "down"
-        && event.button.as_deref() == Some("left")
-        && begin(
-            companion,
-            id,
-            event.col.unwrap_or_default(),
-            event.row.unwrap_or_default(),
-        );
-    Some(AttachInputResult {
-        consumed: true,
-        release_capture: editing,
-        capture_keyboard: if editing {
-            vec!["*".to_string()]
-        } else {
-            Vec::new()
-        },
-        dirty: editing && republish_companion(companion),
-        ..AttachInputResult::default()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Msg;
+    use bmux_plugin::{AttachPointerButton, AttachPointerPhase};
+    use bmux_plugin_ui::{Effects, PluginUi, Pointer};
+
+    /// A left press on the workspace label, the `clicks`-th in a run (the
+    /// host counts them).
+    fn press(companion: &mut CompanionState, id: Uuid, clicks: u8) {
+        let pointer = Pointer {
+            phase: AttachPointerPhase::Down,
+            button: Some(AttachPointerButton::Left),
+            x: 2,
+            y: 0,
+            col: 2,
+            row: 0,
+            screen_x: 2,
+            screen_y: 0,
+            clicks,
+            modifiers: bmux_plugin::AttachInputModifiers::default(),
+        };
+        PluginUi::update(
+            companion,
+            Msg::Workspace(id, pointer),
+            &mut Effects::default(),
+        );
+    }
 
     #[test]
     fn double_click_selects_full_name_and_pins_identity() {
         let mut companion = CompanionState::new(super::super::Settings::default());
-        companion.local_presentation.double_click_ms = 500;
         companion.workspace_label = Some("a long workspace 界 name".to_string());
         let id = Uuid::from_u128(12);
-        assert!(!begin(&mut companion, id, 2, 0));
-        assert!(begin(&mut companion, id, 2, 0));
+        companion.workspace_id = Some(id);
+        press(&mut companion, id, 1);
+        assert!(companion.editing_workspace_id.is_none());
+        press(&mut companion, id, 2);
         assert_eq!(companion.editing_workspace_id, Some(id));
         assert_eq!(companion.edit_buffer.text(), "a long workspace 界 name");
         assert!(companion.edit_buffer.selection().is_some());
@@ -107,14 +75,13 @@ mod tests {
     }
 
     #[test]
-    fn disabled_timing_and_different_targets_do_not_edit() {
+    fn single_clicks_and_other_workspaces_do_not_edit() {
         let mut companion = CompanionState::new(super::super::Settings::default());
-        companion.local_presentation.double_click_ms = 0;
-        assert!(!begin(&mut companion, Uuid::nil(), 2, 0));
-        assert!(!begin(&mut companion, Uuid::nil(), 2, 0));
-        companion.local_presentation.double_click_ms = 500;
-        assert!(!begin(&mut companion, Uuid::from_u128(1), 2, 0));
-        assert!(!begin(&mut companion, Uuid::from_u128(1), 3, 0));
+        companion.workspace_id = Some(Uuid::nil());
+        press(&mut companion, Uuid::nil(), 1);
+        press(&mut companion, Uuid::nil(), 1);
+        // A label that is no longer this attachment's workspace is not renamed.
+        press(&mut companion, Uuid::from_u128(1), 2);
         assert!(companion.editing_workspace_id.is_none());
     }
 }

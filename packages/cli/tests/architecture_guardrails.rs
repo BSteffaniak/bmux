@@ -3742,10 +3742,23 @@ fn removed_attach_status_architecture_stays_removed() {
 #[test]
 fn presentation_plugins_own_product_projection_and_interaction() {
     let repo = repo_root();
-    let tab = std::fs::read_to_string(repo.join("plugins/tab-bar-plugin/src/lib.rs"))
-        .expect("tab-bar plugin source");
-    let sidebar = std::fs::read_to_string(repo.join("plugins/sidebar-plugin/src/lib.rs"))
-        .expect("sidebar plugin source");
+    // A plugin's behavior may live in any of its modules (the tab bar's view
+    // and messages are in `ui.rs`).
+    let plugin_source = |plugin: &str| {
+        let mut paths = std::fs::read_dir(repo.join("plugins").join(plugin).join("src"))
+            .expect("plugin sources")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("plugin source"))
+            .collect::<String>()
+    };
+    let tab = plugin_source("tab-bar-plugin");
+    let sidebar = plugin_source("sidebar-plugin");
     for required in [
         "label_template",
         "MoveTabEndpoint",

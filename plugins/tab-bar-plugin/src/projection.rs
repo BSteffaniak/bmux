@@ -117,11 +117,6 @@ impl TabBarGeometry {
 }
 
 impl ProjectedBar {
-    pub fn empty() -> Self {
-        let mut bar = Self::new(Vec::new());
-        bar.height = 0;
-        bar
-    }
     pub fn interaction_geometry(&self) -> TabBarGeometry {
         TabBarGeometry {
             tabs: self.tab_ranges(),
@@ -363,7 +358,6 @@ pub struct ProjectionInteraction<'a> {
     pub(super) edit_selection: Option<(usize, usize)>,
     pub(super) menu_tab_id: Option<Uuid>,
     pub(super) menu_selected: usize,
-    pub(super) drag_marker_col: Option<u16>,
     pub(super) workspace_label: Option<&'a str>,
     pub(super) editing_workspace: bool,
     /// Plugin-contributed status items rendered as right-side modules.

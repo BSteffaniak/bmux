@@ -1,26 +1,10 @@
 //! Client-local tab context menu. Only completed actions cross the service boundary.
 
-use super::{
-    CompanionHandle, CompanionState, LAYOUT_ID, OWNER, Placement, command_invocation,
-    input_endpoint, republish_companion, tabs_commands,
-};
-use bmux_plugin::component_viewport::{CommittedComponentViewport, ComponentViewport};
-use bmux_plugin::layout::PluginLayoutId;
-use bmux_plugin::surface::{
-    PluginSurface, PluginSurfaceId, PluginSurfaceRegion, PluginSurfaceTarget,
-};
-use bmux_plugin::{AttachInputEvent, AttachInputResult, ExtensionRect};
-use bmux_presentation_scene::scene::{
-    Align, Anchor, Insets as SceneInsets, Length, OverlayArea, OverlayPlacement, Side,
-    Size as SceneSize,
-};
-use bmux_tui::component::{Component, Constraints, LayoutCx};
-use bmux_tui::geometry::{Insets, Point, Rect, Size};
-use std::cell::Cell;
-
-use bmux_tui::prelude::Style;
-use bmux_tui_components::menu::{MenuComponent, MenuItem, MenuOutcome, MenuPolicy, MenuState};
-use bmux_tui_components::modal_frame::{ModalFrame, ModalFrameComponent, ModalSizing, ModalTheme};
+use super::ui::{Msg, popup_side};
+use super::{CompanionState, command_invocation, input_endpoint, tabs_commands};
+use bmux_plugin::RenderStyle;
+use bmux_plugin_ui::widgets::{MenuKey, MenuStyle, menu};
+use bmux_plugin_ui::{Effects, Element, Layer};
 use switchy_uuid::Uuid;
 
 /// One entry of a tab's context menu. The personal entries are offered only
@@ -104,101 +88,25 @@ fn group_actions(companion: &CompanionState) -> Vec<GroupAction> {
     actions
 }
 
-/// The popup's size and the strip region it is attached to. The host places
-/// it next to that region (flipping when the preferred side has no room).
-struct PopupGeometry {
-    width: u16,
-    height: u16,
-    region: String,
-}
-
-fn popup_geometry(companion: &CompanionState) -> Option<PopupGeometry> {
-    let cols = companion.local_presentation.viewport_cols;
-    let rows = companion.local_presentation.viewport_rows;
-    if cols == 0 || rows == 0 {
-        return None;
-    }
-    let target = companion.menu_tab_id?;
-    let region = format!(
-        "{}:{target}",
-        if companion.menu.workspace {
-            "workspace"
-        } else {
-            "tab"
-        }
-    );
-    super::build_surface(companion, companion.revision)
-        .interactive_regions
-        .iter()
-        .any(|candidate| candidate.local_id == region)
-        .then_some(())?;
-    let width = (if !companion.menu.group.is_empty() || companion.menu.confirming {
-        48
-    } else {
-        26
-    })
-    .min(cols);
-    let height = u16::try_from(items(companion).len().saturating_add(2))
-        .unwrap_or(u16::MAX)
-        .min(rows);
-    Some(PopupGeometry {
-        width,
-        height,
-        region,
-    })
-}
-
-fn popup_placement(companion: &CompanionState, geometry: &PopupGeometry) -> OverlayPlacement {
-    OverlayPlacement::Attached {
-        surface: super::SURFACE_ID.to_string(),
-        region: geometry.region.clone(),
-        side: match companion.settings.placement {
-            Placement::Top => Side::Below,
-            Placement::Bottom => Side::Above,
-        },
-        align: Align::Start,
-        size: SceneSize::cells(geometry.width, geometry.height),
-        flip: true,
-    }
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MenuInput {
     pub group: Vec<Uuid>,
     pub destinations: Option<Vec<(Uuid, String)>>,
     pub workspace: bool,
     pub confirming: bool,
-    pub state: MenuState,
-    pub geometry: CommittedComponentViewport,
-}
-impl Default for MenuInput {
-    fn default() -> Self {
-        Self {
-            group: Vec::new(),
-            destinations: None,
-            workspace: false,
-            confirming: false,
-            state: MenuState::new(Some(0)),
-            geometry: CommittedComponentViewport::default(),
-        }
-    }
+    /// The focused item.
+    pub focused: usize,
 }
 
 pub use super::contract::presentation_actions::client::MoveSelectionRequest;
 
-fn items(companion: &CompanionState) -> Vec<MenuItem> {
+/// The open menu's labels, in order.
+fn items(companion: &CompanionState) -> Vec<String> {
     if let Some(destinations) = &companion.menu.destinations {
-        return [
-            MenuItem::new("cancel", "Cancel"),
-            MenuItem::new("new", "New workspace"),
-        ]
-        .into_iter()
-        .chain(
-            destinations
-                .iter()
-                .map(|(id, name)| MenuItem::new(id.to_string(), name)),
-        )
-        .collect();
+        return ["Cancel".to_owned(), "New workspace".to_owned()]
+            .into_iter()
+            .chain(destinations.iter().map(|(_, name)| name.clone()))
+            .collect();
     }
     let labels: Vec<&str> = if !companion.menu.group.is_empty() {
         if companion.menu.confirming {
@@ -223,253 +131,167 @@ fn items(companion: &CompanionState) -> Vec<MenuItem> {
             .map(TabAction::label)
             .collect()
     };
-    labels
-        .iter()
-        .enumerate()
-        .map(|(index, label)| MenuItem::new(index.to_string(), *label))
-        .collect()
+    labels.into_iter().map(str::to_owned).collect()
 }
 
-const fn policy() -> MenuPolicy {
-    MenuPolicy::context_menu()
-}
-
-fn component<'a>(
-    companion: &CompanionState,
-    rect: ExtensionRect,
-    items: &'a [MenuItem],
-    state: &'a Cell<MenuState>,
-    outcome: &'a Cell<MenuOutcome>,
-) -> impl Component + 'a {
+fn style(companion: &CompanionState) -> MenuStyle {
     let color = |value: &str, fallback| {
         let (r, g, b) = super::parse_hex_color(value).unwrap_or(fallback);
-        bmux_tui::style::Color::Rgb(r, g, b)
+        (r, g, b)
     };
     let local = &companion.local_presentation;
     let fg = color(&local.foreground, (220, 220, 220));
     let bg = color(&local.background, (20, 20, 20));
     let accent = color(&local.status_active, (110, 170, 240));
-    let base = Style::new().fg(fg).bg(bg);
-    let highlight = Style::new().fg(bg).bg(accent);
-    let theme = ModalTheme::new(base, base.fg(accent), base, base, base, highlight);
-    let styles = bmux_tui_components::menu::MenuStyles {
-        background: base,
-        normal: base,
-        hovered: highlight,
-        pressed: highlight,
-        focused: highlight,
-        selected: base,
-        ..Default::default()
-    };
-    let menu = MenuComponent::new("item", items, state)
-        .policy(policy())
-        .styles(styles)
-        .fallback_style(base)
-        .outcome(outcome);
-    let modal = ModalFrame::new(
-        ModalSizing::fixed(Size::new(rect.w, rect.h), Insets::new(0, 0, 0, 0)),
-        theme,
-    )
-    .padding(Insets::new(0, 0, 0, 0));
-    ModalFrameComponent::new("menu", modal, menu)
-}
-
-pub fn viewport(companion: &CompanionState) -> Option<ComponentViewport> {
-    let geometry = popup_geometry(companion)?;
-    // Component-local: the host decides where the popup is shown.
-    let rect = ExtensionRect::new(0, 0, geometry.width, geometry.height);
-    let items = items(companion);
-    let state = Cell::new(companion.menu.state);
-    let outcome = Cell::new(MenuOutcome::Ignored);
-    let component = component(companion, rect, &items, &state, &outcome);
-    let layout = component.layout(
-        Constraints::tight(Size::new(rect.w, rect.h)),
-        &mut LayoutCx::new(),
-    );
-    ComponentViewport::new(
-        layout,
-        Rect::new(rect.x, rect.y, rect.w, rect.h),
-        Point::new(0, 0),
-    )
-}
-
-pub fn surfaces(companion: &CompanionState, revision: u64) -> Vec<PluginSurface> {
-    let Some(viewport) = viewport(companion) else {
-        return Vec::new();
-    };
-    let rect = viewport.visible_rect();
-    let items = items(companion);
-    let state = Cell::new(companion.menu.state);
-    let outcome = Cell::new(MenuOutcome::Ignored);
-    let rect = ExtensionRect::new(rect.x, rect.y, rect.width, rect.height);
-    let painted = viewport.paint(&component(companion, rect, &items, &state, &outcome));
-    let Some(geometry) = popup_geometry(companion) else {
-        return Vec::new();
-    };
-    let full = ExtensionRect::new(
-        0,
-        0,
-        companion.local_presentation.viewport_cols,
-        companion.local_presentation.viewport_rows,
-    );
-    let mut backdrop = PluginSurface::layout(
-        PluginSurfaceId::new(
-            OWNER,
-            "menu-dismiss",
-            Uuid::from_u128(0x626d_7578_5f74_6162_5f73_7472_6970_0002),
-        ),
-        revision,
-        PluginLayoutId::new(OWNER, LAYOUT_ID),
-        Vec::new(),
-    )
-    .order(100, 0)
-    .modal(true)
-    .interactive_region(PluginSurfaceRegion::new("dismiss", full).endpoint(input_endpoint()));
-    backdrop.target = PluginSurfaceTarget::Overlay(OverlayPlacement::Anchored {
-        area: OverlayArea::Viewport,
-        anchor: Anchor::Center,
-        size: SceneSize {
-            width: Length::Fill,
-            height: Length::Fill,
-        },
-        margin: SceneInsets::default(),
-    });
-    let mut popup = PluginSurface::layout(
-        PluginSurfaceId::new(
-            OWNER,
-            "menu",
-            Uuid::from_u128(0x626d_7578_5f74_6162_5f73_7472_6970_0003),
-        ),
-        revision,
-        PluginLayoutId::new(OWNER, LAYOUT_ID),
-        bmux_plugin::component_render::buffer_render_ops(&painted.buffer),
-    )
-    .order(100, 1)
-    .opaque(true)
-    .modal(true);
-    popup.target = PluginSurfaceTarget::Overlay(popup_placement(companion, &geometry));
-    for mut hit in painted.hits {
-        hit.rect.x = hit.rect.x.saturating_sub(rect.x);
-        hit.rect.y = hit.rect.y.saturating_sub(rect.y);
-        // The originating tab retains keyboard ownership through Rename.
-        hit.focusable = false;
-        popup = popup.interactive_region(hit.endpoint(input_endpoint()));
+    let base = RenderStyle::new()
+        .rgb_foreground(fg.0, fg.1, fg.2)
+        .rgb_background(bg.0, bg.1, bg.2);
+    MenuStyle {
+        frame: base.rgb_foreground(accent.0, accent.1, accent.2),
+        item: base,
+        focused: RenderStyle::new()
+            .rgb_foreground(bg.0, bg.1, bg.2)
+            .rgb_background(accent.0, accent.1, accent.2),
     }
-    vec![backdrop, popup]
 }
 
-#[allow(clippy::significant_drop_tightening)] // Publish the surface under the same lock as its interaction state.
-pub fn handle_input(
-    owner: &CompanionHandle,
-    event: &AttachInputEvent,
-) -> Option<AttachInputResult> {
-    let mut guard = owner.lock().ok()?;
-    let companion = guard.as_mut()?;
-    let mut result = transition(companion, event)?;
-    if result.dirty {
-        result.dirty = republish_companion(companion);
-    }
-    Some(result)
-}
-
-fn transition(
-    companion: &mut CompanionState,
-    event: &AttachInputEvent,
-) -> Option<AttachInputResult> {
-    let pointer = event.event_kind == "pointer";
-    let down = pointer && event.phase == "down";
-    if companion.menu_tab_id.is_none() {
-        if !down || event.button.as_deref() != Some("right") {
-            return None;
-        }
-        let (workspace, target) = match super::hit(companion, event)? {
-            super::TabBarHit::Workspace(id) => (true, id),
-            super::TabBarHit::Tab(id) => (false, id),
-        };
-        if if workspace {
-            companion.workspace_id != Some(target)
+/// The strip region the menu is attached to.
+fn anchor(companion: &CompanionState) -> Option<String> {
+    let target = companion.menu_tab_id?;
+    Some(format!(
+        "{}:{target}",
+        if companion.menu.workspace {
+            "workspace"
         } else {
-            !companion.snapshot.tabs.iter().any(|tab| tab.id == target)
-        } {
-            return None;
+            "tab"
         }
-        companion.menu = MenuInput {
-            workspace,
-            ..Default::default()
-        };
-        if !workspace && companion.multi_selection.contains(&target) {
-            companion.menu.group = companion
-                .snapshot
-                .tabs
-                .iter()
-                .filter(|tab| companion.multi_selection.contains(&tab.id))
-                .map(|tab| tab.id)
-                .collect();
-        }
-        companion.menu_tab_id = Some(target);
-        if popup_geometry(companion).is_none() {
-            companion.menu_tab_id = None;
-            return Some(AttachInputResult::default());
-        }
-        companion.editing_tab_id = None;
-        companion.pointer_source = None;
-        companion.drag_target = None;
-        return Some(AttachInputResult {
-            consumed: true,
-            dirty: true,
-            capture_keyboard: vec!["*".to_string()],
-            ..AttachInputResult::default()
-        });
-    }
-    let mut result = AttachInputResult {
-        consumed: true,
-        ..AttachInputResult::default()
-    };
-    if down && event.hook_id == "bmux.tab_bar:menu-dismiss:dismiss" {
-        companion.menu_tab_id = None;
-        result.release_capture = true;
-        result.dirty = true;
-        return Some(result);
-    }
-    // Leave describes the previous hit, not a new pointer position. The paired
-    // enter/move carries authoritative coordinates and updates shared hover state.
-    if event.phase == "leave" {
-        return Some(result);
-    }
-    let Some(mut input) = bmux_plugin::component_input::component_event(event) else {
-        return Some(result);
-    };
-    if event.hook_id == "bmux.tab_bar:menu-dismiss:dismiss" {
-        input = bmux_tui::event::Event::Focus(bmux_tui::event::FocusEvent::Lost);
-    }
-    let Some(viewport) = companion.menu.geometry.get() else {
-        return Some(result);
-    };
-    let rect = viewport.visible_rect();
-    let rect = ExtensionRect::new(rect.x, rect.y, rect.width, rect.height);
-    let items = items(companion);
-    let state = Cell::new(companion.menu.state);
-    let outcome = Cell::new(MenuOutcome::Ignored);
-    viewport.event_local(
-        &component(companion, rect, &items, &state, &outcome),
-        &input,
-    );
-    result.dirty = state.get() != companion.menu.state;
-    companion.menu.state = state.get();
-    match outcome.into_inner() {
-        MenuOutcome::Cancelled => {
-            companion.menu_tab_id = None;
-            result.release_capture = true;
-            result.dirty = true;
-        }
-        MenuOutcome::Activated { index, .. } => activate_selection(companion, &mut result, index),
-        _ => {}
-    }
-    Some(result)
+    ))
 }
 
-/// Ask the tab bar's server-side group workflow to apply `action` to the
-/// selection.
+/// The open menu, next to what it was opened on, over a backdrop that takes
+/// clicks outside it.
+pub fn layers(companion: &CompanionState) -> Vec<Element<Msg>> {
+    let local = &companion.local_presentation;
+    let (cols, rows) = (local.viewport_cols, local.viewport_rows);
+    let Some(region) = anchor(companion).filter(|_| cols > 0 && rows > 0) else {
+        return Vec::new();
+    };
+    let labels = items(companion);
+    let width = (if !companion.menu.group.is_empty() || companion.menu.confirming {
+        48
+    } else {
+        26
+    })
+    .min(cols);
+    let height = u16::try_from(labels.len().saturating_add(2))
+        .unwrap_or(u16::MAX)
+        .min(rows);
+    vec![
+        Element::layer(
+            Layer::cover("menu-dismiss", cols, rows)
+                .layer(100)
+                .z(0)
+                .modal(true)
+                .opaque(false),
+            Element::empty()
+                .id("dismiss")
+                .on_pointer(|pointer| {
+                    (pointer.phase == bmux_plugin::AttachPointerPhase::Down)
+                        .then_some(Msg::DismissMenu)
+                })
+                .cursor(bmux_plugin::surface::PluginSurfaceCursor::Default),
+        ),
+        Element::layer(
+            Layer::attached("menu", region, popup_side(companion.settings.placement))
+                .layer(100)
+                .z(1)
+                .modal(true)
+                .size(width, height),
+            menu(
+                "item",
+                &labels,
+                companion.menu.focused,
+                width,
+                style(companion),
+                Msg::MenuItem,
+            ),
+        ),
+    ]
+}
+
+/// Open the menu of a tab, or of the workspace label: a tab in a
+/// multi-selection opens the selection's menu.
+pub fn open(companion: &mut CompanionState, target: Uuid, workspace: bool, fx: &mut Effects) {
+    let shown = if workspace {
+        companion.workspace_id == Some(target)
+    } else {
+        companion.snapshot.tabs.iter().any(|tab| tab.id == target)
+    };
+    let local = &companion.local_presentation;
+    // A menu needs a terminal to open in and a region of the strip to attach
+    // to: a tab the strip has no room to show has none.
+    if !shown
+        || local.viewport_cols == 0
+        || local.viewport_rows == 0
+        || !companion.shows(target, workspace, fx.cx)
+    {
+        fx.unchanged();
+        fx.pass_through();
+        return;
+    }
+    companion.menu = MenuInput {
+        workspace,
+        ..MenuInput::default()
+    };
+    if !workspace && companion.multi_selection.contains(&target) {
+        companion.menu.group = companion
+            .snapshot
+            .tabs
+            .iter()
+            .filter(|tab| companion.multi_selection.contains(&tab.id))
+            .map(|tab| tab.id)
+            .collect();
+    }
+    companion.menu_tab_id = Some(target);
+    companion.editing_tab_id = None;
+    companion.pointer_source = None;
+    companion.drag_target = None;
+    fx.capture_keyboard();
+}
+
+/// A key while the menu is open.
+pub fn key(
+    companion: &mut CompanionState,
+    key: &str,
+    modifiers: bmux_plugin::AttachInputModifiers,
+    fx: &mut Effects,
+) {
+    let menu_key = if key == "tab" && modifiers.shift {
+        Some(MenuKey::Up)
+    } else {
+        MenuKey::from_key(key)
+    };
+    let Some(menu_key) = menu_key else {
+        // The menu holds the keyboard: other keys do nothing.
+        fx.unchanged();
+        return;
+    };
+    match menu_key {
+        MenuKey::Cancel => {
+            companion.menu_tab_id = None;
+            fx.release_capture();
+        }
+        MenuKey::Activate => activate(companion, companion.menu.focused, fx),
+        step => {
+            let focused = step.step(companion.menu.focused, items(companion).len());
+            if focused == companion.menu.focused {
+                fx.unchanged();
+            }
+            companion.menu.focused = focused;
+        }
+    }
+}
+
 /// Ask for the action's answer, so a refusal is shown rather than lost.
 fn reporting_outcome(
     mut invocation: bmux_plugin::AttachInputServiceInvocation,
@@ -492,40 +314,35 @@ fn move_selection(
     )
 }
 
-fn activate_group(
-    companion: &mut CompanionState,
-    result: &mut AttachInputResult,
-    index: usize,
-    target: Uuid,
-) {
+fn activate_group(companion: &mut CompanionState, fx: &mut Effects, index: usize, target: Uuid) {
     if let Some(destinations) = &companion.menu.destinations {
         if index == 1 {
-            result.service_invocation = command_invocation::<
+            fx.invoke(command_invocation::<
                 super::contract::presentation_actions::client::MoveSelectionEndpoint,
             >(&MoveSelectionRequest {
                 action: "new".into(),
                 tabs: companion.menu.group.clone(),
                 workspace: Uuid::nil(),
-            });
+            }));
             return;
         }
         if let Some((workspace, _)) = index
             .checked_sub(2)
             .and_then(|index| destinations.get(index))
         {
-            result.service_invocation = command_invocation::<
+            fx.invoke(command_invocation::<
                 super::contract::presentation_actions::client::MoveSelectionEndpoint,
             >(&MoveSelectionRequest {
                 action: "move".into(),
                 tabs: companion.menu.group.clone(),
                 workspace: *workspace,
-            });
+            }));
         }
         return;
     }
     if companion.menu.confirming {
         if index == 1 {
-            result.service_invocation = move_selection(companion, "close");
+            fx.invoke(move_selection(companion, "close"));
         }
         return;
     }
@@ -534,12 +351,15 @@ fn activate_group(
     let personal = companion.personal.is_some();
     match group_actions(companion).get(index).copied() {
         Some(GroupAction::MoveToWorkspace) => {
-            result.service_invocation = command_invocation::<
-                super::contract::presentation_actions::client::ListDestinationsEndpoint,
-            >(&());
-            if let Some(invocation) = &mut result.service_invocation {
-                invocation.response_endpoint = Some(Box::new(input_endpoint()));
-            }
+            fx.invoke(
+                command_invocation::<
+                    super::contract::presentation_actions::client::ListDestinationsEndpoint,
+                >(&())
+                .map(|mut invocation| {
+                    invocation.response_endpoint = Some(Box::new(input_endpoint()));
+                    invocation
+                }),
+            );
             companion.menu.destinations = Some(
                 companion
                     .workspace_choices
@@ -548,44 +368,44 @@ fn activate_group(
                     .map(|workspace| (workspace.id, workspace.name.clone()))
                     .collect(),
             );
-            companion.menu.state = MenuState::new(Some(0));
+            companion.menu.focused = 0;
             companion.menu_tab_id = Some(target);
-            result.release_capture = false;
+            fx.capture = None;
         }
         Some(GroupAction::MoveLeft) => {
-            result.service_invocation =
-                move_selection(companion, if personal { "view-left" } else { "left" });
+            fx.invoke(move_selection(
+                companion,
+                if personal { "view-left" } else { "left" },
+            ));
         }
         Some(GroupAction::MoveRight) => {
-            result.service_invocation =
-                move_selection(companion, if personal { "view-right" } else { "right" });
+            fx.invoke(move_selection(
+                companion,
+                if personal { "view-right" } else { "right" },
+            ));
         }
         Some(GroupAction::RemoveFromView) => {
-            result.service_invocation = move_selection(companion, "remove");
+            fx.invoke(move_selection(companion, "remove"));
         }
         Some(GroupAction::Close) => {
             companion.menu.confirming = true;
-            companion.menu.state = MenuState::new(Some(0));
+            companion.menu.focused = 0;
             companion.menu_tab_id = Some(target);
-            result.release_capture = false;
+            fx.capture = None;
         }
         Some(GroupAction::ClearSelection) => companion.multi_selection.clear(),
         None => {}
     }
 }
 
-fn activate_selection(
-    companion: &mut CompanionState,
-    result: &mut AttachInputResult,
-    index: usize,
-) {
+/// Activate item `index` of the open menu.
+pub fn activate(companion: &mut CompanionState, index: usize, fx: &mut Effects) {
     let Some(target) = companion.menu_tab_id.take() else {
         return;
     };
-    result.dirty = true;
-    result.release_capture = true;
+    fx.release_capture();
     if !companion.menu.group.is_empty() {
-        activate_group(companion, result, index, target);
+        activate_group(companion, fx, index, target);
         return;
     }
     if companion.menu.workspace {
@@ -594,7 +414,7 @@ fn activate_selection(
         }
         if companion.menu.confirming {
             if index == 1 {
-                result.service_invocation = command_invocation::<
+                fx.invoke(command_invocation::<
                     super::workspaces_commands::client::KillWorkspaceEndpoint,
                 >(
                     &super::workspaces_commands::client::KillWorkspaceRequest {
@@ -603,36 +423,35 @@ fn activate_selection(
                             name: None,
                         },
                     },
-                );
+                ));
             }
         } else if index == 0 {
             super::workspace_rename::start_editor(companion, target);
-            result.release_capture = false;
-            result.capture_keyboard = vec!["*".into()];
+            fx.capture_keyboard();
         } else {
             companion.menu_tab_id = Some(target);
             companion.menu.confirming = true;
-            companion.menu.state = MenuState::new(Some(0));
-            result.release_capture = false;
-            result.capture_keyboard = vec!["*".into()];
+            companion.menu.focused = 0;
+            fx.capture_keyboard();
         }
         return;
     }
     if companion.menu.confirming {
         // "Cancel" is first so a hurried Enter never terminates anything.
         if index == 1 {
-            result.service_invocation =
+            fx.invoke(
                 command_invocation::<tabs_commands::client::KillTabEndpoint>(
                     &tabs_commands::client::KillTabRequest {
                         target: target.to_string(),
                         force_local: false,
                     },
                 )
-                .map(|invocation| reporting_outcome(invocation, "close"));
+                .map(|invocation| reporting_outcome(invocation, "close")),
+            );
         }
         return;
     }
-    result.service_invocation = match tab_actions(companion, Some(target)).get(index).copied() {
+    let invocation = match tab_actions(companion, Some(target)).get(index).copied() {
         Some(TabAction::Switch) => command_invocation::<tabs_commands::client::SwitchTabEndpoint>(
             &tabs_commands::client::SwitchTabRequest {
                 target: target.to_string(),
@@ -641,8 +460,7 @@ fn activate_selection(
         Some(action @ (TabAction::RenameForEveryone | TabAction::RenameForMe)) => {
             let personal = action == TabAction::RenameForMe;
             if super::start_tab_editor(companion, target, personal) {
-                result.release_capture = false;
-                result.capture_keyboard = vec!["*".to_string()];
+                fx.capture_keyboard();
             }
             None
         }
@@ -656,20 +474,26 @@ fn activate_selection(
         Some(TabAction::CloseForEveryone) => {
             companion.menu_tab_id = Some(target);
             companion.menu.confirming = true;
-            companion.menu.state = MenuState::new(Some(0));
-            result.release_capture = false;
-            result.capture_keyboard = vec!["*".into()];
+            companion.menu.focused = 0;
+            fx.capture_keyboard();
             None
         }
         None => None,
     };
+    fx.invoke(invocation);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Settings, companion_surfaces, tabs_list};
-    use bmux_plugin::RenderOp;
+    use crate::tests::surface_ops;
+    use crate::{OWNER, Placement, Settings, tabs_list};
+    use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegistry, PluginSurfaceTarget};
+    use bmux_plugin::{AttachInputEvent, AttachInputResult, RenderOp};
+    use bmux_plugin_ui::{Capture, PluginUi, UiRuntime, ViewCx};
+    use bmux_presentation_scene::scene::{OverlayPlacement, Side};
+
+    const TAB: Uuid = Uuid::from_u128(7);
 
     fn companion() -> CompanionState {
         let mut companion = CompanionState::new(Settings::default());
@@ -678,7 +502,7 @@ mod tests {
         companion.replace_tabs(tabs_list::TabListSnapshot {
             revision: 1,
             tabs: vec![tabs_list::TabListEntry {
-                id: Uuid::from_u128(7),
+                id: TAB,
                 name: "test".to_string(),
                 active: true,
                 workspace: "default".to_string(),
@@ -688,84 +512,141 @@ mod tests {
         companion
     }
 
-    fn event(
-        kind: &str,
-        phase: &str,
-        key: Option<&str>,
-        button: Option<&str>,
-        hook: String,
-    ) -> AttachInputEvent {
-        let item = hook
-            .strip_prefix("bmux.tab_bar:menu:item:")
-            .and_then(|v| v.parse::<u16>().ok());
-        AttachInputEvent {
-            click_count: 0,
-            target: crate::tests::hook_target(&hook),
-            event_kind: kind.to_string(),
-            phase: phase.to_string(),
-            key: key.map(str::to_string),
-            button: button.map(str::to_string),
-            hook_id: hook,
-            col: Some(3),
-            row: Some(item.map_or(0, |index| index + 2)),
-            wheel_delta: 0,
-            modifiers: bmux_plugin::AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
+    const CX: ViewCx = ViewCx {
+        width: 80,
+        height: 1,
+    };
+
+    fn effects() -> Effects {
+        Effects {
+            cx: CX,
+            ..Effects::default()
         }
     }
 
-    fn open(companion: &mut CompanionState) -> AttachInputResult {
-        let result = transition(
-            companion,
-            &event(
-                "pointer",
-                "down",
-                None,
-                Some("right"),
-                format!("bmux.tab_bar:strip:tab:{}", Uuid::from_u128(7)),
-            ),
-        )
-        .unwrap();
-        let viewport = viewport(companion);
-        companion.menu.geometry.stage(1, viewport);
-        companion.menu.geometry.acknowledge(1);
-        result
+    fn open(companion: &mut CompanionState) -> Effects {
+        let mut fx = effects();
+        super::open(companion, TAB, false, &mut fx);
+        fx
     }
 
-    fn pointer_event(companion: &CompanionState, phase: &str, item: &str) -> AttachInputEvent {
-        let popup = surfaces(companion, 1).pop().unwrap();
-        let hit = popup
-            .interactive_regions
-            .iter()
-            .find(|hit| hit.local_id == format!("item.{item}"))
-            .unwrap();
-        let mut event = event(
-            "pointer",
-            phase,
-            None,
-            Some("left"),
-            format!("bmux.tab_bar:menu:{}", hit.local_id),
+    fn key(companion: &mut CompanionState, key: &str) -> Effects {
+        let mut fx = effects();
+        super::key(
+            companion,
+            key,
+            bmux_plugin::AttachInputModifiers::default(),
+            &mut fx,
         );
-        event.col = Some(hit.rect.x);
-        event.row = Some(hit.rect.y);
-        event
+        fx
     }
 
-    fn key(companion: &mut CompanionState, key: &str) -> Option<AttachInputResult> {
-        transition(
-            companion,
-            &event("key", "press", Some(key), None, String::new()),
-        )
+    fn activate(companion: &mut CompanionState, index: usize) -> Effects {
+        let mut fx = effects();
+        super::activate(companion, index, &mut fx);
+        fx
+    }
+
+    /// Run `msg` through the bar as its runtime would.
+    fn send(companion: &mut CompanionState, msg: Msg) -> Effects {
+        let mut fx = effects();
+        PluginUi::update(companion, msg, &mut fx);
+        fx
+    }
+
+    fn released(fx: &Effects) -> bool {
+        fx.capture == Some(Capture::Release)
+    }
+
+    /// The bar mounted at 80 columns, and the registry it publishes into.
+    struct Mounted {
+        ui: UiRuntime<CompanionState>,
+        registry: PluginSurfaceRegistry,
+    }
+
+    impl Mounted {
+        fn new(companion: CompanionState) -> Self {
+            let mut ui = UiRuntime::new(companion, crate::ui_mount());
+            let registry = PluginSurfaceRegistry::new(16);
+            registry.apply(OWNER, ui.resize(80, 1)).unwrap();
+            Self { ui, registry }
+        }
+
+        fn input(&mut self, event: &AttachInputEvent) -> AttachInputResult {
+            let (result, publication) = self.ui.input(event);
+            self.registry.apply(OWNER, publication).unwrap();
+            result
+        }
+
+        fn surface(&self, local_id: &str) -> Option<PluginSurface> {
+            self.registry
+                .surface_arcs()
+                .into_iter()
+                .find(|surface| surface.id.local_id == local_id)
+                .map(|surface| surface.as_ref().clone())
+        }
+
+        fn surface_ids(&self) -> Vec<String> {
+            self.registry
+                .surface_arcs()
+                .into_iter()
+                .filter(|surface| surface.visible)
+                .map(|surface| surface.id.local_id.clone())
+                .collect()
+        }
+
+        fn app(&self) -> &CompanionState {
+            self.ui.app()
+        }
+    }
+
+    fn pointer(phase: &str, button: &str, surface: &str, region: &str) -> AttachInputEvent {
+        AttachInputEvent {
+            event_kind: "pointer".to_string(),
+            phase: phase.to_string(),
+            button: Some(button.to_string()),
+            target: Some(bmux_plugin::AttachInputTarget {
+                surface: surface.to_string(),
+                region: region.to_string(),
+                revision: 0,
+                key: None,
+            }),
+            col: Some(3),
+            row: Some(0),
+            ..AttachInputEvent::default()
+        }
+    }
+
+    fn right_click(region: &str) -> AttachInputEvent {
+        pointer("down", "right", "strip", region)
+    }
+
+    /// A press or release on menu item `item`, at its first cell.
+    fn on_item(phase: &str, item: u16) -> AttachInputEvent {
+        AttachInputEvent {
+            col: Some(1),
+            row: Some(item + 1),
+            ..pointer(phase, "left", "menu", &format!("item.{item}"))
+        }
+    }
+
+    fn key_event(key: &str) -> AttachInputEvent {
+        AttachInputEvent {
+            event_kind: "key".to_string(),
+            phase: "press".to_string(),
+            key: Some(key.to_string()),
+            ..AttachInputEvent::default()
+        }
     }
 
     #[test]
     fn popup_is_attached_to_its_tab_region_and_placed_by_the_host() {
         let mut companion = companion();
-        companion.menu_tab_id = Some(Uuid::from_u128(7));
-        let popup = surfaces(&companion, 1).pop().unwrap();
+        companion.menu_tab_id = Some(TAB);
+        let mounted = Mounted::new(companion.clone());
+        let popup = mounted
+            .surface("menu")
+            .expect("the menu is its own surface");
         let PluginSurfaceTarget::Overlay(OverlayPlacement::Attached {
             surface,
             region,
@@ -776,8 +657,8 @@ mod tests {
         else {
             panic!("the popup should be attached: {:?}", popup.target);
         };
-        assert_eq!(surface, super::super::SURFACE_ID);
-        assert_eq!(region, &format!("tab:{}", Uuid::from_u128(7)));
+        assert_eq!(surface, crate::SURFACE_ID);
+        assert_eq!(region, &format!("tab:{TAB}"));
         assert!(*flip);
         assert_eq!(
             *side,
@@ -788,35 +669,40 @@ mod tests {
         );
         // A tab that is not on the strip has nowhere to attach.
         companion.menu_tab_id = Some(Uuid::from_u128(999));
-        assert_eq!(surfaces(&companion, 1).len(), 0);
+        assert!(Mounted::new(companion).surface("menu").is_none());
     }
 
     #[test]
     fn opening_retains_tab_focus_and_publishes_popup_then_escape_releases_input() {
-        let mut companion = companion();
-        let before = crate::build_surface(&companion, 1).interactive_regions;
-        let opened = open(&mut companion);
+        let mut mounted = Mounted::new(companion());
+        let before = mounted.surface("strip").unwrap().interactive_regions;
+        let opened = mounted.input(&right_click(&format!("tab:{TAB}")));
         assert!(opened.consumed && opened.dirty);
+        assert_eq!(opened.capture_keyboard, ["*"]);
         assert!(opened.service_invocation.is_none());
-        let surfaces = companion_surfaces(&companion, 2);
-        assert_eq!(surfaces.len(), 3);
-        assert_eq!(surfaces[0].interactive_regions, before);
+        let mut shown = mounted.surface_ids();
+        shown.sort();
+        assert_eq!(shown, ["menu", "menu-dismiss", "strip"]);
+        assert_eq!(
+            mounted.surface("strip").unwrap().interactive_regions,
+            before
+        );
         assert!(
-            surfaces[2]
-                .ops
+            surface_ops(&mounted.surface("menu").unwrap())
                 .iter()
                 .any(|op| matches!(op, RenderOp::TextRun { text, .. } if text.contains("Rename")))
         );
-        key(&mut companion, "down").unwrap();
-        assert_eq!(companion.menu.state.focused(), Some(1));
+        assert!(mounted.input(&key_event("down")).consumed);
+        assert_eq!(mounted.app().menu.focused, 1);
         assert_eq!(
-            companion_surfaces(&companion, 3)[0].interactive_regions,
+            mounted.surface("strip").unwrap().interactive_regions,
             before
         );
-        assert!(key(&mut companion, "esc").unwrap().release_capture);
-        assert_eq!(companion_surfaces(&companion, 4).len(), 1);
-        assert!(key(&mut companion, "ctrl-a").is_none());
-        assert!(key(&mut companion, "x").is_none());
+        assert!(mounted.input(&key_event("esc")).release_capture);
+        assert_eq!(mounted.surface_ids(), ["strip"]);
+        // With the menu closed, other keys are not the bar's.
+        assert!(!mounted.input(&key_event("ctrl-a")).consumed);
+        assert!(!mounted.input(&key_event("x")).consumed);
     }
 
     #[test]
@@ -824,33 +710,32 @@ mod tests {
         for selection in [0, 1, 2] {
             let mut companion = companion();
             open(&mut companion);
-            companion.menu.state.set_focused(Some(selection));
-            let mut result = key(&mut companion, "enter").unwrap();
+            companion.menu.focused = selection;
+            let mut fx = key(&mut companion, "enter");
             if selection == 2 {
                 // Close for everyone asks first, defaulting to Cancel.
                 assert!(companion.menu.confirming);
-                assert!(result.service_invocation.is_none());
-                assert_eq!(companion.menu.state.selected(), Some(0));
-                result = AttachInputResult::default();
-                activate_selection(&mut companion, &mut result, 1);
+                assert!(fx.invocation.is_none());
+                assert_eq!(companion.menu.focused, 0);
+                fx = activate(&mut companion, 1);
             }
             assert!(companion.menu_tab_id.is_none());
             if selection == 1 {
-                assert!(!result.release_capture);
-                assert!(result.service_invocation.is_none());
-                assert_eq!(companion.editing_tab_id, Some(Uuid::from_u128(7)));
+                assert_eq!(fx.capture, Some(Capture::Keyboard));
+                assert!(fx.invocation.is_none());
+                assert_eq!(companion.editing_tab_id, Some(TAB));
                 assert_eq!(companion.edit_buffer.text(), "test");
             } else {
-                assert!(result.release_capture);
-                let invocation = result.service_invocation.unwrap();
+                assert!(released(&fx));
+                let invocation = fx.invocation.unwrap();
                 if selection == 0 {
                     let request: tabs_commands::client::SwitchTabRequest =
                         crate::decode_action_payload(&invocation).unwrap();
-                    assert_eq!(request.target, Uuid::from_u128(7).to_string());
+                    assert_eq!(request.target, TAB.to_string());
                 } else {
                     let request: tabs_commands::client::KillTabRequest =
                         crate::decode_action_payload(&invocation).unwrap();
-                    assert_eq!(request.target, Uuid::from_u128(7).to_string());
+                    assert_eq!(request.target, TAB.to_string());
                     assert!(!request.force_local);
                     // Its answer comes back, so a refusal is shown.
                     assert_eq!(
@@ -864,32 +749,17 @@ mod tests {
 
     #[test]
     fn pointer_activation_and_outside_dismissal_are_local() {
-        let mut companion = companion();
-        open(&mut companion);
-        let down = pointer_event(&companion, "down", "0");
-        let up = pointer_event(&companion, "up", "0");
-        assert!(
-            transition(&mut companion, &down)
-                .unwrap()
-                .service_invocation
-                .is_none()
-        );
-        let result = transition(&mut companion, &up).unwrap();
-        assert!(result.release_capture && result.service_invocation.is_some());
-        open(&mut companion);
-        let result = transition(
-            &mut companion,
-            &event(
-                "pointer",
-                "down",
-                None,
-                Some("left"),
-                "bmux.tab_bar:menu-dismiss:dismiss".to_string(),
-            ),
-        )
-        .unwrap();
-        assert!(result.release_capture && result.service_invocation.is_none());
-        assert!(companion.menu_tab_id.is_none());
+        let mut mounted = Mounted::new(companion());
+        mounted.input(&right_click(&format!("tab:{TAB}")));
+        let pressed = mounted.input(&on_item("down", 0));
+        assert!(pressed.consumed && pressed.service_invocation.is_none());
+        let released = mounted.input(&on_item("up", 0));
+        assert!(released.release_capture && released.service_invocation.is_some());
+        mounted.input(&right_click(&format!("tab:{TAB}")));
+        let dismissed = mounted.input(&pointer("down", "left", "menu-dismiss", "dismiss"));
+        assert!(dismissed.release_capture && dismissed.service_invocation.is_none());
+        assert!(mounted.app().menu_tab_id.is_none());
+        assert_eq!(mounted.surface_ids(), ["strip"]);
     }
 
     #[test]
@@ -903,128 +773,58 @@ mod tests {
             ("home", false, 0),
             ("end", false, 2),
         ] {
-            let mut input = event("key", "press", Some(key), None, String::new());
-            input.modifiers.shift = shift;
-            assert!(transition(&mut companion, &input).unwrap().consumed);
-            assert_eq!(companion.menu.state.focused(), Some(expected));
+            let mut fx = effects();
+            super::key(
+                &mut companion,
+                key,
+                bmux_plugin::AttachInputModifiers {
+                    shift,
+                    ..bmux_plugin::AttachInputModifiers::default()
+                },
+                &mut fx,
+            );
+            assert!(!fx.pass_through);
+            assert_eq!(companion.menu.focused, expected, "{key}");
         }
     }
 
     #[test]
     fn release_over_another_item_does_not_activate() {
-        let mut companion = companion();
-        open(&mut companion);
-        let down = pointer_event(&companion, "down", "0");
-        let up = pointer_event(&companion, "up", "2");
-        transition(&mut companion, &down);
-        let result = transition(&mut companion, &up).unwrap();
+        let mut mounted = Mounted::new(companion());
+        mounted.input(&right_click(&format!("tab:{TAB}")));
+        mounted.input(&on_item("down", 0));
+        let result = mounted.input(&on_item("up", 2));
         assert!(result.service_invocation.is_none());
-        assert!(companion.menu_tab_id.is_some());
-    }
-
-    #[test]
-    fn hover_survives_committed_revisions_without_republishing_stationary_pointer() {
-        let mut companion = companion();
-        open(&mut companion);
-        for index in ["1", "2", "1", "0"] {
-            let input = pointer_event(&companion, "move", index);
-            let before = surfaces(&companion, 1).pop().unwrap().ops;
-            assert!(transition(&mut companion, &input).unwrap().dirty);
-            let after = surfaces(&companion, 2).pop().unwrap().ops;
-            assert_ne!(before, after);
-            let selected = index.parse::<usize>().unwrap();
-            assert_eq!(companion.menu.state.focused(), Some(selected));
-            assert_eq!(companion.menu.state.selected(), Some(selected));
-            for (row, label) in ["Switch", "Rename for everyone", "Close for everyone"]
-                .iter()
-                .enumerate()
-            {
-                let op = after
-                    .iter()
-                    .find(|op| matches!(op, RenderOp::TextRun { text, .. } if text.contains(label)))
-                    .unwrap();
-                let RenderOp::TextRun { text, style, .. } = op else {
-                    unreachable!()
-                };
-                assert_eq!(text.contains('>'), row == selected, "caret on {label}");
-                assert_eq!(
-                    style.bg,
-                    Some(if row == selected {
-                        bmux_plugin::RenderColor::Rgb { r: 0, g: 255, b: 0 }
-                    } else {
-                        bmux_plugin::RenderColor::Rgb { r: 0, g: 0, b: 0 }
-                    }),
-                    "highlight on {label}"
-                );
-            }
-            let viewport = viewport(&companion);
-            companion.menu.geometry.stage(2, viewport);
-            companion.menu.geometry.acknowledge(2);
-            assert!(!transition(&mut companion, &input).unwrap().dirty);
-        }
-    }
-
-    #[test]
-    fn unpublished_geometry_cannot_receive_input() {
-        let mut companion = companion();
-        open(&mut companion);
-        companion.menu.geometry = CommittedComponentViewport::default();
-        let input = pointer_event(&companion, "move", "1");
-        assert!(!transition(&mut companion, &input).unwrap().dirty);
-        let viewport = viewport(&companion);
-        companion.menu.geometry.stage(2, viewport);
-        assert!(!transition(&mut companion, &input).unwrap().dirty);
-        companion.menu.geometry.acknowledge(2);
-        assert!(transition(&mut companion, &input).unwrap().dirty);
-    }
-
-    #[test]
-    fn hover_remains_live_while_new_publication_is_pending() {
-        let mut companion = companion();
-        open(&mut companion);
-        let first = pointer_event(&companion, "move", "1");
-        assert!(transition(&mut companion, &first).unwrap().dirty);
-        let viewport = viewport(&companion);
-        companion.menu.geometry.stage(2, viewport);
-        companion.menu.geometry.acknowledge(1);
-        let next = pointer_event(&companion, "move", "2");
-        assert!(transition(&mut companion, &next).unwrap().dirty);
-        companion.menu.geometry.acknowledge(2);
-        assert!(!transition(&mut companion, &next).unwrap().dirty);
+        assert!(mounted.app().menu_tab_id.is_some());
     }
 
     #[test]
     fn focus_loss_removes_menu_and_republishes_without_an_editor() {
-        let mut companion = companion();
-        open(&mut companion);
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion)));
-        assert!(crate::handle_focus_lost(&owner, "origin"));
-        let companion = owner.lock().unwrap().take().unwrap();
-        assert!(companion.menu_tab_id.is_none());
-        assert!(companion.menu.geometry.get().is_none());
-        let published = companion.surfaces.owner_snapshot(OWNER).unwrap();
-        assert!(published.surfaces.iter().all(|surface| !surface.modal));
+        let mut mounted = Mounted::new(companion());
+        mounted.input(&right_click(&format!("tab:{TAB}")));
+        let publication = mounted.ui.focus_lost();
+        mounted.registry.apply(OWNER, publication).unwrap();
+        assert!(mounted.app().menu_tab_id.is_none());
+        assert!(
+            mounted
+                .registry
+                .surface_arcs()
+                .iter()
+                .all(|surface| !surface.modal)
+        );
     }
 
     #[test]
     fn ctrl_click_toggles_without_switching_and_group_move_captures_ids() {
-        let mut companion = companion();
-        let id = Uuid::from_u128(7);
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion.clone())));
-        let mut input = event(
-            "pointer",
-            "down",
-            None,
-            Some("left"),
-            format!("bmux.tab_bar:strip:tab:{id}"),
-        );
-        input.modifiers.control = true;
-        let result = crate::handle_local_input(&owner, &input).unwrap();
+        let mut mounted = Mounted::new(companion());
+        let mut click = pointer("down", "left", "strip", &format!("tab:{TAB}"));
+        click.modifiers.control = true;
+        let result = mounted.input(&click);
         assert!(result.consumed && result.preserve_focus);
         assert!(result.service_invocation.is_none());
-        companion = owner.lock().unwrap().as_ref().unwrap().clone();
-        assert!(companion.multi_selection.contains(&id));
-        assert!(companion.pointer_source.is_none());
+        assert!(mounted.app().multi_selection.contains(&TAB));
+        assert!(mounted.app().pointer_source.is_none());
+        let mut companion = mounted.ui.into_app();
         companion
             .workspace_choices
             .push(crate::workspaces_state::WorkspaceSummary {
@@ -1033,77 +833,53 @@ mod tests {
                 tab_ids: Vec::new(),
                 active: false,
             });
-        input.modifiers.control = false;
-        input.button = Some("right".into());
-        transition(&mut companion, &input);
-        assert_eq!(companion.menu.group, vec![id]);
-        let mut result = AttachInputResult::default();
-        activate_selection(&mut companion, &mut result, 0);
+        open(&mut companion);
+        assert_eq!(companion.menu.group, vec![TAB]);
+        let fx = activate(&mut companion, 0);
         assert_eq!(
-            result
-                .service_invocation
-                .as_ref()
-                .unwrap()
-                .endpoint
-                .operation,
+            fx.invocation.as_ref().unwrap().endpoint.operation,
             "list-destinations"
         );
         companion.multi_selection.clear();
-        activate_selection(&mut companion, &mut result, 2);
-        let invocation = result.service_invocation.unwrap();
-        let request: MoveSelectionRequest = crate::decode_action_payload(&invocation).unwrap();
-        assert_eq!(request.tabs, vec![id]);
+        let fx = activate(&mut companion, 2);
+        let request: MoveSelectionRequest =
+            crate::decode_action_payload(&fx.invocation.unwrap()).unwrap();
+        assert_eq!(request.tabs, vec![TAB]);
         assert_eq!(request.workspace, Uuid::from_u128(99));
     }
 
     #[test]
     fn escape_clears_selection_without_sending_an_action() {
         let mut companion = companion();
-        companion.multi_selection.insert(Uuid::from_u128(7));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion)));
-        let input = event("shortcut", "press", Some("esc"), None, String::new());
-        let result = crate::handle_local_input(&owner, &input).unwrap();
+        companion.multi_selection.insert(TAB);
+        let mut mounted = Mounted::new(companion);
+        let shortcut = AttachInputEvent {
+            event_kind: "shortcut".to_string(),
+            ..key_event("esc")
+        };
+        let result = mounted.input(&shortcut);
         assert!(result.consumed && result.dirty);
         assert!(result.service_invocation.is_none());
-        assert!(
-            owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .multi_selection
-                .is_empty()
-        );
-        assert!(crate::handle_local_input(&owner, &input).is_none());
+        assert!(mounted.app().multi_selection.is_empty());
+        assert!(!mounted.input(&shortcut).consumed);
     }
 
     #[test]
     fn group_close_defaults_to_cancel_and_new_destination_is_explicit() {
         let mut companion = companion();
         open(&mut companion);
-        companion.menu.group = vec![Uuid::from_u128(7)];
-        let mut result = AttachInputResult::default();
-        activate_selection(&mut companion, &mut result, 3);
+        companion.menu.group = vec![TAB];
+        activate(&mut companion, 3);
         assert!(companion.menu.confirming);
-        assert_eq!(companion.menu.state.selected(), Some(0));
-        activate_selection(&mut companion, &mut result, 0);
-        assert!(result.service_invocation.is_none());
+        assert_eq!(companion.menu.focused, 0);
+        assert!(activate(&mut companion, 0).invocation.is_none());
         open(&mut companion);
-        companion.menu.group = vec![Uuid::from_u128(7)];
+        companion.menu.group = vec![TAB];
         companion.menu.destinations = Some(Vec::new());
         assert_eq!(items(&companion).len(), 2);
-        activate_selection(&mut companion, &mut result, 1);
         let request: MoveSelectionRequest =
-            crate::decode_action_payload(&result.service_invocation.unwrap()).unwrap();
+            crate::decode_action_payload(&activate(&mut companion, 1).invocation.unwrap()).unwrap();
         assert_eq!(request.action, "new");
-    }
-
-    fn label(item: &MenuItem) -> String {
-        item.lines
-            .iter()
-            .flat_map(|line| &line.spans)
-            .map(|span| span.content.as_str())
-            .collect()
     }
 
     fn with_personal_view(mut companion: CompanionState) -> CompanionState {
@@ -1141,9 +917,8 @@ mod tests {
     fn personal_strip_menus_remove_from_the_view_apart_from_closing_for_everyone() {
         let mut companion = with_personal_view(companion());
         open(&mut companion);
-        let labels: Vec<String> = items(&companion).iter().map(label).collect();
         assert_eq!(
-            labels,
+            items(&companion),
             [
                 "Switch",
                 "Rename for everyone…",
@@ -1152,42 +927,37 @@ mod tests {
                 "Close for everyone…"
             ]
         );
-        let mut result = AttachInputResult::default();
-        activate_selection(&mut companion, &mut result, 3);
-        let invocation = result.service_invocation.take().unwrap();
+        let invocation = activate(&mut companion, 3).invocation.unwrap();
         assert_eq!(
             invocation.endpoint.interface_id,
             crate::tabs_personal_actions::INTERFACE_ID.as_str()
         );
         let request: crate::tabs_personal_actions::client::RemoveTabRequest =
             crate::decode_action_payload(&invocation).unwrap();
-        assert_eq!(request.context_id, Uuid::from_u128(7));
+        assert_eq!(request.context_id, TAB);
 
         // Closing for everyone is destructive: confirm, Cancel first.
         open(&mut companion);
-        activate_selection(&mut companion, &mut result, 4);
-        assert!(companion.menu.confirming && result.service_invocation.is_none());
-        assert_eq!(label(&items(&companion)[0]), "Cancel");
-        activate_selection(&mut companion, &mut result, 1);
+        assert!(activate(&mut companion, 4).invocation.is_none());
+        assert!(companion.menu.confirming);
+        assert_eq!(items(&companion)[0], "Cancel");
         let request: tabs_commands::client::KillTabRequest =
-            crate::decode_action_payload(&result.service_invocation.take().unwrap()).unwrap();
-        assert_eq!(request.target, Uuid::from_u128(7).to_string());
+            crate::decode_action_payload(&activate(&mut companion, 1).invocation.unwrap()).unwrap();
+        assert_eq!(request.target, TAB.to_string());
 
         // The group menu removes from the view and reorders the view.
         let group = |companion: &mut CompanionState, index| {
             open(companion);
-            companion.menu.group = vec![Uuid::from_u128(7)];
-            let mut result = AttachInputResult::default();
-            activate_selection(companion, &mut result, index);
-            result.service_invocation.map(|invocation| {
+            companion.menu.group = vec![TAB];
+            activate(companion, index).invocation.map(|invocation| {
                 crate::decode_action_payload::<MoveSelectionRequest>(&invocation)
                     .unwrap()
                     .action
             })
         };
         open(&mut companion);
-        companion.menu.group = vec![Uuid::from_u128(7)];
-        assert_eq!(label(&items(&companion)[3]), "Remove selected from view");
+        companion.menu.group = vec![TAB];
+        assert_eq!(items(&companion)[3], "Remove selected from view");
         assert_eq!(group(&mut companion, 1).as_deref(), Some("view-left"));
         assert_eq!(group(&mut companion, 2).as_deref(), Some("view-right"));
         assert_eq!(group(&mut companion, 3).as_deref(), Some("remove"));
@@ -1197,11 +967,7 @@ mod tests {
         // Without a personal view there is nothing to remove from.
         let mut shared = self::companion();
         open(&mut shared);
-        assert!(
-            !items(&shared)
-                .iter()
-                .any(|item| label(item).contains("view"))
-        );
+        assert!(!items(&shared).iter().any(|item| item.contains("view")));
         assert_eq!(group(&mut shared, 1).as_deref(), Some("left"));
     }
 
@@ -1210,60 +976,57 @@ mod tests {
         let mut companion = with_personal_view(companion());
         // The shared name is what a rename for everyone edits.
         companion.catalog.tabs[0].name = "shared".into();
-        let mut result = AttachInputResult::default();
+        let enter = |companion: &mut CompanionState| {
+            send(
+                companion,
+                Msg::Key {
+                    key: "enter".into(),
+                    modifiers: bmux_plugin::AttachInputModifiers::default(),
+                    shortcut: false,
+                },
+            )
+        };
 
         // "Rename for everyone…" edits the shared name and renames the tab.
         open(&mut companion);
-        activate_selection(&mut companion, &mut result, 1);
+        activate(&mut companion, 1);
         assert_eq!(companion.edit_buffer.text(), "shared");
         assert!(!companion.editing_label);
         crate::cancel_rename(&mut companion);
 
         // "Rename for me…" edits the shown name and sets this view's label.
         open(&mut companion);
-        activate_selection(&mut companion, &mut result, 2);
+        activate(&mut companion, 2);
         assert!(companion.editing_label);
-        assert_eq!(companion.editing_tab_id, Some(Uuid::from_u128(7)));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion)));
-        let typed = |owner: &CompanionHandle, key: &str| {
-            let mut input = event("key", "press", Some(key), None, String::new());
-            input.hook_id = "bmux.tab_bar:strip".into();
-            crate::update_editor_local(owner, &input).unwrap()
-        };
+        assert_eq!(companion.editing_tab_id, Some(TAB));
         // The editor starts from the shown name.
-        let invocation = typed(&owner, "enter").service_invocation.unwrap();
+        let invocation = enter(&mut companion).invocation.unwrap();
         assert_eq!(
             invocation.endpoint.interface_id,
             crate::tabs_personal_labels::INTERFACE_ID.as_str()
         );
         let request: crate::tabs_personal_labels::client::SetLabelRequest =
             crate::decode_action_payload(&invocation).unwrap();
-        assert_eq!(request.context_id, Uuid::from_u128(7));
+        assert_eq!(request.context_id, TAB);
         assert_eq!(request.label.as_deref(), Some("test"));
-        let mut companion = owner.lock().unwrap().take().unwrap();
         assert!(!companion.editing_label && companion.editing_tab_id.is_none());
 
         // An emptied label clears it (an emptied shared name is refused).
         open(&mut companion);
-        activate_selection(&mut companion, &mut result, 2);
+        activate(&mut companion, 2);
         companion.edit_buffer = bmux_text_edit::TextEditBuffer::from_text(String::new()).into();
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion)));
-        let invocation = typed(&owner, "enter").service_invocation.unwrap();
         let request: crate::tabs_personal_labels::client::SetLabelRequest =
-            crate::decode_action_payload(&invocation).unwrap();
+            crate::decode_action_payload(&enter(&mut companion).invocation.unwrap()).unwrap();
         assert_eq!(request.label, None);
-        let mut companion = owner.lock().unwrap().take().unwrap();
 
         // With a label, the menu offers to clear it.
         let mut labelled = companion.personal.clone().unwrap();
         labelled.workspaces[0].members[0].label = Some("m".into());
         companion.replace_personal(labelled);
         open(&mut companion);
-        let labels: Vec<String> = items(&companion).iter().map(label).collect();
-        assert_eq!(labels[3], "Clear my label");
-        activate_selection(&mut companion, &mut result, 3);
+        assert_eq!(items(&companion)[3], "Clear my label");
         let request: crate::tabs_personal_labels::client::SetLabelRequest =
-            crate::decode_action_payload(&result.service_invocation.take().unwrap()).unwrap();
+            crate::decode_action_payload(&activate(&mut companion, 3).invocation.unwrap()).unwrap();
         assert_eq!(request.label, None);
     }
 
@@ -1281,24 +1044,23 @@ mod tests {
             .collect();
         companion.replace_tabs(snapshot);
         companion.multi_selection.insert(Uuid::from_u128(6));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(companion)));
+        let mut mounted = Mounted::new(companion);
         for (clicked, expected) in [
             (5, vec![3, 4, 5, 6]),
             (1, vec![1, 2, 3, 4, 5, 6]),
             (3, vec![1, 2, 3, 4, 5, 6]),
         ] {
-            let mut input = event(
-                "pointer",
+            let mut click = pointer(
                 "down",
-                None,
-                Some("left"),
-                format!("bmux.tab_bar:strip:tab:{}", Uuid::from_u128(clicked)),
+                "left",
+                "strip",
+                &format!("tab:{}", Uuid::from_u128(clicked)),
             );
-            input.modifiers.alt = true;
-            let result = crate::handle_local_input(&owner, &input).unwrap();
+            click.modifiers.alt = true;
+            let result = mounted.input(&click);
             assert!(result.consumed && result.preserve_focus);
             assert!(result.service_invocation.is_none());
-            let state = owner.lock().unwrap().as_ref().unwrap().clone();
+            let state = mounted.app();
             assert_eq!(
                 state
                     .multi_selection
@@ -1325,31 +1087,27 @@ mod tests {
     fn workspace_menu_renames_and_requires_confirmation_to_close() {
         let mut companion = companion();
         let id = companion.workspace_id.unwrap();
-        let input = event(
-            "pointer",
-            "down",
-            None,
-            Some("right"),
-            format!("bmux.tab_bar:strip:workspace:{id}"),
-        );
-        assert!(transition(&mut companion, &input).unwrap().consumed);
+        let open_workspace = |companion: &mut CompanionState| {
+            let mut fx = effects();
+            super::open(companion, id, true, &mut fx);
+            assert_eq!(fx.capture, Some(Capture::Keyboard));
+        };
+        open_workspace(&mut companion);
         assert_eq!(items(&companion).len(), 2);
-        let mut result = AttachInputResult::default();
-        activate_selection(&mut companion, &mut result, 0);
+        activate(&mut companion, 0);
         assert_eq!(companion.editing_workspace_id, Some(id));
         assert!(companion.menu_tab_id.is_none());
-        assert!(transition(&mut companion, &input).unwrap().consumed);
-        activate_selection(&mut companion, &mut result, 1);
+        // Escape leaves the editor; the label takes a menu again.
+        crate::cancel_rename(&mut companion);
+        open_workspace(&mut companion);
+        assert!(activate(&mut companion, 1).invocation.is_none());
         assert!(companion.menu.confirming);
-        assert!(result.service_invocation.is_none());
-        assert_eq!(companion.menu.state.selected(), Some(0));
-        activate_selection(&mut companion, &mut result, 0);
+        assert_eq!(companion.menu.focused, 0);
+        assert!(activate(&mut companion, 0).invocation.is_none());
         assert!(companion.menu_tab_id.is_none());
-        assert!(result.service_invocation.is_none());
-        transition(&mut companion, &input);
-        activate_selection(&mut companion, &mut result, 1);
-        activate_selection(&mut companion, &mut result, 1);
-        let invocation = result.service_invocation.unwrap();
+        open_workspace(&mut companion);
+        activate(&mut companion, 1);
+        let invocation = activate(&mut companion, 1).invocation.unwrap();
         assert_eq!(invocation.endpoint.operation, "kill-workspace");
         let request: crate::workspaces_commands::client::KillWorkspaceRequest =
             crate::decode_action_payload(&invocation).unwrap();
@@ -1361,45 +1119,41 @@ mod tests {
     fn workspace_menu_does_not_retarget_when_workspace_changes() {
         let mut companion = companion();
         let id = companion.workspace_id.unwrap();
-        transition(
-            &mut companion,
-            &event(
-                "pointer",
-                "down",
-                None,
-                Some("right"),
-                format!("bmux.tab_bar:strip:workspace:{id}"),
-            ),
-        );
+        let mut fx = effects();
+        super::open(&mut companion, id, true, &mut fx);
         companion.workspace_id = Some(Uuid::from_u128(99));
-        let mut result = AttachInputResult::default();
-        activate_selection(&mut companion, &mut result, 1);
-        assert!(result.service_invocation.is_none());
+        assert!(activate(&mut companion, 1).invocation.is_none());
         assert!(companion.menu_tab_id.is_none());
     }
 
     #[test]
-    fn geometry_is_bounded_and_missing_viewport_never_captures() {
+    fn menus_fit_the_terminal_and_a_missing_viewport_never_captures() {
         for placement in [Placement::Top, Placement::Bottom] {
             for (cols, rows) in [(80, 24), (4, 2), (1, 1)] {
                 let mut companion = companion();
                 companion.settings.placement = placement;
                 companion.local_presentation.viewport_cols = cols;
                 companion.local_presentation.viewport_rows = rows;
-                let opened = open(&mut companion);
-                // The host keeps the popup on screen; its size never exceeds it.
-                if let Some(geometry) = popup_geometry(&companion) {
-                    assert!(geometry.width <= cols && geometry.height <= rows);
+                let mut mounted = Mounted::new(companion);
+                let opened = mounted.input(&right_click(&format!("tab:{TAB}")));
+                if let Some(menu) = mounted.surface("menu") {
+                    // The host keeps the popup on screen; its size never exceeds it.
+                    let PluginSurfaceTarget::Overlay(OverlayPlacement::Attached { size, .. }) =
+                        menu.target
+                    else {
+                        panic!("attached");
+                    };
+                    assert!(size.width.resolve(cols) <= cols && size.height.resolve(rows) <= rows);
                 } else {
-                    // Extremely narrow strips have no hittable tab to anchor to.
+                    // Extremely narrow strips have no tab to anchor to.
                     assert!(!opened.consumed);
-                    assert!(companion.menu_tab_id.is_none());
+                    assert!(mounted.app().menu_tab_id.is_none());
                 }
             }
         }
         let mut companion = companion();
         companion.local_presentation.viewport_rows = 0;
-        assert!(!open(&mut companion).consumed);
+        assert!(open(&mut companion).pass_through);
         assert!(companion.menu_tab_id.is_none());
     }
 
@@ -1414,6 +1168,6 @@ mod tests {
             tabs: Vec::new(),
         });
         assert!(first.menu_tab_id.is_none());
-        assert!(key(&mut first, "x").is_none());
+        assert!(key(&mut first, "x").skip_render);
     }
 }

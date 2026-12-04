@@ -7180,11 +7180,25 @@ mod tests {
     fn installed_strip_ops(
         resources: &bmux_plugin::AttachPresentationResources,
     ) -> Vec<bmux_plugin::RenderOp> {
+        // The strip publishes keyed items (and may publish plain ops).
         resources
             .surfaces
             .surfaces()
             .into_iter()
-            .flat_map(|surface| surface.ops)
+            .flat_map(|surface| {
+                surface
+                    .ops
+                    .into_iter()
+                    .chain(
+                        surface
+                            .items
+                            .into_iter()
+                            .filter_map(|item| match item.item {
+                                bmux_plugin::RenderLayerItem::Op(op) => Some(op),
+                                bmux_plugin::RenderLayerItem::Graphic(_) => None,
+                            }),
+                    )
+            })
             .collect()
     }
 

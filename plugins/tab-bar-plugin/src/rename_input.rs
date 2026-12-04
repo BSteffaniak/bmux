@@ -1,5 +1,9 @@
 //! Caller-owned rename state mounted through the neutral component viewport.
-use bmux_plugin::component_viewport::{CommittedComponentViewport, ComponentViewport};
+//!
+//! Edits that depend on where the editor is drawn (pointer selection, keys
+//! that scroll it) take the viewport it is drawn in now; the caller computes
+//! it from the same state it paints from.
+use bmux_plugin::component_viewport::ComponentViewport;
 use bmux_text_edit::TextEditBuffer;
 use bmux_tui::{
     component::{ChildLayout, LayoutNode, LogicalSize},
@@ -15,13 +19,11 @@ use std::ops::{Deref, DerefMut};
 #[derive(Debug, Clone, Default)]
 pub struct RenameInput {
     state: TextInputState,
-    geometry: CommittedComponentViewport,
 }
 impl From<TextEditBuffer> for RenameInput {
     fn from(buffer: TextEditBuffer) -> Self {
         Self {
             state: TextInputState::new(buffer),
-            geometry: CommittedComponentViewport::default(),
         }
     }
 }
@@ -45,16 +47,13 @@ const fn policy() -> TextInputPolicy {
 }
 
 impl RenameInput {
-    pub fn visible_rect(&self) -> Option<Rect> {
-        self.geometry.get().map(ComponentViewport::visible_rect)
-    }
-
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 
-    pub fn dispatch(&mut self, event: &Event) {
-        let Some(viewport) = self.geometry.get() else {
+    /// Run `event` through the editor drawn in `viewport`.
+    pub fn dispatch(&mut self, viewport: Option<&ComponentViewport>, event: &Event) {
+        let Some(viewport) = viewport else {
             return;
         };
         let state = RefCell::new(self.state.clone());
@@ -70,29 +69,47 @@ impl RenameInput {
             self.state = next;
         }
     }
-
-    pub fn pointer(&mut self, event: &bmux_plugin::AttachInputEvent) -> bool {
-        if self.geometry.get().is_none() {
-            return false;
-        }
-        let kind = match event.phase.as_str() {
-            "down" => MouseEventKind::Down(MouseButton::Left),
-            "drag" => MouseEventKind::Drag(MouseButton::Left),
-            "up" => MouseEventKind::Up(MouseButton::Left),
-            _ => return false,
-        };
-        if event.button.as_deref() != Some("left") {
-            return false;
-        }
-        self.dispatch(&Event::Mouse(MouseEvent::new(
-            kind,
-            Point::new(event.col.unwrap_or_default(), event.row.unwrap_or_default()),
-        )));
-        true
-    }
 }
 
-pub fn key(input: &mut RenameInput, key: &str, modifiers: bmux_plugin::AttachInputModifiers) {
+/// A left-button press, drag or release in the editor drawn in `viewport`:
+/// whether the editor took it.
+pub fn pointer(
+    input: &mut RenameInput,
+    viewport: Option<&ComponentViewport>,
+    pointer: &bmux_plugin_ui::Pointer,
+) -> bool {
+    use bmux_plugin::{AttachPointerButton, AttachPointerPhase};
+    if viewport.is_none()
+        || pointer
+            .button
+            .is_some_and(|button| button != AttachPointerButton::Left)
+    {
+        return false;
+    }
+    let kind = match pointer.phase {
+        AttachPointerPhase::Down => MouseEventKind::Down(MouseButton::Left),
+        AttachPointerPhase::Drag => MouseEventKind::Drag(MouseButton::Left),
+        AttachPointerPhase::Up => MouseEventKind::Up(MouseButton::Left),
+        _ => return false,
+    };
+    input.dispatch(
+        viewport,
+        &Event::Mouse(MouseEvent::new(kind, Point::new(pointer.col, pointer.row))),
+    );
+    true
+}
+
+/// Text pasted into the editor drawn in `viewport`.
+pub fn paste(input: &mut RenameInput, viewport: Option<&ComponentViewport>, text: &str) {
+    input.dispatch(viewport, &Event::Paste(text.to_string()));
+}
+
+pub fn key(
+    input: &mut RenameInput,
+    viewport: Option<&ComponentViewport>,
+    key: &str,
+    modifiers: bmux_plugin::AttachInputModifiers,
+) {
     let stroke = if key.chars().count() == 1 {
         bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Char(
             key.chars().next().unwrap_or_default(),
@@ -112,7 +129,15 @@ pub fn key(input: &mut RenameInput, key: &str, modifiers: bmux_plugin::AttachInp
         hyper: modifiers.hyper,
         meta: modifiers.meta,
     };
-    input.dispatch(&Event::Key(stroke));
+    input.dispatch(viewport, &Event::Key(stroke));
+}
+
+/// What the editor paints in a row: its cells, where its caret is (the
+/// host draws the real terminal cursor there) and the viewport it is drawn in.
+pub struct Painted {
+    pub ops: Vec<bmux_plugin::RenderOp>,
+    pub caret: Option<u16>,
+    pub viewport: Option<ComponentViewport>,
 }
 
 pub fn paint(
@@ -121,9 +146,14 @@ pub fn paint(
     x: u16,
     y: u16,
     style: bmux_plugin::RenderStyle,
-) -> (Vec<bmux_plugin::RenderOp>, Option<ComponentViewport>) {
+) -> Painted {
+    let nothing = Painted {
+        ops: Vec::new(),
+        caret: None,
+        viewport: None,
+    };
     if width == 0 {
-        return (Vec::new(), None);
+        return nothing;
     }
     let content_width =
         u64::try_from(bmux_cell_geometry::display_width(input.text()).saturating_add(1))
@@ -160,7 +190,7 @@ pub fn paint(
         0,
     );
     let Some(viewport) = viewport else {
-        return (Vec::new(), None);
+        return nothing;
     };
     let state = RefCell::new(input.state.clone());
     let policy = policy();
@@ -177,10 +207,7 @@ pub fn paint(
         {
             continue;
         }
-        let reversed = cell.style.modifiers.contains(Modifier::REVERSED)
-            || painted
-                .cursor
-                .is_some_and(|cursor| cursor.visible && cursor.position.x == x.saturating_add(col));
+        let reversed = cell.style.modifiers.contains(Modifier::REVERSED);
         ops.push(bmux_plugin::RenderOp::text_run(
             x.saturating_add(col),
             y,
@@ -188,90 +215,75 @@ pub fn paint(
             if reversed { style.reverse() } else { style },
         ));
     }
-    (ops, Some(viewport))
-}
-
-pub fn hit_regions(
-    input: &RenameInput,
-    viewport: &ComponentViewport,
-    id: &str,
-) -> Vec<bmux_plugin::surface::PluginSurfaceRegion> {
-    let state = RefCell::new(input.state.clone());
-    let policy = policy();
-    let component = TextInputComponent::new("rename", &state, &policy).focused(true);
-    viewport
-        .hit_regions(&component)
-        .into_iter()
-        .map(|mut region| {
-            region.local_id = id.to_string();
-            region
-        })
-        .collect()
-}
-
-pub fn stage(input: &mut RenameInput, revision: u64, viewport: Option<ComponentViewport>) {
-    input.geometry.stage(revision, viewport);
-}
-
-pub fn acknowledge(input: &mut RenameInput, revision: u64) {
-    input.geometry.acknowledge(revision);
-}
-
-#[cfg(test)]
-pub fn commit(input: &mut RenameInput, viewport: Option<ComponentViewport>) {
-    input.geometry = CommittedComponentViewport::default();
-    input.geometry.stage(0, viewport);
-    input.geometry.acknowledge(0);
+    Painted {
+        ops,
+        caret: painted
+            .cursor
+            .filter(|cursor| cursor.visible)
+            .map(|cursor| cursor.position.x),
+        viewport: Some(viewport),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mounted(text: &str) -> RenameInput {
+    fn mounted(text: &str) -> (RenameInput, Option<ComponentViewport>) {
         let mut input: RenameInput = TextEditBuffer::from_text(text).into();
         input.select_all();
-        refresh(&mut input);
-        input
+        let viewport = paint(&input, 20, 7, 0, bmux_plugin::RenderStyle::default()).viewport;
+        (input, viewport)
     }
-    fn refresh(input: &mut RenameInput) {
-        let (_, viewport) = paint(input, 20, 7, 0, bmux_plugin::RenderStyle::default());
-        commit(input, viewport);
-    }
-    fn mouse(input: &mut RenameInput, kind: MouseEventKind, col: u16) {
-        input.dispatch(&Event::Mouse(MouseEvent::new(kind, Point::new(col, 0))));
-        refresh(input);
+    fn mouse(
+        input: &mut RenameInput,
+        viewport: Option<&ComponentViewport>,
+        kind: MouseEventKind,
+        col: u16,
+    ) {
+        input.dispatch(
+            viewport,
+            &Event::Mouse(MouseEvent::new(kind, Point::new(col, 0))),
+        );
     }
 
     #[test]
     fn rename_cursor_scrolls_to_the_painted_cell_after_lam_alef() {
         let input = TextEditBuffer::from_text("لا").into();
-        let (ops, _) = paint(&input, 2, 7, 0, bmux_plugin::RenderStyle::default());
-        assert!(ops.iter().any(
+        let painted = paint(&input, 2, 7, 0, bmux_plugin::RenderStyle::default());
+        assert!(painted.ops.iter().any(
             |op| matches!(op, bmux_plugin::RenderOp::TextRun { x: 7, text, .. } if text == "ا")
         ));
-        assert!(ops.iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { x: 8, text, style, .. } if text == " " && style.reverse)));
+        // The host draws the real cursor in the cell after the text.
+        assert_eq!(painted.caret, Some(8));
     }
 
     #[test]
     fn the_editor_paints_on_the_row_it_is_given() {
         let input: RenameInput = TextEditBuffer::from_text("name").into();
-        let (ops, viewport) = paint(&input, 6, 3, 2, bmux_plugin::RenderStyle::default());
-        assert_ne!(ops, []);
+        let painted = paint(&input, 6, 3, 2, bmux_plugin::RenderStyle::default());
+        assert_ne!(painted.ops, []);
         assert!(
-            ops.iter()
+            painted
+                .ops
+                .iter()
                 .all(|op| matches!(op, bmux_plugin::RenderOp::TextRun { y: 2, .. })),
-            "{ops:?}"
+            "{:?}",
+            painted.ops
         );
-        assert_eq!(viewport.unwrap().visible_rect(), Rect::new(3, 2, 6, 1));
+        assert_eq!(
+            painted.viewport.unwrap().visible_rect(),
+            Rect::new(3, 2, 6, 1)
+        );
     }
 
     #[test]
-    fn long_input_reveals_and_targets_committed_suffix() {
+    fn long_input_reveals_and_targets_its_suffix() {
         let mut input: RenameInput =
             TextEditBuffer::from_text(format!("{}end", "x".repeat(70_000))).into();
-        let (_, viewport) = paint(&input, 4, 7, 0, bmux_plugin::RenderStyle::default());
-        let viewport = viewport.unwrap();
+        let viewport = paint(&input, 4, 7, 0, bmux_plugin::RenderStyle::default())
+            .viewport
+            .unwrap();
         let state = RefCell::new(input.state.clone());
         let policy = policy();
         let component = TextInputComponent::new("rename", &state, &policy).focused(true);
@@ -285,66 +297,82 @@ mod tests {
         assert_eq!(row, "end ");
         assert_eq!(painted.cursor.unwrap().position.x, 10);
         assert_eq!(painted.hits.len(), 1);
-        commit(&mut input, Some(viewport));
-        input.dispatch(&Event::Mouse(MouseEvent::new(
+        mouse(
+            &mut input,
+            Some(&viewport),
             MouseEventKind::Down(MouseButton::Left),
-            Point::new(8, 0),
-        )));
+            8,
+        );
         assert_eq!(input.cursor_byte_index(), 70_001);
-        let (_, next) = paint(&input, 4, 30, 0, bmux_plugin::RenderStyle::default());
-        stage(&mut input, 10, next);
-        // Publication alone must not move a captured drag to the new allocation.
-        input.dispatch(&Event::Mouse(MouseEvent::new(
+        mouse(
+            &mut input,
+            Some(&viewport),
             MouseEventKind::Drag(MouseButton::Left),
-            Point::new(10, 0),
-        )));
+            10,
+        );
         assert_eq!(input.selected_text().as_deref(), Some("nd"));
-        acknowledge(&mut input, 10);
-        input.dispatch(&Event::Mouse(MouseEvent::new(
+        mouse(
+            &mut input,
+            Some(&viewport),
             MouseEventKind::Up(MouseButton::Left),
-            Point::new(33, 0),
-        )));
+            10,
+        );
         assert!(!input.state.mouse_selection_active());
-        assert_eq!(input.visible_rect(), Some(Rect::new(30, 0, 4, 1)));
-    }
-
-    #[test]
-    fn publication_does_not_commit_editor_geometry() {
-        let mut input = mounted("hello world");
-        let old = input.visible_rect();
-        let (_, next) = paint(&input, 5, 30, 0, bmux_plugin::RenderStyle::default());
-        stage(&mut input, 10, next);
-        assert_eq!(input.visible_rect(), old);
-        acknowledge(&mut input, 9);
-        assert!(input.visible_rect().is_none());
-        acknowledge(&mut input, 10);
-        assert_eq!(input.visible_rect(), Some(Rect::new(30, 0, 5, 1)));
     }
 
     #[test]
     fn double_click_and_drag_use_persistent_component_state() {
-        let mut input = mounted("hello world");
-        mouse(&mut input, MouseEventKind::Down(MouseButton::Left), 9);
-        mouse(&mut input, MouseEventKind::Up(MouseButton::Left), 9);
+        let (mut input, viewport) = mounted("hello world");
+        let viewport = viewport.as_ref();
+        mouse(
+            &mut input,
+            viewport,
+            MouseEventKind::Down(MouseButton::Left),
+            9,
+        );
+        mouse(
+            &mut input,
+            viewport,
+            MouseEventKind::Up(MouseButton::Left),
+            9,
+        );
         assert_eq!(input.cursor_byte_index(), 2);
-        mouse(&mut input, MouseEventKind::Down(MouseButton::Left), 9);
+        mouse(
+            &mut input,
+            viewport,
+            MouseEventKind::Down(MouseButton::Left),
+            9,
+        );
         assert_eq!(input.selected_text().as_deref(), Some("hello"));
-        mouse(&mut input, MouseEventKind::Drag(MouseButton::Left), 17);
+        mouse(
+            &mut input,
+            viewport,
+            MouseEventKind::Drag(MouseButton::Left),
+            17,
+        );
         assert_eq!(input.selected_text().as_deref(), Some("hello world"));
-        mouse(&mut input, MouseEventKind::Up(MouseButton::Left), 17);
+        mouse(
+            &mut input,
+            viewport,
+            MouseEventKind::Up(MouseButton::Left),
+            17,
+        );
         assert!(!input.state.mouse_selection_active());
     }
 
     #[test]
     fn word_keys_paste_and_cancel_preserve_single_line_policy() {
-        let mut input = mounted("hello world");
+        let (mut input, viewport) = mounted("hello world");
+        let viewport = viewport.as_ref();
         key(
             &mut input,
+            viewport,
             "right",
             bmux_plugin::AttachInputModifiers::default(),
         );
         key(
             &mut input,
+            viewport,
             "backspace",
             bmux_plugin::AttachInputModifiers {
                 alt: true,
@@ -352,12 +380,11 @@ mod tests {
             },
         );
         assert_eq!(input.text(), "hello ");
-        input.dispatch(&Event::Paste("界".to_string()));
+        paste(&mut input, viewport, "界");
         assert_eq!(input.text(), "hello 界");
-        input.dispatch(&Event::Paste("bad\nline".to_string()));
+        paste(&mut input, viewport, "bad\nline");
         assert_eq!(input.text(), "hello 界");
         input.clear();
-        assert!(input.geometry.get().is_none());
         assert!(!input.state.mouse_selection_active());
     }
 }

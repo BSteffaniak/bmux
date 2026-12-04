@@ -8,11 +8,8 @@
 use std::cell::Cell;
 
 use bmux_plugin::component_viewport::ComponentViewport;
-use bmux_plugin::layout::PluginLayoutId;
-use bmux_plugin::surface::{PluginSurface, PluginSurfaceId, PluginSurfaceTarget};
-use bmux_presentation_scene::scene::{
-    Anchor, Insets, OverlayArea, OverlayPlacement, Size as SceneSize,
-};
+use bmux_plugin_ui::{Element, Layer, Length, ViewCx};
+use bmux_presentation_scene::scene::{Anchor, Insets};
 use bmux_tab_bar_plugin_api::{notifications_list::Notification, status_items_list::Severity};
 use bmux_tui::component::{Component, Constraints, LayoutCx};
 use bmux_tui::geometry::{Point, Rect, Size};
@@ -21,11 +18,8 @@ use bmux_tui_components::toast_stack::{
     ToastItem, ToastSeverity, ToastStackComponent, ToastStackPolicy, ToastStackState,
     ToastStackStyles,
 };
-use switchy_uuid::Uuid;
 
-use super::{CompanionState, LAYOUT_ID, OWNER, external::notification_expired};
-
-const SURFACE_UUID: Uuid = Uuid::from_u128(0x626d_7578_5f74_6162_5f73_7472_6970_0004);
+use super::{CompanionState, external::notification_expired, ui::Msg};
 
 /// Unexpired toasts in display order (newest first), bounded by `limit`.
 pub fn visible(notifications: &[Notification], now_ms: u64, limit: usize) -> Vec<&Notification> {
@@ -60,8 +54,8 @@ const fn toast_severity(severity: Severity) -> ToastSeverity {
     }
 }
 
-/// Build the retained toast overlay surface, if any toast is visible.
-pub fn surface(companion: &CompanionState, revision: u64, now_ms: u64) -> Option<PluginSurface> {
+/// The toast stack, top right of the area layout leaves, if any toast is visible.
+pub fn layer(companion: &CompanionState, cx: ViewCx, now_ms: u64) -> Option<Element<Msg>> {
     let settings = &companion.settings.notifications;
     if !settings.enabled {
         return None;
@@ -105,7 +99,11 @@ pub fn surface(companion: &CompanionState, revision: u64, now_ms: u64) -> Option
         max_visible: settings.max_visible,
         ..ToastStackPolicy::cards()
     };
-    let bar_rows = companion.bar_rows();
+    let bar_rows = if companion.visible() {
+        companion.project(cx).height
+    } else {
+        0
+    };
     let available_rows = local
         .viewport_rows
         .saturating_sub(bar_rows)
@@ -129,29 +127,28 @@ pub fn surface(companion: &CompanionState, revision: u64, now_ms: u64) -> Option
     // after layout splits (so it clears this bar and any sidebar).
     let viewport = ComponentViewport::new(layout, Rect::new(0, 0, w, h), Point::new(0, 0))?;
     let painted = viewport.paint(&component);
-    let mut surface = PluginSurface::layout(
-        PluginSurfaceId::new(OWNER, "toasts", SURFACE_UUID),
-        revision,
-        PluginLayoutId::new(OWNER, LAYOUT_ID),
-        bmux_plugin::component_render::buffer_render_ops(&painted.buffer),
-    )
-    .order(100, 2)
-    .opaque(true);
-    surface.target = PluginSurfaceTarget::Overlay(OverlayPlacement::Anchored {
-        area: OverlayArea::Remaining,
-        anchor: Anchor::TopRight,
-        size: SceneSize::cells(w, h),
-        margin: Insets {
-            right: 1,
-            ..Insets::default()
-        },
-    });
-    Some(surface)
+    Some(Element::layer(
+        // The host places the stack top-right of the area left after layout
+        // splits, so it clears this bar and any sidebar.
+        Layer::anchored("toasts", Anchor::TopRight)
+            .margin(Insets {
+                right: 1,
+                ..Insets::default()
+            })
+            .layer(100)
+            .z(2),
+        Element::canvas(bmux_plugin::component_render::buffer_render_ops(
+            &painted.buffer,
+        ))
+        .width(Length::Cells(w))
+        .height(Length::Cells(h)),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchy_uuid::Uuid;
 
     fn notification(id: u128, created_at_ms: u64, ttl_ms: u64) -> Notification {
         Notification {
