@@ -178,6 +178,7 @@ impl EmbeddedSurface {
             .map(PluginSurfaceRegion::from_tui)
             .collect();
         let surface = PluginSurface {
+            text_cursor: None,
             id,
             revision,
             target: PluginSurfaceTarget::Embedded,

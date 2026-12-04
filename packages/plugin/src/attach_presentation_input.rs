@@ -397,6 +397,7 @@ mod tests {
 
     fn input_event() -> AttachInputEvent {
         AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: String::new(),
             event_kind: "pointer".to_string(),
@@ -509,6 +510,7 @@ mod tests {
             }),
         );
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: String::new(),
             event_kind: "pointer".to_string(),

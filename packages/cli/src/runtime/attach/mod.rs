@@ -33,4 +33,5 @@ mod scrollback_modes;
 #[cfg(any(test, feature = "bundled-plugin-playbook"))]
 pub mod sim;
 pub mod state;
+mod theme_tokens;
 mod tui_surface;

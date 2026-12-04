@@ -47,7 +47,8 @@ pub fn tui_style(value: RenderStyle) -> Style {
 #[must_use]
 pub const fn tui_color(value: RenderColor) -> Color {
     match value {
-        RenderColor::Default => Color::Default,
+        // An unresolved theme token paints as the terminal's default.
+        RenderColor::Default | RenderColor::Token(_) => Color::Default,
         RenderColor::Indexed(index) => Color::Indexed(index),
         RenderColor::Rgb { r, g, b } => Color::Rgb(r, g, b),
         RenderColor::Named(named) => match named {

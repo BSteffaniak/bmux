@@ -231,6 +231,124 @@ pub struct AttachInputEvent {
     /// `revision`, instead of parsing `hook_id`.
     #[serde(default)]
     pub target: Option<AttachInputTarget>,
+    /// For a pointer press, which press this is in a run of presses on the same
+    /// region in quick succession (1 single, 2 double, 3 triple); counted by the
+    /// host, so producers need not time clicks. Zero for other events.
+    #[serde(default)]
+    pub click_count: u8,
+}
+
+/// An input event, typed: what [`AttachInputEvent::input`] reads from its wire
+/// fields, so producers match on it instead of comparing strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachInput<'a> {
+    Pointer(AttachPointerInput),
+    Key {
+        key: &'a str,
+        phase: AttachKeyPhase,
+    },
+    /// A shortcut registered with the presentation input registry.
+    Shortcut {
+        key: &'a str,
+    },
+    /// A kind or phase this version does not know.
+    Other,
+}
+
+/// A pointer event on a surface region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachPointerInput {
+    pub phase: AttachPointerPhase,
+    pub button: Option<AttachPointerButton>,
+    /// Surface-local cell.
+    pub col: u16,
+    pub row: u16,
+    /// Viewport cell.
+    pub screen_col: u16,
+    pub screen_row: u16,
+    pub wheel_delta: i16,
+    /// For a press, its place in a run of quick presses (1 single, 2 double, 3 triple).
+    pub clicks: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachPointerPhase {
+    Enter,
+    Move,
+    Leave,
+    Down,
+    Up,
+    Drag,
+    Wheel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachPointerButton {
+    Left,
+    Right,
+    Middle,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachKeyPhase {
+    Press,
+    Repeat,
+    Release,
+}
+
+impl AttachInputEvent {
+    /// This event, typed.
+    #[must_use]
+    pub fn input(&self) -> AttachInput<'_> {
+        match self.event_kind.as_str() {
+            "pointer" | "mouse" => {
+                let phase = match self.phase.as_str() {
+                    "enter" => AttachPointerPhase::Enter,
+                    "move" => AttachPointerPhase::Move,
+                    "leave" => AttachPointerPhase::Leave,
+                    "down" => AttachPointerPhase::Down,
+                    "up" => AttachPointerPhase::Up,
+                    "drag" => AttachPointerPhase::Drag,
+                    "wheel" => AttachPointerPhase::Wheel,
+                    _ => return AttachInput::Other,
+                };
+                let button = self.button.as_deref().map(|button| match button {
+                    "left" => AttachPointerButton::Left,
+                    "right" => AttachPointerButton::Right,
+                    "middle" => AttachPointerButton::Middle,
+                    _ => AttachPointerButton::Other,
+                });
+                AttachInput::Pointer(AttachPointerInput {
+                    phase,
+                    button,
+                    col: self.col.unwrap_or(0),
+                    row: self.row.unwrap_or(0),
+                    screen_col: self.screen_col.unwrap_or(0),
+                    screen_row: self.screen_row.unwrap_or(0),
+                    wheel_delta: self.wheel_delta,
+                    clicks: self.click_count,
+                })
+            }
+            "key" => {
+                let Some(key) = self.key.as_deref() else {
+                    return AttachInput::Other;
+                };
+                let phase = match self.phase.as_str() {
+                    "press" => AttachKeyPhase::Press,
+                    "repeat" => AttachKeyPhase::Repeat,
+                    "release" => AttachKeyPhase::Release,
+                    _ => return AttachInput::Other,
+                };
+                AttachInput::Key { key, phase }
+            }
+            "shortcut" => self
+                .key
+                .as_deref()
+                .map_or(AttachInput::Other, |key| AttachInput::Shortcut { key }),
+            _ => AttachInput::Other,
+        }
+    }
 }
 
 /// The surface region an input event is addressed to.
@@ -710,6 +828,46 @@ impl VisualAdapterRegistry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn input_events_read_as_typed_input() {
+        let event = AttachInputEvent {
+            event_kind: "pointer".to_owned(),
+            phase: "down".to_owned(),
+            button: Some("left".to_owned()),
+            col: Some(3),
+            row: Some(1),
+            click_count: 2,
+            ..AttachInputEvent::default()
+        };
+        assert_eq!(
+            event.input(),
+            AttachInput::Pointer(AttachPointerInput {
+                phase: AttachPointerPhase::Down,
+                button: Some(AttachPointerButton::Left),
+                col: 3,
+                row: 1,
+                screen_col: 0,
+                screen_row: 0,
+                wheel_delta: 0,
+                clicks: 2,
+            })
+        );
+        let key = AttachInputEvent {
+            event_kind: "key".to_owned(),
+            phase: "press".to_owned(),
+            key: Some("enter".to_owned()),
+            ..AttachInputEvent::default()
+        };
+        assert_eq!(
+            key.input(),
+            AttachInput::Key {
+                key: "enter",
+                phase: AttachKeyPhase::Press
+            }
+        );
+        assert_eq!(AttachInputEvent::default().input(), AttachInput::Other);
+    }
+
     use super::*;
     use std::sync::Mutex;
 

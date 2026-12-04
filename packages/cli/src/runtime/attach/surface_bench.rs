@@ -77,19 +77,25 @@ enum Change {
     SidebarCard,
     /// The hovered tab, shown by republishing and marking the frame dirty.
     HoverSweep,
+    /// The hovered tab, painted by the host from the strip's declared hover
+    /// styles: the producer does nothing.
+    HostHover,
     /// A menu over the panes, open on even frames and closed on odd ones.
     Menu,
     /// A toast stack, one toast more each frame until full, then empty again.
     Toasts,
 }
 
-const SCENARIOS: [(&str, Change); 5] = [
+const SCENARIOS: [(&str, Change); 6] = [
     ("surfaces/idle", Change::Idle),
     ("surfaces/sidebar-card", Change::SidebarCard),
     ("surfaces/hover-sweep", Change::HoverSweep),
+    ("surfaces/hover-sweep/host", Change::HostHover),
     ("surfaces/menu", Change::Menu),
     ("surfaces/toasts", Change::Toasts),
 ];
+
+const STRIP_RETAINED: Uuid = Uuid::from_u128(0x57a1);
 
 const fn sidebar_retained() -> Uuid {
     Uuid::from_u128(0x51de)
@@ -145,12 +151,7 @@ fn sidebar_surface(revision: u64, statuses: &[u64]) -> PluginSurface {
             fit(&detail, SIDEBAR_WIDTH - 1),
             RenderStyle::new().dim(),
         ));
-        ops.push(RenderOp::text_run(
-            0,
-            y + 2,
-            fit("", SIDEBAR_WIDTH),
-            base,
-        ));
+        ops.push(RenderOp::text_run(0, y + 2, fit("", SIDEBAR_WIDTH), base));
         let area = Rect::new(0, y, SIDEBAR_WIDTH, CARD_ROWS - 1);
         let mut scope = SelectionScope::new(format!("card.{card}"), area);
         scope.revision = revision;
@@ -163,7 +164,12 @@ fn sidebar_surface(revision: u64, statuses: &[u64]) -> PluginSurface {
             let mut fragment = SelectionFragment::new(
                 format!("card.{card}"),
                 content.as_str(),
-                Rect::new(1, y + u16::try_from(row).expect("two rows"), SIDEBAR_WIDTH - 1, 1),
+                Rect::new(
+                    1,
+                    y + u16::try_from(row).expect("two rows"),
+                    SIDEBAR_WIDTH - 1,
+                    1,
+                ),
                 u64::try_from(card * 2 + row).expect("order fits"),
                 0..value.len(),
             );
@@ -180,13 +186,8 @@ fn sidebar_surface(revision: u64, statuses: &[u64]) -> PluginSurface {
             .focus_on_hover(),
         );
     }
-    let mut surface = PluginSurface::layout(
-        id,
-        revision,
-        PluginLayoutId::new(SIDEBAR, "side"),
-        ops,
-    )
-    .opaque(true);
+    let mut surface =
+        PluginSurface::layout(id, revision, PluginLayoutId::new(SIDEBAR, "side"), ops).opaque(true);
     for region in regions {
         surface = surface.interactive_region(region);
     }
@@ -198,9 +199,13 @@ fn sidebar_surface(revision: u64, statuses: &[u64]) -> PluginSurface {
     surface
 }
 
+const TAB_STYLE: RenderStyle = style(RenderNamedColor::White, RenderNamedColor::Black);
+const HOVERED_TAB_STYLE: RenderStyle =
+    style(RenderNamedColor::White, RenderNamedColor::Blue).underline();
+
 /// The tab strip: a text run and a hit region per tab, the hovered one restyled.
 fn strip_surface(revision: u64, hovered: Option<usize>) -> PluginSurface {
-    let id = PluginSurfaceId::new(STRIP, "strip", Uuid::from_u128(0x57a1));
+    let id = PluginSurfaceId::new(STRIP, "strip", STRIP_RETAINED);
     let mut surface = PluginSurface::layout(
         id,
         revision,
@@ -212,20 +217,25 @@ fn strip_surface(revision: u64, hovered: Option<usize>) -> PluginSurface {
         let x = u16::try_from(tab).expect("tabs fit") * TAB_WIDTH;
         let tab_style = match (tab, hovered) {
             (0, _) => style(RenderNamedColor::Black, RenderNamedColor::Green),
-            (tab, Some(hovered)) if tab == hovered => {
-                style(RenderNamedColor::White, RenderNamedColor::Blue).underline()
-            }
-            _ => style(RenderNamedColor::White, RenderNamedColor::Black),
+            (tab, Some(hovered)) if tab == hovered => HOVERED_TAB_STYLE,
+            _ => TAB_STYLE,
         };
-        surface
-            .ops
-            .push(RenderOp::text_run(x, 0, fit(&format!(" {tab} shell"), TAB_WIDTH), tab_style));
+        surface.ops.push(RenderOp::text_run(
+            x,
+            0,
+            fit(&format!(" {tab} shell"), TAB_WIDTH),
+            tab_style,
+        ));
         surface = surface.interactive_region(
-            PluginSurfaceRegion::new(
-                format!("tab.{tab}"),
-                ExtensionRect::new(x, 0, TAB_WIDTH, 1),
-            )
-            .focusable(PluginSurfaceCursor::Pointer),
+            PluginSurfaceRegion::new(format!("tab.{tab}"), ExtensionRect::new(x, 0, TAB_WIDTH, 1))
+                .focusable(PluginSurfaceCursor::Pointer)
+                .states(bmux_plugin::surface::PluginSurfaceRegionStates {
+                    hover: vec![bmux_presentation_scene::StateStyle::swap(
+                        TAB_STYLE,
+                        HOVERED_TAB_STYLE,
+                    )],
+                    ..bmux_plugin::surface::PluginSurfaceRegionStates::default()
+                }),
         );
     }
     surface
@@ -264,8 +274,11 @@ fn menu_surface(revision: u64) -> PluginSurface {
             RenderStyle::new(),
         ));
         surface = surface.interactive_region(
-            PluginSurfaceRegion::new(format!("item.{index}"), ExtensionRect::new(1, y, width - 2, 1))
-                .focusable(PluginSurfaceCursor::Pointer),
+            PluginSurfaceRegion::new(
+                format!("item.{index}"),
+                ExtensionRect::new(1, y, width - 2, 1),
+            )
+            .focusable(PluginSurfaceCursor::Pointer),
         );
     }
     surface
@@ -288,18 +301,28 @@ fn toasts_surface(revision: u64, count: usize) -> Option<PluginSurface> {
             fit(&format!(" Build {toast} finished"), width),
             style(RenderNamedColor::Black, RenderNamedColor::Yellow),
         ));
-        ops.push(RenderOp::text_run(0, y + 1, fit("", width), RenderStyle::new()));
+        ops.push(RenderOp::text_run(
+            0,
+            y + 1,
+            fit("", width),
+            RenderStyle::new(),
+        ));
     }
     Some(
-        PluginSurface::layout(id, revision, PluginLayoutId::new(TOASTS_OWNER, "unused"), ops)
-            .target_overlay(OverlayPlacement::Anchored {
-                area: OverlayArea::Viewport,
-                anchor: Anchor::BottomRight,
-                size: Size::cells(width, height),
-                margin: Insets::default(),
-            })
-            .order(20, 0)
-            .opaque(true),
+        PluginSurface::layout(
+            id,
+            revision,
+            PluginLayoutId::new(TOASTS_OWNER, "unused"),
+            ops,
+        )
+        .target_overlay(OverlayPlacement::Anchored {
+            area: OverlayArea::Viewport,
+            anchor: Anchor::BottomRight,
+            size: Size::cells(width, height),
+            margin: Insets::default(),
+        })
+        .order(20, 0)
+        .opaque(true),
     )
 }
 
@@ -374,7 +397,11 @@ impl Bench {
             },
         );
         for (owner, edge, extent) in [
-            (SIDEBAR, LayoutEdge::Left, LayoutExtent::Cells(SIDEBAR_WIDTH)),
+            (
+                SIDEBAR,
+                LayoutEdge::Left,
+                LayoutExtent::Cells(SIDEBAR_WIDTH),
+            ),
             (STRIP, LayoutEdge::Top, LayoutExtent::Cells(STRIP_HEIGHT)),
         ] {
             let local = if owner == SIDEBAR { "side" } else { "strip" };
@@ -442,10 +469,34 @@ impl Bench {
             }
             Change::HoverSweep => {
                 let revision = self.next_revision(STRIP);
-                self.publish(STRIP, vec![strip_surface(revision, Some(1 + frame % (TABS - 1)))]);
+                self.publish(
+                    STRIP,
+                    vec![strip_surface(revision, Some(1 + frame % (TABS - 1)))],
+                );
                 // Producers mark a hover change dirty (`AttachInputResult::dirty`), which
                 // the host takes as the input path does.
-                super::mark_surface_input_dirty(&mut self.view, Some(Uuid::from_u128(0x57a1)));
+                super::mark_surface_input_dirty(&mut self.view, Some(STRIP_RETAINED));
+            }
+            Change::HostHover => {
+                // What the attach loop does with a pointer move: route it, and
+                // re-lower only if a host-painted state changed.
+                let tab = 1 + frame % (TABS - 1);
+                let strip = self
+                    .view
+                    .retained_compositor
+                    .surfaces()
+                    .get(&STRIP_RETAINED)
+                    .map_or(DamageRect::new(0, 0, 0, 0), |surface| surface.rect);
+                let x = strip.x + u16::try_from(tab).expect("tabs fit") * TAB_WIDTH + 1;
+                let before = super::painted_pointer_states(&self.view);
+                let _ = self.view.plugin_pointer_router.route_move(
+                    &self.view.retained_compositor,
+                    x,
+                    strip.y,
+                );
+                if super::painted_pointer_states(&self.view) == before {
+                    return;
+                }
             }
             Change::Menu => {
                 if frame.is_multiple_of(2) {
@@ -473,7 +524,10 @@ impl Bench {
 
     /// The sidebar's publication as an out-of-process producer sends it: JSON to the server,
     /// forwarded to the client, decoded and lowered into the registries.
-    fn publish_over_the_wire(&mut self, registries: &super::super::published_presentations::Registries) {
+    fn publish_over_the_wire(
+        &mut self,
+        registries: &super::super::published_presentations::Registries,
+    ) {
         self.statuses[0] += 1;
         let revision = self.next_revision("wire");
         let presentation = PublishedPresentation {
@@ -487,18 +541,15 @@ impl Bench {
             surfaces: vec![{
                 let mut surface = sidebar_surface(revision, &self.statuses);
                 surface.id = PluginSurfaceId::new("bench.wire", "side", Uuid::from_u128(0x3173));
-                surface.target =
-                    bmux_plugin::surface::PluginSurfaceTarget::Layout(PluginLayoutId::new(
-                        "bench.wire",
-                        "side",
-                    ));
+                surface.target = bmux_plugin::surface::PluginSurfaceTarget::Layout(
+                    PluginLayoutId::new("bench.wire", "side"),
+                );
                 surface
             }],
         };
-        let sent = serde_json::to_vec(
-            &serde_json::to_value(&presentation).expect("encode presentation"),
-        )
-        .expect("encode presentation");
+        let sent =
+            serde_json::to_vec(&serde_json::to_value(&presentation).expect("encode presentation"))
+                .expect("encode presentation");
         let received: serde_json::Value = serde_json::from_slice(&sent).expect("decode");
         let presentation: PublishedPresentation =
             serde_json::from_value(received).expect("decode presentation");
@@ -518,7 +569,11 @@ impl Bench {
             .pane_buffers
             .get_mut(&self.pane_id)
             .expect("bench pane");
-        let line = format!("{frame:>6} compiling crate-{} v0.1.{}\r\n", frame % 97, frame % 13);
+        let line = format!(
+            "{frame:>6} compiling crate-{} v0.1.{}\r\n",
+            frame % 97,
+            frame % 13
+        );
         append_pane_output(buffer, line.as_bytes());
         self.view
             .dirty
@@ -580,8 +635,11 @@ fn run_once(change: Change) -> Run {
         }
         bench.stream(frame);
         let ((), publish_cost) = probe.measure(|| bench.change(change, frame));
-        let wire_cost = matches!(change, Change::SidebarCard)
-            .then(|| probe.measure(|| bench.publish_over_the_wire(&wire_registries)).1);
+        let wire_cost = matches!(change, Change::SidebarCard).then(|| {
+            probe
+                .measure(|| bench.publish_over_the_wire(&wire_registries))
+                .1
+        });
         let (written, render_cost) = probe.measure(|| bench.render());
         if frame < WARMUP {
             continue;
@@ -695,4 +753,33 @@ fn surface_bench_scenarios_render_their_surfaces() {
             bench.render();
         }
     }
+}
+
+/// Hover the host paints costs its producer nothing: no publication, and the
+/// hovered tab shows its declared hover style.
+#[test]
+#[serial_test::serial]
+fn host_painted_hover_needs_no_publication() {
+    let mut bench = Bench::new();
+    bench.render();
+    let revision = bench.view.presentation_surfaces.owner_revision(STRIP);
+    bench.change(Change::HostHover, 2);
+    bench.render();
+    assert_eq!(
+        bench.view.presentation_surfaces.owner_revision(STRIP),
+        revision
+    );
+    let strip = bench
+        .view
+        .retained_compositor
+        .surfaces()
+        .get(&STRIP_RETAINED)
+        .expect("strip retained");
+    let bmux_attach_pipeline::RetainedSurfacePayload::RenderOps(ops) = &strip.payload else {
+        panic!("strip paints ops");
+    };
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        RenderOp::TextRun { style, .. } if *style == HOVERED_TAB_STYLE
+    )));
 }

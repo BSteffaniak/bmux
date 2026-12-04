@@ -2325,15 +2325,19 @@ fn publish_surfaces(
     revision: u64,
     surfaces: Vec<PluginSurface>,
 ) -> Result<u64, String> {
-    let rejected = match registry.publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces })
-    {
-        Ok(published) => return Ok(published.revision),
-        Err(rejected) => rejected,
-    };
+    let rejected =
+        match registry.publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces }) {
+            Ok(published) => return Ok(published.revision),
+            Err(rejected) => rejected,
+        };
     let (error, mut snapshot) = (rejected.error, rejected.snapshot);
     // Text selection is the part of the surface that grows with what it
     // shows; drawing the tabs without it beats drawing nothing.
-    if snapshot.surfaces.iter().all(|surface| surface.metadata.is_none()) {
+    if snapshot
+        .surfaces
+        .iter()
+        .all(|surface| surface.metadata.is_none())
+    {
         return Err(format!("publishing sidebar surface: {error:?}"));
     }
     switchy_log::warn!(
@@ -4733,6 +4737,7 @@ mod tests {
         };
         assert!(super::publish_for_installation(&owner, snapshot).is_err());
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: format!("bmux.sidebar:sidebar:tab:{}", Uuid::from_u128(1)),
             event_kind: "key".to_string(),
@@ -6011,6 +6016,7 @@ mod tests {
         fn pointer(&self, phase: &str, col: u16) -> bmux_plugin::AttachPresentationInputDispatch {
             let edge = self.edge();
             let event = AttachInputEvent {
+                click_count: 0,
                 target: Some(bmux_plugin::AttachInputTarget {
                     surface: SURFACE_ID.to_string(),
                     region: RESIZE_EDGE_REGION.to_string(),
@@ -6557,6 +6563,7 @@ mod tests {
         };
         let event =
             |kind: &str, phase: &str, button: Option<&str>, key: Option<&str>| AttachInputEvent {
+                click_count: 0,
                 target: Some(target.clone()),
                 hook_id: format!("{OWNER}:{SURFACE_ID}:{}", tab_region_id(second)),
                 event_kind: kind.to_string(),
@@ -6606,6 +6613,7 @@ mod tests {
         let state = CompanionState::new(shown_settings(), None);
         let target = test_target(&state, Uuid::from_u128(5));
         let event = |target| AttachInputEvent {
+            click_count: 0,
             target,
             hook_id: String::new(),
             event_kind: "pointer".to_string(),
@@ -7040,6 +7048,7 @@ mod tests {
         let target = test_target(&state, Uuid::from_u128(2));
         let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
         let key = |name: &str| AttachInputEvent {
+            click_count: 0,
             target: Some(target.clone()),
             hook_id: String::new(),
             event_kind: "key".to_string(),
@@ -7100,6 +7109,7 @@ mod tests {
         let target = test_target(&state, Uuid::from_u128(1));
         let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: Some(target),
             hook_id: String::new(),
             event_kind: "pointer".to_string(),

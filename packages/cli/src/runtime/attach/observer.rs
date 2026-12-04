@@ -1079,6 +1079,8 @@ mod tests {
             cursor: PluginSurfaceCursor::Pointer,
             endpoint: Some(endpoint),
             focus_on_hover: false,
+            paints_states: false,
+            delivers_hover: true,
         }];
         let mut graph = RetainedCompositor::new();
         graph.replace_surfaces(

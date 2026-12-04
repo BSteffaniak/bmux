@@ -1977,7 +1977,8 @@ const fn render_color_to_cell_color(color: Option<RenderColor>) -> CellColor {
         Some(RenderColor::Rgb { r, g, b }) => CellColor::Rgb(r, g, b),
         // Named colours are the 16 ANSI palette entries.
         Some(RenderColor::Named(named)) => CellColor::Indexed(named as u8),
-        Some(RenderColor::Default) | None => CellColor::Default,
+        // An unresolved theme token paints as the terminal's default.
+        Some(RenderColor::Default | RenderColor::Token(_)) | None => CellColor::Default,
     }
 }
 

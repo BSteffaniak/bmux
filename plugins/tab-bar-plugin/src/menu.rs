@@ -699,6 +699,7 @@ mod tests {
             .strip_prefix("bmux.tab_bar:menu:item:")
             .and_then(|v| v.parse::<u16>().ok());
         AttachInputEvent {
+            click_count: 0,
             target: crate::tests::hook_target(&hook),
             event_kind: kind.to_string(),
             phase: phase.to_string(),

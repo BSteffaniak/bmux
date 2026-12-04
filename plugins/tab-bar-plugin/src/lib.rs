@@ -2042,7 +2042,8 @@ fn build_surface_with_editor(
                 )
                 .endpoint(input_endpoint())
                 .focusable(bmux_plugin::surface::PluginSurfaceCursor::Pointer)
-                .key(hits.key(hit)),
+                .key(hits.key(hit))
+                .states(hover_states(&state.settings, &styles)),
             );
         }
     }
@@ -2081,6 +2082,29 @@ fn build_surface_with_editor(
     }
     state.staged_hits.replace(hits);
     (surface, editor_viewport, projected)
+}
+
+/// How a hovered tab looks, painted by the host: the tab's own style becomes its
+/// hovered style (a multi-selected tab keeps its underline and bold), with no
+/// round trip through this producer.
+fn hover_states(
+    settings: &Settings,
+    styles: &BarStyles,
+) -> bmux_plugin::surface::PluginSurfaceRegionStates {
+    use bmux_presentation_scene::StateStyle;
+    if !settings.hover_highlight {
+        return bmux_plugin::surface::PluginSurfaceRegionStates::default();
+    }
+    let selected = |style: RenderStyle| style.underline().bold();
+    bmux_plugin::surface::PluginSurfaceRegionStates {
+        hover: vec![
+            StateStyle::swap(styles.active, styles.hovered_active),
+            StateStyle::swap(styles.inactive, styles.hovered_inactive),
+            StateStyle::swap(selected(styles.active), selected(styles.hovered_active)),
+            StateStyle::swap(selected(styles.inactive), selected(styles.hovered_inactive)),
+        ],
+        ..bmux_plugin::surface::PluginSurfaceRegionStates::default()
+    }
 }
 
 fn update_hover(owner: &CompanionHandle, event: &AttachInputEvent) -> bool {
@@ -3185,6 +3209,7 @@ mod tests {
             .find(|region| region.local_id == TabBarHit::Tab(id).region_id())
             .unwrap();
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: Some(bmux_plugin::AttachInputTarget {
                 surface: SURFACE_ID.to_string(),
                 region: region.local_id.clone(),
@@ -3240,6 +3265,7 @@ mod tests {
         let id = Uuid::from_u128(7);
         seed_input_owner(&presentation.owner, id);
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: crate::tests::hook_target(&format!("bmux.tab_bar:strip:tab:{id}")),
             hook_id: format!("bmux.tab_bar:strip:tab:{id}"),
             event_kind: "pointer".to_string(),
@@ -3509,6 +3535,7 @@ mod tests {
         let first = TabBarPresentation::install(None, &first_resources).unwrap();
         let second = TabBarPresentation::install(None, &second_resources).unwrap();
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: String::new(),
             event_kind: "pointer".into(),
@@ -4154,6 +4181,7 @@ width = 60
             })
             .unwrap();
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: crate::tests::hook_target(&format!("bmux.tab_bar:strip:tab:{id}")),
             hook_id: format!("bmux.tab_bar:strip:tab:{id}"),
             event_kind: "pointer".to_string(),
@@ -4859,6 +4887,7 @@ bar_bg = "#112233"
         });
         let owner = std::sync::Arc::new(Mutex::new(Some(state)));
         let mut event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: String::new(),
             event_kind: "pointer".to_string(),

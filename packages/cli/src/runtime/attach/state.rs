@@ -749,11 +749,59 @@ pub struct OutputPush {
     pub(super) received: Vec<crate::pane_runtime_client::PaneFrameResult>,
 }
 
+/// Counts presses of one button on one region in quick succession: double and
+/// triple clicks, timed by the host for every producer.
+#[derive(Debug, Default)]
+pub struct ClickCounter {
+    last: Option<(
+        bmux_plugin::surface::PluginSurfaceRegionId,
+        Option<bmux_attach_pipeline::RetainedPointerButton>,
+        std::time::Instant,
+        u8,
+    )>,
+}
+
+impl ClickCounter {
+    /// Longest gap between presses of one run.
+    pub const INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
+
+    /// Count a press at `now` and return its place in the run (1, 2 or 3; a
+    /// fourth press starts a new run).
+    pub fn press(
+        &mut self,
+        region: Option<bmux_plugin::surface::PluginSurfaceRegionId>,
+        button: Option<bmux_attach_pipeline::RetainedPointerButton>,
+        now: std::time::Instant,
+    ) -> u8 {
+        let Some(region) = region else {
+            self.last = None;
+            return 1;
+        };
+        let count = match &self.last {
+            Some((last, last_button, at, count))
+                if *last == region
+                    && *last_button == button
+                    && now.saturating_duration_since(*at) <= Self::INTERVAL
+                    && *count < 3 =>
+            {
+                count + 1
+            }
+            _ => 1,
+        };
+        self.last = Some((region, button, now, count));
+        count
+    }
+}
+
 /// One plugin surface lowered into the retained graph, and what it was lowered from.
 pub struct LoweredPluginSurface {
     pub source: std::sync::Arc<bmux_plugin::surface::PluginSurface>,
     pub rect: bmux_plugin::ExtensionRect,
     pub viewport: bmux_attach_pipeline::DamageRect,
+    /// The regions hovered, pressed and focused when it was lowered (owner-local ids).
+    pub interaction: [Option<String>; 3],
+    /// The theme its tokens resolved with.
+    pub theme: bmux_presentation_scene::ThemeColors,
     pub lowered: Option<std::sync::Arc<bmux_attach_pipeline::RetainedSurface>>,
 }
 
@@ -764,8 +812,14 @@ impl LoweredPluginSurface {
         source: &std::sync::Arc<bmux_plugin::surface::PluginSurface>,
         rect: bmux_plugin::ExtensionRect,
         viewport: bmux_attach_pipeline::DamageRect,
+        interaction: &[Option<String>; 3],
+        theme: &bmux_presentation_scene::ThemeColors,
     ) -> bool {
-        std::sync::Arc::ptr_eq(&self.source, source) && self.rect == rect && self.viewport == viewport
+        std::sync::Arc::ptr_eq(&self.source, source)
+            && self.rect == rect
+            && self.viewport == viewport
+            && self.interaction == *interaction
+            && self.theme == *theme
     }
 }
 
@@ -904,6 +958,10 @@ pub struct AttachViewState {
     /// placement and the viewport are unchanged: reconciling the root surfaces
     /// re-lowers only the ones that changed.
     pub(super) plugin_lowering: std::sync::Mutex<BTreeMap<Uuid, LoweredPluginSurface>>,
+    /// Presses in quick succession on one region, counted for producers.
+    pub(super) clicks: ClickCounter,
+    /// The colors theme tokens resolve to, from the runtime appearance.
+    pub(super) theme: bmux_presentation_scene::ThemeColors,
     pub plugin_pointer_router: Box<RetainedPointerRouter>,
     pub plugin_focus: RetainedFocusState,
     /// The region its owner was last told has keyboard focus, and its endpoint
@@ -1437,6 +1495,8 @@ impl AttachViewState {
             retained_compositor: RetainedCompositor::new(),
             retained_plugin_surface_ids: BTreeSet::new(),
             plugin_lowering: std::sync::Mutex::default(),
+            clicks: ClickCounter::default(),
+            theme: bmux_presentation_scene::ThemeColors::default(),
             plugin_pointer_router: Box::default(),
             plugin_focus: RetainedFocusState::default(),
             notified_plugin_focus: None,

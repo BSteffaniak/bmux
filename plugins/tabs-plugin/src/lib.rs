@@ -7139,6 +7139,7 @@ mod tests {
             operation: "handle-input".into(),
         };
         let mut event = bmux_plugin::AttachInputEvent {
+            click_count: 0,
             target: Some(bmux_plugin::AttachInputTarget {
                 surface: "strip".into(),
                 region: format!("tab:{target}"),

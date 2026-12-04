@@ -108,6 +108,7 @@ fn publish_row(
     let surfaces = row
         .filter(|row| !row.text.is_empty() && cols > 0 && rows > 0)
         .map(|row| PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(row.owner, row.surface_id, row.retained_id),
             revision,
@@ -153,9 +154,7 @@ fn publish_row(
 /// whenever a row is published or taken down.
 #[must_use]
 pub fn rows_revision(registry: &PluginSurfaceRegistry) -> [Option<u64>; 2] {
-    [OWNER, BANNER_OWNER].map(|owner| {
-        registry.owner_revision(owner)
-    })
+    [OWNER, BANNER_OWNER].map(|owner| registry.owner_revision(owner))
 }
 
 pub fn uninstall(registry: &PluginSurfaceRegistry) {

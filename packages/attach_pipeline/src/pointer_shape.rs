@@ -116,6 +116,8 @@ mod tests {
             cursor,
             endpoint: None,
             focus_on_hover: false,
+            paints_states: false,
+            delivers_hover: true,
         });
         surface
     }

@@ -20,8 +20,7 @@ use bmux_attach_pipeline::{
     frame_damage_from_retained_repaint_plan, merge_retained_damages,
     queue_render_ops_with_capabilities, retained_damage_from_absolute_rects,
     retained_frame_damage_from_frame_damage, retained_layer_order,
-    retained_surfaces_from_attach_scene,
-    update_protocol_hints_from_state,
+    retained_surfaces_from_attach_scene, update_protocol_hints_from_state,
 };
 use bmux_attach_view_protocol::{AttachLocalPresentationSnapshot, AttachViewComponent};
 use bmux_client::{
@@ -1326,6 +1325,7 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
             PluginSurfaceSnapshot {
                 revision,
                 surfaces: vec![PluginSurface {
+                    text_cursor: None,
                     items: Vec::new(),
                     id: PluginSurfaceId::new(NATIVE_PREEDIT_OWNER, "preedit", view.attached_id),
                     revision,
@@ -12703,19 +12703,54 @@ fn retained_plugin_surfaces(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut next = BTreeMap::new();
     let mut lowered = Vec::new();
+    let hovered = view_state
+        .plugin_pointer_router
+        .hovered()
+        .and_then(|hit| hit.region_id.as_ref());
+    let pressed = view_state
+        .plugin_pointer_router
+        .captured()
+        .and_then(|hit| hit.region_id.as_ref());
+    let focused = view_state.plugin_focus.focused();
     for (index, surface) in surfaces.iter().enumerate() {
         let Some(rect) = rects.get(&index).copied() else {
             continue;
         };
         let id = surface.id.retained_id;
+        // The regions of this surface in each state the host paints.
+        let local = |region: Option<&bmux_plugin::surface::PluginSurfaceRegionId>| {
+            region
+                .filter(|region| {
+                    region.owner_plugin_id == surface.id.owner_plugin_id
+                        && region.surface_local_id == surface.id.local_id
+                })
+                .map(|region| region.region_local_id.clone())
+        };
+        let interaction = [local(hovered), local(pressed), local(focused)];
         let entry = match cache.remove(&id) {
-            Some(entry) if entry.lowered_from(surface, rect, viewport) => entry,
+            Some(entry)
+                if entry.lowered_from(surface, rect, viewport, &interaction, &view_state.theme) =>
+            {
+                entry
+            }
             _ => super::state::LoweredPluginSurface {
+                lowered: bmux_attach_pipeline::lower_plugin_surface(
+                    surface,
+                    rect,
+                    viewport,
+                    bmux_attach_pipeline::SurfaceInteraction {
+                        hovered: interaction[0].as_deref(),
+                        pressed: interaction[1].as_deref(),
+                        focused: interaction[2].as_deref(),
+                    },
+                    &view_state.theme,
+                )
+                .map(Arc::new),
                 source: surface.clone(),
                 rect,
                 viewport,
-                lowered: bmux_attach_pipeline::lower_plugin_surface(surface, rect, viewport)
-                    .map(Arc::new),
+                interaction,
+                theme: view_state.theme,
             },
         };
         lowered.extend(entry.lowered.clone());
@@ -12723,7 +12758,66 @@ fn retained_plugin_surfaces(
     }
     *cache = next;
     drop(cache);
+    lowered.extend(tooltip_surface(view_state, &surfaces, &lowered, viewport));
     lowered
+}
+
+/// The retained id of the tooltip the host shows for a hovered region.
+const TOOLTIP_SURFACE_ID: Uuid = Uuid::from_u128(0x7001_7100_0000_4000_8000_0000_0000_0001);
+
+/// The hovered region's tooltip, below it (above, where there is no room),
+/// drawn by the host over every plugin surface.
+fn tooltip_surface(
+    view_state: &AttachViewState,
+    surfaces: &[Arc<bmux_plugin::surface::PluginSurface>],
+    lowered: &[Arc<RetainedSurface>],
+    viewport: DamageRect,
+) -> Option<Arc<RetainedSurface>> {
+    use bmux_presentation_scene::scene::{Align, Side, Size, resolve_attached};
+    let hit = view_state.plugin_pointer_router.hovered()?;
+    let id = hit.region_id.as_ref()?;
+    let text = surfaces
+        .iter()
+        .find(|surface| {
+            surface.id.owner_plugin_id == id.owner_plugin_id
+                && surface.id.local_id == id.surface_local_id
+        })?
+        .interactive_regions
+        .iter()
+        .find(|region| region.local_id == id.region_local_id)?
+        .states
+        .tooltip
+        .as_deref()?;
+    let region = lowered
+        .iter()
+        .find(|surface| surface.id == hit.surface_id)?
+        .interactive_regions
+        .iter()
+        .find(|region| region.id.as_ref() == Some(id))?
+        .rect;
+    let label = format!(" {text} ");
+    let width = bmux_plugin::render_text_width_u16(&label).min(viewport.w);
+    let rect = resolve_attached(
+        ExtensionRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
+        ExtensionRect::new(region.x, region.y, region.w, region.h),
+        Side::Below,
+        Align::Start,
+        Size::cells(width, 1),
+        true,
+    )?;
+    let style = bmux_plugin::RenderStyle::new()
+        .named_foreground(bmux_plugin::RenderNamedColor::BrightWhite)
+        .named_background(bmux_plugin::RenderNamedColor::BrightBlack);
+    let rect = DamageRect::new(rect.x, rect.y, rect.w, rect.h);
+    let mut surface = RetainedSurface::builder(TOOLTIP_SURFACE_ID, rect)
+        .layer(i16::MAX)
+        .z(i32::MAX)
+        .render_ops(vec![RenderOp::text_run(rect.x, rect.y, label, style)])
+        .clip_rect(rect)
+        .opaque()
+        .build();
+    surface.accepts_input = false;
+    Some(Arc::new(surface))
 }
 
 fn replace_retained_surfaces(
@@ -13154,6 +13248,14 @@ fn render_attach_frame_to_output(
     render_trace: Option<&mut AttachRenderTrace>,
 ) -> Result<AttachFrameRenderStats> {
     view_state.driver_geometry = Some(geometry);
+    let theme = super::theme_tokens::theme_colors(runtime_appearance);
+    if theme != view_state.theme {
+        // Theme tokens resolve again: producers need not republish.
+        view_state.theme = theme;
+        view_state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+    }
     // A retained publication is a complete view, not a mixture of committed
     // metadata and an application's unfinished DEC 2026 update. Defer before
     // producer sampling or composition so all displayed authority stays put.
@@ -13596,9 +13698,22 @@ fn render_attach_frame_inner(
             }
         }
 
+        let focused_text_cursor = view_state
+            .plugin_focus
+            .focused()
+            .and_then(|region| surface_of_region(view_state, region))
+            .and_then(|id| view_state.retained_compositor.surfaces().get(&id))
+            .and_then(|surface| surface.text_cursor);
         let pending_cursor_state = if view_state.help_overlay_open || view_state.prompt.is_active()
         {
             overlay_cursor_state
+        } else if let Some((x, y)) = focused_text_cursor {
+            // A focused surface showing a text cursor owns the terminal cursor.
+            Some(bmux_attach_pipeline::AttachCursorState {
+                x,
+                y,
+                visible: true,
+            })
         } else {
             cursor_state.map(|mut cursor| {
                 cursor.visible &= layout_state
@@ -15550,9 +15665,8 @@ async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut At
         return;
     }
     let owner_changed = current.is_some() != notified.is_some();
-    let mut dirty = false;
     if let Some((id, endpoint)) = view_state.notified_plugin_focus.take() {
-        dirty |= view_state.presentation_input.notify_focus_changed(
+        let _ = view_state.presentation_input.notify_focus_changed(
             &endpoint,
             &plugin_region_hook(&id),
             false,
@@ -15564,18 +15678,18 @@ async fn sync_plugin_focus(client: &mut StreamingBmuxClient, view_state: &mut At
             .endpoint_for_region(&id)
             .cloned()
     {
-        dirty |= view_state.presentation_input.notify_focus_changed(
+        let _ = view_state.presentation_input.notify_focus_changed(
             &endpoint,
             &plugin_region_hook(&id),
             true,
         );
         view_state.notified_plugin_focus = Some((id, endpoint));
     }
-    if dirty {
-        view_state
-            .dirty
-            .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
-    }
+    // Focus moved: a region painting a focused style is re-lowered (only the
+    // surfaces whose focus changed are; the rest keep their lowering).
+    view_state
+        .dirty
+        .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
     if owner_changed {
         let layout = view_state.cached_layout_state.clone();
         let _ = notify_extensions_of_layout(client, view_state, None, layout.as_ref()).await;
@@ -17233,6 +17347,15 @@ async fn invoke_plugin_surface_pointer_event(
     else {
         return Ok(false);
     };
+    if matches!(
+        event.phase,
+        bmux_attach_pipeline::RetainedPointerPhase::Enter
+            | bmux_attach_pipeline::RetainedPointerPhase::Move
+            | bmux_attach_pipeline::RetainedPointerPhase::Leave
+    ) && !delivers_hover(view_state, &event.hit)
+    {
+        return Ok(false);
+    }
     let (phase, button) = match event.phase {
         bmux_attach_pipeline::RetainedPointerPhase::Enter => ("enter", None),
         bmux_attach_pipeline::RetainedPointerPhase::Move => ("move", None),
@@ -17254,7 +17377,15 @@ async fn invoke_plugin_surface_pointer_event(
             id.owner_plugin_id, id.surface_local_id, id.region_local_id
         )
     });
+    let click_count = if event.phase == bmux_attach_pipeline::RetainedPointerPhase::Down {
+        view_state
+            .clicks
+            .press(event.hit.region_id.clone(), event.button, Instant::now())
+    } else {
+        0
+    };
     let input = AttachInputEvent {
+        click_count,
         target: event
             .hit
             .region_id
@@ -17396,6 +17527,37 @@ fn dismiss_plugin_focus_on_pointer_down(
     false
 }
 
+/// The hovered and pressed regions whose states the host paints.
+fn painted_pointer_states(
+    view_state: &AttachViewState,
+) -> [Option<bmux_plugin::surface::PluginSurfaceRegionId>; 2] {
+    let router = &view_state.plugin_pointer_router;
+    [router.hovered(), router.captured()].map(|hit| {
+        let hit = hit?;
+        let region = view_state
+            .retained_compositor
+            .surfaces()
+            .get(&hit.surface_id)?
+            .interactive_regions
+            .get(hit.region_index)?;
+        region.paints_states.then(|| region.id.clone()).flatten()
+    })
+}
+
+/// Whether `hit`'s region has hover delivered to its producer (regions whose
+/// hover the host paints do not, unless they ask).
+fn delivers_hover(
+    view_state: &AttachViewState,
+    hit: &bmux_attach_pipeline::RetainedSurfaceHit,
+) -> bool {
+    view_state
+        .retained_compositor
+        .surfaces()
+        .get(&hit.surface_id)
+        .and_then(|surface| surface.interactive_regions.get(hit.region_index))
+        .is_none_or(|region| region.delivers_hover)
+}
+
 async fn try_handle_plugin_surface_mouse(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
@@ -17405,9 +17567,16 @@ async fn try_handle_plugin_surface_mouse(
     if dismiss_plugin_focus_on_pointer_down(view_state, mouse_event) {
         return Ok(true);
     }
+    let painted_before = painted_pointer_states(view_state);
     let events = view_state
         .plugin_pointer_router
         .route_terminal_mouse(&view_state.retained_compositor, mouse_event);
+    if painted_pointer_states(view_state) != painted_before {
+        // The host paints these states itself: re-lower the surfaces they changed.
+        view_state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
+    }
     let mut consumed = false;
     for event in events {
         let event_consumed =
@@ -17463,6 +17632,7 @@ fn dispatch_presentation_escape(view_state: &mut AttachViewState, key_name: &str
         && view_state.plugin_focus.focused().is_none()
     {
         let input = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: String::new(),
             event_kind: "shortcut".into(),
@@ -17516,6 +17686,7 @@ async fn try_handle_plugin_surface_key(
         return Ok(false);
     };
     let input = AttachInputEvent {
+        click_count: 0,
         target: view_state.retained_compositor.input_target(&target),
         hook_id: format!(
             "{}:{}:{}",
@@ -18019,6 +18190,7 @@ async fn try_handle_captured_attach_input_hook_mouse(
     }
 
     let event = AttachInputEvent {
+        click_count: 0,
         target: None,
         hook_id: capture.hook.id.clone(),
         event_kind: "mouse".to_string(),
@@ -18084,6 +18256,7 @@ async fn try_handle_uncaptured_attach_input_hook_mouse(
             continue;
         }
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: hook.id.clone(),
             event_kind: "mouse".to_string(),
@@ -18142,6 +18315,7 @@ async fn try_handle_attach_input_hook_key(
             continue;
         }
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: hook.id.clone(),
             event_kind: "key".to_string(),
@@ -21117,6 +21291,7 @@ mod tests {
                 format!("tab:{}", Uuid::from_u128(42))
             };
             let mut event = bmux_plugin::AttachInputEvent {
+                click_count: 0,
                 target: None,
                 hook_id: format!("bmux.tab_bar:strip:{target}"),
                 event_kind: "pointer".into(),
@@ -22098,6 +22273,7 @@ mod tests {
         let publisher = owner.publisher("test.chrome");
         let id = PluginSurfaceId::new("test.chrome", "status", Uuid::new_v4());
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: id.clone(),
             revision: 1,
@@ -23624,6 +23800,7 @@ mod tests {
     fn plugin_surface_focus_requires_consumed_focusable_pointer_down() {
         let owner = "example.focus";
         let surface = bmux_plugin::surface::PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(owner, "surface", Uuid::from_u128(50)),
             revision: 1,
@@ -24010,6 +24187,7 @@ mod tests {
             operation: "handle-input".into(),
         };
         let surface = bmux_plugin::surface::PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(
                 "example.list",
@@ -25319,6 +25497,7 @@ mod tests {
                     PluginSurfaceSnapshot {
                         revision,
                         surfaces: vec![PluginSurface {
+                            text_cursor: None,
                             items: Vec::new(),
                             id: PluginSurfaceId::new(OWNER, "strip", Uuid::nil()),
                             revision,
@@ -25469,6 +25648,7 @@ mod tests {
             std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64));
         let (mut view_state, layout_state, pane_id) = single_pane_view_fixture(&test_surfaces);
         let surface = |id: u128, rect: ExtensionRect, layer: i16, label: &str| PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(OWNER, "surface", Uuid::from_u128(id)),
             revision: 1,
@@ -26080,6 +26260,7 @@ mod tests {
         registry.register(Arc::new(LocalExtension));
         let mut client = disconnected_focus_test_client().await;
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: "local".into(),
             event_kind: "key".into(),
@@ -26110,6 +26291,7 @@ mod tests {
             operation: "handle".into(),
         };
         let event = AttachInputEvent {
+            click_count: 0,
             target: None,
             hook_id: "unknown".into(),
             event_kind: "key".into(),
@@ -28253,6 +28435,8 @@ mod tests {
             cursor: bmux_plugin::surface::PluginSurfaceCursor::Crosshair,
             endpoint: None,
             focus_on_hover: false,
+            paints_states: false,
+            delivers_hover: true,
         });
         let mut surfaces = previous.surfaces().values().cloned().collect::<Vec<_>>();
         surfaces.push(Arc::new(surface));

@@ -122,10 +122,11 @@ pub use registry::{
     RegisteredPlugin, SelectedPluginCandidate, ServiceProvider,
 };
 pub use render::{
-    AttachInputCodec, AttachInputEndpoint, AttachInputEvent, AttachInputHook,
+    AttachInput, AttachInputCodec, AttachInputEndpoint, AttachInputEvent, AttachInputHook,
     AttachInputHookFilter, AttachInputKeyModes, AttachInputModifiers, AttachInputMouseModes,
     AttachInputMouseTracking, AttachInputPaneContext, AttachInputPaneModes, AttachInputResult,
-    AttachInputServiceInvocation, AttachInputTarget, AttachRenderExtension, AttachVisualAdapter,
+    AttachInputServiceInvocation, AttachInputTarget, AttachKeyPhase, AttachPointerButton,
+    AttachPointerInput, AttachPointerPhase, AttachRenderExtension, AttachVisualAdapter,
     AttachVisualAdapterOutput, AttachVisualAdapterRequest, AttachVisualCellRef,
     AttachVisualFrameView, AttachVisualProjectionResult, AttachVisualProjectionUpdate,
     AttachVisualSurfaceView, BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage,

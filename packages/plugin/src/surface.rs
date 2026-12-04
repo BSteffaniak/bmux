@@ -171,6 +171,47 @@ pub struct PluginSurfaceRegion {
     /// gives it keyboard focus, as it does a pane.
     #[serde(default)]
     pub focus_on_hover: bool,
+    /// How the host paints this region while hovered, pressed or focused, and
+    /// whether hover is still delivered to the producer.
+    #[serde(default, skip_serializing_if = "PluginSurfaceRegionStates::is_empty")]
+    pub states: PluginSurfaceRegionStates,
+}
+
+/// Interaction states the host paints for a region, without the producer republishing.
+///
+/// Hover is not delivered to a producer whose region declares hover styles unless
+/// it asks for it (`notify_hover`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PluginSurfaceRegionStates {
+    pub hover: Vec<bmux_presentation_scene::StateStyle>,
+    pub pressed: Vec<bmux_presentation_scene::StateStyle>,
+    pub focused: Vec<bmux_presentation_scene::StateStyle>,
+    pub notify_hover: bool,
+    /// Text the host shows beside the region while it is hovered.
+    pub tooltip: Option<String>,
+}
+
+impl PluginSurfaceRegionStates {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Whether the host paints any state for the region.
+    #[must_use]
+    pub const fn paints(&self) -> bool {
+        !(self.hover.is_empty()
+            && self.pressed.is_empty()
+            && self.focused.is_empty()
+            && self.tooltip.is_none())
+    }
+
+    /// Whether pointer enter, move and leave reach the producer.
+    #[must_use]
+    pub const fn delivers_hover(&self) -> bool {
+        self.hover.is_empty() || self.notify_hover
+    }
 }
 
 /// How a region behaves under the pointer and keyboard, as a `bmux_tui` hit region
@@ -238,6 +279,17 @@ pub struct PluginSurface {
     pub items: Vec<crate::RenderSceneItem>,
     #[serde(default)]
     pub metadata: Option<PluginSurfaceMetadata>,
+    /// Where the terminal cursor shows (surface-local) while one of this
+    /// surface's regions has keyboard focus: a real cursor for text input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_cursor: Option<PluginSurfaceTextCursor>,
+}
+
+/// A surface's terminal cursor, in surface-local cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginSurfaceTextCursor {
+    pub x: u16,
+    pub y: u16,
 }
 
 const fn visible_by_default() -> bool {
@@ -253,6 +305,7 @@ impl PluginSurface {
         ops: Vec<RenderOp>,
     ) -> Self {
         Self {
+            text_cursor: None,
             id,
             revision,
             target: PluginSurfaceTarget::Layout(layout_id),
@@ -363,6 +416,7 @@ impl PluginSurfaceRegion {
                     .map(|scope| scope.as_str().to_owned()),
             }),
             focus_on_hover: false,
+            states: PluginSurfaceRegionStates::default(),
         }
     }
 
@@ -408,11 +462,19 @@ impl PluginSurfaceRegion {
             key: None,
             interaction: None,
             focus_on_hover: false,
+            states: PluginSurfaceRegionStates::default(),
         }
     }
 
     /// Take keyboard focus when the pointer rests on this region, where the
     /// user has focus-on-hover configured.
+    /// Declare how the host paints this region's interaction states.
+    #[must_use]
+    pub fn states(mut self, states: PluginSurfaceRegionStates) -> Self {
+        self.states = states;
+        self
+    }
+
     #[must_use]
     pub const fn focus_on_hover(mut self) -> Self {
         self.focus_on_hover = true;
@@ -556,7 +618,11 @@ impl PluginSurfacePatch {
         for change in self.items {
             match change {
                 PluginSurfaceItemChange::Upsert(item) => {
-                    match surface.items.iter_mut().find(|current| current.key == item.key) {
+                    match surface
+                        .items
+                        .iter_mut()
+                        .find(|current| current.key == item.key)
+                    {
                         Some(current) => *current = item,
                         None => surface.items.push(item),
                     }
@@ -1276,7 +1342,10 @@ impl PluginSurfaceRegistry {
                     .any(|candidate| candidate.id.local_id == target)
             })?;
         }
-        let total = next.bytes.iter().fold(0_usize, |sum, bytes| sum.saturating_add(*bytes));
+        let total = next
+            .bytes
+            .iter()
+            .fold(0_usize, |sum, bytes| sum.saturating_add(*bytes));
         if total > self.maximum_snapshot_bytes {
             return Err(PluginSurfacePublishError::SnapshotTooLarge {
                 bytes: total,
@@ -1314,10 +1383,12 @@ impl PluginSurfaceRegistry {
     /// [`Self::surface_arcs`] do not.
     #[must_use]
     pub fn owner_snapshot(&self, owner_plugin_id: &str) -> Option<PluginSurfaceSnapshot> {
-        self.state
-            .read()
-            .ok()
-            .and_then(|state| state.owners.get(owner_plugin_id).map(StoredSnapshot::snapshot))
+        self.state.read().ok().and_then(|state| {
+            state
+                .owners
+                .get(owner_plugin_id)
+                .map(StoredSnapshot::snapshot)
+        })
     }
 
     /// One owner's current revision and shared handles to its surfaces.
@@ -1337,10 +1408,12 @@ impl PluginSurfaceRegistry {
     /// One owner's current revision.
     #[must_use]
     pub fn owner_revision(&self, owner_plugin_id: &str) -> Option<u64> {
-        self.state
-            .read()
-            .ok()
-            .and_then(|state| state.owners.get(owner_plugin_id).map(|stored| stored.revision))
+        self.state.read().ok().and_then(|state| {
+            state
+                .owners
+                .get(owner_plugin_id)
+                .map(|stored| stored.revision)
+        })
     }
 
     /// Every retained surface, copied. Prefer [`Self::surface_arcs`].
@@ -1656,13 +1729,10 @@ fn validate_surface_target(
             bmux_presentation_scene::scene::OverlayPlacement::Attached {
                 surface: target, ..
             },
-        ) if !holds_surface(target) =>
-        {
-            Err(PluginSurfacePublishError::UnknownAttachTarget {
-                id: surface.id.clone(),
-                surface: target.clone(),
-            })
-        }
+        ) if !holds_surface(target) => Err(PluginSurfacePublishError::UnknownAttachTarget {
+            id: surface.id.clone(),
+            surface: target.clone(),
+        }),
         _ => Ok(()),
     }
 }
@@ -1724,11 +1794,9 @@ fn validate_surface_metadata(
             || scene.fragments().iter().any(|fragment| {
                 metadata.text.get(&fragment.content_id).is_none_or(|text| {
                     fragment.revision != surface.revision
-                        || scopes
-                            .get(&fragment.scope_id)
-                            .is_none_or(|scope| {
-                                fragment.area.intersection(scope.area) != fragment.area
-                            })
+                        || scopes.get(&fragment.scope_id).is_none_or(|scope| {
+                            fragment.area.intersection(scope.area) != fragment.area
+                        })
                         || fragment.source_range.start > fragment.source_range.end
                         || !text.is_char_boundary(fragment.source_range.start)
                         || !text.is_char_boundary(fragment.source_range.end)
@@ -2004,7 +2072,9 @@ mod tests {
         let second = registry.surface_arcs();
         assert!(std::sync::Arc::ptr_eq(&first[0], &second[0]));
         assert_eq!(
-            registry.owner_surface_arcs("owner").map(|(revision, _)| revision),
+            registry
+                .owner_surface_arcs("owner")
+                .map(|(revision, _)| revision),
             Some(2)
         );
     }
@@ -2089,8 +2159,10 @@ mod tests {
     fn change_sets_validate_what_they_change() {
         let registry = PluginSurfaceRegistry::new(8);
         let mut bad = surface("owner", "a", Uuid::from_u128(1));
-        bad.interactive_regions
-            .push(PluginSurfaceRegion::new("r", ExtensionRect::new(0, 0, 1, 1)));
+        bad.interactive_regions.push(PluginSurfaceRegion::new(
+            "r",
+            ExtensionRect::new(0, 0, 1, 1),
+        ));
         assert!(matches!(
             registry.apply(
                 "owner",
@@ -2162,15 +2234,26 @@ mod tests {
                 },
             )
         };
-        assert_eq!(publish("first", 1), Ok(PluginSurfacePublishOutcome::Applied));
+        assert_eq!(
+            publish("first", 1),
+            Ok(PluginSurfacePublishOutcome::Applied)
+        );
         assert_eq!(
             publish("second", 1),
-            Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id: shared })
+            Err(PluginSurfacePublishError::DuplicateRetainedId {
+                retained_id: shared
+            })
         );
         // Republishing keeps the owner's own id.
-        assert_eq!(publish("first", 2), Ok(PluginSurfacePublishOutcome::Applied));
+        assert_eq!(
+            publish("first", 2),
+            Ok(PluginSurfacePublishOutcome::Applied)
+        );
         assert!(registry.remove_owner("first"));
-        assert_eq!(publish("second", 1), Ok(PluginSurfacePublishOutcome::Applied));
+        assert_eq!(
+            publish("second", 1),
+            Ok(PluginSurfacePublishOutcome::Applied)
+        );
         // Replacing an owner's surfaces frees the ids it no longer uses.
         registry
             .publish(
@@ -2181,11 +2264,15 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(publish("first", 3), Ok(PluginSurfacePublishOutcome::Applied));
+        assert_eq!(
+            publish("first", 3),
+            Ok(PluginSurfacePublishOutcome::Applied)
+        );
     }
 
     fn surface(owner: &str, local: &str, retained_id: Uuid) -> PluginSurface {
         PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, local, retained_id),
             revision: 1,
@@ -2470,6 +2557,7 @@ mod tests {
                 cursor: PluginSurfaceCursor::Default,
                 endpoint: None,
                 focus_on_hover: false,
+                states: PluginSurfaceRegionStates::default(),
             },
             PluginSurfaceRegion {
                 key: None,
@@ -2480,6 +2568,7 @@ mod tests {
                 cursor: PluginSurfaceCursor::Default,
                 endpoint: None,
                 focus_on_hover: false,
+                states: PluginSurfaceRegionStates::default(),
             },
         ];
         let registry = PluginSurfaceRegistry::new(2);
@@ -2504,6 +2593,7 @@ mod tests {
             cursor: PluginSurfaceCursor::Default,
             endpoint: None,
             focus_on_hover: false,
+            states: PluginSurfaceRegionStates::default(),
         }];
         assert!(matches!(
             registry.publish(

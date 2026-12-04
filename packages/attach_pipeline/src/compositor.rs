@@ -50,6 +50,7 @@ impl RetainedSurfacePayload {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent input and interaction policies of one region.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedInteractiveRegion {
     pub id: Option<PluginSurfaceRegionId>,
@@ -61,6 +62,11 @@ pub struct RetainedInteractiveRegion {
     pub key: Option<bmux_presentation_scene::scene::HitKey>,
     /// Takes keyboard focus under the pointer when focus-on-hover is on.
     pub focus_on_hover: bool,
+    /// The host paints this region's interaction states (hover, pressed,
+    /// focused), so a change of them re-lowers its surface.
+    pub paints_states: bool,
+    /// Pointer enter, move and leave reach the producer.
+    pub delivers_hover: bool,
 }
 
 impl PartialEq<DamageRect> for RetainedInteractiveRegion {
@@ -111,6 +117,8 @@ pub struct RetainedSurface {
     pub revision: Option<u64>,
     pub interactive_regions: Vec<RetainedInteractiveRegion>,
     pub payload: RetainedSurfacePayload,
+    /// The terminal cursor's absolute cell while this surface has keyboard focus.
+    pub text_cursor: Option<(u16, u16)>,
 }
 
 impl RetainedSurface {
@@ -164,6 +172,7 @@ impl RetainedSurface {
             revision: None,
             interactive_regions: Vec::new(),
             payload,
+            text_cursor: None,
         }
     }
 
@@ -214,6 +223,8 @@ impl RetainedSurface {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
                 endpoint: None,
                 focus_on_hover: false,
+                paints_states: false,
+                delivers_hover: true,
             })
             .collect();
         self
@@ -363,7 +374,13 @@ pub fn retained_surfaces_from_plugin_surfaces_within<S: std::borrow::Borrow<Plug
         .map(std::borrow::Borrow::borrow)
         .enumerate()
         .filter_map(|(index, surface): (usize, &PluginSurface)| {
-            lower_plugin_surface(surface, *rects.get(&index)?, viewport)
+            lower_plugin_surface(
+                surface,
+                *rects.get(&index)?,
+                viewport,
+                SurfaceInteraction::default(),
+                &bmux_presentation_scene::ThemeColors::default(),
+            )
         })
         .collect()
 }
@@ -378,6 +395,8 @@ pub fn lower_plugin_surface(
     surface: &PluginSurface,
     rect: ExtensionRect,
     viewport: DamageRect,
+    interaction: SurfaceInteraction<'_>,
+    theme: &bmux_presentation_scene::ThemeColors,
 ) -> Option<RetainedSurface> {
     let rect = DamageRect::new(rect.x, rect.y, rect.w, rect.h);
     if rect.w == 0 || rect.h == 0 {
@@ -413,6 +432,8 @@ pub fn lower_plugin_surface(
                     endpoint: region.endpoint.clone(),
                     key: region.key,
                     focus_on_hover: region.focus_on_hover,
+                    paints_states: region.states.paints(),
+                    delivers_hover: region.states.delivers_hover(),
                 })
             })
             .collect()
@@ -430,12 +451,25 @@ pub fn lower_plugin_surface(
         })
         .collect::<Vec<_>>();
     keyed.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-    let render_ops = surface
+    let mut render_ops = surface
         .ops
         .iter()
         .chain(keyed.into_iter().map(|(_, _, op)| op))
-        .map(|op| translate_surface_render_op(op, rect.x, rect.y))
-        .collect();
+        .map(|op| {
+            let mut op = translate_surface_render_op(op, rect.x, rect.y);
+            // Theme tokens resolve here, against the host's theme.
+            if bmux_presentation_scene::ThemeColors::uses_tokens(&op) {
+                theme.resolve(&mut op);
+            }
+            op
+        })
+        .collect::<Vec<_>>();
+    // Interaction states the host paints: focus, then hover, then press, each
+    // painted over what the surface draws inside its region.
+    if surface.accepts_input && !interaction.is_empty() {
+        let overlays = interaction_overlays(surface, &render_ops, interaction, theme, rect);
+        render_ops.extend(overlays);
+    }
     let mut builder = RetainedSurface::builder(surface.id.retained_id, rect)
         .layer(surface.layer)
         .z(surface.z)
@@ -453,7 +487,99 @@ pub fn lower_plugin_surface(
     retained.owner = Some(surface.id.clone());
     retained.accepts_input = surface.accepts_input;
     retained.metadata.clone_from(&surface.metadata);
+    retained.text_cursor = surface
+        .text_cursor
+        .map(|cursor| {
+            (
+                rect.x.saturating_add(cursor.x),
+                rect.y.saturating_add(cursor.y),
+            )
+        })
+        .filter(|&(x, y)| x < clip_rect.right() && y < clip_rect.bottom());
     Some(retained)
+}
+
+/// What `surface`'s regions in an interaction state look like: `drawn` (its
+/// lowered ops) restyled inside each region by the region's rules for its state.
+fn interaction_overlays(
+    surface: &PluginSurface,
+    drawn: &[RenderOp],
+    interaction: SurfaceInteraction<'_>,
+    theme: &bmux_presentation_scene::ThemeColors,
+    rect: DamageRect,
+) -> Vec<RenderOp> {
+    let mut overlays = Vec::new();
+    for (state, rules) in [
+        (interaction.focused, StateRules::Focused),
+        (interaction.hovered, StateRules::Hover),
+        (interaction.pressed, StateRules::Pressed),
+    ] {
+        let Some(region) = state.and_then(|local| {
+            surface
+                .interactive_regions
+                .iter()
+                .find(|region| region.local_id == local)
+        }) else {
+            continue;
+        };
+        let area = ExtensionRect::new(
+            rect.x.saturating_add(region.rect.x),
+            rect.y.saturating_add(region.rect.y),
+            region.rect.w,
+            region.rect.h,
+        );
+        // Rules are written in the producer's colors, tokens included.
+        let rules = rules
+            .of(&region.states)
+            .iter()
+            .map(|rule| bmux_presentation_scene::StateStyle {
+                only: rule.only.map(|style| theme.style(style)),
+                patch: bmux_presentation_scene::RenderStylePatch {
+                    fg: rule.patch.fg.map(|color| theme.color(color)),
+                    bg: rule.patch.bg.map(|color| theme.color(color)),
+                    ..rule.patch
+                },
+            })
+            .collect::<Vec<_>>();
+        overlays.extend(bmux_presentation_scene::restyled_within(drawn, area, &rules));
+    }
+    overlays
+}
+
+/// Which of a surface's regions are in each interaction state, by owner-local
+/// region id: what the host paints for regions declaring state styles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceInteraction<'a> {
+    pub hovered: Option<&'a str>,
+    pub pressed: Option<&'a str>,
+    pub focused: Option<&'a str>,
+}
+
+impl SurfaceInteraction<'_> {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.hovered.is_none() && self.pressed.is_none() && self.focused.is_none()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StateRules {
+    Hover,
+    Pressed,
+    Focused,
+}
+
+impl StateRules {
+    fn of(
+        self,
+        states: &bmux_plugin::surface::PluginSurfaceRegionStates,
+    ) -> &[bmux_presentation_scene::StateStyle] {
+        match self {
+            Self::Hover => &states.hover,
+            Self::Pressed => &states.pressed,
+            Self::Focused => &states.focused,
+        }
+    }
 }
 
 fn translate_surface_render_op(op: &RenderOp, origin_x: u16, origin_y: u16) -> RenderOp {
@@ -612,6 +738,8 @@ impl RetainedSurfaceBuilder {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
                 endpoint: None,
                 focus_on_hover: false,
+                paints_states: false,
+                delivers_hover: true,
             });
         self
     }
@@ -628,6 +756,8 @@ impl RetainedSurfaceBuilder {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
                 endpoint: None,
                 focus_on_hover: false,
+                paints_states: false,
+                delivers_hover: true,
             })
             .collect();
         self
@@ -1242,7 +1372,11 @@ impl RetainedCompositor {
 
     #[must_use]
     pub fn ordered_surfaces(&self) -> Vec<&RetainedSurface> {
-        let mut surfaces = self.surfaces.values().map(|surface| &**surface).collect::<Vec<_>>();
+        let mut surfaces = self
+            .surfaces
+            .values()
+            .map(|surface| &**surface)
+            .collect::<Vec<_>>();
         surfaces.sort_by_key(|surface| surface.z_key());
         surfaces
     }
@@ -2800,6 +2934,7 @@ mod tests {
         let allocations = BTreeMap::from([(layout_id.clone(), layout_rect)]);
         let surfaces = [
             PluginSurface {
+                text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "layout", Uuid::from_u128(501)),
                 revision: 1,
@@ -2816,6 +2951,7 @@ mod tests {
                 ops: vec![RenderOp::text_run(0, 0, "layout", RenderStyle::new())],
             },
             PluginSurface {
+                text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "overlay", Uuid::from_u128(502)),
                 revision: 1,
@@ -2961,6 +3097,7 @@ mod tests {
         let owner = "example.cursor";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(618)),
             revision: 1,
@@ -2976,6 +3113,7 @@ mod tests {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Pointer,
                 endpoint: None,
                 focus_on_hover: false,
+                states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
             }],
             accepts_input: true,
             layer: 0,
@@ -3030,6 +3168,7 @@ mod tests {
         let owner = "example.queue";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(617)),
             revision: 1,
@@ -3045,6 +3184,7 @@ mod tests {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Text,
                 endpoint: None,
                 focus_on_hover: false,
+                states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
             }],
             accepts_input: true,
             layer: 0,
@@ -3126,6 +3266,7 @@ mod tests {
         let owner = "example.focus";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(615)),
             revision: 1,
@@ -3141,6 +3282,7 @@ mod tests {
                 cursor: bmux_plugin::surface::PluginSurfaceCursor::Text,
                 endpoint: None,
                 focus_on_hover: false,
+                states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
             }],
             accepts_input: true,
             layer: 0,
@@ -3231,7 +3373,11 @@ mod tests {
         assert_eq!(dragged.hit.surface_revision, Some(2));
 
         router.capture(compositor.hit_test(4, 3).unwrap());
-        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces(
+            [] as [RetainedSurface; 0],
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
         assert_eq!(
             router.reconcile(&compositor),
             [] as [crate::compositor::RetainedPointerEvent; 0]
@@ -3341,7 +3487,11 @@ mod tests {
                 .all(|dispatch| dispatch.endpoint == endpoint)
         );
 
-        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces(
+            [] as [RetainedSurface; 0],
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
         let cleanup = router.reconcile(&compositor);
         assert_eq!(cleanup.len(), 1);
         assert_eq!(cleanup[0].phase, RetainedPointerPhase::Leave);
@@ -3500,7 +3650,11 @@ mod tests {
         assert_eq!(left[0].phase, RetainedPointerPhase::Leave);
 
         let _ = router.route_move(&compositor, 7, 4);
-        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces(
+            [] as [RetainedSurface; 0],
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
         assert_eq!(
             router.reconcile(&compositor)[0].phase,
             RetainedPointerPhase::Leave
@@ -3754,6 +3908,8 @@ mod tests {
                     operation: "event".into(),
                 }),
                 focus_on_hover: false,
+                paints_states: false,
+                delivers_hover: true,
             });
             surface
         }
@@ -3793,7 +3949,11 @@ mod tests {
         compositor.replace_surfaces([base], viewport, DamageCoalescingPolicy::default());
         assert!(focus.reconcile(&compositor));
         assert_eq!(focus.focused, base_id);
-        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces(
+            [] as [RetainedSurface; 0],
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
         focus.reconcile(&compositor);
         assert!(focus.focused().is_none());
     }
@@ -3820,6 +3980,8 @@ mod tests {
             cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
             endpoint: Some(endpoint),
             focus_on_hover: false,
+            paints_states: false,
+            delivers_hover: true,
         });
         let overlay = RetainedSurface::builder(Uuid::from_u128(2), DamageRect::new(0, 0, 80, 24))
             .layer(100)
@@ -3870,6 +4032,7 @@ mod tests {
     fn plugin_surface_lowering_clips_and_gates_local_input_regions() {
         let owner = "example.presentation";
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "interactive", Uuid::from_u128(506)),
             revision: 1,
@@ -3886,6 +4049,7 @@ mod tests {
                     cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
                     endpoint: None,
                     focus_on_hover: false,
+                    states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
                 },
                 bmux_plugin::surface::PluginSurfaceRegion {
                     key: None,
@@ -3896,6 +4060,7 @@ mod tests {
                     cursor: bmux_plugin::surface::PluginSurfaceCursor::Default,
                     endpoint: None,
                     focus_on_hover: false,
+                    states: bmux_plugin::surface::PluginSurfaceRegionStates::default(),
                 },
             ],
             accepts_input: true,
@@ -3947,6 +4112,7 @@ mod tests {
         let owner = "example.presentation";
         let surfaces = [
             PluginSurface {
+                text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "hidden", Uuid::from_u128(503)),
                 revision: 1,
@@ -3963,6 +4129,7 @@ mod tests {
                 ops: Vec::new(),
             },
             PluginSurface {
+                text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "missing", Uuid::from_u128(504)),
                 revision: 1,
@@ -3981,6 +4148,7 @@ mod tests {
                 ops: Vec::new(),
             },
             PluginSurface {
+                text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "empty", Uuid::from_u128(505)),
                 revision: 1,
@@ -4164,6 +4332,7 @@ mod tests {
             ),
         ];
         let surface = PluginSurface {
+            text_cursor: None,
             items: Vec::new(),
             id: surface_id,
             revision: 7,
@@ -4300,7 +4469,11 @@ mod tests {
             DamageCoalescingPolicy::default(),
         );
 
-        let removed = compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
+        let removed = compositor.replace_surfaces(
+            [] as [RetainedSurface; 0],
+            viewport,
+            DamageCoalescingPolicy::default(),
+        );
 
         assert_eq!(removed.rects(), &[DamageRect::new(7, 4, 4, 2)]);
         assert!(compositor.surfaces().is_empty());

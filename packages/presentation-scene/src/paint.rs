@@ -144,7 +144,15 @@ pub enum RenderColor {
     Default,
     Named(RenderNamedColor),
     Indexed(u8),
-    Rgb { r: u8, g: u8, b: u8 },
+    Rgb {
+        r: u8,
+        g: u8,
+        b: u8,
+    },
+    /// A role in the host's theme, resolved by the host when it paints
+    /// ([`crate::theme::ThemeColors`]), so a theme change needs no producer to
+    /// republish. Unresolved, it paints as [`Self::Default`].
+    Token(crate::theme::ThemeToken),
 }
 
 impl RenderColor {
