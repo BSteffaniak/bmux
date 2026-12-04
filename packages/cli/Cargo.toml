@@ -108,6 +108,7 @@ bmux_decoration_plugin_renderer = { workspace = true, optional = true }
 bmux_feedback_plugin = { workspace = true, optional = true }
 bmux_finder_plugin = { workspace = true, optional = true }
 bmux_pane_runtime_plugin = { workspace = true, optional = true }
+bmux_ports_plugin = { workspace = true, optional = true }
 bmux_performance_plugin = { workspace = true, optional = true }
 bmux_permissions_plugin = { workspace = true, optional = true }
 bmux_playbook_plugin = { workspace = true, optional = true }
@@ -220,6 +221,7 @@ fail-on-warnings = [
     "bmux_keybind/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_pane_runtime_plugin?/fail-on-warnings",
+    "bmux_ports_plugin?/fail-on-warnings",
     "bmux_permissions_plugin_api/fail-on-warnings",
     "bmux_permissions_plugin?/fail-on-warnings",
     "bmux_performance_plugin?/fail-on-warnings",
@@ -299,6 +301,7 @@ bundled-plugins = [
     "bundled-plugin-contexts",
     "bundled-plugin-control-catalog",
     "bundled-plugin-pane-runtime",
+    "bundled-plugin-ports",
     "bundled-plugin-performance",
     "bundled-plugin-permissions",
     "bundled-plugin-cli",
@@ -357,6 +360,7 @@ bundled-plugin-feedback-embedded-bcode = [
 ]
 bundled-plugin-finder = ["dep:bmux_finder_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
+bundled-plugin-ports = ["dep:bmux_ports_plugin"]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
 bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
 bundled-plugin-playbook = ["dep:bmux_playbook", "dep:bmux_playbook_plugin"]

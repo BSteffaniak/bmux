@@ -1424,6 +1424,7 @@ Commands:
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
   plugin                           
+  ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
   record                           Run an interactive program with durable recording
@@ -1470,8 +1471,8 @@ Commands:
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
@@ -1658,6 +1659,7 @@ Commands:
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
   plugin                           
+  ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
   record                           Run an interactive program with durable recording
@@ -1704,8 +1706,8 @@ Commands:
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index

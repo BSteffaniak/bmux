@@ -346,6 +346,10 @@ declare_bundled_plugins! {
     id = "bmux.connections",
     definition = bmux_connections_plugin::plugin_definition();
 
+    feature = "bundled-plugin-ports",
+    id = "bmux.ports",
+    definition = bmux_ports_plugin::plugin_definition();
+
     feature = "bundled-plugin-command-palette",
     id = "bmux.command_palette",
     definition = bmux_command_palette_plugin::plugin_definition();

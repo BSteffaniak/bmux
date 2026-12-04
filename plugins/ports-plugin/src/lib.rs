@@ -1,0 +1,369 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! Apps in panes, reached by name instead of port.
+//!
+//! Start a dev server in a pane and it is `http://<dir>.localhost:1355/`:
+//! the plugin scans every pane's process tree for listening ports
+//! ([`scan`]), names each after what the pane is working on, and serves a
+//! gateway on loopback that routes by host name ([`gateway`]). `bmux ports
+//! expose 3000 --name api` names a port by hand; `bmux ports list` lists them.
+//!
+//! Paired devices reach the same apps through the connections plugin: this
+//! plugin provides its `forward-targets` contract, answering a target name
+//! with the app's address when the device's role is covered by the app's
+//! sharing (full-role devices by default). The bytes never pass through
+//! this plugin, so it runs as well bundled as from a dynamic library.
+//!
+//! Settings (`[plugins.settings."bmux.ports"]`):
+//!
+//! ```toml
+//! [gateway]
+//! enabled = true   # serve the local gateway
+//! port = 1355      # its port on 127.0.0.1 and ::1
+//!
+//! [scan]
+//! interval_ms = 2000   # how often panes are scanned for listening ports
+//! ```
+//!
+//! Names given with `expose` last until `unexpose` or until the server stops.
+
+/// Plugin declaration generated from the BPDL package.
+pub mod declaration {
+    bmux_plugin_schema_macros::plugin_manifest! {
+        package: {
+            schema: ::bmux_ports_plugin_api::export_schema,
+            crate_path: ::bmux_ports_plugin_api,
+        },
+        imports: {
+            connections: {
+                schema: ::bmux_connections_plugin_api::export_schema,
+                crate_path: ::bmux_connections_plugin_api,
+            },
+            pane: {
+                schema: ::bmux_pane_runtime_plugin_api::export_schema,
+                crate_path: ::bmux_pane_runtime_plugin_api,
+            },
+        },
+    }
+}
+
+mod cli;
+mod gateway;
+mod registry;
+mod scan;
+
+use bmux_connections_plugin_api::forward_targets::{
+    DeviceRole as WireRole, ForwardDevice, ForwardRefusal, ForwardTarget,
+};
+use bmux_plugin_sdk::ComponentRole;
+use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_plugin_sdk::prelude::*;
+use bmux_plugin_sdk::rt::io::HostIo;
+use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Route, Sharing};
+use declaration::provides::{forward_targets, ports_commands, ports_state};
+use declaration::requires::pane_runtime_state;
+use registry::Registry;
+use serde::Deserialize;
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use bmux_ports_plugin_api::ports_types;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    gateway: GatewaySettings,
+    scan: ScanSettings,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GatewaySettings {
+    enabled: bool,
+    port: u16,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ScanSettings {
+    interval_ms: u64,
+}
+
+impl Default for GatewaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: 1355,
+        }
+    }
+}
+
+impl Default for ScanSettings {
+    fn default() -> Self {
+        Self { interval_ms: 2_000 }
+    }
+}
+
+impl Settings {
+    fn load(value: Option<&bmux_toml::Value>) -> author::Result<Self> {
+        let settings: Self = value.cloned().map_or_else(
+            || Ok(Self::default()),
+            |value| {
+                bmux_toml::from_value(value).map_err(|error| {
+                    author::Error::failed(format!("invalid bmux.ports settings: {error}"))
+                })
+            },
+        )?;
+        if !(100..=60_000).contains(&settings.scan.interval_ms) {
+            return Err(author::Error::failed(
+                "bmux.ports scan.interval_ms must be in 100..=60000",
+            ));
+        }
+        Ok(settings)
+    }
+}
+
+/// The ports plugin: one registry of named apps, a scanner feeding it and a
+/// gateway reading it.
+#[derive(Default)]
+pub struct PortsPlugin {
+    registry: Arc<Registry>,
+    gateway: Arc<gateway::Shared>,
+    /// The gateway's port, when it was configured to run.
+    gateway_port: RwLock<Option<u16>>,
+}
+
+impl PortsPlugin {
+    /// An endpoint as the contract describes it.
+    fn wire(&self, endpoint: &Endpoint) -> ports_types::Endpoint {
+        let port = self.gateway.get().address.map(|address| address.port());
+        ports_types::Endpoint {
+            name: endpoint.name.to_string(),
+            address: endpoint.address.to_string(),
+            protocol: match endpoint.protocol {
+                bmux_ports_model::AppProtocol::Http => ports_types::AppProtocol::Http,
+                bmux_ports_model::AppProtocol::Unknown => ports_types::AppProtocol::Unknown,
+            },
+            origin: match &endpoint.origin {
+                Origin::Pane {
+                    session,
+                    pane,
+                    command,
+                } => ports_types::Origin::Pane {
+                    session_id: *session,
+                    pane_id: *pane,
+                    command_line: command.clone(),
+                },
+                Origin::Process { .. } | Origin::Exposed => ports_types::Origin::Exposed,
+            },
+            sharing: wire_sharing(endpoint.sharing),
+            url: port.map(|port| {
+                Route {
+                    app: endpoint.name.clone(),
+                    host: None,
+                }
+                .url(false, port)
+            }),
+        }
+    }
+}
+
+const fn wire_sharing(sharing: Sharing) -> ports_types::Sharing {
+    match sharing {
+        Sharing::Local => ports_types::Sharing::Local,
+        Sharing::FullDevices => ports_types::Sharing::FullDevices,
+        Sharing::AllDevices => ports_types::Sharing::AllDevices,
+    }
+}
+
+const fn model_sharing(sharing: ports_types::Sharing) -> Sharing {
+    match sharing {
+        ports_types::Sharing::Local => Sharing::Local,
+        ports_types::Sharing::FullDevices => Sharing::FullDevices,
+        ports_types::Sharing::AllDevices => Sharing::AllDevices,
+    }
+}
+
+impl Plugin for PortsPlugin {
+    fn declare(d: &mut Declarations<Self>) {
+        d.provide::<dyn ports_state::v1::PortsState>()
+            .provide::<dyn ports_commands::v1::PortsCommands>()
+            .provide::<dyn forward_targets::v1::ForwardTargets>()
+            .require::<pane_runtime_state::v1::Client>()
+            .commands::<dyn declaration::Commands>()
+            .host_io(HostIo::TcpListen)
+            .host_io(HostIo::TcpConnect);
+    }
+
+    fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
+        let started = (|| {
+            // Only the server's instance scans and serves; an instance made
+            // to run a CLI command only runs it.
+            let scope = &cx.lifecycle().scope;
+            if scope.role != ComponentRole::Backend || scope.cli_command.is_some() {
+                return Ok(());
+            }
+            let settings = Settings::load(cx.settings())?;
+            let host = cx.host()?;
+            cx.spawn(
+                "ports-scan",
+                scan::run(
+                    host,
+                    Arc::clone(&self.registry),
+                    Duration::from_millis(settings.scan.interval_ms),
+                ),
+            )?;
+            if settings.gateway.enabled {
+                *self
+                    .gateway_port
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(settings.gateway.port);
+                cx.spawn(
+                    "ports-gateway",
+                    gateway::run(
+                        settings.gateway.port,
+                        Arc::clone(&self.registry),
+                        Arc::clone(&self.gateway),
+                    ),
+                )?;
+            }
+            Ok(())
+        })();
+        std::future::ready(started)
+    }
+}
+
+impl ports_state::v1::PortsState for PortsPlugin {
+    fn list_endpoints(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<ports_types::Endpoint>>> + Send {
+        let endpoints = self
+            .registry
+            .endpoints()
+            .iter()
+            .map(|endpoint| self.wire(endpoint))
+            .collect();
+        std::future::ready(Ok(endpoints))
+    }
+
+    fn gateway(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<ports_types::GatewayStatus>> + Send {
+        let status = self.gateway.get();
+        let configured = self
+            .gateway_port
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        std::future::ready(Ok(ports_types::GatewayStatus {
+            address: status.address.map(|address| address.to_string()),
+            error: status.error.or_else(|| {
+                (!configured)
+                    .then(|| "the gateway is disabled in the bmux.ports settings".to_owned())
+            }),
+        }))
+    }
+}
+
+impl ports_commands::v1::PortsCommands for PortsPlugin {
+    fn expose(
+        &self,
+        _cx: &Call,
+        port: u16,
+        name: String,
+        sharing: Option<ports_types::Sharing>,
+    ) -> impl Future<Output = author::Result<Result<ports_types::Endpoint, ports_types::PortsError>>>
+    + Send {
+        let result = (|| {
+            let name = Label::new(&name).map_err(|error| ports_types::PortsError::InvalidName {
+                reason: error.to_string(),
+            })?;
+            if port == 0 {
+                return Err(ports_types::PortsError::InvalidName {
+                    reason: "port 0 is not a port an app listens on".to_owned(),
+                });
+            }
+            let sharing = sharing.map_or_else(Sharing::default, model_sharing);
+            self.registry
+                .expose(&name, SocketAddr::from(([127, 0, 0, 1], port)), sharing)
+                .map(|endpoint| self.wire(&endpoint))
+                .map_err(|_| ports_types::PortsError::NameTaken {
+                    name: name.to_string(),
+                })
+        })();
+        std::future::ready(Ok(result))
+    }
+
+    fn unexpose(
+        &self,
+        _cx: &Call,
+        name: String,
+    ) -> impl Future<Output = author::Result<Result<(), ports_types::PortsError>>> + Send {
+        let result = Label::new(&name)
+            .ok()
+            .and_then(|label| self.registry.unexpose(&label).ok())
+            .ok_or(ports_types::PortsError::NotFound { name });
+        std::future::ready(Ok(result))
+    }
+}
+
+impl forward_targets::v1::ForwardTargets for PortsPlugin {
+    fn resolve(
+        &self,
+        _cx: &Call,
+        device: ForwardDevice,
+        target: String,
+    ) -> impl Future<Output = author::Result<Result<ForwardTarget, ForwardRefusal>>> + Send {
+        let answer = resolve(&self.registry, &device, &target);
+        std::future::ready(Ok(answer))
+    }
+}
+
+/// What forward target `target` means for `device`: the app's address on
+/// this machine when the app's sharing covers the device's role.
+fn resolve(
+    registry: &Registry,
+    device: &ForwardDevice,
+    target: &str,
+) -> Result<ForwardTarget, ForwardRefusal> {
+    let role = match device.role {
+        WireRole::Full => DeviceRole::Full,
+        WireRole::ViewOnly => DeviceRole::ViewOnly,
+    };
+    let endpoint = Label::new(target)
+        .ok()
+        .and_then(|name| registry.get(&name))
+        .ok_or(ForwardRefusal::NotFound)?;
+    if endpoint.sharing.admits(role) {
+        Ok(ForwardTarget::Tcp {
+            address: endpoint.connect_address().to_string(),
+        })
+    } else {
+        Err(ForwardRefusal::Forbidden)
+    }
+}
+
+impl declaration::Commands for PortsPlugin {
+    async fn list(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::list(cx, &context).await
+    }
+
+    async fn expose(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::expose(cx, &context).await
+    }
+
+    async fn unexpose(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::unexpose(cx, &context).await
+    }
+}
+
+bmux_plugin_sdk::plugin!(PortsPlugin);
+
+#[cfg(test)]
+mod tests;

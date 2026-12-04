@@ -1,0 +1,49 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "development-tools"]
+description = "Bundled ports plugin for bmux: apps in panes reached by name instead of port"
+edition     = { workspace = true }
+keywords    = ["bmux", "plugin", "ports", "localhost", "proxy"]
+license     = { workspace = true }
+name        = "bmux_ports_plugin"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+bmux_codec                   = { workspace = true }
+bmux_connections_plugin_api  = { workspace = true }
+bmux_ipc                     = { workspace = true }
+bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_plugin_schema_macros    = { workspace = true }
+bmux_plugin_sdk              = { workspace = true }
+bmux_ports_discovery         = { workspace = true }
+bmux_ports_gateway           = { workspace = true }
+bmux_ports_model             = { workspace = true }
+bmux_ports_plugin_api        = { workspace = true }
+bmux_toml                    = { workspace = true }
+serde                        = { workspace = true, features = ["derive", "std"] }
+serde_json                   = { workspace = true }
+switchy_log                  = { workspace = true }
+switchy_uuid                 = { workspace = true, features = ["serde"] }
+
+[package.metadata.cargo-machete]
+# BPDL-generated clients and providers reference these crates directly.
+ignored = ["bmux_codec", "bmux_ipc"]
+
+[features]
+# Package this crate as a dynamic library for one component. Only the
+# plugin packager enables these, together with `--cfg bmux_plugin_dylib`.
+dynamic-backend = []
+dynamic-frontend = []
+fail-on-warnings = [
+    "bmux_connections_plugin_api/fail-on-warnings",
+    "bmux_plugin_schema_macros/fail-on-warnings",
+    "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_ports_gateway/fail-on-warnings",
+    "bmux_ports_model/fail-on-warnings",
+    "bmux_ports_plugin_api/fail-on-warnings",
+]

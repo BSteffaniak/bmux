@@ -27,6 +27,10 @@ const HOST_INTERNAL_READS: &[(&str, &str, &str)] = &[
     ("bmux.agents", "pane-runtime-state", "list-pane-signals"),
     // Tab status: what each pane signalled (title, directory, attention).
     ("bmux.tabs", "pane-runtime-state", "list-pane-signals"),
+    // App names: each pane's process, whose tree is scanned for listening
+    // ports, and the directory and title the app is named after.
+    ("bmux.ports", "pane-runtime-state", "list-pane-processes"),
+    ("bmux.ports", "pane-runtime-state", "list-pane-signals"),
 ];
 
 pub(super) fn authorize_route(ctx: &NativeServiceContext) -> Result<(), ServiceResponse> {

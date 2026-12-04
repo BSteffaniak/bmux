@@ -126,6 +126,9 @@ plugins/permissions-plugin-api/bpdl/permissions-plugin.bpdl session-policy-comma
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-types 7b481f5c5a4c12f22b2752766ce986177d2ff560cc70fca25f64d6c6b00c63d1
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-state 610075e71fb24737d6fd92fd6dff2dd85331f15214ca193c42c2bbc3d20c66e3
 plugins/playbook-plugin-api/bpdl/playbook-plugin.bpdl playbook-commands 131251e4660f2e1e8296a2517b62acd85ae3fcf3a76b42bf7707fcbd67e80775
+plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-types f61712b5a64c4c125d1ae35eca0c548c4294f4831eb4f8acac11439cb171a23a
+plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-state 2f21c7f7396e6d4a592d3c4a3904c00ed5d719b7ba380363a3ba7c4c0b0346f9
+plugins/ports-plugin-api/bpdl/ports-plugin.bpdl ports-commands 4191e4cc1b626798b9121da764fb9bf057f90bf958b216c00904e4b85a82690d
 plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl presenter-view-v2 ebc2fdd6f702479bce89a2c10b6a4c3c51f9146331c2d7ba6e1ce5546330cebd
 plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl presenter-host-v1 eed9207c6e5b20c46811040d8aa184bfb43ee66bfc9740f2a35a58ea44eb4117
 plugins/presenter-plugin-api/bpdl/presenter-plugin.bpdl presenter-host-v2 8f9e654f0e7acf1bcd3ebcdffacd95ea812b4c412191e7cb774e07f241042977

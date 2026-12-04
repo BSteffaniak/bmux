@@ -4784,6 +4784,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
  "bmux_plugin_sdk",
+ "bmux_ports_plugin",
  "bmux_presentation_scene",
  "bmux_presenter_plugin",
  "bmux_prompted_actions_plugin",
@@ -6040,6 +6041,41 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "serde",
  "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_ports_plugin"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_connections_plugin_api",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_ports_discovery",
+ "bmux_ports_gateway",
+ "bmux_ports_model",
+ "bmux_ports_plugin_api",
+ "bmux_toml",
+ "serde",
+ "serde_json",
+ "switchy_log",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_ports_plugin_api"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_connections_plugin_api",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
  "switchy_uuid",
 ]
 

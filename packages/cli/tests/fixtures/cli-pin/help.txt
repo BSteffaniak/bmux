@@ -76,6 +76,7 @@ Commands:
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
   plugin                           
+  ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
   record                           Run an interactive program with durable recording
@@ -122,8 +123,8 @@ Commands:
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
@@ -222,6 +223,7 @@ Commands:
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
   plugin                           
+  ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
   record                           Run an interactive program with durable recording
@@ -268,8 +270,8 @@ Commands:
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
@@ -368,6 +370,7 @@ Commands:
   revoke-hot-path-override         Revoke scoped hot-path override
   list-hot-path-overrides          List scoped hot-path overrides
   plugin                           
+  ports                            Reach apps running in panes by name instead of port
   present                          
   prompted-action                  
   record                           Run an interactive program with durable recording
@@ -414,8 +417,8 @@ Commands:
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
-  resize-floating-pane             Resize a floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  resize-floating-pane             Resize a floating pane
   move-active-floating-pane        Move the active floating pane
   resize-active-floating-pane      Resize the active floating pane
   set-floating-pane-z              Set a floating pane z-index
@@ -14132,6 +14135,207 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux ports --help
+exit 0 stdout
+Reach apps running in panes by name instead of port
+
+Usage: bmux ports [OPTIONS] <COMMAND>
+
+Commands:
+  list      List apps reachable by name
+  expose    Name a port on this machine so it is reachable by name
+  unexpose  Stop reaching a port named with expose
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports -h
+exit 0 stdout
+Reach apps running in panes by name instead of port
+
+Usage: bmux ports [OPTIONS] <COMMAND>
+
+Commands:
+  list      List apps reachable by name
+  expose    Name a port on this machine so it is reachable by name
+  unexpose  Stop reaching a port named with expose
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports
+exit 0 stdout
+Reach apps running in panes by name instead of port
+
+Usage: bmux ports [OPTIONS] <COMMAND>
+
+Commands:
+  list      List apps reachable by name
+  expose    Name a port on this machine so it is reachable by name
+  unexpose  Stop reaching a port named with expose
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports list --help
+exit 0 stdout
+List apps reachable by name
+
+Usage: bmux ports list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the apps as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports list -h
+exit 0 stdout
+List apps reachable by name
+
+Usage: bmux ports list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the apps as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports list
+exit 0 stdout
+List apps reachable by name
+
+Usage: bmux ports list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print the apps as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports expose --help
+exit 0 stdout
+Name a port on this machine so it is reachable by name
+
+Usage: bmux ports expose [OPTIONS] --name <NAME> <PORT>
+
+Arguments:
+  <PORT>  The port an app listens on
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 The app's name
+      --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports expose -h
+exit 0 stdout
+Name a port on this machine so it is reachable by name
+
+Usage: bmux ports expose [OPTIONS] --name <NAME> <PORT>
+
+Arguments:
+  <PORT>  The port an app listens on
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 The app's name
+      --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports expose
+exit 0 stdout
+Name a port on this machine so it is reachable by name
+
+Usage: bmux ports expose [OPTIONS] --name <NAME> <PORT>
+
+Arguments:
+  <PORT>  The port an app listens on
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 The app's name
+      --sharing <sharing>           Who besides this machine may reach it (default: full-devices) [possible values: local, full-devices, all-devices]
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports unexpose --help
+exit 0 stdout
+Stop reaching a port named with expose
+
+Usage: bmux ports unexpose [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports unexpose -h
+exit 0 stdout
+Stop reaching a port named with expose
+
+Usage: bmux ports unexpose [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports unexpose
+exit 0 stdout
+Stop reaching a port named with expose
+
+Usage: bmux ports unexpose [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux present --help
 exit 0 stdout
 Usage: bmux present [OPTIONS] [COMMAND]
@@ -19463,54 +19667,6 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux resize-floating-pane --help
-exit 0 stdout
-Resize a floating pane
-
-Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --w <WIDTH>                   
-      --h <HEIGHT>                  
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux resize-floating-pane -h
-exit 0 stdout
-Resize a floating pane
-
-Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --w <WIDTH>                   
-      --h <HEIGHT>                  
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help resize-floating-pane
-exit 0 stdout
-Resize a floating pane
-
-Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --pane-id <PANE_ID>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --w <WIDTH>                   
-      --h <HEIGHT>                  
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
 $ bmux connect --help
 exit 0 stdout
 Attach to a saved host, or pair this device with a host
@@ -19567,6 +19723,54 @@ Options:
       --name <ALIAS>                Name to save the host as (with --pair)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux resize-floating-pane --help
+exit 0 stdout
+Resize a floating pane
+
+Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --w <WIDTH>                   
+      --h <HEIGHT>                  
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux resize-floating-pane -h
+exit 0 stdout
+Resize a floating pane
+
+Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --w <WIDTH>                   
+      --h <HEIGHT>                  
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help resize-floating-pane
+exit 0 stdout
+Resize a floating pane
+
+Usage: bmux resize-floating-pane [OPTIONS] --pane-id <PANE_ID> --w <WIDTH> --h <HEIGHT>
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --pane-id <PANE_ID>           
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --w <WIDTH>                   
+      --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

@@ -1,0 +1,122 @@
+// Typed contract of the ports plugin: apps listening in panes, reached by
+// name instead of port. `api.localhost:<gateway port>` reaches the app named
+// `api` on this machine through its gateway; paired devices reach it as a
+// forward target of the connections plugin.
+
+plugin bmux.ports version 1;
+
+import connections = bmux.connections;
+import pane = bmux.pane_runtime;
+
+capability PORTS_READ = bmux.ports.read;
+capability PORTS_WRITE = bmux.ports.write;
+
+interface ports-types {
+    // Who besides this machine may reach an app.
+    enum sharing {
+        // Only this machine.
+        local,
+        // Paired devices with the full role (they can already act as the
+        // host user).
+        @default full-devices,
+        // Every paired device, view-only ones included.
+        all-devices,
+    }
+
+    enum app-protocol {
+        http,
+        @default unknown,
+    }
+
+    variant origin {
+        // Found listening in a pane's process tree, by the process with
+        // this command line (when the system shows it).
+        pane { session-id: uuid, pane-id: uuid, command-line: string? },
+        // Named by hand with `expose`.
+        exposed,
+    }
+
+    record endpoint {
+        // The app's name: one DNS label, unique on this machine.
+        name: string,
+        // Where the app listens on this machine (`ip:port`).
+        address: string,
+        protocol: app-protocol,
+        origin: origin,
+        sharing: sharing,
+        // The app's URL through this machine's gateway, when it runs.
+        url: string?,
+    }
+
+    record gateway-status {
+        // The address the gateway listens on, when it does.
+        address: string?,
+        // Why it doesn't.
+        error: string?,
+    }
+
+    variant ports-error {
+        invalid-name { reason: string },
+        name-taken { name: string },
+        not-found { name: string },
+    }
+}
+
+@capability(PORTS_READ)
+@access(observe)
+interface ports-state {
+    // Every app with a name, sorted by name.
+    query list-endpoints() -> list<ports-types.endpoint>;
+    query gateway() -> ports-types.gateway-status;
+}
+
+@capability(PORTS_WRITE)
+@access(manage)
+interface ports-commands {
+    // Name `port` on this machine. A name given by hand outranks one found
+    // in a pane, and lasts until `unexpose`.
+    command expose(port: u16, name: string, sharing: ports-types.sharing?)
+        -> result<ports-types.endpoint, ports-types.ports-error>;
+    command unexpose(name: string) -> result<unit, ports-types.ports-error>;
+}
+
+/// What `bmux.ports` provides to and requires from the host and other plugins.
+world ports {
+    provide ports-state;
+    provide ports-commands;
+    provide connections.forward-targets;
+    require pane.pane-runtime-state;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "bmux Ports";
+    roles backend;
+    execution native-standard;
+}
+
+cli-help "ports" {
+    summary "Reach apps running in panes by name instead of port";
+}
+
+cli-command list "List apps reachable by name" {
+    path ports list;
+    execution caller-process;
+    option json: boolean summary "Print the apps as JSON";
+}
+
+cli-command expose "Name a port on this machine so it is reachable by name" {
+    path ports expose;
+    execution caller-process;
+    positional 0 port: integer required value-name "PORT" summary "The port an app listens on";
+    option name: string short "n" required value-name "NAME" summary "The app's name";
+    option sharing: choice values("local", "full-devices", "all-devices")
+        summary "Who besides this machine may reach it (default: full-devices)";
+}
+
+cli-command unexpose "Stop reaching a port named with expose" {
+    path ports unexpose;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The app's name";
+}
