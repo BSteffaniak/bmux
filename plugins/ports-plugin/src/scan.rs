@@ -4,17 +4,19 @@
 //! started listening, so the scanner looks when a listener can have
 //! appeared or gone, and only where:
 //!
-//! * a command starts or finishes in a pane (shell integration's OSC 133 C
-//!   and D), or a pane exits or restarts: that pane's tree is looked up
-//!   right away and again on a backoff ([`BACKOFF`]), since a server takes a
-//!   moment to listen;
+//! * a pane's foreground job starts, ends or runs another program (the pane
+//!   runtime's `foreground-changed`, with or without shell integration), a
+//!   command starts or finishes (shell integration's OSC 133 C and D, which
+//!   also covers commands sent to the background), or a pane exits or
+//!   restarts: that pane's tree is looked up right away and again on a
+//!   backoff ([`BACKOFF`]), since a server takes a moment to listen;
 //! * a request names an app nobody knows yet, or the apps are listed: every
 //!   pane is looked up first ([`Scanner::refresh`]), at most once per
 //!   [`REFRESH_EVERY`];
 //! * at activation, every pane once;
-//! * panes that never sent a shell-integration event (a program run
-//!   straight in the pane) are swept every [`SWEEP`], since nothing else
-//!   says when they change.
+//! * panes that never sent a shell-integration event are swept every
+//!   [`SWEEP`]: there, a server sent to the background changes no
+//!   foreground job and sends no mark, so nothing else says it started.
 //!
 //! A lookup reads only the panes' process trees
 //! ([`Snapshot::read_trees`]), so its cost follows the panes looked at.
@@ -188,6 +190,11 @@ impl Scanner {
             PaneEvent::Restarted {
                 session_id,
                 pane_id,
+            }
+            | PaneEvent::ForegroundChanged {
+                session_id,
+                pane_id,
+                ..
             } => self.touch((*session_id, *pane_id)),
             _ => {}
         }
