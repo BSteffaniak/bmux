@@ -3,8 +3,6 @@
 //! State stays with the caller. Painting and event dispatch share one layout and
 //! horizontal transform. Producers publish the returned cells through their existing
 //! owner-scoped surface, and retain the viewport only after publication succeeds.
-mod committed;
-pub use committed::CommittedComponentViewport;
 
 use bmux_tui::{
     buffer::Buffer,

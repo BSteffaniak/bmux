@@ -5904,7 +5904,6 @@ dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
  "bmux_ipc",
- "bmux_keyboard",
  "bmux_perf_telemetry",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",

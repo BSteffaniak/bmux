@@ -23,7 +23,6 @@ mod attach_alerts;
 mod attach_companion;
 mod attach_presentation_input;
 #[cfg(feature = "tui")]
-pub mod component_input;
 #[cfg(feature = "tui")]
 pub mod component_render;
 #[cfg(feature = "tui")]

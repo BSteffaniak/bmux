@@ -21,7 +21,6 @@ bmux_plugin_runtime = { workspace = true }
 bmux_cell_geometry      = { workspace = true, optional = true }
 bmux_codec              = { workspace = true }
 bmux_ipc                = { workspace = true }
-bmux_keyboard           = { workspace = true, optional = true }
 bmux_perf_telemetry     = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true, features = ["serde"], optional = true }
@@ -62,7 +61,7 @@ default = []
 
 # Terminal component, surface, and attach-companion hosting. Generic plugin
 # hosts (loader, registry, scoped runtime) build without terminal UI crates.
-tui = ["dep:bmux_cell_geometry", "dep:bmux_keyboard", "dep:bmux_tui"]
+tui = ["dep:bmux_cell_geometry", "dep:bmux_tui"]
 
 # Development features
 fail-on-warnings = [
@@ -70,7 +69,6 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_tui?/fail-on-warnings",
-    "bmux_keyboard?/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_presentation_scene/fail-on-warnings",
 ]
