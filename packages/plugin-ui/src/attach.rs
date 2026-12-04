@@ -99,6 +99,12 @@ impl<A: PluginUi> UiHandle<A> {
         self.shared.publish_with(|ui| ((), ui.with_app(change)));
     }
 
+    /// Change the app's state, and draw and publish only when `change`
+    /// returns that it changed something the view shows.
+    pub fn update_if(&self, change: impl FnOnce(&mut A) -> bool) {
+        self.shared.publish_with(|ui| ((), ui.with_app_if(change)));
+    }
+
     /// Send the app a message and publish what changed.
     pub fn send(&self, msg: A::Msg) {
         self.shared.publish_with(|ui| ((), ui.send(msg)));

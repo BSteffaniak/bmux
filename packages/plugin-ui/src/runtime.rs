@@ -325,6 +325,16 @@ impl<A: PluginUi> UiRuntime<A> {
         self.render()
     }
 
+    /// Like [`Self::with_app`], drawing only when `change` says it changed
+    /// something the view shows (a clock tick that may change nothing).
+    pub fn with_app_if(&mut self, change: impl FnOnce(&mut A) -> bool) -> PluginSurfacePublication {
+        if change(&mut self.app) {
+            self.render()
+        } else {
+            PluginSurfacePublication::default()
+        }
+    }
+
     /// The host gave the surface `width` by `height` cells.
     pub fn resize(&mut self, width: u16, height: u16) -> PluginSurfacePublication {
         self.allocate(ExtensionRect::new(self.cx.x, self.cx.y, width, height))
