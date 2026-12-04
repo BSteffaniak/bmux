@@ -5515,6 +5515,7 @@ dependencies = [
  "bmux_ipc",
  "bmux_raster",
  "bmux_tui",
+ "libc",
  "memchr",
  "png",
  "serde",
