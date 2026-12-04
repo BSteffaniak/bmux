@@ -302,9 +302,9 @@ struct DecorationRuntime {
     read_model: ArcSwap<DecorationReadModel>,
     host_async_handle: Mutex<Option<HostAsyncHandle>>,
     /// The host runtime captured at activation. The engine runs on its own
-    /// thread, outside any runtime context, and enters this handle so tasks it
-    /// spawns (script event subscriptions) actually start.
-    async_runtime: Mutex<Option<switchy_async::runtime::Handle>>,
+    /// thread, outside any runtime context, and enters it so tasks it spawns
+    /// (script event subscriptions) actually start.
+    async_runtime: Mutex<Option<bmux_plugin_sdk::rt::RuntimeContext>>,
     /// This activation's event bus, set at activation.
     events: Mutex<Option<Arc<bmux_plugin::EventBus>>>,
     /// This activation's view of the host state registry, set at activation.
@@ -385,13 +385,13 @@ impl SharedState {
         }
     }
 
-    fn set_async_runtime(&self, handle: Option<switchy_async::runtime::Handle>) {
+    fn set_async_runtime(&self, handle: Option<bmux_plugin_sdk::rt::RuntimeContext>) {
         if let Ok(mut guard) = self.runtime.async_runtime.lock() {
             *guard = handle;
         }
     }
 
-    fn async_runtime(&self) -> Option<switchy_async::runtime::Handle> {
+    fn async_runtime(&self) -> Option<bmux_plugin_sdk::rt::RuntimeContext> {
         self.runtime
             .async_runtime
             .lock()
@@ -2117,7 +2117,7 @@ fn spawn_host_subscriber(label: &'static str, task: impl Future<Output = ()> + S
 /// silently drops the task, and scripts then only ever see the snapshot
 /// delivered when the theme was applied.
 fn spawn_script_subscription_task(
-    runtime: Option<&switchy_async::runtime::Handle>,
+    runtime: Option<&bmux_plugin_sdk::rt::RuntimeContext>,
     host_async_handle: Option<HostAsyncHandle>,
     label: &'static str,
     task: impl Future<Output = ()> + Send + 'static,
@@ -2125,7 +2125,7 @@ fn spawn_script_subscription_task(
     let _entered = (!bmux_plugin_sdk::rt::runtime_available())
         .then_some(runtime)
         .flatten()
-        .map(switchy_async::runtime::Handle::enter);
+        .map(bmux_plugin_sdk::rt::RuntimeContext::enter);
     if let Some(async_handle) = host_async_handle {
         if !bmux_plugin_sdk::rt::runtime_available() {
             switchy_log::warn!(
@@ -3068,7 +3068,7 @@ impl Plugin for DecorationPlugin {
         // Bundled builds run activation on the host runtime; a dynamic build
         // reaches it through the installed host table instead.
         self.state
-            .set_async_runtime(switchy_async::runtime::Handle::try_current().ok());
+            .set_async_runtime(bmux_plugin_sdk::rt::RuntimeContext::capture());
         let context = cx.native_with_capabilities();
         let state = self.state.clone();
         let views = Arc::clone(&self.views);
@@ -4657,7 +4657,11 @@ mod tests {
             .worker_threads(2);
         let runtime = builder.build().expect("test runtime");
         let plugin = DecorationPlugin::new();
-        plugin.state.set_async_runtime(Some(runtime.handle()));
+        plugin
+            .state
+            .set_async_runtime(Some(bmux_plugin_sdk::rt::RuntimeContext::from_handle(
+                runtime.handle(),
+            )));
         let bus = Arc::new(bmux_plugin::EventBus::new());
         plugin.state.set_events(Some(Arc::clone(&bus)));
         let pane = Uuid::from_u128(0xfb4);

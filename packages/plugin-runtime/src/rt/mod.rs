@@ -60,6 +60,63 @@ pub fn runtime_available() -> bool {
     }
 }
 
+/// The host runtime, captured on a thread that reaches it, so a thread that
+/// does not (a plugin's own worker thread) can enter it and use plug-rt there.
+///
+/// Bundled, it holds the host runtime's handle; dynamic, the installed host
+/// table already serves every thread and entering does nothing.
+#[derive(Clone)]
+pub struct RuntimeContext {
+    #[cfg(not(bmux_plugin_dylib))]
+    handle: switchy_async::runtime::Handle,
+}
+
+impl std::fmt::Debug for RuntimeContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RuntimeContext")
+            .finish_non_exhaustive()
+    }
+}
+
+impl RuntimeContext {
+    /// The runtime reachable from the calling thread, if any.
+    #[must_use]
+    pub fn capture() -> Option<Self> {
+        #[cfg(bmux_plugin_dylib)]
+        {
+            guest::installed().map(|_| Self {})
+        }
+        #[cfg(not(bmux_plugin_dylib))]
+        {
+            switchy_async::runtime::Handle::try_current()
+                .ok()
+                .map(|handle| Self { handle })
+        }
+    }
+
+    /// The runtime behind a bundled runtime handle (hosts and tests that own one).
+    #[cfg(not(bmux_plugin_dylib))]
+    #[must_use]
+    pub const fn from_handle(handle: switchy_async::runtime::Handle) -> Self {
+        Self { handle }
+    }
+
+    /// Make plug-rt on this thread reach the captured runtime while the
+    /// returned guard lives.
+    #[must_use = "the runtime is entered only while the guard lives"]
+    pub fn enter(&self) -> impl Sized + '_ {
+        #[cfg(not(bmux_plugin_dylib))]
+        {
+            self.handle.enter()
+        }
+        #[cfg(bmux_plugin_dylib)]
+        {
+            self
+        }
+    }
+}
+
 /// Whether this build of the plugin runtime routes plug-rt through a host
 /// table (a dynamic plugin build) rather than Tokio directly.
 #[must_use]
