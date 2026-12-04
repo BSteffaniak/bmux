@@ -17360,7 +17360,14 @@ async fn invoke_plugin_surface_pointer_event(
             | bmux_attach_pipeline::RetainedPointerPhase::Leave
     ) && !delivers_hover(view_state, &event.hit)
     {
-        return Ok(false);
+        // The host paints the hover. A modal surface still takes the move,
+        // so it never reaches what is under it.
+        let modal = view_state
+            .retained_compositor
+            .surfaces()
+            .get(&event.hit.surface_id)
+            .is_some_and(|surface| surface.modal);
+        return Ok(modal);
     }
     let (phase, button) = match event.phase {
         bmux_attach_pipeline::RetainedPointerPhase::Enter => ("enter", None),
@@ -21116,14 +21123,16 @@ mod tests {
             )
             .await
             .unwrap();
+            // The host paints the item's hover from the styles its region
+            // declares: the menu is not republished.
             let after = resources.surfaces.owner_snapshot("bmux.tab_bar").unwrap();
-            assert!(after.revision > before.revision);
+            assert_eq!(after.revision, before.revision);
+            assert!(hit.states.paints());
             let next_popup = after
                 .surfaces
                 .iter()
                 .find(|surface| surface.id.local_id == "menu")
                 .unwrap();
-            assert_ne!(popup.ops, next_popup.ops);
             // Redisplay the retained revision before the publication watcher is
             // serviced. Repeated acknowledgements must not suspend input.
             super::acknowledge_plugin_surface_output(state);
