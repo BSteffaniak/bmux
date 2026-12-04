@@ -1199,29 +1199,6 @@ impl<C> ControlServiceHandle<C> {
     pub(crate) fn active(&self) -> Result<ConsensusNode, ControlServiceError> {
         self.nodes.active(self.local_node_id)
     }
-
-    pub(crate) async fn authoritative_members(
-        &self,
-    ) -> Result<ControlStateView, ControlServiceError>
-    where
-        C: ServiceCaller + Send + Sync + 'static,
-    {
-        // Membership changes can briefly leave the local node without a leader
-        // hint. Wait for discovery without weakening the linearizable read or
-        // replaying a mutation; other errors remain immediately visible.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match self.read_linearizable_or_forward().await {
-                Err(ControlServiceError::NotLeader {
-                    leader_node_id: None,
-                    leader_endpoint: None,
-                }) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                result => return result,
-            }
-        }
-    }
 }
 
 impl<C> ControlServiceHandle<C>
@@ -1434,12 +1411,24 @@ where
     pub(crate) async fn read_linearizable_or_forward(
         &self,
     ) -> Result<ControlStateView, ControlServiceError> {
-        match self.active()?.read_linearizable_view().await {
-            Err(ControlServiceError::NotLeader {
-                leader_endpoint: Some(endpoint),
-                ..
-            }) => self.forward_linearizable_read(&endpoint).await,
-            result => result,
+        // Elections and membership changes can briefly leave the local node
+        // without a leader hint. Wait for discovery without weakening the
+        // linearizable read; other errors remain immediately visible.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match self.active()?.read_linearizable_view().await {
+                Err(ControlServiceError::NotLeader {
+                    leader_endpoint: Some(endpoint),
+                    ..
+                }) => return self.forward_linearizable_read(&endpoint).await,
+                Err(ControlServiceError::NotLeader {
+                    leader_node_id: None,
+                    leader_endpoint: None,
+                }) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                result => return result,
+            }
         }
     }
 }

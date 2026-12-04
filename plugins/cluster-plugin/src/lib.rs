@@ -1080,8 +1080,9 @@ fn authoritative_members(
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
         format!("authoritative membership read requires the host runtime: {error}")
     })?;
-    let view = tokio::task::block_in_place(|| runtime.block_on(handle.authoritative_members()))
-        .map_err(|error| format!("authoritative membership read failed: {error:?}"))?;
+    let view =
+        tokio::task::block_in_place(|| runtime.block_on(handle.read_linearizable_or_forward()))
+            .map_err(|error| format!("authoritative membership read failed: {error:?}"))?;
     Ok(ClusterMemberList {
         cluster_id: Some(cluster_id),
         membership_epoch: view.membership_epoch,

@@ -774,11 +774,10 @@ where
         let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
             format!("worker lease verification requires the host runtime: {error}")
         })?;
-        let members =
-            tokio::task::block_in_place(|| runtime.block_on(control.authoritative_members()))
-                .map_err(|error| {
-                    format!("authoritative worker lease membership read failed: {error:?}")
-                })?;
+        let members = tokio::task::block_in_place(|| {
+            runtime.block_on(control.read_linearizable_or_forward())
+        })
+        .map_err(|error| format!("authoritative worker lease membership read failed: {error:?}"))?;
         let issuer = members
             .members
             .iter()
