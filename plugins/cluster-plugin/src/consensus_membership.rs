@@ -780,6 +780,23 @@ mod tests {
     }
 
     #[test]
+    fn leave_acceptance_repeats_the_voter_removal_record_exactly() {
+        let voter = member(
+            NodeId::from(2),
+            ClusterConsensusRole::Voter,
+            ClusterMemberState::Active,
+        );
+        let removed = removal_plan(std::slice::from_ref(&voter), &voter.node_id).unwrap();
+        let accepted = crate::membership::leave_record(&voter).unwrap();
+        assert_eq!(accepted, removed[0]);
+        // Accepted after the removal committed: unchanged, so the same command.
+        assert_eq!(
+            crate::membership::leave_record(&removed[0]).unwrap(),
+            removed[0]
+        );
+    }
+
+    #[test]
     fn membership_command_identity_is_stable_and_transition_specific() {
         let active = member(
             NodeId::from(1),

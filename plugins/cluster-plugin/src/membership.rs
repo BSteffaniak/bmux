@@ -633,10 +633,23 @@ pub fn accept_leave_prepare(
         .get(&request.node_id)
         .ok_or_else(|| "leave request node is not a cluster member".to_string())?;
     verify_leave_request(member, request)?;
-    let mut prospective = member.clone();
-    prospective.state = ClusterMemberState::Left;
-    prospective.updated_at_unix_ms = now_unix_ms();
-    Ok(prospective)
+    leave_record(member)
+}
+
+/// The member record a leave commits. A departing voter's removal commits
+/// this same record first (`consensus_membership::removal_plan`), and a
+/// membership command's id names only the member and its state, so the
+/// acceptance must repeat it exactly: an already-left member is unchanged.
+pub fn leave_record(member: &ClusterMember) -> Result<ClusterMember, String> {
+    let mut left = member.clone();
+    if left.state != ClusterMemberState::Left {
+        left.state = ClusterMemberState::Left;
+        left.updated_at_unix_ms = left
+            .updated_at_unix_ms
+            .checked_add(1)
+            .ok_or("membership transition timestamp exhausted")?;
+    }
+    Ok(left)
 }
 
 fn verify_leave_request(
@@ -701,8 +714,7 @@ pub fn accept_leave(
         .members
         .get_mut(&request.node_id)
         .ok_or_else(|| "leave request node disappeared before update".to_string())?;
-    member.state = ClusterMemberState::Left;
-    member.updated_at_unix_ms = now_unix_ms();
+    *member = leave_record(member)?;
     store_membership_state(caller, &state)?;
     Ok(ClusterLeaveResult {
         leave_id: request.leave_id.clone(),
