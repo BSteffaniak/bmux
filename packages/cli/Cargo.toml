@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+bmux_bench             = { workspace = true, optional = true }
 bmux_bench_cli         = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
 bmux_frontend_runtime  = { workspace = true }
@@ -161,6 +162,9 @@ windows-sys = { workspace = true, features = [
 docs-test = ["bundled-plugins"]
 # Optional portable benchmark frontend; not part of normal terminal startup.
 bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
+# Root plugin surface benchmark (`runtime::attach::runtime::surface_bench`), run by
+# scripts/perf-render.py; it installs a counting global allocator in the test binary.
+surface-bench = ["dep:bmux_bench"]
 device-seal = [
     "dep:sshenv_vault",
     "moosicbox_log_runtime/log-bridge",

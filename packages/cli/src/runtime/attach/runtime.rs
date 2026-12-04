@@ -20471,6 +20471,10 @@ mod native_input_tests;
 #[path = "presentation_parity_tests.rs"]
 mod presentation_parity_tests;
 
+#[cfg(all(test, feature = "surface-bench"))]
+#[path = "surface_bench.rs"]
+mod surface_bench;
+
 #[cfg(test)]
 #[path = "native_retry_tests.rs"]
 mod native_retry_tests;

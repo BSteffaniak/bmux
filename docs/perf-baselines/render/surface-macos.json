@@ -1,0 +1,110 @@
+{
+  "scenarios": [
+    {
+      "name": "surfaces/idle",
+      "frames": 270,
+      "phases": {
+        "publish": {
+          "allocations_per_frame": 0.0,
+          "max_allocations": 0,
+          "allocated_bytes_per_frame": 0,
+          "instructions_per_frame": 47886
+        },
+        "render": {
+          "allocations_per_frame": 1144.83,
+          "max_allocations": 1148,
+          "allocated_bytes_per_frame": 101962,
+          "instructions_per_frame": 1017823
+        }
+      },
+      "output_bytes_per_frame": 6051,
+      "live_growth_bytes": 129979
+    },
+    {
+      "name": "surfaces/sidebar-card",
+      "frames": 270,
+      "phases": {
+        "publish": {
+          "allocations_per_frame": 799.0,
+          "max_allocations": 799,
+          "allocated_bytes_per_frame": 72810,
+          "instructions_per_frame": 570495
+        },
+        "render": {
+          "allocations_per_frame": 2870.58,
+          "max_allocations": 2874,
+          "allocated_bytes_per_frame": 548434,
+          "instructions_per_frame": 5313267
+        },
+        "wire": {
+          "allocations_per_frame": 7376.0,
+          "max_allocations": 7376,
+          "allocated_bytes_per_frame": 910554,
+          "instructions_per_frame": 6108225
+        }
+      },
+      "output_bytes_per_frame": 6153,
+      "live_growth_bytes": 138323
+    },
+    {
+      "name": "surfaces/hover-sweep",
+      "frames": 270,
+      "phases": {
+        "publish": {
+          "allocations_per_frame": 113.0,
+          "max_allocations": 113,
+          "allocated_bytes_per_frame": 12767,
+          "instructions_per_frame": 116416
+        },
+        "render": {
+          "allocations_per_frame": 1735.86,
+          "max_allocations": 1742,
+          "allocated_bytes_per_frame": 179138,
+          "instructions_per_frame": 1519711
+        }
+      },
+      "output_bytes_per_frame": 6217,
+      "live_growth_bytes": 129989
+    },
+    {
+      "name": "surfaces/menu",
+      "frames": 270,
+      "phases": {
+        "publish": {
+          "allocations_per_frame": 29.5,
+          "max_allocations": 59,
+          "allocated_bytes_per_frame": 3364,
+          "instructions_per_frame": 65676
+        },
+        "render": {
+          "allocations_per_frame": 1640.83,
+          "max_allocations": 1738,
+          "allocated_bytes_per_frame": 165850,
+          "instructions_per_frame": 1560474
+        }
+      },
+      "output_bytes_per_frame": 6244,
+      "live_growth_bytes": 129655
+    },
+    {
+      "name": "surfaces/toasts",
+      "frames": 270,
+      "phases": {
+        "publish": {
+          "allocations_per_frame": 36.8,
+          "max_allocations": 63,
+          "allocated_bytes_per_frame": 2905,
+          "instructions_per_frame": 70066
+        },
+        "render": {
+          "allocations_per_frame": 1626.4,
+          "max_allocations": 1733,
+          "allocated_bytes_per_frame": 181829,
+          "instructions_per_frame": 1879235
+        }
+      },
+      "output_bytes_per_frame": 1412,
+      "live_growth_bytes": 119219
+    }
+  ]
+}

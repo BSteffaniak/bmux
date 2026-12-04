@@ -51,11 +51,16 @@ BENCHES = {
         "-p", "bmux_pane_runtime_plugin", "--features", "image-registry", "--lib",
         "runtime::ingest_bench::ingest_metrics",
     ],
+    "surface": [
+        "-p", "bmux_cli", "--features", "surface-bench", "--lib",
+        "runtime::attach::runtime::surface_bench::surface_metrics",
+    ],
 }
 # The test each benchmark runs and the library target its test binary is built from.
 TESTS = {
     "pipeline": ("pipeline_bench::pipeline_metrics", "bmux_attach_pipeline"),
     "ingest": ("runtime::ingest_bench::ingest_metrics", "bmux_pane_runtime_plugin"),
+    "surface": ("runtime::attach::runtime::surface_bench::surface_metrics", "bmux_cli"),
 }
 # Frames a scenario runs before its measured ones (the benchmarks' warm-up).
 WARMUP = 30

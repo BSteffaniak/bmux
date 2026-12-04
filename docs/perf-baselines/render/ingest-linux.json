@@ -1,0 +1,108 @@
+{
+  "scenarios": [
+    {
+      "name": "su-scroll",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 0.0,
+          "max_allocations": 0,
+          "allocated_bytes_per_frame": 0
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 4096
+    },
+    {
+      "name": "region-linefeed",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 0.0,
+          "max_allocations": 0,
+          "allocated_bytes_per_frame": 0
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 4096
+    },
+    {
+      "name": "full-repaint",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 2.76,
+          "max_allocations": 15,
+          "allocated_bytes_per_frame": 29881
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 4096
+    },
+    {
+      "name": "plain-stream",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 3.07,
+          "max_allocations": 14,
+          "allocated_bytes_per_frame": 4213
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 1039720
+    },
+    {
+      "name": "unclosed-sync",
+      "frames": 272,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 3.04,
+          "max_allocations": 11,
+          "allocated_bytes_per_frame": 4086
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 1009480
+    },
+    {
+      "name": "kitty-images",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 25.81,
+          "max_allocations": 72,
+          "allocated_bytes_per_frame": 141530
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 18516302
+    },
+    {
+      "name": "plain-stream/raw-reader",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 3.09,
+          "max_allocations": 15,
+          "allocated_bytes_per_frame": 25788
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 3963176
+    },
+    {
+      "name": "plain-stream/rewritten",
+      "frames": 271,
+      "phases": {
+        "read": {
+          "allocations_per_frame": 3.07,
+          "max_allocations": 14,
+          "allocated_bytes_per_frame": 2059
+        }
+      },
+      "output_bytes_per_frame": 0,
+      "live_growth_bytes": 463840
+    }
+  ]
+}

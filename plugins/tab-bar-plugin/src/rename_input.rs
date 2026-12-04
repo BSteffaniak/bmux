@@ -183,7 +183,7 @@ pub fn paint(
                 .is_some_and(|cursor| cursor.visible && cursor.position.x == x.saturating_add(col));
         ops.push(bmux_plugin::RenderOp::text_run(
             x.saturating_add(col),
-            0,
+            y,
             cell.symbol.clone(),
             if reversed { style.reverse() } else { style },
         ));
@@ -251,6 +251,19 @@ mod tests {
             |op| matches!(op, bmux_plugin::RenderOp::TextRun { x: 7, text, .. } if text == "ا")
         ));
         assert!(ops.iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { x: 8, text, style, .. } if text == " " && style.reverse)));
+    }
+
+    #[test]
+    fn the_editor_paints_on_the_row_it_is_given() {
+        let input: RenameInput = TextEditBuffer::from_text("name").into();
+        let (ops, viewport) = paint(&input, 6, 3, 2, bmux_plugin::RenderStyle::default());
+        assert_ne!(ops, []);
+        assert!(
+            ops.iter()
+                .all(|op| matches!(op, bmux_plugin::RenderOp::TextRun { y: 2, .. })),
+            "{ops:?}"
+        );
+        assert_eq!(viewport.unwrap().visible_rect(), Rect::new(3, 2, 6, 1));
     }
 
     #[test]

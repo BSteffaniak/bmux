@@ -23,6 +23,7 @@ instrumentation live in the benchmarks, `bmux_bench` and `scripts/perf-render.py
 | --- | --- | --- |
 | Client pipeline | `pipeline_bench::pipeline_metrics` (`packages/attach_pipeline`) | `apply` (pane output into the client's grids), `render` (painting and presenting), `observe` (preparing and publishing for an observer), `relay` (an animated decoration's change, from encoding on the server to relaying on the client) |
 | Pane reader | `runtime::ingest_bench::ingest_metrics` (`plugins/pane-runtime-plugin`) | `read`: one PTY read as the reader handles it (`follow_chunk`: shell metadata filtered, then the pane's grid parsed in one pass that also answers queries and finds images; then mode tracking and the output push) |
+| Root plugin surfaces | `runtime::attach::runtime::surface_bench::surface_metrics` (`packages/cli`, feature `surface-bench`) | `publish` (a producer's publication reaching the surface registry), `wire` (the same publication from an out-of-process producer: JSON encoded, decoded and lowered), `render` (the attach frame, from the registry change to the bytes written) |
 
 Scenarios: every generated corpus (`bmux_bench::corpus`) at 420×90; the busiest without scroll
 passthrough, with an observer, and across two panes; scattered edits; four panes decorated by the
@@ -34,6 +35,14 @@ corpora with redaction configured (`/redacted`, one AWS access key pattern); Kit
 sixel images beside streaming output and moving each frame; and, for the reader, text with a Kitty
 image every 30 frames, and text with output rules rewriting every colour and title
 (`plain-stream/rewritten`: about 21% more than the same text unfiltered, every SGR replaced). Each scenario runs 300 frames and measures the 270 after a 30-frame warm-up.
+
+Root plugin surfaces run at 160×48: one pane streaming a log beside a sidebar split (a list of
+cards painted as text runs, a hit region per card and the selection metadata copying needs) and
+under a tab strip (a hit region per tab). Per frame nothing else changes (`surfaces/idle`), one
+card's status changes (`surfaces/sidebar-card`, also measured over the out-of-process `wire`), the
+hovered tab moves and is shown the way producers show hover today, by republishing and marking the
+frame dirty (`surfaces/hover-sweep`), a menu opens or closes over the panes (`surfaces/menu`), or
+a toast stack grows or empties (`surfaces/toasts`).
 
 `pipeline_soak` and `ingest_soak` replay workloads ten times over and fail when live bytes keep
 growing through the second half: history, caches, retained images and the image registry must be
@@ -62,7 +71,8 @@ A check prints `improved (the baseline can be lowered)` when a number drops well
 baseline; commit the updated baseline with the change so the gain cannot be lost. Allocations and
 bytes allow 1% (or one allocation) for differences between platforms' standard libraries;
 instructions allow 2% plus 1,000 per frame, since code generation moves them by about a percent (generic code is compiled into each crate using it, and with one codegen unit a change elsewhere in that crate shifts inlining); units of work, which code generation cannot move, allow 0.2%. Baselines are per OS; CI
-uploads its reports, and a missing Linux baseline is taken from that artifact. A machine whose
+uploads its reports, and a missing Linux baseline is taken from that artifact. CI's Linux runners
+count no instructions, so the Linux baselines gate allocations, bytes and units of work. A machine whose
 instruction counts legitimately differ from the baseline's runs with `BMUX_BENCH_GATE_INSTRUCTIONS=0`.
 
 Units of work come from a build with `-C instrument-coverage` in its own target directory
