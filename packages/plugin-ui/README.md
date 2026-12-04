@@ -33,5 +33,6 @@ impl PluginUi for Counter {
 ```
 
 `MountedUi::mount` shows a UI in an attach client's presentation (in process);
-`UiRuntime` returns the change sets to publish for any other transport. See
-`docs/development/plugin-ui-plan.md` for the design.
+`PublishedUi` publishes it from a plugin outside the attach client; `UiRuntime`
+returns the change sets to publish for any other transport. The author guide is
+[`docs/plugin-ui.md`](../../docs/plugin-ui.md).

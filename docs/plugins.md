@@ -80,6 +80,12 @@ degrade to ASCII when box drawing is unavailable. Producers can use the same
 The in-process registries are the attach host's publication mechanism. They
 support late subscribers through retained snapshots and watch revisions.
 
+### Writing plugin UIs
+
+Most plugins should draw with `bmux_plugin_ui`, which publishes and updates the
+surfaces below for them: see [plugin-ui.md](plugin-ui.md). The rest of this
+section is the contract it publishes, for producers that publish directly.
+
 ### Presentations from plugins outside the attach client
 
 A plugin that does not run inside the attach client (a dynamic library loaded
@@ -100,7 +106,8 @@ registers the channel and publishes through its host services
 (`register_event_channel(kind, true)`, `publish_event(kind, json)`), and
 publishes again whenever its presentation changes.
 `examples/presentation-plugin`
-is a complete example.
+is a complete example. `bmux_plugin_ui::PublishedUi` produces this payload
+from a `PluginUi` and takes the input forwarded to it.
 
 - The server forwards any declared state kind it has no typed specialization
   for as JSON, waiting for the channel to be registered and following it when

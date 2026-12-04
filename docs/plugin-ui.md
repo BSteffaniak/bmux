@@ -1,0 +1,219 @@
+# Writing plugin UIs
+
+`bmux_plugin_ui` is how a plugin draws attach UI: a sidebar, a bar, a panel, a
+menu, a toast. You write a `view` of your state and an `update` for your
+messages. The runtime publishes the surfaces, keeps their identities and
+revisions, sends only what changed, routes input to the element it lands on,
+and has the host paint hover, press and focus. Your view's text is copyable.
+
+The tab bar (`plugins/tab-bar-plugin/src/ui.rs`) is a complete worked example:
+a strip, a context menu, toasts, an inline editor and drag to reorder.
+
+Underneath is the surface contract described in [plugins.md](plugins.md)
+(`PluginSurface`, `RenderOp`, host-resolved placement). You can still publish
+surfaces yourself; the runtime is the easy path, not the only one.
+
+## A UI in thirty lines
+
+```rust
+use bmux_plugin::RenderStyle;
+use bmux_plugin_ui::{Effects, Element, Length, PluginUi, ViewCx};
+
+struct Counter {
+    clicks: u32,
+}
+
+#[derive(Clone)]
+enum Msg {
+    Increment,
+    Reset,
+}
+
+impl PluginUi for Counter {
+    type Msg = Msg;
+
+    fn view(&self, cx: &ViewCx) -> Element<Msg> {
+        Element::column(vec![
+            Element::text(format!(" clicked {} times", self.clicks), RenderStyle::new().bold()),
+            Element::text(" reset ", RenderStyle::new().reverse())
+                .on_click(Msg::Reset)
+                .tooltip("start counting again"),
+        ])
+        .width(Length::Cells(cx.width))
+        .on_click(Msg::Increment)
+    }
+
+    fn update(&mut self, msg: Msg, _fx: &mut Effects) {
+        match msg {
+            Msg::Increment => self.clicks += 1,
+            Msg::Reset => self.clicks = 0,
+        }
+    }
+}
+```
+
+`view` must depend only on the state (and `cx`): the runtime calls it when the
+state may have changed and compares the result with what it published.
+
+## Showing it
+
+In an attach client (bundled plugins and frontend dynamic libraries), mount
+the UI into the presentation's resources:
+
+```rust
+use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::surface::PluginSurfaceTarget;
+use bmux_plugin_ui::{Mount, MountedUi};
+
+let layout = PluginLayoutId::new("example.counter", "panel");
+let ui = MountedUi::mount(
+    resources,
+    Counter { clicks: 0 },
+    Mount::new("example.counter", "panel", PluginSurfaceTarget::Layout(layout.clone())),
+    Some(PluginLayoutRequest::split(layout, 0, LayoutEdge::Right, LayoutExtent::Cells(24))),
+);
+```
+
+The surface follows its layout allocation: `ViewCx` is the space the host
+gave it (`width`, `height` and where it is, `x`, `y`). Dropping the
+`MountedUi` takes the UI, its layout and its input down.
+
+To change the UI from your own tasks (data arriving on the event bus, a
+timer), use a `UiHandle`:
+
+```rust
+let handle = ui.handle();
+handle.update(|counter| counter.clicks = remote_count);
+handle.update_if(|state| state.tick()); // draws only when `tick` returns true
+let shown = handle.read(|counter| counter.clicks);
+```
+
+Commands and service answers the host routes to your plugin go through
+`handle.input(msg)`, which runs the message and returns what the host should
+do (`AttachInputResult`).
+
+Out of the attach client (a process plugin, a backend dynamic library),
+`PublishedUi` runs the same `PluginUi` and gives you the whole presentation to
+publish on your `<plugin id>/presentation` state channel, as JSON. Input on its
+regions arrives as an invocation of the region's endpoint carrying the
+`AttachInputEvent`; pass it to `PublishedUi::input` and publish what it
+returns. That channel keeps only the latest value, so every publication is the
+whole UI; attach clients compare it and repaint only what changed. Nothing
+reports the allocation back: call `PublishedUi::resize` when you know your
+size, or the UI draws at the size it needs and the host clips it.
+
+## Elements and layout
+
+| Element | What it is |
+| --- | --- |
+| `Element::text(text, style)` | One line in one style |
+| `Element::spans(spans)` | One line of differently styled spans |
+| `Element::row(children)`, `column`, `stack` | Children left to right, top to bottom, or over each other |
+| `Element::place(vec![(rect, child)])` | Children at fixed cells, for layouts computed elsewhere |
+| `Element::canvas(ops)` | Custom drawing with `RenderOp`s, in the element's own cells |
+| `Element::virtual_list(count, row_height, offset, build)` | A long list; only the rows in view are built |
+| `Element::lazy(key, &deps, build)` | A subtree rebuilt only when `deps` change |
+| `Element::live(&handle)` | Content a `LiveHandle` updates without running the view |
+| `Element::layer(layer, child)` | Part of the view shown as its own surface (see Layers) |
+| `bmux_plugin_ui::tui::component(..)` | A `bmux_tui` component, its regions and copyable text |
+| `widgets::menu(..)` | A bordered menu with keyboard keys (`MenuKey`) |
+
+Sizes along an axis are `Length::Auto` (what the content needs),
+`Length::Cells(n)` or `Length::Fill` (a share of what is left). `.padding`,
+`.background(style)` and `.key(name)` (a stable identity among siblings, so a
+reordered list republishes only what moved) apply to any element.
+
+Colors can be theme tokens (`RenderColor::Token(ThemeToken::Accent)`): the host
+resolves them, so a theme change needs no republish.
+
+## Input
+
+Give an element handlers and it takes input over its cells:
+
+- `.on_click(msg)`: a left press (`.on_double_click` for the second in a run;
+  the host counts clicks). `.on_right_click(msg)` for menus.
+- `.on_activate(msg)`: button semantics; the message is sent when a press on
+  the element is released over it.
+- `.on_pointer(|pointer| Option<Msg>)`: every pointer phase, typed. A press it
+  takes captures the pointer, so the drag and the release come back to it, in
+  the element's cells (`x`, `y`, which can leave it during a drag) and the
+  surface's (`col`, `row`) and the terminal's (`screen_x`, `screen_y`), with the
+  modifiers.
+- `.on_scroll(|delta| msg)`: wheel steps.
+- `.on_key(|key| Option<Msg>)`, `.on_paste(|text| msg)`, `.on_focus_lost(msg)`:
+  keyboard focus is given on click. `.focusable()` takes focus without a key
+  handler of its own, and `.focus_on_hover()` takes it on hover where the user
+  has that configured.
+- `.id(name)` names the element's region (otherwise its key path names it).
+
+Keys no element takes, paste and focus loss reach the app's own hooks
+(`PluginUi::key`, `paste`, `focus_lost`): that is where a menu or editor that
+holds the keyboard reads them. `PluginUi::focus_changed` observes focus moving
+on and off your regions.
+
+`update` asks for anything beyond redrawing through `Effects`:
+
+- `fx.invoke(invocation)`: call a service (switch a tab, rename it).
+- `fx.capture_keyboard()`, `fx.release_capture()`: hold the keyboard while a
+  menu or editor is open.
+- `fx.pass_through()`: the input was seen but is not yours; it goes on to what
+  is under the UI.
+- `fx.status(text)`, `fx.preserve_focus()`, `fx.unchanged()` (skip drawing).
+
+## Hover, press, focus and tooltips cost nothing
+
+Declare how an element looks in each state and the host paints it, with no
+round trip and no republish:
+
+```rust
+Element::text(" logs ", tab)
+    .hover(StateStyle::swap(tab, hovered_tab))
+    .pressed(StateStyle::all(RenderStylePatch { reverse: Some(true), ..Default::default() }))
+    .tooltip("open the logs tab")
+```
+
+Hover is not delivered to your app unless the element asks with
+`.on_pointer`.
+
+## Layers: menus, popovers, toasts
+
+A layer is part of the view shown as its own surface, placed by the host:
+
+```rust
+Element::layer(
+    Layer::attached("menu", format!("tab:{id}"), Side::Below).layer(100).z(1).modal(true),
+    widgets::menu("item", &labels, focused, 26, style, Msg::MenuItem),
+)
+```
+
+`Layer::attached(key, region, side)` sits beside the element whose `id` is
+`region` and follows it; `Layer::anchored(key, anchor)` sits in the space
+layout leaves; `Layer::cover(key, cols, rows)` covers the terminal (a backdrop
+that dismisses a menu on a click outside it). A layer is sized by its content
+unless you give it `.size(w, h)`. Its key is its surface's id. Input on a modal
+layer is always the UI's, used or not.
+
+## Editors and the terminal cursor
+
+`.caret(x, y)` shows the real terminal cursor at a cell of the element while
+the UI has focus. The tab bar's rename editor uses `bmux_tui_components`'
+text input for editing and `caret` for the cursor.
+
+## Fast UIs
+
+- The runtime diffs by key: give list items and anything that moves a `.key`.
+- `lazy` skips rebuilding a subtree whose inputs did not change.
+- `virtual_list` builds only the visible rows of any number.
+- `live` handles update content many times a second (`handle.set(ops)`, then
+  `MountedUi::flush_live`) without running the view.
+- Hover and press styles are the host's: never republish to show them.
+- Ticks that may change nothing: `UiHandle::update_if`.
+
+## Testing
+
+`UiRuntime` runs a UI without any host: `resize`, `input(&event)`, `paste`,
+`focus_lost` and `send` return the change sets the host would receive, which
+you can apply to a `PluginSurfaceRegistry` and inspect. `MountedUi` works with
+`AttachPresentationResources::isolated(..)`, so a test can dispatch input
+through `resources.input` exactly as an attach client does. See the tests in
+`packages/plugin-ui/src/tests.rs` and the tab bar's.
