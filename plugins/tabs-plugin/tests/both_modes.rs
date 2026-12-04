@@ -20,6 +20,7 @@ use bmux_contexts_plugin_api::contexts_commands::{
     self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
     SelectContextError, SetContextAttributesError,
 };
+use bmux_contexts_plugin_api::contexts_creation_order_v1::{self, ContextCreationOrder};
 use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector, ContextSummary,
 };
@@ -38,7 +39,8 @@ use switchy_uuid::Uuid;
 const ALPHA: Uuid = Uuid::from_u128(0xA1);
 const BETA: Uuid = Uuid::from_u128(0xB2);
 
-/// Contexts provider fake: the live tabs and the selected one.
+/// Contexts provider fake: the live tabs, in creation order, and the
+/// selected one.
 #[derive(Clone)]
 struct FakeContexts {
     contexts: Arc<Mutex<Vec<ContextSummary>>>,
@@ -47,14 +49,22 @@ struct FakeContexts {
 
 impl FakeContexts {
     fn new() -> Self {
-        let tab = |id, name: &str| ContextSummary {
-            id,
-            name: Some(name.into()),
-            attributes: BTreeMap::new(),
-        };
+        Self::with_tabs(&[(ALPHA, "alpha"), (BETA, "beta")])
+    }
+
+    /// Live tabs created in the order given; the first is selected.
+    fn with_tabs(tabs: &[(Uuid, &str)]) -> Self {
+        let contexts = tabs
+            .iter()
+            .map(|&(id, name)| ContextSummary {
+                id,
+                name: Some(name.into()),
+                attributes: BTreeMap::new(),
+            })
+            .collect();
         Self {
-            contexts: Arc::new(Mutex::new(vec![tab(ALPHA, "alpha"), tab(BETA, "beta")])),
-            selected: Arc::new(Mutex::new(Some(ALPHA))),
+            contexts: Arc::new(Mutex::new(contexts)),
+            selected: Arc::new(Mutex::new(tabs.first().map(|&(id, _)| id))),
         }
     }
 
@@ -81,6 +91,22 @@ const fn ack(id: Uuid) -> ContextAck {
     ContextAck {
         id,
         session_id: None,
+    }
+}
+
+impl contexts_creation_order_v1::v1::ContextsCreationOrderV1 for FakeContexts {
+    async fn list_creation_order(&self, _cx: &Call) -> author::Result<Vec<ContextCreationOrder>> {
+        Ok(self
+            .contexts
+            .lock()
+            .unwrap()
+            .iter()
+            .zip(0..)
+            .map(|(context, creation_order)| ContextCreationOrder {
+                context_id: context.id,
+                creation_order: Some(creation_order),
+            })
+            .collect())
     }
 }
 
@@ -254,13 +280,14 @@ async fn contract(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
         .fake::<dyn contexts_state::v1::ContextsState, _>(contexts.clone())?
         .fake::<dyn contexts_commands::v1::ContextsCommands, _>(contexts.clone())?
+        .fake::<dyn contexts_creation_order_v1::v1::ContextsCreationOrderV1, _>(contexts.clone())?
         .fake::<dyn workspaces_state::v1::WorkspacesState, _>(FakeWorkspaces)?
         .fake::<dyn clients_identity::v1::ClientsIdentity, _>(FakeIdentity)?
         .load(bmux_tabs_plugin::plugin_crate())
         .await?;
 
-    // The catalog lists every live tab in the canonical order (here by id,
-    // nothing persisted yet) and marks the caller's current tab.
+    // The catalog lists every live tab in the canonical order (here by
+    // creation, nothing persisted yet) and marks the caller's current tab.
     assert_eq!(
         catalog(&host).await?,
         (vec!["alpha".into(), "beta".into()], Some("alpha".into()))
@@ -333,6 +360,51 @@ async fn contract(mode: Mode) -> author::Result<()> {
         "{mode:?}: the tab list replays its retained value: {replayed:?}"
     );
     host.shutdown().await
+}
+
+/// Tabs created first and second, whose ids sort the other way.
+const FIRST: Uuid = Uuid::from_u128(0xF2);
+const SECOND: Uuid = Uuid::from_u128(0xF1);
+
+/// Tabs nobody has ordered yet (for example while the catalog observer is
+/// still behind their creations) are walked, listed and persisted in creation
+/// order, never id order: `goto-tab 2` selects the tab created second.
+async fn creation_order(mode: Mode) -> author::Result<()> {
+    let contexts = FakeContexts::with_tabs(&[(FIRST, "first"), (SECOND, "second")]);
+    let host = TestHost::new(mode)
+        .fake::<dyn contexts_state::v1::ContextsState, _>(contexts.clone())?
+        .fake::<dyn contexts_commands::v1::ContextsCommands, _>(contexts.clone())?
+        .fake::<dyn contexts_creation_order_v1::v1::ContextsCreationOrderV1, _>(contexts.clone())?
+        .fake::<dyn workspaces_state::v1::WorkspacesState, _>(FakeWorkspaces)?
+        .fake::<dyn clients_identity::v1::ClientsIdentity, _>(FakeIdentity)?
+        .load(bmux_tabs_plugin::plugin_crate())
+        .await?;
+
+    assert_eq!(
+        catalog(&host).await?,
+        (vec!["first".into(), "second".into()], Some("first".into())),
+        "{mode:?}: unordered tabs list in creation order"
+    );
+    assert_eq!(host.command("bmux.tabs", "goto-tab", &["2"]).await?, 0);
+    assert_eq!(contexts.selected(), Some(SECOND), "{mode:?}");
+    // The first append persists every unordered tab in creation order, the
+    // new one last.
+    let _: tabs_commands::TabAck = host
+        .remote::<tabs_commands::v1::Client>()
+        .new_tab(Some("third".into()))
+        .await?
+        .map_err(|error| author::Error::failed(format!("{error:?}")))?;
+    assert_eq!(
+        catalog(&host).await?.0,
+        ["first", "second", "third"],
+        "{mode:?}: the persisted order is creation order"
+    );
+    host.shutdown().await
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unordered_tabs_follow_creation_order_in_both_modes() {
+    both_modes(creation_order).await.unwrap();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

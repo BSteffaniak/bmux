@@ -41,6 +41,21 @@ interface contexts-visits-v1 {
     query list-visits() -> result<list<uuid>, string>;
 }
 
+// Each context's position in creation order. It increases with every context
+// created, so a follower orders contexts by creation however late it learns
+// of them (a catalog observer behind the contexts it follows). It is absent
+// for contexts that predate it (restored from older state).
+@capability(CONTEXTS_READ)
+@access(observe)
+interface contexts-creation-order-v1 {
+    record context-creation-order {
+        context-id: uuid,
+        creation-order: u64?,
+    }
+
+    query list-creation-order() -> list<context-creation-order>;
+}
+
 @capability(CONTEXTS_READ)
 @access(observe)
 interface contexts-state {
@@ -213,6 +228,7 @@ interface contexts-selection-events {
 
 world contexts {
     provide contexts-visits-v1;
+    provide contexts-creation-order-v1;
     provide contexts-state;
     provide contexts-commands;
     provide contexts-activation-v1;

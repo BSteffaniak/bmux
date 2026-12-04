@@ -38,7 +38,8 @@ use bmux_contexts_plugin_api::contexts_state::{
     self, ContextQueryError, ContextSelector as StateContextSelector, ContextSummary,
 };
 use bmux_contexts_plugin_api::{
-    contexts_activation_v1, contexts_client_selection_v1, contexts_spawn_v1, contexts_visits_v1,
+    contexts_activation_v1, contexts_client_selection_v1, contexts_creation_order_v1,
+    contexts_spawn_v1, contexts_visits_v1,
 };
 use bmux_plugin::{EventBus, PluginStateRegistry};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -262,6 +263,7 @@ impl ContextStateWriter for ContextStateAdapter {
                                 id: rc.id,
                                 name: rc.name.clone(),
                                 attributes: rc.attributes.clone(),
+                                creation_order: rc.creation_order,
                             },
                         )
                     })
@@ -280,7 +282,7 @@ impl ContextStateWriter for ContextStateAdapter {
     fn restore_snapshot(&self, snapshot: ContextStateSnapshot) {
         self.with_write(
             |state| {
-                state.contexts = snapshot.contexts;
+                state.restore_contexts(snapshot.contexts);
                 state.session_by_context = snapshot.session_by_context;
                 state.selected_by_client = snapshot.selected_by_client;
                 state.mru_contexts = snapshot.mru_contexts;
@@ -466,6 +468,9 @@ impl ContextsPlugin {
             id if id == contexts_visits_v1::INTERFACE_ID.as_str() => {
                 contexts_visits_v1::v1::dispatch(self, call, context).await
             }
+            id if id == contexts_creation_order_v1::INTERFACE_ID.as_str() => {
+                contexts_creation_order_v1::v1::dispatch(self, call, context).await
+            }
             id if id == contexts_state::INTERFACE_ID.as_str() => {
                 contexts_state::v1::dispatch(self, call, context).await
             }
@@ -502,6 +507,7 @@ fn slot_mut<T>(
 impl Plugin for ContextsPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn contexts_visits_v1::v1::ContextsVisitsV1>()
+            .provide::<dyn contexts_creation_order_v1::v1::ContextsCreationOrderV1>()
             .provide::<dyn contexts_state::v1::ContextsState>()
             .provide::<dyn contexts_commands::v1::ContextsCommands>()
             .provide::<dyn contexts_activation_v1::v1::ContextsActivationV1>()
@@ -581,6 +587,16 @@ impl ContextsPlugin {
 impl contexts_visits_v1::v1::ContextsVisitsV1 for ContextsPlugin {
     async fn list_visits(&self, cx: &Call) -> author::Result<Result<Vec<Uuid>, String>> {
         Ok(list_visits_local(&self.events(), cx, cx.caller_client_id()).await)
+    }
+}
+
+impl contexts_creation_order_v1::v1::ContextsCreationOrderV1 for ContextsPlugin {
+    fn list_creation_order(
+        &self,
+        _cx: &Call,
+    ) -> impl Future<Output = author::Result<Vec<contexts_creation_order_v1::ContextCreationOrder>>> + Send
+    {
+        std::future::ready(list_creation_order_local(&self.events()).map_err(author::Error::failed))
     }
 }
 
@@ -779,6 +795,23 @@ fn list_contexts_local(events: &ContextEvents) -> Result<Vec<ContextSummary>, St
         .read()
         .map_err(|_| "context state lock poisoned".to_string())?;
     Ok(guard.list().into_iter().map(ipc_summary_to_typed).collect())
+}
+
+fn list_creation_order_local(
+    events: &ContextEvents,
+) -> Result<Vec<contexts_creation_order_v1::ContextCreationOrder>, String> {
+    let state = events.local_state()?;
+    let guard = state
+        .read()
+        .map_err(|_| "context state lock poisoned".to_string())?;
+    Ok(guard
+        .contexts
+        .values()
+        .map(|context| contexts_creation_order_v1::ContextCreationOrder {
+            context_id: context.id,
+            creation_order: context.creation_order,
+        })
+        .collect())
 }
 
 #[allow(clippy::significant_drop_tightening)]

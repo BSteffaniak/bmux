@@ -237,7 +237,7 @@ impl Fixture {
                 command,
                 &LiveCatalog::new(
                     &self.storage,
-                    Ok(self.storage.contexts.lock().unwrap().clone()),
+                    super::super::CatalogListing::of(self.storage.contexts.lock().unwrap().clone()),
                 ),
                 NOW,
             )

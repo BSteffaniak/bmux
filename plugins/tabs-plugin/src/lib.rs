@@ -139,6 +139,59 @@ async fn list_contexts(caller: &impl Host) -> Result<Vec<ContextSummary>, String
         .map_err(|err| typed_service_error("contexts-state/list-contexts", err))
 }
 
+/// Each context's position in creation order, as the contexts plugin records
+/// it (`contexts-creation-order-v1`). A context without one (older state), or
+/// a provider without the interface, falls back to id order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CreationOrder(BTreeMap<Uuid, u64>);
+
+impl CreationOrder {
+    fn contains(&self, id: Uuid) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    /// Where `id` falls in creation order: contexts that predate creation
+    /// order first, by id as before it existed, then by creation order.
+    fn key(&self, id: Uuid) -> (bool, u64, u128) {
+        let order = self.0.get(&id).copied();
+        (order.is_some(), order.unwrap_or_default(), id.as_u128())
+    }
+}
+
+pub(crate) async fn context_creation_order(caller: &impl Host) -> CreationOrder {
+    let mut client = dispatch_client(caller);
+    match bmux_contexts_plugin_api::contexts_creation_order_v1::client::list_creation_order(
+        &mut client,
+    )
+    .await
+    {
+        Ok(entries) => CreationOrder(
+            entries
+                .into_iter()
+                .filter_map(|entry| Some((entry.context_id, entry.creation_order?)))
+                .collect(),
+        ),
+        Err(error) => {
+            switchy_log::debug!(%error, "context creation order unavailable; ordering by id");
+            CreationOrder::default()
+        }
+    }
+}
+
+/// [`context_creation_order`], asked only when `order` misses one of
+/// `contexts` (only unordered contexts are placed by it).
+async fn creation_order_of_unordered(
+    caller: &impl Host,
+    order: &[Uuid],
+    contexts: &[ContextSummary],
+) -> CreationOrder {
+    if contexts.iter().all(|context| order.contains(&context.id)) {
+        CreationOrder::default()
+    } else {
+        context_creation_order(caller).await
+    }
+}
+
 async fn active_workspace_id(caller: &impl Host) -> Uuid {
     let mut client = dispatch_client(caller);
     bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
@@ -2066,12 +2119,16 @@ async fn append_context_to_workspace_order(
     let mut order = stored_tab_order(caller, workspace_id).await?;
     // Seed pre-existing resources before appending, including installations
     // predating persisted order. Never let a new tab precede those resources.
-    let contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
-    let existing: Vec<_> = contexts
-        .into_iter()
-        .filter(|context| context.id != context_id)
-        .collect();
-    for id in project_tab_order_ids(order.clone(), &existing) {
+    let mut contexts = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
+    let creation = context_creation_order(caller).await;
+    // Append every live tab missing from the order, this one among them, in
+    // creation order: tabs that predate it stay ahead of it, and tabs created
+    // after it (already listed when this append runs late) follow it. Without
+    // its creation order (an older provider) this tab goes last.
+    if !creation.contains(context_id) {
+        contexts.retain(|context| context.id != context_id);
+    }
+    for id in project_tab_order_ids(order.clone(), &contexts, &creation) {
         if !order.contains(&id) {
             order.push(id);
         }
@@ -3661,10 +3718,9 @@ fn publish_tab_list_entries(runtime_state: &TabRuntimeStateHandle, entries: Vec<
 ///
 /// Serves as an escape hatch for users whose tabs.order got
 /// scrambled by pre-event-driven code paths (legacy bug). Ordering is
-/// reconstructed from the context list sorted by UUID, so every
-/// invocation produces the same result given the same input — but it
-/// is NOT guaranteed to match creation order. Users who want exact
-/// creation order should recreate their contexts after reset.
+/// reconstructed from the contexts' creation order; contexts that predate
+/// it come first, by UUID, so every invocation produces the same result
+/// given the same input.
 ///
 /// Returns the count of contexts written to the new order.
 async fn reset_tab_order(
@@ -3673,8 +3729,9 @@ async fn reset_tab_order(
 ) -> Result<usize, String> {
     let _mutation = TAB_ORDER_MUTATION.lock().await?;
     let contexts = list_contexts_in_active_workspace(caller).await?;
+    let creation = context_creation_order(caller).await;
     let mut ids: Vec<Uuid> = contexts.iter().map(|context| context.id).collect();
-    ids.sort_by_key(switchy_uuid::Uuid::as_u128);
+    ids.sort_by_key(|id| creation.key(*id));
     let count = ids.len();
     store_tab_order(
         &tab_states(runtime_state),
@@ -4531,10 +4588,9 @@ async fn resolve_tab_order_ids(
     }
     let mut ordered = Vec::with_capacity(contexts.len());
     for (workspace_id, contexts) in workspaces {
-        ordered.extend(project_tab_order_ids(
-            stored_tab_order(caller, workspace_id).await?,
-            &contexts,
-        ));
+        let stored = stored_tab_order(caller, workspace_id).await?;
+        let creation = creation_order_of_unordered(caller, &stored, &contexts).await;
+        ordered.extend(project_tab_order_ids(stored, &contexts, &creation));
     }
     Ok(ordered)
 }
@@ -4565,7 +4621,11 @@ fn remove_known_context(runtime_state: &TabRuntimeStateHandle, context_id: Uuid)
     }
 }
 
-fn project_tab_order_ids(mut order_ids: Vec<Uuid>, contexts: &[ContextSummary]) -> Vec<Uuid> {
+fn project_tab_order_ids(
+    mut order_ids: Vec<Uuid>,
+    contexts: &[ContextSummary],
+    creation: &CreationOrder,
+) -> Vec<Uuid> {
     let context_ids = contexts
         .iter()
         .map(|context| context.id)
@@ -4578,13 +4638,14 @@ fn project_tab_order_ids(mut order_ids: Vec<Uuid>, contexts: &[ContextSummary]) 
     // this fallback would reintroduce tab-order shuffling on every
     // selection. Creation/close event handlers own durable order
     // mutations; this branch is just a display safety net for contexts
-    // that predate the tabs order stream.
+    // that predate the tabs order stream. Missing contexts follow in
+    // creation order, never MRU or id order (but see `CreationOrder`).
     let mut missing = contexts
         .iter()
         .filter(|context| !known_ids.contains(&context.id))
         .map(|context| context.id)
         .collect::<Vec<_>>();
-    missing.sort_by_key(switchy_uuid::Uuid::as_u128);
+    missing.sort_by_key(|id| creation.key(*id));
     for id in missing {
         if known_ids.insert(id) {
             order_ids.push(id);
@@ -4773,7 +4834,9 @@ async fn list_catalog(caller: &impl Host) -> Result<Vec<TabEntry>, String> {
             .filter(|context| context_workspace_id(context) == workspace.id)
             .cloned()
             .collect();
-        let ids = project_tab_order_ids(stored_tab_order(caller, workspace.id).await?, &candidates);
+        let stored = stored_tab_order(caller, workspace.id).await?;
+        let creation = creation_order_of_unordered(caller, &stored, &candidates).await;
+        let ids = project_tab_order_ids(stored, &candidates, &creation);
         for id in ids {
             if let Some(context) = remaining.remove(&id) {
                 ordered.push((context, workspace.name.clone()));
@@ -5519,6 +5582,16 @@ mod tests {
         selects: Mutex<Vec<Uuid>>,
         renames: Mutex<Vec<(Uuid, String)>>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
+        creation_order: MockCreationOrder,
+    }
+
+    /// Whether the mock answers `contexts-creation-order-v1`.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum MockCreationOrder {
+        /// Rejected, like a provider without it: ids order unordered tabs.
+        Unreported,
+        /// The sessions, then created contexts, in that order.
+        Reported,
     }
 
     impl MockHost {
@@ -5544,6 +5617,7 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
+                creation_order: MockCreationOrder::Unreported,
             })
         }
 
@@ -5570,6 +5644,7 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
+                creation_order: MockCreationOrder::Unreported,
             })
         }
 
@@ -5596,7 +5671,17 @@ mod tests {
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
+                creation_order: MockCreationOrder::Unreported,
             })
+        }
+
+        /// [`Self::with_sessions`], answering creation order.
+        fn reporting_creation_order(sessions: Vec<SessionSummary>) -> Self {
+            let host = Self::with_sessions(sessions);
+            let mut state = std::sync::Arc::try_unwrap(host.0)
+                .unwrap_or_else(|_| unreachable!("a fresh mock host has one owner"));
+            state.creation_order = MockCreationOrder::Reported;
+            Self::from_state(state)
         }
 
         fn from_state(state: MockHostState) -> Self {
@@ -5691,6 +5776,32 @@ mod tests {
                         let visits: Result<Vec<Uuid>, String> =
                             Ok(self.visits.lock().unwrap().clone());
                         encode_service_message(&visits)
+                    }
+                    ("contexts-creation-order-v1", "list-creation-order")
+                        if self.creation_order == MockCreationOrder::Reported =>
+                    {
+                        // Like the contexts plugin: the given sessions, then
+                        // created ones, in the order they came to exist.
+                        let created = self
+                            .created_contexts
+                            .lock()
+                            .expect("created contexts lock should succeed")
+                            .clone();
+                        let orders: Vec<
+                            bmux_contexts_plugin_api::contexts_creation_order_v1::ContextCreationOrder,
+                        > = self
+                            .sessions
+                            .iter()
+                            .chain(created.iter())
+                            .zip(0..)
+                            .map(|(context, creation_order)| {
+                                bmux_contexts_plugin_api::contexts_creation_order_v1::ContextCreationOrder {
+                                    context_id: context.id,
+                                    creation_order: Some(creation_order),
+                                }
+                            })
+                            .collect();
+                        encode_service_message(&orders)
                     }
                     ("contexts-state", "current-context") => {
                         let current_context_id = *self
@@ -8027,6 +8138,56 @@ mod tests {
 
         let order = get_stored_tab_order_ids(&host).expect("order readable");
         assert_eq!(order, vec![a]);
+    }
+
+    /// The catalog observer can fall behind the contexts it follows: it
+    /// appends the first tab after the second already exists, with neither
+    /// ordered yet. The order must be creation order although the second
+    /// tab's id sorts first: otherwise `goto-tab 2` selects the first tab.
+    #[switchy_async::test]
+    async fn a_late_append_keeps_creation_order() {
+        let first = Uuid::from_u128(0x2222_2222_2222_2222_2222_2222_2222_2222);
+        let second = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+        let tab = |id, name: &str| SessionSummary {
+            id,
+            name: Some(name.to_string()),
+            attributes: BTreeMap::new(),
+        };
+        let host =
+            MockHost::reporting_creation_order(vec![tab(first, "first"), tab(second, "second")]);
+        let states = Arc::new(bmux_plugin::PluginStateRegistry::new());
+
+        for created in [first, second] {
+            append_context_to_workspace_order(&states, &host, Uuid::nil(), created)
+                .await
+                .expect("creation appended");
+        }
+
+        assert_eq!(
+            get_stored_tab_order_ids_for_workspace(&host, Uuid::nil()).expect("order readable"),
+            vec![first, second]
+        );
+    }
+
+    /// Contexts that predate creation order keep their place from before it
+    /// existed: ahead of ordered contexts, by id.
+    #[test]
+    fn unordered_contexts_without_creation_order_come_first_by_id() {
+        let context = |id| SessionSummary {
+            id: Uuid::from_u128(id),
+            name: None,
+            attributes: BTreeMap::new(),
+        };
+        let creation = CreationOrder(BTreeMap::from([
+            (Uuid::from_u128(1), 1),
+            (Uuid::from_u128(2), 0),
+        ]));
+        let projected = project_tab_order_ids(
+            Vec::new(),
+            &[context(1), context(4), context(2), context(3)],
+            &creation,
+        );
+        assert_eq!(projected, [3, 4, 2, 1].map(Uuid::from_u128));
     }
 
     #[test]

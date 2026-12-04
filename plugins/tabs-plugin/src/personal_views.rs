@@ -845,19 +845,47 @@ pub trait Catalog {
 /// listing is reported only when the mutation consults the catalog.
 pub struct LiveCatalog<'a, C: ?Sized> {
     caller: &'a C,
+    listing: CatalogListing,
+}
+
+/// What a mutation's catalog lists before its synchronous storage section:
+/// the live contexts, and their creation order (which places tabs no order
+/// holds yet).
+#[derive(Clone, Debug)]
+pub struct CatalogListing {
     contexts: std::result::Result<Vec<ContextSummary>, String>,
+    creation: crate::CreationOrder,
+}
+
+impl CatalogListing {
+    pub async fn list(caller: &impl crate::Host) -> Self {
+        let contexts = super::list_contexts(caller).await;
+        let creation = if contexts.is_ok() {
+            crate::context_creation_order(caller).await
+        } else {
+            crate::CreationOrder::default()
+        };
+        Self { contexts, creation }
+    }
+
+    /// Listed `contexts` with no creation order (id order places unordered
+    /// ones).
+    #[cfg(test)]
+    pub(crate) fn of(contexts: Vec<ContextSummary>) -> Self {
+        Self {
+            contexts: Ok(contexts),
+            creation: crate::CreationOrder::default(),
+        }
+    }
 }
 
 impl<'a, C: HostRuntimeApi> LiveCatalog<'a, C> {
-    pub const fn new(
-        caller: &'a C,
-        contexts: std::result::Result<Vec<ContextSummary>, String>,
-    ) -> Self {
-        Self { caller, contexts }
+    pub const fn new(caller: &'a C, listing: CatalogListing) -> Self {
+        Self { caller, listing }
     }
 
     fn contexts(&self) -> Result<&[ContextSummary]> {
-        self.contexts.as_deref().map_err(unavailable)
+        self.listing.contexts.as_deref().map_err(unavailable)
     }
 }
 
@@ -874,7 +902,11 @@ impl<C: HostRuntimeApi> Catalog for LiveCatalog<'_, C> {
         let live = super::filter_contexts_for_workspace(self.contexts()?.to_vec(), workspace_id);
         let stored = super::get_stored_tab_order_ids_for_workspace(self.caller, workspace_id)
             .map_err(unavailable)?;
-        Ok(super::project_tab_order_ids(stored, &live))
+        Ok(super::project_tab_order_ids(
+            stored,
+            &live,
+            &self.listing.creation,
+        ))
     }
 }
 
@@ -1365,13 +1397,13 @@ pub async fn apply_for_owner<H: crate::Host>(
     command: Command,
     now_ms: u64,
 ) -> Result<PersonalAck> {
-    let contexts = super::list_contexts(caller).await;
+    let listing = CatalogListing::list(caller).await;
     on_repository(caller, states, move |repository| {
         repository.apply(
             owner,
             mutation_id,
             &command,
-            &LiveCatalog::new(repository.storage, contexts),
+            &LiveCatalog::new(repository.storage, listing),
             now_ms,
         )
     })

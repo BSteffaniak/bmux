@@ -35,9 +35,24 @@ pub struct ContextState {
     /// Clients whose selection was explicitly cleared (see
     /// [`ContextState::clear_selection`]). Transient: never persisted.
     pub cleared_clients: BTreeSet<ClientId>,
+    /// The next context's [`RuntimeContext::creation_order`]: above every
+    /// one held, including restored ones.
+    pub next_creation_order: u64,
 }
 
 impl ContextState {
+    /// Replace the contexts with restored ones; contexts created afterwards
+    /// still follow every restored one in creation order.
+    pub fn restore_contexts(&mut self, contexts: BTreeMap<Uuid, RuntimeContext>) {
+        let restored_next = contexts
+            .values()
+            .filter_map(|context| context.creation_order)
+            .max()
+            .map_or(0, |order| order.saturating_add(1));
+        self.next_creation_order = self.next_creation_order.max(restored_next);
+        self.contexts = contexts;
+    }
+
     /// List contexts MRU-first, then insertion order for stragglers.
     #[must_use]
     pub fn list(&self) -> Vec<ContextSummary> {
@@ -67,7 +82,9 @@ impl ContextState {
             id: Uuid::new_v4(),
             name,
             attributes,
+            creation_order: Some(self.next_creation_order),
         };
+        self.next_creation_order += 1;
         let id = context.id;
         self.contexts.insert(id, context.clone());
         self.set_selection(client_id, id);
@@ -425,6 +442,22 @@ impl ContextState {
 #[cfg(test)]
 mod visit_tests {
     use super::*;
+
+    #[test]
+    fn creation_order_increases_and_continues_after_a_restore() {
+        let client = ClientId(Uuid::from_u128(1));
+        let mut state = ContextState::default();
+        let order = |state: &ContextState, id: Uuid| state.contexts[&id].creation_order;
+        let first = state.create(client, None, BTreeMap::new()).id;
+        let second = state.create(client, None, BTreeMap::new()).id;
+        assert!(order(&state, first).is_some());
+        assert!(order(&state, first) < order(&state, second));
+
+        let mut restored = ContextState::default();
+        restored.restore_contexts(state.contexts.clone());
+        let third = restored.create(client, None, BTreeMap::new()).id;
+        assert!(order(&restored, third) > order(&state, second));
+    }
 
     #[test]
     fn visits_are_personal_bounded_and_transient() {

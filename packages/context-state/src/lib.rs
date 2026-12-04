@@ -39,6 +39,11 @@ pub struct RuntimeContext {
     pub id: Uuid,
     pub name: Option<String>,
     pub attributes: BTreeMap<String, String>,
+    /// Increases with every context created, so followers can order
+    /// contexts by creation however late they learn of them. `None` for
+    /// contexts persisted before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_order: Option<u64>,
 }
 
 /// Snapshot of context-state suitable for persistence round-trips.

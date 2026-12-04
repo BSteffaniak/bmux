@@ -214,15 +214,15 @@ impl<C: Host> Env<'_, C> {
 
     /// The live contexts a mutation's catalog consults; a failed listing is
     /// reported only when the mutation consults it.
-    async fn catalog(&self) -> std::result::Result<Vec<ContextSummary>, String> {
-        crate::list_contexts(self.caller).await
+    async fn catalog(&self) -> super::CatalogListing {
+        super::CatalogListing::list(self.caller).await
     }
 
     async fn apply(
         &self,
         owner: Owner,
         command: Command,
-        catalog: &std::result::Result<Vec<ContextSummary>, String>,
+        catalog: &super::CatalogListing,
     ) -> std::result::Result<PersonalAck, PersonalViewError> {
         let (catalog, now_ms) = (catalog.clone(), self.now_ms);
         self.repository(move |repository| {
