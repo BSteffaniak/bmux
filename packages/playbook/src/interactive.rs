@@ -2690,6 +2690,9 @@ fn plugin_bus_event_name(kind: &str, payload: &[u8]) -> &'static str {
             bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::Restarted { .. } => {
                 "pane_restarted"
             }
+            bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::ForegroundChanged {
+                ..
+            } => "pane_foreground_changed",
             bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::OutputAvailable {
                 ..
             } => "pane_output_available",

@@ -1,5 +1,5 @@
-use bmux_error::{Context, Result};
 use bmux_config::ConfigPaths;
+use bmux_error::{Context, Result};
 use bmux_snapshot_plugin_api::{snapshot_state, snapshot_types};
 use switchy_uuid::Uuid;
 
@@ -250,7 +250,8 @@ pub(super) async fn latest_server_event_name(
     };
 
     let _ = switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.subscribe_events()).await;
-    let Ok(Ok(events)) = switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.poll_events(1)).await
+    let Ok(Ok(events)) =
+        switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.poll_events(1)).await
     else {
         return Ok(None);
     };
@@ -332,6 +333,9 @@ fn plugin_bus_event_name(kind: &str, payload: &[u8]) -> &'static str {
             bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::Restarted { .. } => {
                 "pane_restarted"
             }
+            bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::ForegroundChanged {
+                ..
+            } => "pane_foreground_changed",
             bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent::OutputAvailable {
                 ..
             } => "pane_output_available",
@@ -505,7 +509,8 @@ async fn run_server_stop_inner(connection_context: ConnectionContext<'_>) -> Res
             .runtime_dir
             .join("shutdown-result.json")
     });
-    let connected = switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop")).await;
+    let connected =
+        switchy_async::time::timeout_at(deadline, target.connect("bmux-cli-stop")).await;
     let acknowledged = match connected {
         Ok(Ok(mut client)) => {
             if local {

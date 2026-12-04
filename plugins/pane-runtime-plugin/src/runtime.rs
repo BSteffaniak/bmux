@@ -22,7 +22,7 @@ pub mod simulation;
 mod startup_capture;
 
 use crate::platform::{
-    ProcessStartIdentity, ProcessEntry, process_start_identity as process_start_identity_for_pid,
+    ProcessEntry, ProcessStartIdentity, process_start_identity as process_start_identity_for_pid,
     resolve_process_working_directory, send_process_signal,
 };
 
@@ -14196,6 +14196,8 @@ where
 
 /// One pane as the foreground observer looks at it.
 struct ForegroundTarget {
+    session_id: Uuid,
+    pane_id: Uuid,
     foreground: Arc<crate::foreground::PaneForeground>,
     execution: Arc<execution::ExecutionCapture>,
     own_group: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
@@ -14204,7 +14206,9 @@ struct ForegroundTarget {
 
 /// Keep every pane's retained foreground current: look at a pane whenever it
 /// asks (its output), and at every pane every
-/// [`crate::foreground::REFRESH_INTERVAL`], until the runtime is gone.
+/// [`crate::foreground::REFRESH_INTERVAL`], until the runtime is gone. Each
+/// change is published as [`PaneEvent::ForegroundChanged`], so followers are
+/// told instead of listing jobs to find out.
 async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRuntimeManager>>) {
     use crate::foreground::{MIN_INTERVAL, REFRESH_INTERVAL};
     let wake = crate::foreground::wake();
@@ -14223,38 +14227,60 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
         let Some(manager) = manager.upgrade() else {
             return;
         };
-        let targets = manager
+        let Some((host, targets)) = manager
             .lock()
             .map(|manager| {
-                manager
+                let targets = manager
                     .runtimes
-                    .values()
-                    .flat_map(|runtime| runtime.panes.values())
-                    .filter(|pane| !pane.exited.load(Ordering::SeqCst))
-                    .map(|pane| ForegroundTarget {
+                    .iter()
+                    .flat_map(|(session_id, runtime)| {
+                        runtime
+                            .panes
+                            .iter()
+                            .map(move |(pane_id, pane)| (session_id.0, *pane_id, pane))
+                    })
+                    .filter(|(_, _, pane)| !pane.exited.load(Ordering::SeqCst))
+                    .map(|(session_id, pane_id, pane)| ForegroundTarget {
+                        session_id,
+                        pane_id,
                         foreground: Arc::clone(&pane.foreground),
                         execution: Arc::clone(&pane.execution),
                         own_group: Arc::clone(&pane.process_group_id),
                         launched: pane.meta.launch.is_some(),
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (manager.host.clone(), targets)
             })
-            .unwrap_or_default();
+            .ok()
+        else {
+            // A poisoned manager has no panes to look at; keep waiting, as
+            // before, until the runtime is gone.
+            drop(manager);
+            switchy_async::time::sleep(MIN_INTERVAL).await;
+            continue;
+        };
         drop(manager);
         for target in targets {
             // Every pane's request is taken, so output before a refresh does
             // not cause a second look right after it.
             let reread = target.foreground.take_reread();
-            if target.foreground.take_request() | refresh | reread {
-                observe_foreground(&target, refresh | reread);
+            if target.foreground.take_request() | refresh | reread
+                && let Some(revision) = observe_foreground(&target, refresh | reread)
+            {
+                host.publish_pane_event(PaneEvent::ForegroundChanged {
+                    session_id: target.session_id,
+                    pane_id: target.pane_id,
+                    revision,
+                });
             }
         }
         switchy_async::time::sleep(MIN_INTERVAL).await;
     }
 }
 
-/// Look at one pane's terminal foreground and retain what it runs.
-fn observe_foreground(target: &ForegroundTarget, refresh: bool) {
+/// Look at one pane's terminal foreground and retain what it runs. Returns
+/// the new foreground revision when it changed.
+fn observe_foreground(target: &ForegroundTarget, refresh: bool) -> Option<u64> {
     let group = target
         .execution
         .master
@@ -14289,7 +14315,10 @@ fn observe_foreground(target: &ForegroundTarget, refresh: bool) {
             }),
         );
     }
-    target.foreground.set(next);
+    target
+        .foreground
+        .set(next)
+        .then(|| target.foreground.current().0)
 }
 
 /// How many of a foreground group's processes a job lists.
@@ -15250,11 +15279,7 @@ mod tests {
         let host = crate::runtime::PaneRuntimeHost::detached();
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let shell = root.path().join("job-shell");
-        std::fs::write(
-            &shell,
-            "#!/bin/sh\nset -m\nsleep 37\nexec sleep 60\n",
-        )
-        .unwrap();
+        std::fs::write(&shell, "#!/bin/sh\nset -m\nsleep 37\nexec sleep 60\n").unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         let mut manager = SessionRuntimeManager::new(
@@ -15271,7 +15296,14 @@ mod tests {
         let mut prepared = manager
             .prepare_fresh_program_runtime(session_id, None, None, (24, 80))
             .unwrap();
-        let pane = prepared.runtime.as_ref().unwrap().panes.values().next().unwrap();
+        let pane = prepared
+            .runtime
+            .as_ref()
+            .unwrap()
+            .panes
+            .values()
+            .next()
+            .unwrap();
         let execution = Arc::clone(&pane.execution);
         let foreground = Arc::clone(&pane.foreground);
         let _cleanup = ExecutionTestCleanup(Arc::clone(&execution));
@@ -15295,9 +15327,7 @@ mod tests {
                 .map(|()| started.elapsed())
             }
         };
-        let job = |foreground: &Foreground| {
-            matches!(foreground, Foreground::Job { commands, .. } if commands == &["sleep 37"])
-        };
+        let job = |foreground: &Foreground| matches!(foreground, Foreground::Job { commands, .. } if commands == &["sleep 37"]);
         let started = wait_for(job)
             .await
             .unwrap_or_else(|_| panic!("the job never showed: {:?}", foreground.current()));
@@ -20233,8 +20263,9 @@ exit 7"#
         let mut replica = TerminalGrid::new(1, 1, GridLimits::default()).unwrap();
         let mut cursor = bmux_terminal_grid::ReplicaCursor::default();
         let pull = |adapter: &ServerSessionRuntimeAdapter| {
-            let (frames, pending) = Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0)
-                .expect("attached client gets frames");
+            let (frames, pending) =
+                Api::attach_pane_frames(adapter, session_id, client_id, &[pane_id], 0)
+                    .expect("attached client gets frames");
             assert!(!pending);
             frames
         };
@@ -20261,7 +20292,9 @@ exit 7"#
         let frame1 = pull(&adapter);
         assert_eq!(frame1.len(), 1);
         assert!(!frame1[0].sync_update_active);
-        replica.apply_frame(&frame1[0].encoded, &mut cursor).unwrap();
+        replica
+            .apply_frame(&frame1[0].encoded, &mut cursor)
+            .unwrap();
         assert_eq!(
             bmux_terminal_grid::visible_text_trimmed(&replica, 0, 4).trim(),
             "partial-1 complete-1"
@@ -20278,8 +20311,13 @@ exit 7"#
         let frame2 = pull(&adapter);
         assert_eq!(frame2.len(), 1);
         assert!(!frame2[0].sync_update_active);
-        let applied = replica.apply_frame(&frame2[0].encoded, &mut cursor).unwrap();
-        assert!(!applied.reset, "subsequent committed frames should be deltas");
+        let applied = replica
+            .apply_frame(&frame2[0].encoded, &mut cursor)
+            .unwrap();
+        assert!(
+            !applied.reset,
+            "subsequent committed frames should be deltas"
+        );
         assert_eq!(
             bmux_terminal_grid::visible_text_trimmed(&replica, 0, 4).trim(),
             "partial-2 mid-2 complete-2"

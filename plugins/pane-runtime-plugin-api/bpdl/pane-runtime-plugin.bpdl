@@ -1627,6 +1627,10 @@ interface pane-runtime-events {
         client-detached { session_id: uuid },
         exited { session_id: uuid, pane_id: uuid, reason: string? },
         restarted { session_id: uuid, pane_id: uuid },
+        // What runs in the pane's terminal foreground changed (a job started,
+        // ended or ran another program); `revision` is the pane signals'
+        // `foreground-revision` it changed to.
+        foreground-changed { session_id: uuid, pane_id: uuid, revision: u64 },
         output-available { session_id: uuid, pane_id: uuid },
         image-available { session_id: uuid, pane_id: uuid },
         attach-view-changed {
