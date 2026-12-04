@@ -485,6 +485,13 @@ a prompt outlives the command
 that opened it, so such a command declares `host-instance` and its plugin
 declares a frontend role; a command-local instance gets no ports.
 
+A program that embeds an attachment (`bmux_cli::attach`) gets ports of its
+own the same way: `attach::EmbedderFrontend::new()` returns a prompt and an
+action port and the frontend that serves them, and
+`attach::run_with_client_and_frontend` runs the attachment with it. Prompts
+queued before the attachment starts open once it does; they fail with
+`OwnerClosed` once it ends.
+
 ## Streaming service calls
 
 A BPDL operation with `emits T` streams: the provider gets a

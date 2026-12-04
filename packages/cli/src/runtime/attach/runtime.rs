@@ -152,6 +152,11 @@ pub trait AttachTerminal: Write {
         None
     }
 
+    /// The embedding program's own frontend, served by this attachment.
+    fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
+        None
+    }
+
     fn present_pointer_shape(
         &mut self,
         _shape: Option<bmux_attach_pipeline::pointer_shape::ResolvedPointerShape>,
@@ -192,6 +197,9 @@ pub trait AttachTerminal: Write {
 
 trait AttachHost {
     fn take_frontend_bindings(&mut self) -> Option<super::frontend_bindings::FrontendBindings> {
+        None
+    }
+    fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
         None
     }
     fn queue_native_event(&mut self, _event: NativeAttachEvent) {}
@@ -337,6 +345,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn take_owned_action(&mut self) -> Option<String> {
         self.0.take_owned_action()
+    }
+    fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
+        self.0.take_embedder_frontend()
     }
     fn present_pointer_shape(
         &mut self,
@@ -1413,6 +1424,7 @@ struct StartupTerminalProbe {
 pub struct RealAttachTerminal {
     terminal: bmux_attach_pipeline::terminal::TerminalIo<HostWriter>,
     startup_probe: Option<StartupTerminalProbe>,
+    embedder_frontend: Option<super::frontend_bindings::EmbedderFrontend>,
 }
 
 impl RealAttachTerminal {
@@ -1433,7 +1445,19 @@ impl RealAttachTerminal {
                 ),
             ),
             startup_probe: None,
+            embedder_frontend: None,
         })
+    }
+
+    /// Serve the embedding program's own frontend from the attachment run on
+    /// this terminal.
+    #[must_use]
+    pub fn with_embedder_frontend(
+        mut self,
+        frontend: Option<super::frontend_bindings::EmbedderFrontend>,
+    ) -> Self {
+        self.embedder_frontend = frontend;
+        self
     }
 
     fn ensure_startup_probe(&mut self) -> StartupTerminalProbe {
@@ -1852,6 +1876,10 @@ fn headless_image_capabilities_from_env() -> bmux_image::host_caps::HostImageCap
 }
 
 impl AttachTerminal for RealAttachTerminal {
+    fn take_embedder_frontend(&mut self) -> Option<super::frontend_bindings::EmbedderFrontend> {
+        self.embedder_frontend.take()
+    }
+
     fn output_backlogged(&self) -> bool {
         self.terminal.writer().backlogged()
     }
@@ -4530,6 +4558,8 @@ pub struct ClientAttachOptions {
     /// Reconnects the attachment in place when its connection is lost. A
     /// connector-backed client without one reconnects through its connector.
     pub reconnect: Option<super::reconnect::AttachReconnect>,
+    /// The embedding program's own frontend, served by this attachment.
+    pub frontend: Option<super::frontend_bindings::EmbedderFrontend>,
 }
 
 /// Attach on `client`. With `reconnect`, or on a connector-backed client, a
@@ -4576,6 +4606,7 @@ pub async fn run_session_attach_with_client_options(
         config,
         command_state,
         reconnect,
+        frontend,
     } = options;
     let origin = client.transport_origin().cloned();
     let (kernel_client_factory, reconnect) = match &origin {
@@ -4609,6 +4640,7 @@ pub async fn run_session_attach_with_client_options(
         command_state,
         reconnect,
         Some(reopen),
+        frontend,
     ))
     .await?;
     if let Some(origin) = &origin
@@ -4830,6 +4862,7 @@ pub async fn run_session_attach_with_provider_session_config(
         command_state,
         reconnect,
         reopen,
+        None,
     ))
     .await
 }
@@ -4845,11 +4878,12 @@ async fn run_provider_session(
     command_state: Option<crate::runtime::plugin_runtime::RuntimeCommandState>,
     reconnect: Option<super::reconnect::AttachReconnect>,
     reopen: Option<super::reconnect::ProviderReopen>,
+    frontend: Option<super::frontend_bindings::EmbedderFrontend>,
 ) -> Result<AttachRunOutcome> {
     let effective_target = session.target.as_deref().or(original_target);
     match session.backend {
         AttachProviderBackend::Legacy(client) => {
-            let mut terminal = RealAttachTerminal::new()?;
+            let mut terminal = RealAttachTerminal::new()?.with_embedder_frontend(frontend);
             Box::pin(run_session_attach_with_terminal_reconnecting(
                 client,
                 effective_target,
@@ -4873,7 +4907,7 @@ async fn run_provider_session(
                     NATIVE_CONFIG_LOADER.with(|slot| slot.replace(Some(loader))),
                 )
             });
-            let mut terminal = RealAttachTerminal::new()?;
+            let mut terminal = RealAttachTerminal::new()?.with_embedder_frontend(frontend);
             run_native_attach_session_with_terminal(provider_session, &mut terminal, reopen).await
         }
     }
@@ -6564,7 +6598,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // An embedder may supply its own scoped frontend host; otherwise this
     // attachment owns one, plus the frontend instances bound to it.
     let embedder_frontend_bindings = terminal.take_frontend_bindings();
-    let compatibility_hosts = embedder_frontend_bindings.is_none();
+    let embedder_frontend = terminal.take_embedder_frontend();
     // One typed state registry for this attachment, shared by its frontend
     // plugin activations and its presentation companions, so state one
     // publishes (presentation facts, for example) is the state the other reads.
@@ -6579,6 +6613,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         ));
         Some(bindings)
     });
+    // The embedding program's own frontend is served alongside the plugin
+    // frontends until this attachment ends.
+    let _embedder_frontend = match (embedder_frontend, frontend_bindings.as_mut()) {
+        (Some(frontend), Some(bindings)) => Some(bindings.install_embedder(frontend)?),
+        _ => None,
+    };
     view_state.presentation_only = terminal.presentation_only();
     view_state.observation_only = terminal.observation_only();
     if view_state.observation_only {
@@ -6768,26 +6808,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let async_service_slots = std::sync::Arc::new(switchy_async::sync::Semaphore::new(16));
     let (async_service_tx, mut async_service_rx) = switchy_async::sync::mpsc::channel(16);
     view_state.async_services = Some(attach_async_service_route(&client, async_service_tx)?);
-    let (prompt_host_tx, mut prompt_host_rx) = switchy_async::sync::mpsc::unbounded_channel();
-    // This attachment's own scoped host serves activation-bound frontends; the
-    // process-global compatibility channel still serves plugins that submit
-    // through it. An embedder-supplied scoped host never replaces or consults
-    // the global channel; unrelated legacy attachments keep their owner.
-    let _prompt_host_guard = if compatibility_hosts {
-        Some(prompt::register_host(prompt_host_tx))
-    } else {
-        drop(prompt_host_tx);
-        None
-    };
-    let mut prompt_host_open = compatibility_hosts;
-    let (action_dispatch_tx, mut action_dispatch_rx) = switchy_async::sync::mpsc::unbounded_channel();
-    let _action_dispatch_guard = if compatibility_hosts {
-        Some(action_dispatch::register_host(action_dispatch_tx))
-    } else {
-        drop(action_dispatch_tx);
-        None
-    };
-    let mut action_dispatch_open = compatibility_hosts;
     // Default exit reason; always overwritten before the loop breaks, but the
     // compiler cannot prove this through the switchy_async::select! macro expansion.
     #[allow(unused_assignments)]
@@ -7493,60 +7513,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         view_state.prompt.discard_cancelled_scoped();
                         view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
                     }
-                }
-            }
-
-            prompt_request = async {
-                if prompt_host_open {
-                    prompt_host_rx.recv().await
-                } else {
-                    std::future::pending().await
-                }
-            } => {
-                if let Some(prompt_request) = prompt_request {
-                    perf_window.record_wake(AttachWakeSource::Prompt);
-                    view_state.mouse.clear_pointer_gestures();
-                    view_state.prompt.enqueue_external(prompt_request);
-                    view_state
-                        .dirty
-                        .mark_overlay_dirty(AttachDirtySource::PromptOverlay);
-                } else {
-                    prompt_host_open = false;
-                }
-            }
-
-            dispatch_request = async {
-                if action_dispatch_open {
-                    action_dispatch_rx.recv().await
-                } else {
-                    std::future::pending().await
-                }
-            } => {
-                if let Some(dispatch_request) = dispatch_request {
-                    perf_window.record_wake(AttachWakeSource::ActionDispatch);
-                    match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
-                        handle_attach_loop_event(
-                            AttachLoopEvent::ActionDispatch(dispatch_request),
-                            &mut client,
-                            &mut attach_input_processor,
-                            follow_target_id,
-                            Some(self_client_id),
-                            global,
-                            &attach_help_lines,
-                            &mut view_state,
-                            &mut display_capture,
-                            kernel_client_factory.as_ref(),
-                        )
-                        .await
-                    ) {
-                        Some(AttachLoopControl::Continue) | None => {}
-                        Some(AttachLoopControl::Break(reason)) => {
-                            exit_reason = reason;
-                            break;
-                        }
-                    }
-                } else {
-                    action_dispatch_open = false;
                 }
             }
 
@@ -17030,9 +16996,6 @@ pub async fn handle_attach_prompt_completion_at(
     let mut requires_layout_refresh = false;
     match completion.origin {
         AttachPromptOrigin::Scoped(prompt) => prompt.respond(completion.response),
-        AttachPromptOrigin::External { response_tx, .. } => {
-            let _ = response_tx.send(completion.response);
-        }
         AttachPromptOrigin::Internal(action) => match action {
             AttachInternalPromptAction::ClipboardWrite { pane_id, text } => {
                 let allowed = prompt_response_is_confirmed(&completion.response);

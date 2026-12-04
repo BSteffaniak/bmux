@@ -104,10 +104,16 @@ such as `server_started` and `window_created`.
 ## Plugin Prompt Demo
 
 The plugin includes a `prompt-showcase` command that queues modal prompts
-through the attach prompt host.
+through the attachment's prompt port. It declares `execution caller-process`
+and `host-instance`, so an attachment runs it on the instance it keeps, whose
+activation holds that port; elsewhere it fails without opening a prompt.
 
 This is easiest to exercise with the in-repo sandbox example:
 
 ```bash
 cargo run -p bmux_prompt_plugin_showcase
 ```
+
+That program embeds the attachment itself and passes the prompt port of its
+own frontend (`bmux_cli::attach::EmbedderFrontend`) to the plugin's
+`run_prompt_showcase_sequence`.

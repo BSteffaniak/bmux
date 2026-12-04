@@ -17,13 +17,12 @@ use crate::runtime::prompt::{
     PromptValue,
 };
 use bmux_appearance::RuntimeAppearance;
-use bmux_plugin::prompt::PromptHostRequest;
 use bmux_terminal::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
 use bmux_tui::style::Color;
-use switchy_async::sync::{mpsc, oneshot};
+use switchy_async::sync::mpsc;
 use switchy_uuid::Uuid;
 
 fn key_event(code: KeyCode) -> KeyEvent {
@@ -542,14 +541,19 @@ fn hidden_form_swallows_keys_until_shown() {
 
 #[test]
 fn live_form_emits_only_valid_changes() {
-    let (response_tx, _response_rx) = oneshot::channel();
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    use bmux_plugin_runtime::{InstanceScope, PluginConcurrencyConfig, PluginRuntimeScopeId};
+    let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+    let owner = instance
+        .begin_activation(PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+    owner.mark_active().unwrap();
+    let (port, mut inbox) = bmux_plugin::prompt::PromptPort::channel(owner, 1).unwrap();
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let _response_rx = port
+        .submit_with_events(cut_recording_form().form_live_preview(true), Some(event_tx))
+        .unwrap();
     let mut state = AttachPromptState::default();
-    state.enqueue_external(PromptHostRequest {
-        request: cut_recording_form().form_live_preview(true),
-        response_tx,
-        event_tx: Some(event_tx),
-    });
+    state.enqueue_scoped(Box::new(inbox.try_recv().unwrap().unwrap()));
     type_text(&mut state, "x");
     assert!(
         event_rx.try_recv().is_err(),

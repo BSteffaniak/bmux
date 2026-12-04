@@ -48,8 +48,12 @@ cli-command hello "Print a hello message" {
         summary "Optional greeting target";
 }
 
+// Runs on the attachment's kept instance, whose activation holds the
+// attachment's prompt port; the prompts outlive the command.
 cli-command prompt-showcase "Queue plugin-provided attach prompts (requires active attach host)" {
     hidden;
+    execution caller-process;
+    host-instance;
 }
 
 cli-command permissions-list "List session permissions through bmux provider service" {

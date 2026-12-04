@@ -1,11 +1,10 @@
 use bmux_cli::attach::{
-    self, PromptFormField, PromptFormSection, PromptOption, PromptRequest, PromptResponse,
-    PromptSubmitError, PromptValidation, PromptValue,
+    self, PromptFormField, PromptFormSection, PromptOption, PromptPort, PromptRequest,
+    PromptResponse, PromptSubmitError, PromptValidation, PromptValue,
 };
 use bmux_client::BmuxClient;
 use bmux_error::{Context, Result, bail};
 use bmux_sandbox_harness::SandboxHarness;
-use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
 
 /// Typed dispatch for `sessions-commands:new-session`. `BmuxClient`
@@ -36,9 +35,6 @@ async fn typed_new_session(client: &mut BmuxClient, name: Option<String>) -> Res
         .map(|ack| ack.id)
         .map_err(|err| bmux_error::err!("new-session failed: {err:?}"))
 }
-
-const PROMPT_HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
-const PROMPT_HOST_WAIT_POLL: Duration = Duration::from_millis(75);
 
 #[switchy_async::main]
 async fn main() -> Result<()> {
@@ -73,11 +69,17 @@ async fn run_showcase(sandbox: &SandboxHarness) -> Result<()> {
     println!("detach when done with: Ctrl+b then d");
     println!();
 
-    let prompt_task = switchy_async::task::spawn(async { run_prompt_sequence().await });
+    // This program's own frontend: the attachment below serves its prompt
+    // port, so prompts queued before it starts open once it does.
+    let ((prompts, _actions), frontend) =
+        attach::EmbedderFrontend::new().context("failed creating the showcase frontend")?;
+    let prompt_task =
+        switchy_async::task::spawn(async move { run_prompt_sequence(&prompts).await });
 
-    let attach_outcome = attach::run_with_client(attach_client, Some(&target), None, false)
-        .await
-        .context("attach runtime failed")?;
+    let attach_outcome =
+        attach::run_with_client_and_frontend(attach_client, Some(&target), None, false, frontend)
+            .await
+            .context("attach runtime failed")?;
 
     let prompt_result = prompt_task
         .await
@@ -101,10 +103,10 @@ async fn run_showcase(sandbox: &SandboxHarness) -> Result<()> {
     Ok(())
 }
 
-async fn run_prompt_sequence() -> Result<Vec<String>> {
+async fn run_prompt_sequence(prompts: &PromptPort) -> Result<Vec<String>> {
     let mut lines = Vec::new();
 
-    let confirm = request_prompt_with_retry(|| {
+    let confirm = request_prompt(prompts, || {
         PromptRequest::confirm("Prompt Showcase")
             .message(
                 "We will run confirm, text input, single select, multi toggle, and form prompts.",
@@ -122,7 +124,7 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
         return Ok(lines);
     }
 
-    let text_input = request_prompt_with_retry(|| {
+    let text_input = request_prompt(prompts, || {
         PromptRequest::text_input("Project Label")
             .message("Enter a short label to tag this demo run.")
             .input_placeholder("demo-123")
@@ -133,7 +135,7 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
     .await?;
     lines.push(format_prompt_line("text_input", &text_input));
 
-    let single_select = request_prompt_with_retry(|| {
+    let single_select = request_prompt(prompts, || {
         PromptRequest::single_select(
             "Preferred Layout",
             vec![
@@ -150,7 +152,7 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
     .await?;
     lines.push(format_prompt_line("single_select", &single_select));
 
-    let multi_toggle = request_prompt_with_retry(|| {
+    let multi_toggle = request_prompt(prompts, || {
         PromptRequest::multi_toggle(
             "Enable Features",
             vec![
@@ -169,7 +171,7 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
     .await?;
     lines.push(format_prompt_line("multi_toggle", &multi_toggle));
 
-    let form = request_prompt_with_retry(|| {
+    let form = request_prompt(prompts, || {
         PromptRequest::form(
             "Session Setup",
             vec![
@@ -220,7 +222,7 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
     .await?;
     lines.push(format_prompt_line("form", &form));
 
-    let done = request_prompt_with_retry(|| {
+    let done = request_prompt(prompts, || {
         PromptRequest::confirm("Showcase Complete")
             .message("Prompt showcase is complete. Press Ctrl+b then d to detach.")
             .submit_label("Got it")
@@ -234,30 +236,19 @@ async fn run_prompt_sequence() -> Result<Vec<String>> {
     Ok(lines)
 }
 
-async fn request_prompt_with_retry<F>(build: F) -> Result<PromptResponse>
+async fn request_prompt<F>(prompts: &PromptPort, build: F) -> Result<PromptResponse>
 where
     F: Fn() -> PromptRequest,
 {
-    let started = Instant::now();
-
-    loop {
-        match attach::request_prompt(build()).await {
-            Ok(response) => return Ok(response),
-            Err(PromptSubmitError::HostUnavailable)
-                if started.elapsed() < PROMPT_HOST_WAIT_TIMEOUT =>
-            {
-                switchy_async::time::sleep(PROMPT_HOST_WAIT_POLL).await;
-            }
-            Err(PromptSubmitError::HostUnavailable) => {
-                bail!("prompt host did not become available in time")
-            }
-            Err(PromptSubmitError::HostDisconnected) => {
-                bail!("prompt host disconnected during showcase")
-            }
-            Err(PromptSubmitError::Full) => bail!("prompt host queue is full"),
-            Err(PromptSubmitError::TooLarge) => bail!("prompt request exceeds host limits"),
-            Err(PromptSubmitError::OwnerClosed) => bail!("prompt owner has closed"),
+    match prompts.request(build()).await {
+        Ok(response) => Ok(response),
+        Err(PromptSubmitError::HostUnavailable) => bail!("prompt host unavailable"),
+        Err(PromptSubmitError::HostDisconnected) => {
+            bail!("prompt host disconnected during showcase")
         }
+        Err(PromptSubmitError::Full) => bail!("prompt host queue is full"),
+        Err(PromptSubmitError::TooLarge) => bail!("prompt request exceeds host limits"),
+        Err(PromptSubmitError::OwnerClosed) => bail!("prompt owner has closed"),
     }
 }
 

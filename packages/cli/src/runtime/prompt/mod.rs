@@ -1,13 +1,10 @@
-//! Prompt host registration and async submission.
+//! Prompt data types, re-exported from [`bmux_plugin::prompt`].
 //!
-//! This module re-exports the prompt system from [`bmux_plugin::prompt`],
-//! which provides the process-global host channel.  Plugin code and the
-//! attach loop both use the same channel via `bmux_plugin`.
+//! Prompts reach the attach loop only through activation-bound ports
+//! ([`bmux_plugin::prompt::PromptPort`]); there is no process-global host.
 
 pub use bmux_plugin::prompt::{
     PromptEvent, PromptField, PromptFormField, PromptFormFieldKind, PromptFormLayout,
-    PromptFormSection, PromptFormValue, PromptHostRequest, PromptOption, PromptPolicy,
-    PromptRequest, PromptResponse, PromptSearchMatchMode, PromptSubmitError, PromptValidation,
-    PromptValue, PromptWidth, register_host, request, request_with_events, submit,
-    submit_with_events,
+    PromptFormSection, PromptFormValue, PromptOption, PromptPolicy, PromptRequest, PromptResponse,
+    PromptSearchMatchMode, PromptSubmitError, PromptValidation, PromptValue, PromptWidth,
 };

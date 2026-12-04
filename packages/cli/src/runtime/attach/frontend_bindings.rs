@@ -6,9 +6,11 @@ use bmux_plugin::{
     action_dispatch::{ActionDispatchInbox, ActionDispatchPort, AdmittedAction},
     prompt::{AdmittedPrompt, PromptInbox, PromptPort},
 };
-use bmux_plugin_runtime::{ActivationScope, PluginInstanceId};
-use switchy_async::stream::{FuturesUnordered, StreamExt};
+use bmux_plugin_runtime::{
+    ActivationScope, InstanceScope, PluginConcurrencyConfig, PluginInstanceId, PluginRuntimeScopeId,
+};
 use std::collections::BTreeMap;
+use switchy_async::stream::{FuturesUnordered, StreamExt};
 use switchy_async::sync::mpsc;
 
 struct OwnerInboxes {
@@ -89,6 +91,76 @@ impl FrontendBindings {
         }
     }
 }
+/// A frontend the embedding program itself owns.
+///
+/// The prompt and action ports it holds are served by the attachment it is
+/// run with (`attach::run_with_client_and_frontend`), exactly as a plugin
+/// frontend's are. Its activation closes when that attachment ends, so a
+/// prompt the program still awaits then fails instead of waiting forever.
+pub struct EmbedderFrontend {
+    inboxes: OwnerInboxes,
+}
+
+impl EmbedderFrontend {
+    /// A frontend and the prompt and action ports it serves.
+    ///
+    /// # Errors
+    /// The frontend's activation or its channels could not be created.
+    pub fn new() -> bmux_error::Result<(bmux_plugin::activation_ports::Ports, Self)> {
+        let instance = InstanceScope::new(PluginRuntimeScopeId::new());
+        let scope = instance
+            .begin_activation(PluginConcurrencyConfig::Concurrent)
+            .map_err(|error| bmux_error::err!("embedder frontend activation: {error}"))?;
+        scope
+            .mark_active()
+            .map_err(|error| bmux_error::err!("embedder frontend activation: {error}"))?;
+        let (prompt, prompts) = PromptPort::channel(scope.clone(), 16)?;
+        let (action, actions) = ActionDispatchPort::channel(scope.clone(), 32)?;
+        Ok((
+            (prompt, action),
+            Self {
+                inboxes: OwnerInboxes {
+                    scope,
+                    prompts,
+                    actions,
+                },
+            },
+        ))
+    }
+}
+
+/// Closes an embedder frontend's activation when its attachment ends.
+pub(super) struct EmbedderFrontendGuard(ActivationScope);
+
+impl Drop for EmbedderFrontendGuard {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.close() {
+            switchy_log::debug!(%error, "embedder frontend already closed");
+        }
+    }
+}
+
+impl FrontendBindings {
+    /// Serve `frontend`'s ports from this attachment until it ends.
+    ///
+    /// # Errors
+    /// The attachment serves as many frontends as it can.
+    pub(super) fn install_embedder(
+        &mut self,
+        frontend: EmbedderFrontend,
+    ) -> bmux_error::Result<EmbedderFrontendGuard> {
+        let inboxes = frontend.inboxes;
+        let id = inboxes.scope.instance_id();
+        bmux_error::ensure!(
+            self.owners.len() < 32 && !self.owners.contains_key(&id),
+            "frontend inbox owner duplicate or capacity exhausted"
+        );
+        let guard = EmbedderFrontendGuard(inboxes.scope.clone());
+        self.owners.insert(id, inboxes);
+        Ok(guard)
+    }
+}
+
 impl FrontendBindingRegistrar {
     /// The loader activation binder this attachment registers on the frontend
     /// instances it owns. The loader calls it with each actual activation

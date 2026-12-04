@@ -8,15 +8,15 @@ use super::prompt_search::filtered_option_indices;
 use super::state::AttachCursorState;
 use super::tui_surface::{buffer_render_ops, component_theme, surface_buffer};
 use crate::runtime::prompt::{
-    PromptField, PromptFormField, PromptFormLayout, PromptFormValue, PromptHostRequest,
-    PromptPolicy, PromptRequest, PromptResponse, PromptValue,
+    PromptField, PromptFormField, PromptFormLayout, PromptFormValue, PromptPolicy, PromptRequest,
+    PromptResponse, PromptValue,
 };
-use bmux_error::Result;
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{
     AttachLayer as SurfaceLayer, AttachRect, AttachSurface, AttachSurfaceKind,
 };
 use bmux_config::PromptFormLayoutSetting;
+use bmux_error::Result;
 use bmux_plugin::RenderOp;
 use bmux_terminal::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -40,7 +40,6 @@ use bmux_tui_components::virtual_list::{VirtualList, VirtualListState};
 use scaffold::{BodyMeasure, Chrome, GeometryRequest, PromptTheme, ScaffoldGeometry};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use switchy_async::sync::oneshot;
 use switchy_uuid::Uuid;
 
 const PROMPT_OVERLAY_SURFACE_ID: Uuid = Uuid::from_u128(2);
@@ -82,10 +81,6 @@ pub enum AttachInternalPromptAction {
 #[derive(Debug)]
 pub enum AttachPromptOrigin {
     Scoped(ScopedPrompt),
-    External {
-        response_tx: oneshot::Sender<PromptResponse>,
-        event_tx: Option<switchy_async::sync::mpsc::UnboundedSender<crate::runtime::prompt::PromptEvent>>,
-    },
     Internal(AttachInternalPromptAction),
 }
 
@@ -308,16 +303,6 @@ impl AttachPromptState {
             self.active = None;
         }
         active_cancelled || self.queue.len() != before
-    }
-
-    pub fn enqueue_external(&mut self, host_request: PromptHostRequest) {
-        self.enqueue(AttachPromptEnvelope {
-            request: host_request.request,
-            origin: AttachPromptOrigin::External {
-                response_tx: host_request.response_tx,
-                event_tx: host_request.event_tx,
-            },
-        });
     }
 
     pub fn enqueue_internal(&mut self, request: PromptRequest, action: AttachInternalPromptAction) {
@@ -1907,9 +1892,6 @@ pub const fn prompt_accepts_key_kind(kind: KeyEventKind) -> bool {
 
 fn send_response(origin: AttachPromptOrigin, response: PromptResponse) {
     match origin {
-        AttachPromptOrigin::External { response_tx, .. } => {
-            let _ = response_tx.send(response);
-        }
         AttachPromptOrigin::Scoped(prompt) => prompt.respond(response),
         AttachPromptOrigin::Internal(_) => {}
     }
@@ -1917,14 +1899,8 @@ fn send_response(origin: AttachPromptOrigin, response: PromptResponse) {
 
 fn emit_origin_event(origin: &AttachPromptOrigin, event: crate::runtime::prompt::PromptEvent) {
     match origin {
-        AttachPromptOrigin::External {
-            event_tx: Some(events),
-            ..
-        } => {
-            let _ = events.send(event);
-        }
         AttachPromptOrigin::Scoped(prompt) => prompt.emit(event),
-        AttachPromptOrigin::External { event_tx: None, .. } | AttachPromptOrigin::Internal(_) => {}
+        AttachPromptOrigin::Internal(_) => {}
     }
 }
 

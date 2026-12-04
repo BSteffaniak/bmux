@@ -11,8 +11,19 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml               = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+bmux_toml = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 # SDK crate (re-exported for backward compatibility)
 bmux_plugin_sdk = { workspace = true }
 
@@ -28,9 +39,9 @@ serde                   = { workspace = true, features = ["derive", "std"] }
 serde_json              = { workspace = true }
 switchy_digest          = { workspace = true }
 switchy_error_derive    = { workspace = true }
-switchy_regex           = { workspace = true }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs              = { workspace = true, features = ["std"] }
 switchy_log             = { workspace = true }
+switchy_regex           = { workspace = true }
 switchy_uuid            = { workspace = true, features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -48,12 +59,9 @@ windows-sys = { workspace = true, features = [
 
 # Build the same trusted fixture on each native host without creating a package.
 [[example]]
-name = "scoped_loader_native"
-path = "tests/fixtures/scoped_loader_native.rs"
 crate-type = ["cdylib"]
-
-[dev-dependencies]
-serial_test = { workspace = true }
+name       = "scoped_loader_native"
+path       = "tests/fixtures/scoped_loader_native.rs"
 
 [features]
 # Default features
@@ -82,4 +90,3 @@ only = ["plugin_state.rs"]
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
-

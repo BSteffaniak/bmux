@@ -1,8 +1,11 @@
 use bmux_client::BmuxClient;
 use bmux_error::Result;
-use switchy_async::sync::oneshot;
 
-pub use crate::runtime::attach::frontend_bindings::{FrontendBindingRegistrar, FrontendBindings};
+pub use crate::runtime::attach::frontend_bindings::{
+    EmbedderFrontend, FrontendBindingRegistrar, FrontendBindings,
+};
+pub use bmux_plugin::action_dispatch::ActionDispatchPort;
+pub use bmux_plugin::prompt::PromptPort;
 
 pub use crate::runtime::attach::runtime::{
     NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativeClipboardRequest,
@@ -63,68 +66,21 @@ pub async fn run_with_client(
     crate::runtime::run_attach_with_client(client, target, follow, global).await
 }
 
-/// Submit a prompt request to the active attach host.
+/// Run the attach TUI on an already-connected client, serving `frontend`.
+///
+/// The embedding program's prompt and action ports (from
+/// [`EmbedderFrontend::new`]) reach this attachment exactly as a plugin
+/// frontend's do, and fail once it ends.
 ///
 /// # Errors
-/// Returns an error if no prompt host is available or if host delivery fails.
-pub fn submit_prompt(
-    request: PromptRequest,
-) -> std::result::Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
-    crate::runtime::submit_prompt_request(request)
-}
-
-/// Submit a prompt request and receive live prompt events.
-///
-/// # Errors
-/// Returns an error if no prompt host is available or if host delivery fails.
-pub fn submit_prompt_with_events(
-    request: PromptRequest,
-) -> std::result::Result<
-    (
-        oneshot::Receiver<PromptResponse>,
-        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
-    ),
-    PromptSubmitError,
-> {
-    crate::runtime::submit_prompt_request_with_events(request)
-}
-
-/// Submit a prompt request and wait for its response.
-///
-/// # Errors
-/// Returns an error if no prompt host is available or if host delivery fails.
-pub async fn request_prompt(
-    request: PromptRequest,
-) -> std::result::Result<PromptResponse, PromptSubmitError> {
-    crate::runtime::request_prompt_response(request).await
-}
-
-/// Submit a prompt request, wait for its response, and return live events.
-///
-/// # Errors
-/// Returns an error if no prompt host is available or if host delivery fails.
-pub async fn request_prompt_with_events(
-    request: PromptRequest,
-) -> std::result::Result<
-    (
-        PromptResponse,
-        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
-    ),
-    PromptSubmitError,
-> {
-    crate::runtime::request_prompt_response_with_events(request).await
-}
-
-/// Dispatch a runtime action string to the attach loop.
-///
-/// The action string uses the same format as keybinding action values
-/// (e.g. `"focus_next_pane"`, `"plugin:bmux.tabs:goto-tab 1"`).
-///
-/// This is intended for async plugin code that has collected parameters
-/// (e.g. via prompts) and needs to execute an action with those values.
-///
-/// # Errors
-/// Returns an error if no dispatch host is registered or the channel is closed.
-pub fn dispatch_action(action: impl Into<String>) -> std::result::Result<(), ActionDispatchError> {
-    crate::runtime::dispatch_action(action)
+/// Returns an error when attach setup or runtime processing fails.
+pub async fn run_with_client_and_frontend(
+    client: BmuxClient,
+    target: Option<&str>,
+    follow: Option<&str>,
+    global: bool,
+    frontend: EmbedderFrontend,
+) -> Result<AttachRunOutcome> {
+    crate::runtime::run_attach_with_client_and_frontend(client, target, follow, global, frontend)
+        .await
 }

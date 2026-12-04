@@ -4235,3 +4235,56 @@ fn legacy_form_counter_matches_whole_tokens_only() {
         1
     );
 }
+
+// ── No process-global prompt or action host ─────────────────────────
+//
+// Prompts and runtime actions reach an attachment only through the ports it
+// mints for each activation it owns (`bmux_plugin::activation_ports`), which
+// behave alike for bundled and dynamic plugins. A process-global host is a
+// slot any code submits to: a dynamic plugin's copy of it has no host, and a
+// prompt submitted through it outlives the activation that opened it.
+
+#[test]
+fn no_process_global_prompt_or_action_host() {
+    const FORBIDDEN: &[&str] = &[
+        "register_host(",
+        "PromptHostRequest",
+        "PromptHostGuard",
+        "ActionDispatchHostGuard",
+        "prompt::submit(",
+        "prompt::submit_with_events(",
+        "prompt::request(",
+        "prompt::request_with_events(",
+        "action_dispatch::dispatch(",
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for dir in ["packages", "plugins", "examples"] {
+        walk_rust_files(&root.join(dir), &mut |path| {
+            if path.ends_with("architecture_guardrails.rs") {
+                return;
+            }
+            let source = std::fs::read_to_string(path).unwrap_or_default();
+            for pattern in FORBIDDEN {
+                if source.contains(pattern) {
+                    found.push(format!("{}: {pattern}", path.display()));
+                }
+            }
+        });
+    }
+    for module in ["prompt.rs", "action_dispatch.rs", "activation_ports.rs"] {
+        let path = root.join("packages/plugin/src").join(module);
+        let source = std::fs::read_to_string(&path).expect("read port module");
+        for pattern in ["static ", "OnceLock", "thread_local!"] {
+            if source.contains(pattern) {
+                found.push(format!("{}: {pattern}", path.display()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "open prompts and dispatch actions through the activation's ports \
+         (`bmux_plugin::activation_ports`), never a process-global host:\n{}",
+        found.join("\n")
+    );
+}

@@ -5,9 +5,9 @@ use crate::connection::{
     write_server_runtime_metadata,
 };
 use crate::input::{InputProcessor, Keymap, RuntimeAction};
-use bmux_error::{Context, Result};
 use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, push_process_config_overrides};
+use bmux_error::{Context, Result};
 use std::time::{Duration, Instant};
 use switchy_uuid::Uuid;
 
@@ -81,7 +81,7 @@ use bootstrap::{
     map_cli_client_error, run_default_server_attach, run_server_start, run_session_attach,
 };
 use built_in_commands::{BuiltInHandlerId, built_in_command_by_handler};
-use cli_parse::{ParsedRuntimeCli, parse_runtime_cli, resolve_log_level, event_level};
+use cli_parse::{ParsedRuntimeCli, event_level, parse_runtime_cli, resolve_log_level};
 use config_cli::{
     run_config_get, run_config_path, run_config_profiles_diff, run_config_profiles_evaluate,
     run_config_profiles_explain, run_config_profiles_lint, run_config_profiles_list,
@@ -179,48 +179,24 @@ pub async fn run_attach_with_client(
     run_session_attach_with_client(client, target, follow, global, None, None).await
 }
 
-pub fn submit_prompt_request(
-    request: PromptRequest,
-) -> std::result::Result<switchy_async::sync::oneshot::Receiver<PromptResponse>, PromptSubmitError> {
-    prompt::submit(request)
-}
-
-pub fn submit_prompt_request_with_events(
-    request: PromptRequest,
-) -> std::result::Result<
-    (
-        switchy_async::sync::oneshot::Receiver<PromptResponse>,
-        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
-    ),
-    PromptSubmitError,
-> {
-    prompt::submit_with_events(request)
-}
-
-pub async fn request_prompt_response(
-    request: PromptRequest,
-) -> std::result::Result<PromptResponse, PromptSubmitError> {
-    prompt::request(request).await
-}
-
-pub async fn request_prompt_response_with_events(
-    request: PromptRequest,
-) -> std::result::Result<
-    (
-        PromptResponse,
-        switchy_async::sync::mpsc::UnboundedReceiver<PromptEvent>,
-    ),
-    PromptSubmitError,
-> {
-    let (response_rx, event_rx) = prompt::request_with_events(request)?;
-    let response = response_rx
-        .await
-        .map_err(|_| PromptSubmitError::HostDisconnected)?;
-    Ok((response, event_rx))
-}
-
-pub fn dispatch_action(action: impl Into<String>) -> std::result::Result<(), ActionDispatchError> {
-    action_dispatch::dispatch(action)
+pub async fn run_attach_with_client_and_frontend(
+    client: BmuxClient,
+    target: Option<&str>,
+    follow: Option<&str>,
+    global: bool,
+    frontend: attach::frontend_bindings::EmbedderFrontend,
+) -> Result<AttachRunOutcome> {
+    Box::pin(attach::runtime::run_session_attach_with_client_options(
+        client,
+        target,
+        follow,
+        global,
+        attach::runtime::ClientAttachOptions {
+            frontend: Some(frontend),
+            ..attach::runtime::ClientAttachOptions::default()
+        },
+    ))
+    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

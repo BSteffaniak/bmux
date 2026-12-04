@@ -1,6 +1,6 @@
-use bmux_error::{Context, Result};
 use bmux_cli::attach;
 use bmux_client::BmuxClient;
+use bmux_error::{Context, Result};
 use bmux_sandbox_harness::SandboxHarness;
 use switchy_uuid::Uuid;
 
@@ -70,12 +70,18 @@ async fn run_showcase(sandbox: &SandboxHarness) -> Result<()> {
     println!("detach when done with: Ctrl+b then d");
     println!();
 
-    let prompt_task =
-        switchy_async::task::spawn(async { bmux_example_native_plugin::run_prompt_showcase_sequence().await });
+    // This program's own frontend: the attachment below serves its prompt
+    // port, through which the plugin's sequence asks.
+    let ((prompts, _actions), frontend) =
+        attach::EmbedderFrontend::new().context("failed creating the showcase frontend")?;
+    let prompt_task = switchy_async::task::spawn(async move {
+        bmux_example_native_plugin::run_prompt_showcase_sequence(&prompts).await
+    });
 
-    let attach_outcome = attach::run_with_client(attach_client, Some(&target), None, false)
-        .await
-        .context("attach runtime failed")?;
+    let attach_outcome =
+        attach::run_with_client_and_frontend(attach_client, Some(&target), None, false, frontend)
+            .await
+            .context("attach runtime failed")?;
 
     let prompt_result = prompt_task
         .await

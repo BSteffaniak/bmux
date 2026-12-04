@@ -1,9 +1,7 @@
-//! Action dispatch channel.
+//! Action dispatch data types, re-exported from
+//! [`bmux_plugin::action_dispatch`].
 //!
-//! This module re-exports the action dispatch system from
-//! [`bmux_plugin::action_dispatch`], which provides the process-global
-//! host channel.
+//! Actions reach the attach loop only through activation-bound ports
+//! ([`bmux_plugin::action_dispatch::ActionDispatchPort`]).
 
-pub use bmux_plugin::action_dispatch::{
-    ActionDispatchError, ActionDispatchRequest, dispatch, register_host,
-};
+pub use bmux_plugin::action_dispatch::{ActionDispatchError, ActionDispatchRequest};

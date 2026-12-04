@@ -24,10 +24,6 @@ pub mod declaration {
     }
 }
 
-use bmux_cli::attach::{
-    self as attach_prompt, PromptOption, PromptRequest, PromptResponse, PromptSubmitError,
-    PromptValue,
-};
 use bmux_cli_output::{Table, TableColumn, write_table};
 use bmux_permissions_plugin_api::permissions_commands::CommandAck as PermissionCommandAck;
 use bmux_permissions_plugin_api::permissions_commands::client::{
@@ -37,6 +33,10 @@ use bmux_permissions_plugin_api::permissions_state::client::ListPermissionsReque
 use bmux_permissions_plugin_api::permissions_state::{self, PermissionEntry as PermissionSummary};
 use bmux_permissions_plugin_api::{capabilities, permissions_commands};
 use bmux_plugin::ServiceCaller;
+use bmux_plugin::activation_ports::ActivationPorts;
+use bmux_plugin::prompt::{
+    PromptOption, PromptPort, PromptRequest, PromptResponse, PromptSubmitError, PromptValue,
+};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::{
     EXIT_ERROR, EXIT_OK, EXIT_USAGE, NativeCommandContext, PluginCommandError, PluginEvent,
@@ -44,7 +44,6 @@ use bmux_plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 mod tab_bar;
 
@@ -52,10 +51,10 @@ mod tab_bar;
 pub struct ExamplePlugin {
     /// Background work started by the current activation, if any.
     background: Mutex<Option<tab_bar::BackgroundStatus>>,
+    /// The prompt and action ports of an attachment's kept instance, which
+    /// runs `prompt-showcase`.
+    frontend: ActivationPorts,
 }
-
-const PROMPT_HOST_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
-const PROMPT_HOST_WAIT_POLL: Duration = Duration::from_millis(75);
 
 /// Run one synchronous command body on the host's blocking pool. These
 /// commands still make blocking host calls through their context.
@@ -88,7 +87,17 @@ impl declaration::Commands for ExamplePlugin {
     sync_command!(settings_show, run_settings_show);
     sync_command!(storage_put, run_storage_put);
     sync_command!(storage_get, run_storage_get);
-    sync_command!(prompt_showcase, |_| run_prompt_showcase_command());
+
+    /// The prompts outlive the command: they run on a task of this kept
+    /// instance's activation, through the attachment's prompt port.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn prompt_showcase(
+        &self,
+        _cx: &Call,
+        _context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        Ok(self.run_prompt_showcase_command())
+    }
     sync_command!(status_list, tab_bar::run_status_list);
     sync_command!(notify, tab_bar::run_notify);
 
@@ -137,6 +146,11 @@ impl Plugin for ExamplePlugin {
     // in the issuing CLI process, whose stdout is the command's output.
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         eprintln!("example.native: activated {}", cx.plugin_id());
+        // An attachment's kept instance is handed the attachment's prompt and
+        // action ports; it only runs `prompt-showcase`.
+        if self.frontend.activate(cx.lifecycle()).is_ok() {
+            return Ok(());
+        }
         // Hand the activation's own host services to background work
         // explicitly. They mint a fresh invocation per call and fail closed
         // once deactivation begins; nothing is ambient.
@@ -154,6 +168,14 @@ impl Plugin for ExamplePlugin {
     }
 
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        let kept = self.frontend.ports().is_ok();
+        // The host aborted this activation's prompt tasks before this hook.
+        self.frontend.close(cx.lifecycle())?;
+        self.frontend.drained(cx.lifecycle())?;
+        if kept {
+            eprintln!("example.native: deactivated {}", cx.plugin_id());
+            return Ok(());
+        }
         let background = self
             .background
             .lock()
@@ -507,36 +529,46 @@ fn run_storage_get(context: &NativeCommandContext) -> i32 {
     EXIT_OK
 }
 
-fn run_prompt_showcase_command() -> i32 {
-    if !bmux_plugin_sdk::rt::runtime_available() {
-        eprintln!("example.native: prompt showcase needs the host runtime");
-        return EXIT_ERROR;
+impl ExamplePlugin {
+    fn run_prompt_showcase_command(&self) -> i32 {
+        if !bmux_plugin_sdk::rt::runtime_available() {
+            eprintln!("example.native: prompt showcase needs the host runtime");
+            return EXIT_ERROR;
+        }
+        let (prompts, _actions) = match self.frontend.ports() {
+            Ok(ports) => ports,
+            Err(error) => {
+                eprintln!(
+                    "example.native: prompt showcase needs an attachment's prompt host: {}",
+                    error.message
+                );
+                return EXIT_ERROR;
+            }
+        };
+        // Runs on the host's runtime through plug-rt, owned by this kept
+        // activation; plugins never build a runtime of their own.
+        drop(bmux_plugin_sdk::rt::spawn_named(
+            "example.native.prompt-showcase",
+            async move {
+                print_prompt_showcase_result(run_prompt_showcase_sequence(&prompts).await);
+            },
+        ));
+        println!("example.native: prompt showcase task started");
+        EXIT_OK
     }
-    spawn_prompt_showcase_task();
-    println!("example.native: prompt showcase task started");
-    EXIT_OK
 }
 
-fn spawn_prompt_showcase_task() {
-    // Runs on the host's runtime through plug-rt, owned by the current
-    // activation scope; plugins never build a runtime of their own.
-    drop(bmux_plugin_sdk::rt::spawn_named(
-        "example.native.prompt-showcase",
-        async {
-            print_prompt_showcase_result(run_prompt_showcase_sequence().await);
-        },
-    ));
-}
-
-/// Run the plugin-provided prompt showcase sequence.
+/// Run the plugin-provided prompt showcase sequence through `prompts`.
 ///
 /// # Errors
-/// Returns an error string when the attach prompt host is unavailable,
-/// disconnects, or prompt delivery fails.
-pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, String> {
+/// Returns an error string when the attach prompt host disconnects, closes,
+/// or refuses a prompt.
+pub async fn run_prompt_showcase_sequence(
+    prompts: &PromptPort,
+) -> std::result::Result<Vec<String>, String> {
     let mut lines = Vec::new();
 
-    let confirm = request_prompt_with_retry(|| {
+    let confirm = request_prompt(prompts, || {
         PromptRequest::confirm("Plugin Prompt Showcase")
             .message("These prompts are requested from example.native plugin code.")
             .submit_label("Continue")
@@ -552,7 +584,7 @@ pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, 
         return Ok(lines);
     }
 
-    let text_input = request_prompt_with_retry(|| {
+    let text_input = request_prompt(prompts, || {
         PromptRequest::text_input("Plugin Label")
             .message("Enter a short label for this plugin-driven prompt run.")
             .input_placeholder("plugin-demo")
@@ -563,7 +595,7 @@ pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, 
     .await?;
     lines.push(format_prompt_result_line("text_input", &text_input));
 
-    let single_select = request_prompt_with_retry(|| {
+    let single_select = request_prompt(prompts, || {
         PromptRequest::single_select(
             "Plugin Theme",
             vec![
@@ -580,7 +612,7 @@ pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, 
     .await?;
     lines.push(format_prompt_result_line("single_select", &single_select));
 
-    let multi_toggle = request_prompt_with_retry(|| {
+    let multi_toggle = request_prompt(prompts, || {
         PromptRequest::multi_toggle(
             "Plugin Flags",
             vec![
@@ -599,7 +631,7 @@ pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, 
     .await?;
     lines.push(format_prompt_result_line("multi_toggle", &multi_toggle));
 
-    let done = request_prompt_with_retry(|| {
+    let done = request_prompt(prompts, || {
         PromptRequest::confirm("Plugin Showcase Complete")
             .message("Plugin-provided prompts are complete. Press Ctrl+b then d to detach.")
             .submit_label("Done")
@@ -613,37 +645,22 @@ pub async fn run_prompt_showcase_sequence() -> std::result::Result<Vec<String>, 
     Ok(lines)
 }
 
-async fn request_prompt_with_retry<F>(build: F) -> std::result::Result<PromptResponse, String>
+async fn request_prompt<F>(
+    prompts: &PromptPort,
+    build: F,
+) -> std::result::Result<PromptResponse, String>
 where
     F: Fn() -> PromptRequest,
 {
-    let started = Instant::now();
-
-    loop {
-        match attach_prompt::request_prompt(build()).await {
-            Ok(response) => return Ok(response),
-            Err(PromptSubmitError::HostUnavailable)
-                if started.elapsed() < PROMPT_HOST_WAIT_TIMEOUT =>
-            {
-                bmux_plugin_sdk::rt::time::sleep(PROMPT_HOST_WAIT_POLL).await;
-            }
-            Err(PromptSubmitError::HostUnavailable) => {
-                return Err("prompt host did not become available in time".to_string());
-            }
-            Err(PromptSubmitError::HostDisconnected) => {
-                return Err("prompt host disconnected while running plugin showcase".to_string());
-            }
-            Err(PromptSubmitError::Full) => {
-                return Err("prompt host queue is full".to_string());
-            }
-            Err(PromptSubmitError::TooLarge) => {
-                return Err("prompt request exceeds host limits".to_string());
-            }
-            Err(PromptSubmitError::OwnerClosed) => {
-                return Err("prompt owner has closed".to_string());
-            }
+    prompts.request(build()).await.map_err(|error| match error {
+        PromptSubmitError::HostUnavailable => "prompt host unavailable".to_string(),
+        PromptSubmitError::HostDisconnected => {
+            "prompt host disconnected while running plugin showcase".to_string()
         }
-    }
+        PromptSubmitError::Full => "prompt host queue is full".to_string(),
+        PromptSubmitError::TooLarge => "prompt request exceeds host limits".to_string(),
+        PromptSubmitError::OwnerClosed => "prompt owner has closed".to_string(),
+    })
 }
 
 const fn prompt_response_is_confirmed(response: &PromptResponse) -> bool {
