@@ -694,3 +694,31 @@ fn gateway_why_and_doctor_json_include_actions_and_slo() {
         assert!(first["priority"].is_number());
     }
 }
+
+#[test]
+fn prompt_failure_policy_is_refused_where_the_gateway_forwards_the_command() {
+    let env = CliTestEnv::new("prompt-through-gateway");
+    // `auto` gateway mode forwards `cluster up` and `cluster pane retry`.
+    env.write_cluster_config();
+    for args in [
+        &["cluster", "up", "prod", "--on-failure", "prompt"][..],
+        &["cluster", "up", "prod", "--on-failure=prompt", "--dry-run"][..],
+        &[
+            "cluster",
+            "pane",
+            "retry",
+            "--cluster",
+            "prod",
+            "--on-failure",
+            "prompt",
+        ][..],
+    ] {
+        let output = env.run(args);
+        let text = combined_output(&output);
+        assert!(!output.status.success(), "{args:?}: {text}");
+        assert!(
+            text.contains("--on-failure prompt cannot go through the cluster gateway"),
+            "{args:?}: {text}"
+        );
+    }
+}

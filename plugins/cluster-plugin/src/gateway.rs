@@ -1045,6 +1045,7 @@ async fn run_cluster_gateway_routed_command(
         .get(cluster_name.as_str())
         .ok_or_else(|| bmux_error::err!("unknown cluster '{cluster_name}'"))?;
     let definition = apply_gateway_overrides(base_definition.clone(), overrides)?;
+    refuse_unaskable_prompt(&definition, overrides)?;
 
     if let Some(code) = maybe_run_gateway_routed_dry_run(
         runtime,
@@ -1132,6 +1133,39 @@ async fn run_cluster_gateway_routed_command(
         "all gateway candidates failed for cluster '{cluster_name}': {}",
         format_gateway_failures(&failures)
     )
+}
+
+/// The refusal of `--on-failure prompt` on a command the gateway forwards.
+pub const PROMPT_NOT_FORWARDED: &str = "--on-failure prompt cannot go through the cluster gateway: a forwarded or dry-run command runs where nobody can be asked. Run it from an attachment with --gateway-mode direct, or choose --on-failure abort|continue";
+
+/// `--on-failure prompt` asks in the attachment that ran the command. A
+/// command the gateway forwards to a member, or only describes
+/// (`--dry-run`, `--why`), runs where nobody can be asked, so the policy is
+/// refused rather than forwarded.
+fn refuse_unaskable_prompt(
+    definition: &ClusterGatewayDefinition,
+    overrides: &GatewayCommandOverrides,
+) -> Result<()> {
+    let forwarded =
+        overrides.dry_run || overrides.why || definition.gateway_mode != ClusterGatewayMode::Direct;
+    if forwarded && prompts_on_failure(&overrides.passthrough_arguments) {
+        bmux_error::bail!("{PROMPT_NOT_FORWARDED}");
+    }
+    Ok(())
+}
+
+/// Whether `arguments` choose the prompt failure policy.
+fn prompts_on_failure(arguments: &[String]) -> bool {
+    let is_prompt = |value: &str| value.trim().eq_ignore_ascii_case("prompt");
+    arguments.iter().enumerate().any(|(index, argument)| {
+        argument
+            .strip_prefix("--on-failure=")
+            .is_some_and(is_prompt)
+            || (argument == "--on-failure"
+                && arguments
+                    .get(index + 1)
+                    .is_some_and(|value| is_prompt(value)))
+    })
 }
 
 async fn maybe_run_gateway_routed_dry_run(
@@ -4399,6 +4433,53 @@ mod tests {
             Some("first")
         );
     }
+    #[test]
+    fn a_prompt_policy_is_refused_wherever_the_gateway_forwards_or_describes() {
+        let args = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let overrides =
+            |passthrough: Vec<String>, dry_run: bool, why: bool| GatewayCommandOverrides {
+                gateway_target: None,
+                gateway_mode: None,
+                gateway_policy: None,
+                no_failover: false,
+                dry_run,
+                why,
+                passthrough_arguments: passthrough,
+            };
+        let mode = |gateway_mode| ClusterGatewayDefinition {
+            gateway_mode,
+            ..ClusterGatewayDefinition::default()
+        };
+        let prompt = args(&["prod", "--on-failure", "prompt"]);
+        let prompt_eq = args(&["prod", "--on-failure=Prompt"]);
+        let abort = args(&["prod", "--on-failure", "abort"]);
+        for gateway_mode in [ClusterGatewayMode::Auto, ClusterGatewayMode::Pinned] {
+            for passthrough in [&prompt, &prompt_eq] {
+                let refused = refuse_unaskable_prompt(
+                    &mode(gateway_mode),
+                    &overrides(passthrough.clone(), false, false),
+                )
+                .expect_err("a forwarded command cannot ask");
+                assert!(refused.to_string().contains(PROMPT_NOT_FORWARDED));
+            }
+            assert!(
+                refuse_unaskable_prompt(
+                    &mode(gateway_mode),
+                    &overrides(abort.clone(), false, false)
+                )
+                .is_ok()
+            );
+        }
+        let direct = mode(ClusterGatewayMode::Direct);
+        assert!(refuse_unaskable_prompt(&direct, &overrides(prompt.clone(), false, false)).is_ok());
+        for (dry_run, why) in [(true, false), (false, true)] {
+            assert!(
+                refuse_unaskable_prompt(&direct, &overrides(prompt.clone(), dry_run, why)).is_err(),
+                "dry_run={dry_run} why={why}"
+            );
+        }
+    }
+
     #[test]
     fn resolve_cluster_name_for_gateway_prefers_explicit_cluster_flag() {
         let settings = ClusterGatewaySettings {
