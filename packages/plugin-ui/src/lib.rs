@@ -51,6 +51,7 @@
 mod attach;
 mod element;
 mod runtime;
+pub mod tui;
 pub mod widgets;
 
 pub use attach::{MountedUi, UiHandle};

@@ -2852,10 +2852,7 @@ width = 60
     /// The editor grows and shrinks with its draft, wherever it is drawn.
     #[test]
     fn editor_drafts_resize_with_the_draft() {
-        let cx = bmux_plugin_ui::ViewCx {
-            width: 120,
-            height: 1,
-        };
+        let cx = bmux_plugin_ui::ViewCx::sized(120, 1);
         for workspace in [false, true] {
             let mut companion = CompanionState::new(Settings::default());
             companion.local_presentation.viewport_cols = 120;
@@ -3221,10 +3218,7 @@ bar_bg = "#112233"
                 workspace_id: Uuid::nil(),
             })
             .collect();
-        let cx = bmux_plugin_ui::ViewCx {
-            width: 45,
-            height: 0,
-        };
+        let cx = bmux_plugin_ui::ViewCx::sized(45, 0);
         let target = state
             .project(cx)
             .tab_ranges()

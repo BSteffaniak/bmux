@@ -512,10 +512,7 @@ mod tests {
         companion
     }
 
-    const CX: ViewCx = ViewCx {
-        width: 80,
-        height: 1,
-    };
+    const CX: ViewCx = ViewCx::sized(80, 1);
 
     fn effects() -> Effects {
         Effects {

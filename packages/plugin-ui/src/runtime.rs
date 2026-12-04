@@ -27,6 +27,22 @@ pub struct ViewCx {
     /// The cells the host gave the surface.
     pub width: u16,
     pub height: u16,
+    /// Where they are on the terminal (zero until the host allocates them).
+    pub x: u16,
+    pub y: u16,
+}
+
+impl ViewCx {
+    /// `width` by `height` cells at the terminal's origin.
+    #[must_use]
+    pub const fn sized(width: u16, height: u16) -> Self {
+        Self {
+            width,
+            height,
+            x: 0,
+            y: 0,
+        }
+    }
 }
 
 /// Who should get input next.
@@ -115,6 +131,20 @@ pub trait PluginUi {
     /// Text pasted while the UI had the keyboard and no focused element took it.
     fn paste(&self, text: &str) -> Option<Self::Msg> {
         let _ = text;
+        None
+    }
+
+    /// The host gave the UI new space: `cx` is the size it will be drawn at
+    /// (and where). Sizes the view depends on can be settled here.
+    fn resized(&mut self, cx: ViewCx) {
+        let _ = cx;
+    }
+
+    /// Keyboard focus moved onto (`focused`) or off the region `region`.
+    /// Observing focus changes nothing about input; return a message to
+    /// show it (light a heading, highlight the focused row).
+    fn focus_changed(&self, region: &str, focused: bool) -> Option<Self::Msg> {
+        let _ = (region, focused);
         None
     }
 
@@ -238,6 +268,8 @@ pub struct UiRuntime<A: PluginUi> {
     pressed: Option<String>,
     /// Regions on modal surfaces: input on them is this UI's, used or not.
     modal_regions: std::collections::BTreeSet<String>,
+    /// The host refused the text selection: publish without it.
+    selection_dropped: bool,
 }
 
 impl<A: PluginUi> UiRuntime<A> {
@@ -255,6 +287,7 @@ impl<A: PluginUi> UiRuntime<A> {
             focused: None,
             pressed: None,
             modal_regions: std::collections::BTreeSet::new(),
+            selection_dropped: false,
         }
     }
 
@@ -294,11 +327,37 @@ impl<A: PluginUi> UiRuntime<A> {
 
     /// The host gave the surface `width` by `height` cells.
     pub fn resize(&mut self, width: u16, height: u16) -> PluginSurfacePublication {
-        let cx = ViewCx { width, height };
+        self.allocate(ExtensionRect::new(self.cx.x, self.cx.y, width, height))
+    }
+
+    /// The host allocated the surface `rect` of the terminal.
+    pub fn allocate(&mut self, rect: ExtensionRect) -> PluginSurfacePublication {
+        let cx = ViewCx {
+            width: rect.w,
+            height: rect.h,
+            x: rect.x,
+            y: rect.y,
+        };
         if cx == self.cx && self.rendered {
             return PluginSurfacePublication::default();
         }
         self.cx = cx;
+        self.app.resized(cx);
+        self.render()
+    }
+
+    /// Keyboard focus moved onto (`focused`) or off one of this UI's regions.
+    pub fn focus_changed(&mut self, region: &str, focused: bool) -> PluginSurfacePublication {
+        self.app
+            .focus_changed(region, focused)
+            .map_or_else(PluginSurfacePublication::default, |msg| self.send(msg))
+    }
+
+    /// Forget the text selection published, after the host refused a
+    /// publication that carried it: the next render sends none.
+    pub fn without_selection(&mut self) -> PluginSurfacePublication {
+        self.selection_dropped = true;
+        self.forget_published();
         self.render()
     }
 
@@ -395,7 +454,11 @@ impl<A: PluginUi> UiRuntime<A> {
                     shape,
                     items,
                     regions: painted.regions,
-                    metadata: selection_metadata(&painted.text, &painted.roles),
+                    metadata: if self.selection_dropped {
+                        None
+                    } else {
+                        selection_metadata(&painted.text, &painted.roles, painted.metadata)
+                    },
                     text_cursor: painted.caret.map(|(x, y)| PluginSurfaceTextCursor { x, y }),
                 },
             );
@@ -902,14 +965,36 @@ fn live_items(handle: &LiveHandle) -> Vec<(String, RenderOp)> {
 fn selection_metadata(
     text: &[(String, ExtensionRect, String)],
     roles: &[(String, ExtensionRect, String)],
+    painted: Vec<crate::element::PaintedMetadata>,
 ) -> Option<PluginSurfaceMetadata> {
     use bmux_tui::geometry::Rect;
     use bmux_tui::selection::{SelectionScene, SelectionScope, plain_text_fragments};
-    if text.is_empty() && roles.is_empty() {
+    if text.is_empty() && roles.is_empty() && painted.is_empty() {
         return None;
     }
-    let semantics = (!roles.is_empty()).then(|| {
-        let mut scene = bmux_tui::semantic::SemanticScene::new();
+    // Components painted their own metadata; the view's text adds to it.
+    let mut selection = SelectionScene::new();
+    let mut contents = BTreeMap::new();
+    let mut painted_semantics = None::<bmux_tui::semantic::SemanticScene>;
+    for painted in painted {
+        for scope in painted.selection.scopes() {
+            selection.push_scope(scope.clone());
+        }
+        for fragment in painted.selection.fragments() {
+            selection.push_fragment(fragment.clone());
+        }
+        contents.extend(painted.text);
+        match &mut painted_semantics {
+            None => painted_semantics = Some(painted.semantics),
+            Some(semantics) => {
+                for region in painted.semantics.regions() {
+                    semantics.push(region.clone());
+                }
+            }
+        }
+    }
+    let semantics = (!roles.is_empty() || painted_semantics.is_some()).then(|| {
+        let mut scene = painted_semantics.unwrap_or_default();
         for (id, area, role) in roles {
             scene.push(bmux_tui::semantic::SemanticRegion::new(
                 id.clone(),
@@ -919,8 +1004,6 @@ fn selection_metadata(
         }
         scene
     });
-    let mut selection = SelectionScene::new();
-    let mut contents = BTreeMap::new();
     for (order, (id, area, shown)) in text.iter().enumerate() {
         let area = Rect::new(area.x, area.y, area.w, area.h);
         selection.push_scope(SelectionScope::new(id.clone(), area));

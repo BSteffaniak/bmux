@@ -35,7 +35,12 @@ impl<A: PluginUi> Shared<A> {
             // owner's surfaces were replaced or removed): publish whole.
             ui.forget_published();
             let whole = ui.render();
-            let _ = self.surfaces.apply(&owner, whole);
+            if self.surfaces.apply(&owner, whole).is_err() {
+                // Text selection is the part that grows with what is shown:
+                // drawing the UI without it beats drawing nothing.
+                let bare = ui.without_selection();
+                let _ = self.surfaces.apply(&owner, bare);
+            }
         }
         let request = ui.app().layout(&ui.cx());
         drop(ui);
@@ -163,7 +168,7 @@ where
                 id,
                 Arc::new(move |rect| {
                     if let Some(ui) = ui.upgrade() {
-                        ui.publish_with(|ui| ((), ui.resize(rect.w, rect.h)));
+                        ui.publish_with(|ui| ((), ui.allocate(rect)));
                     }
                 }),
             );
@@ -189,6 +194,22 @@ where
                 ui.upgrade()
                     .and_then(|ui| ui.publish_with(|ui| ui.paste(text)))
                     .unwrap_or_default()
+            }),
+        );
+        let ui = Arc::downgrade(&shared);
+        resources.input.register_focus_changed(
+            endpoint.clone(),
+            Arc::new(move |hook, focused| {
+                // `owner:surface:region`, where the region id may have colons.
+                let region = hook.splitn(3, ':').nth(2).unwrap_or(hook).to_owned();
+                ui.upgrade()
+                    .and_then(|ui| {
+                        ui.publish_with(|ui| {
+                            let publication = ui.focus_changed(&region, focused);
+                            (!publication.is_empty(), publication)
+                        })
+                    })
+                    .unwrap_or(false)
             }),
         );
         let ui = Arc::downgrade(&shared);

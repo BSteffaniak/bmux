@@ -17,6 +17,8 @@ use bmux_plugin::{
 };
 use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
 use bmux_presentation_scene::{StateStyle, clip_render_text_run_to_rect, render_text_width_u16};
+use bmux_tui::selection::{SelectionContentId, SelectionScene};
+use bmux_tui::semantic::SemanticScene;
 
 /// A size along one axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -245,6 +247,7 @@ pub struct Interaction<Msg> {
     pub on_pointer: Option<PointerHandler<Msg>>,
     pub on_paste: Option<PasteHandler<Msg>>,
     pub on_focus_lost: Option<Msg>,
+    pub focus_on_hover: bool,
     pub states: PluginSurfaceRegionStates,
     pub focusable: bool,
     pub cursor: PluginSurfaceCursor,
@@ -263,6 +266,7 @@ impl<Msg> Default for Interaction<Msg> {
             on_pointer: None,
             on_paste: None,
             on_focus_lost: None,
+            focus_on_hover: false,
             states: PluginSurfaceRegionStates::default(),
             focusable: false,
             cursor: PluginSurfaceCursor::Pointer,
@@ -356,6 +360,8 @@ pub struct Element<Msg> {
     caret: Option<(u16, u16)>,
     /// What the element is, for assistive tools and automation ("tab", "button").
     role: Option<String>,
+    /// Selection and semantics a painted component produced (surface cells).
+    metadata: Option<Box<PaintedMetadata>>,
 }
 
 impl<Msg> Element<Msg> {
@@ -370,6 +376,7 @@ impl<Msg> Element<Msg> {
             interaction: None,
             caret: None,
             role: None,
+            metadata: None,
         }
     }
 
@@ -655,6 +662,34 @@ impl<Msg> Element<Msg> {
         self
     }
 
+    /// Selection and semantic metadata painted some other way (a `bmux_tui`
+    /// component, see [`crate::tui::component`]), in surface cells. It is
+    /// published with what the view's own text generates.
+    #[must_use]
+    pub fn metadata(mut self, selection: SelectionScene, semantics: SemanticScene) -> Self {
+        let metadata = self.metadata.get_or_insert_with(Box::default);
+        metadata.selection = selection;
+        metadata.semantics = semantics;
+        self
+    }
+
+    /// The text the fragments of [`Self::metadata`] index into, by content id.
+    #[must_use]
+    pub fn selection_text(mut self, text: BTreeMap<SelectionContentId, String>) -> Self {
+        self.metadata.get_or_insert_with(Box::default).text = text;
+        self
+    }
+
+    /// With focus-on-hover configured, the pointer resting on the element
+    /// gives it keyboard focus, as it does a pane.
+    #[must_use]
+    pub fn focus_on_hover(mut self) -> Self {
+        let interaction = self.interaction();
+        interaction.focusable = true;
+        interaction.focus_on_hover = true;
+        self
+    }
+
     /// Name the element's region (by default its key path).
     #[must_use]
     pub fn id(mut self, id: impl Into<String>) -> Self {
@@ -677,6 +712,15 @@ pub struct Handlers<Msg> {
     pub focus_lost: Option<Msg>,
     /// The region's area, surface-local, for element-local coordinates.
     pub rect: ExtensionRect,
+}
+
+/// Selection and semantic metadata painted outside the element tree (by a
+/// `bmux_tui` component), in surface cells, with the text it indexes.
+#[derive(Clone, Default)]
+pub struct PaintedMetadata {
+    pub selection: SelectionScene,
+    pub semantics: SemanticScene,
+    pub text: BTreeMap<SelectionContentId, String>,
 }
 
 /// A layer painted for a view: its own surface's content.
@@ -706,6 +750,8 @@ pub struct Painted<Msg> {
     pub caret: Option<(u16, u16)>,
     /// Semantic regions: id, area and role.
     pub roles: Vec<(String, ExtensionRect, String)>,
+    /// Metadata painted components produced.
+    pub metadata: Vec<PaintedMetadata>,
 }
 
 impl<Msg> Painted<Msg> {
@@ -717,6 +763,7 @@ impl<Msg> Painted<Msg> {
         self.live.extend(other.live);
         self.layers.extend(other.layers);
         self.roles.extend(other.roles);
+        self.metadata.extend(other.metadata);
         if other.caret.is_some() {
             self.caret = other.caret;
         }
@@ -734,6 +781,7 @@ impl<Msg> Default for Painted<Msg> {
             layers: Vec::new(),
             caret: None,
             roles: Vec::new(),
+            metadata: Vec::new(),
         }
     }
 }
@@ -912,32 +960,13 @@ impl<Msg: Clone> Element<Msg> {
                 .push((format!("{path}#bg"), RenderOp::ClearRect { rect, style }));
         }
         if let Some(interaction) = self.interaction {
-            let id = interaction.id.clone().unwrap_or_else(|| path.to_owned());
-            let mut region = PluginSurfaceRegion::new(id.clone(), rect).states(interaction.states);
-            if interaction.focusable {
-                region = region.focusable(interaction.cursor);
-            } else {
-                region.cursor = interaction.cursor;
-            }
-            out.regions.push(region);
-            out.handlers.insert(
-                id,
-                Handlers {
-                    click: interaction.on_click,
-                    activate: interaction.on_activate,
-                    double_click: interaction.on_double_click,
-                    right_click: interaction.on_right_click,
-                    scroll: interaction.on_scroll,
-                    key: interaction.on_key,
-                    pointer: interaction.on_pointer,
-                    paste: interaction.on_paste,
-                    focus_lost: interaction.on_focus_lost,
-                    rect,
-                },
-            );
+            paint_interaction(interaction, rect, path, out);
         }
         if let Some(role) = self.role {
             out.roles.push((path.to_owned(), rect, role));
+        }
+        if let Some(metadata) = self.metadata {
+            out.metadata.push(*metadata);
         }
         if let Some((x, y)) = self.caret
             && x < rect.w
@@ -996,6 +1025,41 @@ impl<Msg: Clone> Element<Msg> {
             } => paint_rows(count, row_height, offset, &*build, inner, path, cache, out),
         }
     }
+}
+
+/// The region `interaction` declares over `rect`, and its handlers.
+fn paint_interaction<Msg>(
+    interaction: Interaction<Msg>,
+    rect: ExtensionRect,
+    path: &str,
+    out: &mut Painted<Msg>,
+) {
+    let id = interaction.id.clone().unwrap_or_else(|| path.to_owned());
+    let mut region = PluginSurfaceRegion::new(id.clone(), rect).states(interaction.states);
+    if interaction.focusable {
+        region = region.focusable(interaction.cursor);
+    } else {
+        region.cursor = interaction.cursor;
+    }
+    if interaction.focus_on_hover {
+        region = region.focus_on_hover();
+    }
+    out.regions.push(region);
+    out.handlers.insert(
+        id,
+        Handlers {
+            click: interaction.on_click,
+            activate: interaction.on_activate,
+            double_click: interaction.on_double_click,
+            right_click: interaction.on_right_click,
+            scroll: interaction.on_scroll,
+            key: interaction.on_key,
+            pointer: interaction.on_pointer,
+            paste: interaction.on_paste,
+            focus_lost: interaction.on_focus_lost,
+            rect,
+        },
+    );
 }
 
 /// Paint children at their cells of `inner`, clipped to it.
