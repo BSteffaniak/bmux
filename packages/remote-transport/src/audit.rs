@@ -1,8 +1,10 @@
-//! The host's audit log: pairings, revocations, role changes, and remote
-//! connections (connected, disconnected, refused). Stored next to the trust
-//! store in its redb database, bounded to [`CAPACITY`] entries (the oldest
-//! are dropped). Entries never carry secrets: no pairing links or phrases,
-//! only public device keys and untrusted display names.
+//! The host's audit log.
+//!
+//! Pairings, revocations, role changes, and remote connections (connected,
+//! disconnected, refused). Stored next to the trust store in its redb database,
+//! bounded to [`CAPACITY`] entries (the oldest are dropped). Entries never
+//! carry secrets: no pairing links or phrases, only public device keys and
+//! untrusted display names.
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -40,6 +42,7 @@ pub struct Event {
 }
 
 impl Event {
+    #[must_use]
     pub fn new(kind: Kind) -> Self {
         Self {
             at: crate::trust::now_secs(),
@@ -52,6 +55,7 @@ impl Event {
     }
 
     /// This event about `device`.
+    #[must_use]
     pub fn device(mut self, device: &crate::trust::Device) -> Self {
         self.device_key = Some(device.key.clone());
         self.device_name = Some(device.name.clone());
@@ -59,11 +63,13 @@ impl Event {
         self
     }
 
+    #[must_use]
     pub fn key(mut self, key: &str) -> Self {
         self.device_key = Some(key.to_owned());
         self
     }
 
+    #[must_use]
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self

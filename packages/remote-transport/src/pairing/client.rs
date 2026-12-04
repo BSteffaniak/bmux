@@ -20,6 +20,12 @@ pub struct Paired {
 
 /// Prove the link secret, show the phrase through `show_phrase`, and wait
 /// for the owner's decision (pushed by the host; no polling).
+///
+/// # Errors
+///
+/// Fails when the host can't be dialed, the exchange fails or the stream
+/// ends early, the host answers with a different phrase or an unexpected
+/// message, or the host refuses the request.
 pub async fn pair(
     manager: &ConnectionManager,
     device_key: iroh::PublicKey,

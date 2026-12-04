@@ -1,8 +1,10 @@
-//! Host pairing sessions. One session is open at a time, while the owner runs
-//! `bmux remote pair`. Its secret is single-use and expires; failed proofs
-//! and waiting requests are bounded. Each request waits on a one-shot decision
-//! that the owner's approval or rejection resolves, and the owner's command
-//! receives requests as events (no polling interval).
+//! Host pairing sessions.
+//!
+//! One session is open at a time, while the owner runs `bmux remote pair`. Its
+//! secret is single-use and expires; failed proofs and waiting requests are
+//! bounded. Each request waits on a one-shot decision that the owner's approval
+//! or rejection resolves, and the owner's command receives requests as events
+//! (no polling interval).
 pub mod client;
 pub mod protocol;
 
@@ -128,6 +130,11 @@ impl Sessions {
     }
 
     /// Open a session, ending any previous one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the operating system can't supply secure randomness for the
+    /// secret.
     pub fn open(
         &self,
         role: Role,
@@ -171,6 +178,13 @@ impl Sessions {
     }
 
     /// Check a device's hello. Only a valid proof creates a request.
+    ///
+    /// # Errors
+    ///
+    /// Refuses with [`Refusal::Expired`] when no session is open or it has
+    /// ended, [`Refusal::Invalid`] when the version or proof is wrong, and
+    /// [`Refusal::Busy`] when too many requests wait or this device already
+    /// has one waiting.
     pub fn submit(
         &self,
         host_key: &iroh::PublicKey,
@@ -271,6 +285,10 @@ impl Sessions {
     }
 
     /// Wait up to `wait` for the next event of `session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `session_id` is no longer the open session.
     pub async fn next_event(&self, session_id: &str, wait: Duration) -> bmux_error::Result<Event> {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -292,6 +310,11 @@ impl Sessions {
     }
 
     /// Take a waiting request for the owner's decision.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `session_id` is no longer open or has expired, or when
+    /// `request_id` isn't waiting.
     pub fn take(&self, session_id: &str, request_id: &str) -> bmux_error::Result<Approval> {
         let mut state = self.lock();
         let session = state

@@ -13,7 +13,14 @@ pub struct PrivateDirectory {
 }
 
 impl PrivateDirectory {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    /// Open `path` as an owner-only directory, creating it when missing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory can't be created or opened, is a link, isn't
+    /// owned by the current user with no group/other access, or its parent
+    /// can't be synced.
+    pub fn open(path: &Path) -> Result<Self> {
         match DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

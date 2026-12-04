@@ -78,8 +78,7 @@ impl SavedHostConnector {
             addrs: known.addrs.clone(),
             relay: known.relay.clone(),
         };
-        let (stream, path) = manager
-            .open_stream(&route, CONNECT_TIMEOUT)
+        let (stream, path) = crate::transport::open_stream(&manager, &route, CONNECT_TIMEOUT)
             .await
             .map_err(|error| explain(alias, error))?;
         let client = match BmuxClient::connect_with_bridge_stream(

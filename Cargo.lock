@@ -5127,20 +5127,18 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_remote_transport",
  "bmux_toml",
  "clap",
  "iroh",
  "libc",
- "proptest",
  "qrcode",
- "redb",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_digest",
  "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
  "switchy_log",
- "switchy_random",
  "switchy_uuid",
  "tokio",
  "url 2.5.9",
@@ -6283,6 +6281,26 @@ dependencies = [
  "bmux_recording_protocol",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_remote_transport"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_error",
+ "iroh",
+ "libc",
+ "proptest",
+ "redb",
+ "serde",
+ "serde_json",
+ "switchy_digest",
+ "switchy_fs 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",
+ "switchy_log",
+ "switchy_random",
+ "switchy_uuid",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

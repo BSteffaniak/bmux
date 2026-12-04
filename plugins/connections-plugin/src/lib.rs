@@ -5,6 +5,10 @@
 //! Remote access for bmux: a paired device reaches this machine's runtime
 //! over Iroh (QUIC), and `bmux connect <host>` attaches through a saved-host
 //! transport connector. See `docs/remote-pairing.md`.
+//!
+//! Identity, trust, pairing and connecting live in [`bmux_remote_transport`];
+//! this plugin hosts bmux sessions over them (the listener, ingress and
+//! roles), and runs the `remote-*`, `connect` and `kiosk-*` commands.
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -16,23 +20,20 @@ pub mod declaration {
     }
 }
 
-mod audit;
 mod cli;
 mod config;
 mod connector;
 mod host;
-mod identity;
 mod invoke;
-mod known_hosts;
-mod link;
 pub mod paired_hosts;
-mod pairing;
 mod peer_trust;
 mod roles;
 mod service;
-mod storage;
 mod transport;
-mod trust;
+
+// Identity, trust, pairing and the connecting side of the transport are
+// shared with every other user of remote access.
+use bmux_remote_transport::{audit, identity, known_hosts, link, pairing, storage, trust};
 
 pub use cli::kiosk::KioskAttachPort;
 

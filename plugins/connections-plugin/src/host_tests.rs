@@ -166,10 +166,10 @@ async fn echo_once(
     manager: &ConnectionManager,
     fixture: &mut Fixture,
 ) -> Arc<StreamAdmissionBinding> {
-    let (mut stream, path) = manager
-        .open_stream(&route(fixture), Duration::from_secs(10))
-        .await
-        .unwrap();
+    let (mut stream, path) =
+        crate::transport::open_stream(manager, &route(fixture), Duration::from_secs(10))
+            .await
+            .unwrap();
     assert_eq!(path, "direct");
     let envelope = bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, b"ping".to_vec());
     stream.send_envelope(&envelope).await.unwrap();
@@ -394,8 +394,7 @@ async fn a_changed_host_key_is_reported_as_such() {
     let manager = device();
     let mut wrong = route(&fixture);
     wrong.host_key = iroh::SecretKey::generate().public();
-    let error = manager
-        .open_stream(&wrong, Duration::from_secs(5))
+    let error = crate::transport::open_stream(&manager, &wrong, Duration::from_secs(5))
         .await
         .unwrap_err();
     let explained = crate::connector::explain("desk", error).to_string();
@@ -438,10 +437,10 @@ async fn open_and_send(
     manager: &ConnectionManager,
     fixture: &Fixture,
 ) -> bmux_ipc::transport::ErasedIpcStream {
-    let (mut stream, _) = manager
-        .open_stream(&route(fixture), Duration::from_secs(10))
-        .await
-        .unwrap();
+    let (mut stream, _) =
+        crate::transport::open_stream(manager, &route(fixture), Duration::from_secs(10))
+            .await
+            .unwrap();
     let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
     stream.send_envelope(&envelope).await.unwrap();
     stream
@@ -469,10 +468,10 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         );
     }
     let waiting = tokio::time::timeout(Duration::from_secs(1), async {
-        let (mut stream, _) = first
-            .open_stream(&route(&fixture), Duration::from_secs(10))
-            .await
-            .unwrap();
+        let (mut stream, _) =
+            crate::transport::open_stream(&first, &route(&fixture), Duration::from_secs(10))
+                .await
+                .unwrap();
         let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
         stream.send_envelope(&envelope).await
     })
@@ -554,10 +553,10 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
         .await
         .unwrap();
     for manager in [&first, &second] {
-        let error = manager
-            .open_stream(&route(&fixture), Duration::from_secs(10))
-            .await
-            .unwrap_err();
+        let error =
+            crate::transport::open_stream(manager, &route(&fixture), Duration::from_secs(10))
+                .await
+                .unwrap_err();
         let refused = error
             .chain()
             .find_map(|cause| cause.downcast_ref::<crate::transport::manager::Refused>())
@@ -573,8 +572,7 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
 async fn an_unpaired_device_is_refused_on_session_v2() {
     let fixture = hosting();
     let manager = device();
-    let error = manager
-        .open_stream(&route(&fixture), Duration::from_secs(10))
+    let error = crate::transport::open_stream(&manager, &route(&fixture), Duration::from_secs(10))
         .await
         .unwrap_err();
     let refused = error

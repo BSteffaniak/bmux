@@ -2,6 +2,8 @@
 use bmux_error::{Result, bail};
 use serde::Deserialize;
 
+pub use bmux_remote_transport::relay::RelayPolicy;
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
@@ -32,38 +34,6 @@ impl Default for RemoteSettings {
             external_addrs: Vec::new(),
             auto_start: false,
         }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum RelayPolicy {
-    #[default]
-    Default,
-    Disabled,
-    Custom {
-        urls: Vec<String>,
-    },
-}
-
-impl RelayPolicy {
-    pub(crate) fn apply(
-        &self,
-        builder: iroh::endpoint::Builder,
-    ) -> Result<iroh::endpoint::Builder> {
-        Ok(match self {
-            Self::Default => builder,
-            Self::Disabled => builder.clear_address_lookup().clear_relay_transports(),
-            Self::Custom { urls } => {
-                let urls = urls
-                    .iter()
-                    .map(|url| url.parse())
-                    .collect::<Result<Vec<iroh::RelayUrl>, _>>()?;
-                builder
-                    .clear_address_lookup()
-                    .relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(urls)))
-            }
-        })
     }
 }
 

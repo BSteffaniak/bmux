@@ -64,22 +64,36 @@ impl std::fmt::Debug for HostKey {
 }
 
 impl HostKey {
+    /// Load this machine's host key, creating it on first use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `state_dir/connections` can't be opened as an owner-only
+    /// directory, or when the key record can't be read or written, is
+    /// malformed, or has the wrong version, purpose or public key.
     pub fn load_or_create(state_dir: &Path) -> Result<Self> {
         let root = storage::connections_dir(state_dir)?;
         let directory = PrivateDirectory::open(&root)?;
         load_or_create(&directory, "host.key", HOST_PURPOSE).map(Self)
     }
 
+    #[must_use]
     pub const fn secret(&self) -> &iroh::SecretKey {
         &self.0
     }
 
+    #[must_use]
     pub fn public(&self) -> iroh::PublicKey {
         self.0.public()
     }
 
     /// This machine's host public key, without creating a host key when it
     /// has none (a machine that never hosted is no saved host's target).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connections directory can't be opened or read, or the
+    /// key record there is malformed or isn't a host key.
     pub fn existing_public(state_dir: &Path) -> Result<Option<iroh::PublicKey>> {
         let root = storage::connections_dir(state_dir)?;
         let directory = PrivateDirectory::open(&root)?;
@@ -106,7 +120,12 @@ pub struct HostLock {
 }
 
 impl HostLock {
-    /// Fails when another runtime of this user already hosts.
+    /// Take the host lock in `state_dir/connections`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another runtime of this user already hosts, or when
+    /// `state_dir/connections` or its lock file can't be opened as owner-only.
     pub fn acquire(state_dir: &Path) -> Result<Self> {
         let root = storage::connections_dir(state_dir)?;
         let directory = PrivateDirectory::open(&root)?;
@@ -128,6 +147,14 @@ impl std::fmt::Debug for DeviceKey {
 }
 
 impl DeviceKey {
+    /// Load the device key of client `profile`, creating it on first use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `profile` isn't a valid file name component, when
+    /// `state_dir/connections/devices` can't be opened as an owner-only
+    /// directory, or when the key record can't be read or written, is
+    /// malformed, or has the wrong version, purpose or public key.
     pub fn load_or_create(state_dir: &Path, profile: &str) -> Result<Self> {
         if !storage::valid_component(profile) {
             bail!("invalid client profile name");
@@ -136,10 +163,12 @@ impl DeviceKey {
         load_or_create(&directory, &format!("{profile}.key"), DEVICE_PURPOSE).map(Self)
     }
 
+    #[must_use]
     pub const fn secret(&self) -> &iroh::SecretKey {
         &self.0
     }
 
+    #[must_use]
     pub fn public(&self) -> iroh::PublicKey {
         self.0.public()
     }

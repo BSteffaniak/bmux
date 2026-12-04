@@ -67,6 +67,7 @@ pub struct TrustStore {
     events: tokio::sync::broadcast::Sender<TrustChange>,
 }
 
+#[must_use]
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -75,6 +76,12 @@ pub fn now_secs() -> u64 {
 
 impl TrustStore {
     /// Open `directory/trust.redb`. The directory must be owner-only.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database file can't be created (or is a link, on Unix)
+    /// or opened, its tables can't be created or read, or it holds a malformed
+    /// device record or one stored under another key.
     pub fn open(directory: &Path) -> Result<Self> {
         let path = directory.join("trust.redb");
         #[cfg(unix)]
@@ -172,6 +179,10 @@ impl TrustStore {
     }
 
     /// Resolve a device by exact name, principal, or a unique key prefix (>= 8 chars).
+    ///
+    /// # Errors
+    ///
+    /// Fails when no device matches `selector`, or when several do.
     pub fn find(&self, selector: &str) -> Result<Device> {
         let devices = self.list();
         let named: Vec<_> = devices
@@ -200,11 +211,20 @@ impl TrustStore {
     }
 
     /// Step 1 of approval: write the device `pending` with a fresh principal.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `key` is already an active device, another device that isn't
+    /// revoked is named `name`, or the database write fails.
     pub fn stage_pending(&self, key: &str, name: &str, role: Role) -> Result<Device> {
         self.stage_pending_as(key, name, role, Uuid::new_v4())
     }
 
     /// Step 1 of approval with a principal the caller chose.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stage_pending`].
     pub fn stage_pending_as(
         &self,
         key: &str,
@@ -238,6 +258,11 @@ impl TrustStore {
     }
 
     /// Step 3 of approval: the grant is committed, so the device becomes usable.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `key` isn't a known device, isn't pending, or the database
+    /// write fails.
     pub fn activate(&self, key: &str) -> Result<Device> {
         let mut device = self.get(key).context("pending device disappeared")?;
         if device.state != DeviceState::Pending {
@@ -254,6 +279,10 @@ impl TrustStore {
     }
 
     /// Drop a pending device whose approval did not complete.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database write fails.
     pub fn discard_pending(&self, key: &str) -> Result<()> {
         if self
             .get(key)
@@ -265,6 +294,10 @@ impl TrustStore {
     }
 
     /// Revoke: the device can no longer connect and live connections close.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `key` isn't a known device or the database write fails.
     pub fn revoke(&self, key: &str) -> Result<Device> {
         let mut device = self.get(key).context("unknown device")?;
         device.state = DeviceState::Revoked;
@@ -277,6 +310,11 @@ impl TrustStore {
     }
 
     /// Record a committed role change and publish it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `key` isn't a known device, isn't active, or the database
+    /// write fails.
     pub fn set_role(&self, key: &str, role: Role) -> Result<Device> {
         let mut device = self.get(key).context("unknown device")?;
         if device.state != DeviceState::Active {
@@ -325,6 +363,10 @@ impl TrustStore {
 
     /// The newest `limit` audit events, oldest first. Unreadable entries
     /// are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the audit table can't be read.
     pub fn audit(&self, limit: usize) -> Result<Vec<crate::audit::Event>> {
         let read = self.database.begin_read()?;
         let table = read.open_table(AUDIT)?;
@@ -341,6 +383,11 @@ impl TrustStore {
 
     /// Finish approvals interrupted between their steps: a pending device whose
     /// grant exists becomes active; one without a grant is removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `grant_exists` fails or a device can't be activated or
+    /// removed.
     pub fn recover(&self, grant_exists: impl Fn(Uuid) -> Result<bool>) -> Result<()> {
         let pending: Vec<_> = self
             .list()

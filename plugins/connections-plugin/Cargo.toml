@@ -13,27 +13,28 @@ version     = { workspace = true }
 [dependencies]
 # Tokio's runtime (switchy_async's Tokio backend), which this crate's Tokio-based libraries
 # need; it takes precedence over the native runtime in any build that links this crate.
-bmux_toml = { workspace = true }
-switchy_async = { workspace = true, features = ["tokio"] }
-bmux_error = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_admin = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
+bmux_error = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_permissions_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_remote_transport = { workspace = true }
+bmux_toml = { workspace = true }
 clap = { workspace = true, features = ["derive", "std", "help", "usage"] }
-switchy_random = { workspace = true }
 iroh = { workspace = true, features = ["unstable-net-report"] }
 libc = { workspace = true }
 qrcode = { workspace = true }
-redb = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = ["tokio"] }
 switchy_digest = { workspace = true }
+switchy_log = { workspace = true }
+switchy_uuid = { workspace = true, features = ["native"] }
 tokio = { workspace = true, features = [
     "io-util",
     "macros",
@@ -43,9 +44,7 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-switchy_log = { workspace = true }
 url = { workspace = true, features = ["std"] }
-switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -59,24 +58,19 @@ fail-on-warnings = [
     "bmux_ipc/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_remote_transport/fail-on-warnings",
 ]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
+    # The terminal echo guard for hidden pairing-link input.
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Storage_FileSystem",
     "Win32_System_Console",
-    "Win32_System_IO",
-    "Win32_System_Memory",
-    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
-proptest = { workspace = true }
 switchy_fs = { workspace = true, features = ["std"] }
-tokio    = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio      = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [package.metadata.cargo-machete]
 # switchy_async is linked only to select its Tokio backend (see [dependencies]).

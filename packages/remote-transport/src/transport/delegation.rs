@@ -30,10 +30,12 @@ const LENGTH: usize = 1 + 32 + 64;
 pub const ACCEPTED: u8 = 1;
 /// How long the device waits to be admitted.
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the host waits for the delegation. A device sends it as soon as the
-/// handshake completes, so it arrives within a round trip or two; the wait holds
-/// one of the host's few handshake slots, so a peer that completes the QUIC
-/// handshake and then sends nothing is dropped soon.
+/// How long the host waits for the delegation.
+///
+/// A device sends it as soon as the handshake completes, so it arrives within a
+/// round trip or two; the wait holds one of the host's few handshake slots, so
+/// a peer that completes the QUIC handshake and then sends nothing is dropped
+/// soon.
 pub const RECEIVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The device key vouching for one connection's endpoint key, to one host.

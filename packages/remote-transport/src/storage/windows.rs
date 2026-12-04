@@ -201,7 +201,15 @@ pub struct PrivateDirectory {
     handle: File,
 }
 impl PrivateDirectory {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    /// Open `path` as an owner-only directory, creating its last component
+    /// when missing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `path` isn't an absolute path on a filesystem volume, when a
+    /// component is missing, can't be opened or is a reparse point, or when the
+    /// directory isn't owned by the current user with a private DACL.
+    pub fn open(path: &Path) -> Result<Self> {
         let mut components = path.components();
         let Some(Component::Prefix(prefix)) = components.next() else {
             bail!("absolute Windows storage root required");

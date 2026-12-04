@@ -69,6 +69,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    #[must_use]
     pub const fn describe(self) -> &'static str {
         match self {
             Self::Rejected => "the host owner rejected this device",
@@ -89,6 +90,7 @@ const fn role_byte(role: Role) -> u8 {
 }
 
 /// Binds the host key, device key, secret, requested role and protocol version.
+#[must_use]
 pub fn transcript(
     host_key: &iroh::PublicKey,
     device_key: &iroh::PublicKey,
@@ -113,11 +115,13 @@ fn keyed(label: &[u8], secret: &Secret, transcript: &[u8; 32]) -> [u8; 32] {
     hash.finalize()
 }
 
+#[must_use]
 pub fn proof(secret: &Secret, transcript: &[u8; 32]) -> [u8; 32] {
     keyed(b"bmux/pair/1 proof\0", secret, transcript)
 }
 
 /// `xxxx-xxxx-xxxx-xxxx` (lowercase hex), shown on both devices.
+#[must_use]
 pub fn phrase(secret: &Secret, transcript: &[u8; 32]) -> String {
     let digest = keyed(b"bmux/pair/1 phrase\0", secret, transcript);
     digest[..8]
@@ -127,6 +131,7 @@ pub fn phrase(secret: &Secret, transcript: &[u8; 32]) -> String {
         .join("-")
 }
 
+#[must_use]
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut out, byte| {
@@ -136,6 +141,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Constant-time comparison of a presented hex proof with the expected one.
+#[must_use]
 pub fn proof_matches(presented: &str, expected: &[u8; 32]) -> bool {
     let expected = hex(expected);
     presented.len() == expected.len()
@@ -147,6 +153,7 @@ pub fn proof_matches(presented: &str, expected: &[u8; 32]) -> bool {
 }
 
 /// Untrusted labels: printable, bounded, no control characters.
+#[must_use]
 pub fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -161,6 +168,12 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
+/// Write `value` as one length-prefixed JSON frame.
+///
+/// # Errors
+///
+/// Fails when `value` can't be serialized, is larger than [`MAX_FRAME`]
+/// bytes, or the writer fails.
 pub async fn write_frame<T: Serialize + Sync>(
     writer: &mut (impl AsyncWrite + Unpin),
     value: &T,
@@ -174,6 +187,11 @@ pub async fn write_frame<T: Serialize + Sync>(
 }
 
 /// Read one frame of at most [`MAX_FRAME`] bytes. Decoder errors carry no input.
+///
+/// # Errors
+///
+/// Fails when the reader fails or ends early, the length prefix is larger
+/// than [`MAX_FRAME`], or the frame isn't valid JSON for `T`.
 pub async fn read_frame<T: for<'de> Deserialize<'de>>(
     reader: &mut (impl AsyncRead + Unpin),
 ) -> Result<T> {

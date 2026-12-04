@@ -20,6 +20,11 @@ pub use windows::PrivateDirectory;
 pub const RECORD_LIMIT: u64 = 1_048_576;
 
 /// `state_dir/connections`, created owner-only.
+///
+/// # Errors
+///
+/// Fails when `state_dir` is not absolute, can't be created or resolved, or
+/// when `connections` can't be created or isn't an owner-only directory.
 pub fn connections_dir(state_dir: &Path) -> Result<PathBuf> {
     if !state_dir.is_absolute() {
         bail!("connections storage requires an absolute state directory");
@@ -34,6 +39,11 @@ pub fn connections_dir(state_dir: &Path) -> Result<PathBuf> {
 }
 
 /// Open (creating) the private subdirectory `name` of `state_dir/connections`.
+///
+/// # Errors
+///
+/// Fails when `state_dir/connections` or `name` inside it can't be created or
+/// isn't an owner-only directory.
 pub fn private_subdirectory(state_dir: &Path, name: &str) -> Result<(PathBuf, PrivateDirectory)> {
     let path = connections_dir(state_dir)?.join(name);
     let directory = PrivateDirectory::open(&path)?;
@@ -41,6 +51,7 @@ pub fn private_subdirectory(state_dir: &Path, name: &str) -> Result<(PathBuf, Pr
 }
 
 /// A profile, alias or device name usable as one file name component.
+#[must_use]
 pub fn valid_component(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -59,6 +70,10 @@ pub struct RecordStore {
 
 impl RecordStore {
     /// `record` in an already opened private directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `record` contains a NUL byte.
     pub fn new(directory: PrivateDirectory, record: &str) -> Result<Self> {
         Ok(Self {
             directory,
@@ -68,11 +83,22 @@ impl RecordStore {
     }
 
     /// Read the record without taking the lock (atomic replace keeps it whole).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the record can't be opened or read, isn't owner-only, or is
+    /// larger than [`RECORD_LIMIT`].
     pub fn read(&self) -> Result<Option<Vec<u8>>> {
         self.directory.read_record(&self.record, RECORD_LIMIT)
     }
 
     /// Serialized read/modify/write. A record set to `None` is removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the lock can't be taken, the record can't be read, `f` fails,
+    /// the new value is larger than [`RECORD_LIMIT`], or the record can't be
+    /// replaced or removed.
     pub fn transaction<T>(&self, f: impl FnOnce(&mut Option<Vec<u8>>) -> Result<T>) -> Result<T> {
         let _lock = self.directory.lock(&self.lock)?;
         let original = self.directory.read_record(&self.record, RECORD_LIMIT)?;
@@ -101,6 +127,13 @@ pub struct HeldLock {
 }
 
 /// Take `name` in `directory` without waiting.
+///
+/// Returns `None` when another holder has the lock.
+///
+/// # Errors
+///
+/// Fails when the lock file can't be created or opened, isn't owner-only, or
+/// the lock attempt fails for a reason other than being held.
 pub fn try_lock(directory: &PrivateDirectory, name: &CStr) -> Result<Option<HeldLock>> {
     Ok(directory
         .try_lock(name)?

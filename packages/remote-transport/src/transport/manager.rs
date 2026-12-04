@@ -1,6 +1,8 @@
-//! Connection manager for the connecting side: one Iroh endpoint per process
-//! (per device key) and one QUIC connection per host, shared by every client in
-//! the process. Each `BmuxClient` is one bidirectional stream on it.
+//! Connection manager for the connecting side.
+//!
+//! One Iroh endpoint per process (per device key) and one QUIC connection per
+//! host, shared by every client in the process. Each `BmuxClient` is one
+//! bidirectional stream on it.
 //!
 //! The endpoint's key is the process's own, never the device key: a relay
 //! serves one connection per endpoint id, so processes sharing one (two
@@ -13,8 +15,8 @@
 //! endpoint lives for the process, so it must only be used from the process's
 //! host runtime: every plugin entry, and the CLI attach that dials through the
 //! saved-host connector, runs there.
-use super::{SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, erased, path_of};
-use crate::config::RelayPolicy;
+use super::{SESSION_ALPN, SESSION_V2_ALPN, close, delegation, endpoint_addr, path_of};
+use crate::relay::RelayPolicy;
 use bmux_error::{Context, Result};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -108,6 +110,7 @@ impl std::fmt::Debug for ConnectionManager {
 
 /// Whether a dial failed because the host offers none of the ALPNs dialed (a
 /// host from before `bmux/session/2`): TLS's `no_application_protocol`.
+#[must_use]
 pub fn unsupported_protocol(error: &bmux_error::Error) -> bool {
     const NO_APPLICATION_PROTOCOL: u8 = 120;
     error.chain().any(|cause| {
@@ -147,9 +150,10 @@ impl ConnectionManager {
         }))
     }
 
-    /// A manager of its own for `secret`, as another process of the same
-    /// device has.
-    #[cfg(test)]
+    /// A manager of its own for `secret`, not shared with the rest of the
+    /// process: its connections are separate from [`Self::shared`]'s, as
+    /// another process of the same device would have.
+    #[must_use]
     pub fn separate_process(secret: &iroh::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         Arc::new(Self {
             device: secret.clone(),
@@ -163,12 +167,22 @@ impl ConnectionManager {
     }
 
     /// This process's endpoint (its own key), bound on first use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a custom relay URL doesn't parse or the endpoint can't be
+    /// bound (a taken `bind_addr` port falls back to any port on its IP).
     pub async fn endpoint(&self) -> Result<iroh::Endpoint> {
         Self::bind_once(&self.endpoint, &self.session, &self.transport).await
     }
 
     /// The endpoint whose key is the device key (pairing, and hosts without
     /// `bmux/session/2`), bound on first use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a custom relay URL doesn't parse or the endpoint can't be
+    /// bound (a taken `bind_addr` port falls back to any port on its IP).
     pub async fn device_endpoint(&self) -> Result<iroh::Endpoint> {
         Self::bind_once(&self.device_endpoint, &self.device, &self.transport).await
     }
@@ -206,6 +220,11 @@ impl ConnectionManager {
 
     /// Dial `route` on `alpn` as the device itself, without caching (pairing
     /// uses this: the host pairs the key it reads from the connection).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the device endpoint can't be bound, the route's relay URL
+    /// is invalid, or the host can't be reached within `timeout`.
     pub async fn dial(
         &self,
         route: &HostRoute,
@@ -292,6 +311,12 @@ impl ConnectionManager {
     }
 
     /// The shared session connection to `route`, dialing when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when an endpoint can't be bound, the route's relay URL is
+    /// invalid, the host can't be reached within `timeout`, or the host
+    /// doesn't admit this device.
     pub async fn connection(
         &self,
         route: &HostRoute,
@@ -312,16 +337,26 @@ impl ConnectionManager {
     }
 
     /// One new bidirectional stream to `route`, plus the path in use.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection to the host can be made (see
+    /// [`Self::connection`]), when the host refused this device, or when a
+    /// stream can't be opened even on a freshly dialed connection.
     pub async fn open_stream(
         &self,
         route: &HostRoute,
         timeout: Duration,
-    ) -> Result<(bmux_ipc::transport::ErasedIpcStream, &'static str)> {
+    ) -> Result<(
+        iroh::endpoint::SendStream,
+        iroh::endpoint::RecvStream,
+        &'static str,
+    )> {
         for attempt in 0..2 {
             let connection = self.connection(route, timeout).await?;
             let path = path_of(&connection).0;
             match connection.open_bi().await {
-                Ok((send, recv)) => return Ok((erased(send, recv), path)),
+                Ok((send, recv)) => return Ok((send, recv, path)),
                 Err(error) => {
                     if let Some(refused) = refused(&connection) {
                         return Err(refused.into());
@@ -352,7 +387,6 @@ impl ConnectionManager {
     }
 
     /// Number of live cached connections.
-    #[cfg(test)]
     pub async fn live_connections(&self) -> usize {
         self.connections
             .lock()
@@ -364,6 +398,7 @@ impl ConnectionManager {
 }
 
 /// A host's refusal, from the application close code, as a user message.
+#[must_use]
 pub fn refusal(connection: &iroh::endpoint::Connection) -> Option<String> {
     let iroh::endpoint::ConnectionError::ApplicationClosed(close) = connection.close_reason()?
     else {
@@ -417,6 +452,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 /// The host's refusal, if `connection` was closed with one.
+#[must_use]
 pub fn refused(connection: &iroh::endpoint::Connection) -> Option<Refused> {
     let message = refusal(connection)?;
     let iroh::endpoint::ConnectionError::ApplicationClosed(close) = connection.close_reason()?

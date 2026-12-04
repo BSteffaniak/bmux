@@ -19,6 +19,11 @@ impl std::fmt::Debug for Secret {
 }
 
 impl Secret {
+    /// A fresh secret from the operating system's secure randomness.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the operating system can't supply secure randomness.
     pub fn generate() -> Result<Self> {
         let mut bytes = [0; 32];
         switchy_random::os_fill_bytes(&mut bytes)
@@ -85,6 +90,11 @@ fn base32_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 impl PairingLink {
+    /// The link as text. Only the first eight direct addresses are included.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the relay URL is longer than 255 bytes.
     pub fn encode(&self) -> Result<String> {
         let mut bytes = vec![VERSION];
         bytes.extend_from_slice(self.host_key.as_bytes());
@@ -113,6 +123,13 @@ impl PairingLink {
     }
 
     /// Parse a pasted link. Errors never echo the input.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the text is longer than 1024 bytes, lacks the
+    /// `bmux-pair:` prefix, isn't valid base32, fails its checksum, has an
+    /// unsupported version, or holds an invalid host key, relay URL or
+    /// address list.
     pub fn decode(text: &str) -> Result<Self> {
         let text = text.trim();
         ensure!(text.len() <= MAX_LINK, "pairing link is too long");

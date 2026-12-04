@@ -1,6 +1,8 @@
-//! Client known-hosts store: alias -> pinned host key, address hints and the
-//! principal this device acts as on that host. One owner-only record per
-//! client profile at `state_dir/connections/known-hosts/<profile>.json`.
+//! Client known-hosts store.
+//!
+//! Alias -> pinned host key, address hints and the principal this device acts
+//! as on that host. One owner-only record per client profile at
+//! `state_dir/connections/known-hosts/<profile>.json`.
 use crate::storage::{self, RecordStore};
 use crate::trust::Role;
 use bmux_error::{Context, Result, bail, ensure};
@@ -41,6 +43,12 @@ pub struct KnownHosts {
     store: RecordStore,
 }
 
+/// Check that `alias` can name a saved host.
+///
+/// # Errors
+///
+/// Fails when `alias` isn't 1-64 letters, digits, `-` or `_`, or starts with
+/// `-`.
 pub fn valid_alias(alias: &str) -> Result<()> {
     ensure!(
         storage::valid_component(alias),
@@ -50,6 +58,13 @@ pub fn valid_alias(alias: &str) -> Result<()> {
 }
 
 impl KnownHosts {
+    /// The known-hosts store of client `profile`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `profile` isn't a valid file name component, or when
+    /// `state_dir/connections/known-hosts` can't be opened as an owner-only
+    /// directory.
     pub fn open(state_dir: &Path, profile: &str) -> Result<Self> {
         ensure!(
             storage::valid_component(profile),
@@ -86,16 +101,34 @@ impl KnownHosts {
         })
     }
 
+    /// Every saved host by alias.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or holds a malformed or unsupported
+    /// record.
     pub fn list(&self) -> Result<BTreeMap<String, KnownHost>> {
         Ok(Self::decode(self.store.read()?.as_deref())?.hosts)
     }
 
+    /// The host saved as `alias`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or holds a malformed or unsupported
+    /// record.
     pub fn get(&self, alias: &str) -> Result<Option<KnownHost>> {
         Ok(self.list()?.remove(alias))
     }
 
     /// Save a newly paired host. An alias already pinned to a different host
     /// key is never overwritten silently.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `alias` is invalid, when `alias` is already saved with a
+    /// different host key, or when the store can't be locked, read or written,
+    /// or holds a malformed or unsupported record.
     pub fn insert(&self, alias: &str, host: KnownHost) -> Result<()> {
         valid_alias(alias)?;
         self.update(|hosts| {
@@ -112,6 +145,12 @@ impl KnownHosts {
     }
 
     /// Refresh address hints and the last path after a successful connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no host is saved as `alias`, when its pinned key isn't
+    /// `host_key`, or when the store can't be locked, read or written, or
+    /// holds a malformed or unsupported record.
     pub fn record_connection(&self, alias: &str, host_key: &str, path: &str) -> Result<()> {
         self.update(|hosts| {
             let host = hosts.get_mut(alias).context("unknown saved host")?;
@@ -121,6 +160,13 @@ impl KnownHosts {
         })
     }
 
+    /// Save the host named `old` as `new` instead.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `new` is invalid or already taken, when no host is saved as
+    /// `old`, or when the store can't be locked, read or written, or holds a
+    /// malformed or unsupported record.
     pub fn rename(&self, old: &str, new: &str) -> Result<()> {
         valid_alias(new)?;
         self.update(|hosts| {
@@ -136,6 +182,12 @@ impl KnownHosts {
         })
     }
 
+    /// Remove the host saved as `alias` and return it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no host is saved as `alias`, or when the store can't be
+    /// locked, read or written, or holds a malformed or unsupported record.
     pub fn forget(&self, alias: &str) -> Result<KnownHost> {
         self.update(|hosts| {
             hosts
@@ -146,6 +198,7 @@ impl KnownHosts {
 }
 
 /// The error for a host that answered with a key other than the pinned one.
+#[must_use]
 pub fn host_key_changed(alias: &str) -> bmux_error::Error {
     bmux_error::err!(
         "the host saved as '{alias}' now presents a different host key. This happens when the host's key was reset, or when something else answers at its address. If the host was reset on purpose, run `bmux remote forget {alias}` and pair again with `bmux connect --pair`"
