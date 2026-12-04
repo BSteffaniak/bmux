@@ -10,10 +10,12 @@
 //! and the process tree, once; [`Snapshot::under`] then answers for any
 //! number of roots (one per pane) without reading the system again.
 //!
-//! Reading is synchronous and touches every process (`/proc` on Linux,
-//! `libproc` on macOS, the IP helper on Windows), so callers run it off
-//! their async workers and rescan when something changes (a pane started a
-//! job) rather than in a tight loop.
+//! [`Snapshot::read_trees`] reads only the given trees: on macOS (`libproc`)
+//! and Linux (`/proc`) it walks each tree from its root and lists just those
+//! processes' sockets, so its cost follows the panes, not the machine.
+//! Elsewhere it reads everything, as [`Snapshot::read`] always does. Both are
+//! synchronous, so callers run them off their async workers, when something
+//! happened (a command started in a pane) rather than on a timer.
 //!
 //! A server that listens on both `0.0.0.0:3000` and `[::]:3000` is one
 //! [`Found`] port: the IPv4 address wins, since every client can reach it.
@@ -21,6 +23,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// The most processes [`Snapshot::read_trees`] follows, so a fork bomb in a
+/// pane cannot make one lookup unbounded.
+pub const MAX_TREE_PROCESSES: usize = 4096;
 
 /// A listening TCP socket and the process that owns it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -103,17 +114,11 @@ impl Snapshot {
             .processes()
             .iter()
             .map(|(pid, process)| {
-                let command = process
-                    .cmd()
-                    .iter()
-                    .map(|part| part.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" ");
                 (
                     pid.as_u32(),
                     Process {
                         parent: process.parent().map(sysinfo::Pid::as_u32),
-                        command: (!command.is_empty()).then_some(command),
+                        command: command_line(process),
                         directory: process.cwd().map(std::path::Path::to_path_buf),
                     },
                 )
@@ -123,6 +128,89 @@ impl Snapshot {
             listening,
             processes,
         })
+    }
+
+    /// Read the trees rooted at `roots`: their processes and the listening
+    /// TCP sockets those hold, with each process's command line and working
+    /// directory. At most [`MAX_TREE_PROCESSES`] processes are followed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the process table can't be read; on systems without a
+    /// per-process lookup, also when the socket table can't be.
+    pub fn read_trees(roots: &[u32]) -> Result<Self, Error> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let mut parents: HashMap<u32, Option<u32>> = HashMap::new();
+            let mut pending: Vec<u32> = roots.to_vec();
+            for root in roots {
+                parents.insert(*root, None);
+            }
+            while let Some(pid) = pending.pop() {
+                if parents.len() >= MAX_TREE_PROCESSES {
+                    break;
+                }
+                #[cfg(target_os = "macos")]
+                let children = macos::children(pid);
+                #[cfg(target_os = "linux")]
+                let children = linux::children(pid);
+                for child in children {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = parents.entry(child) {
+                        entry.insert(Some(pid));
+                        pending.push(child);
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            let table = linux::listening_table();
+            let listening = parents
+                .keys()
+                .flat_map(|&pid| {
+                    #[cfg(target_os = "macos")]
+                    return macos::listening(pid);
+                    #[cfg(target_os = "linux")]
+                    return linux::listening(pid, &table);
+                })
+                .collect();
+            let pids: Vec<sysinfo::Pid> = parents
+                .keys()
+                .map(|&pid| sysinfo::Pid::from_u32(pid))
+                .collect();
+            let mut system =
+                sysinfo::System::new().map_err(|error| Error(format!("process table: {error}")))?;
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&pids),
+                true,
+                sysinfo::ProcessRefreshKind::nothing()
+                    .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
+                    .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+            );
+            let processes = parents
+                .into_iter()
+                .map(|(pid, parent)| {
+                    let process = system.process(sysinfo::Pid::from_u32(pid));
+                    (
+                        pid,
+                        Process {
+                            parent,
+                            command: process.and_then(command_line),
+                            directory: process
+                                .and_then(sysinfo::Process::cwd)
+                                .map(std::path::Path::to_path_buf),
+                        },
+                    )
+                })
+                .collect();
+            Ok(Self {
+                listening,
+                processes,
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = roots;
+            Self::read()
+        }
     }
 
     /// A snapshot of the given sockets and `(pid, parent, command)` processes,
@@ -196,6 +284,17 @@ impl Snapshot {
         }
         None
     }
+}
+
+/// A process's command line, its arguments joined by spaces.
+fn command_line(process: &sysinfo::Process) -> Option<String> {
+    let command = process
+        .cmd()
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!command.is_empty()).then_some(command)
 }
 
 /// Whether `candidate` is a better address than `kept` for the same port:
@@ -286,6 +385,52 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_read_finds_its_listeners_and_not_others() {
+        // A child listening on a port, under this test process.
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(30)"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        // A tree of its own beside this one: a childless process.
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let ours = std::process::id();
+        let both = Snapshot::read_trees(&[ours, other.id()]);
+        let alone = Snapshot::read_trees(&[other.id()]);
+        for process in [&mut child, &mut other] {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+        let found = both.unwrap().under(&[ours, other.id()]);
+        let theirs = found
+            .iter()
+            .find(|found| found.address.port() == port)
+            .unwrap_or_else(|| panic!("{port} not in {found:?}"));
+        assert_eq!(theirs.root, ours);
+        assert_eq!(theirs.pid, child.id());
+        assert!(
+            theirs
+                .command
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("python3")
+        );
+        assert_eq!(theirs.directory, std::env::current_dir().ok());
+        // The other tree sees none of it.
+        assert_eq!(alone.unwrap().under(&[ours, other.id()]), []);
+    }
+
+    #[test]
     fn this_machine_can_be_read_and_a_fresh_listener_found() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -297,7 +442,10 @@ mod tests {
                 .any(|found| found.address.port() == port && found.pid == std::process::id()),
             "{found:?}"
         );
-        let ours = found.iter().find(|found| found.address.port() == port).unwrap();
+        let ours = found
+            .iter()
+            .find(|found| found.address.port() == port)
+            .unwrap();
         assert_eq!(ours.directory, std::env::current_dir().ok());
     }
 }

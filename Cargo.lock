@@ -6022,6 +6022,7 @@ dependencies = [
 name = "bmux_ports_discovery"
 version = "0.0.1-alpha.4"
 dependencies = [
+ "libc",
  "listeners",
  "sysinfo 0.40.4",
 ]
