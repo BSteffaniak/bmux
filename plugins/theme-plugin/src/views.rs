@@ -42,6 +42,10 @@ pub struct ThemePlugin {
     /// Previews the kept instance's pickers left unrestored, restored at the
     /// latest when the instance is torn down.
     pending_restores: super::PendingRestores,
+    /// The activation's own host services (attributed to this plugin, with no
+    /// attachment), held for the activation's lifetime. Expiry of a preview
+    /// whose owner stopped renewing it restores through them.
+    activation_host: std::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
 }
 
 fn slot_mut<T>(
@@ -236,6 +240,11 @@ impl ThemePlugin {
         let Some(bus) = self.events() else {
             return;
         };
+        let activation_host = self
+            .activation_host
+            .read()
+            .ok()
+            .and_then(|host| host.clone());
         let sink = self.selected_sink();
         let mut events = bus
             .subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(
@@ -274,11 +283,13 @@ impl ThemePlugin {
                     for view in retired {
                         view.close();
                     }
-                    // Expired previews are not restored here: restoring acts on
-                    // the owner's personal decoration state, which only a call
-                    // the owner makes may do. The owner's next theme call
-                    // restores it (`enter_view`); a detached owner's view is
-                    // retired above.
+                    // A preview whose owner stopped renewing it (its
+                    // attachment is stuck) reverts here, without a call from
+                    // that owner; the owner's own calls still restore it first
+                    // when they come (`enter_view`).
+                    if let Some(host) = &activation_host {
+                        expire_unattended_previews(&views, host).await;
+                    }
                 }
             },
         )));
@@ -309,6 +320,7 @@ impl Plugin for ThemePlugin {
             settings: context.settings,
             connection: context.connection,
         });
+        *slot_mut(&self.activation_host)? = cx.host().ok();
         // The instance an attachment keeps (its frontend component, or the
         // one component a dynamic library exports) opens the picker with the
         // attachment's ports; other instances have none, and the picker then
@@ -679,6 +691,23 @@ fn retire_disconnected(
     retired
 }
 
+/// Restore every expired preview through the activation's own services: the
+/// decoration plugin lets the theme coordinator (and only it) restore the
+/// checkpoint it made for that preview's owner without a call from the owner.
+async fn expire_unattended_previews(
+    views: &Mutex<BTreeMap<String, Arc<View>>>,
+    host: &bmux_plugin_sdk::PluginHostServices,
+) {
+    let snapshot = match views.lock() {
+        Ok(registry) => registry.values().cloned().collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+    for view in snapshot {
+        let _operation = view.operation.lock().await;
+        view.expire_unattended(host).await;
+    }
+}
+
 /// The host wire sink published on an activation's registry view, if any.
 fn host_wire_sink(
     states: Option<&bmux_plugin::PluginStateRegistry>,
@@ -856,6 +885,37 @@ impl View {
         drop(state);
         self.publish().await;
         Ok(())
+    }
+
+    /// Restore an expired preview whose owner made no call: through the
+    /// activation's own services, naming the owner whose checkpoint the theme
+    /// made. A failed restoration leaves the view needing recovery, as a
+    /// failed call-based restore does.
+    async fn expire_unattended(&self, host: &bmux_plugin_sdk::PluginHostServices) {
+        let mut preview = self.state.preview.lock().await;
+        if preview
+            .as_ref()
+            .is_none_or(|preview| std::time::Instant::now() < preview.expires_at)
+        {
+            return;
+        }
+        let restored =
+            bmux_decoration_plugin_api::decoration_checkpoint_recovery::v1::Client::remote(
+                host.clone(),
+            )
+            .restore_view_script_state_for(self.owner)
+            .await;
+        if matches!(restored, Ok(Ok(()))) {
+            *preview = None;
+            drop(preview);
+            self.publish().await;
+        } else {
+            drop(preview);
+            self.state
+                .recovery_required
+                .store(true, std::sync::atomic::Ordering::Release);
+            switchy_log::warn!(?restored, "unattended preview expiry requires recovery");
+        }
     }
 
     /// Restore an expired preview through `host`, the services of a call the

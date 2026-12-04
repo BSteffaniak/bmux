@@ -597,3 +597,80 @@ fn an_expired_preview_restores_after_its_opening_call_returned() {
             .load(std::sync::atomic::Ordering::Acquire)
     );
 }
+
+/// A preview whose owner stopped renewing it (its attachment is stuck and
+/// makes no theme call) reverts on the server: the expiry restores the
+/// owner's checkpoint through the activation's own services, naming the
+/// owner, and clears the preview without leaving recovery debt.
+#[test]
+fn an_expired_preview_with_no_owner_call_is_restored() {
+    let preferences = Preferences::default();
+    let writes = Arc::new(Mutex::new(0));
+    let restored_for = Arc::new(Mutex::new(Vec::<switchy_uuid::Uuid>::new()));
+    let observed = Arc::clone(&restored_for);
+    let base = router(&preferences, &writes);
+    // Checked like every routed call: the request arrives decoded.
+    let recovery_router = crate::tests::checked_test_router(Arc::new(
+        #[allow(clippy::result_large_err)] // TestServiceRouter fixes this external error type.
+        move |_, _, _, _, _, _, payload| {
+            let request: bmux_decoration_plugin_api::decoration_checkpoint_recovery::client::RestoreViewScriptStateForRequest =
+                decode_service_message(&payload)?;
+            observed.lock().expect("restores").push(request.client_id);
+            encode_service_message(&Ok::<(), String>(()))
+        },
+    ));
+    let _router = install_test_service_router(Arc::new(
+        #[allow(clippy::result_large_err)] // TestServiceRouter fixes this external error type.
+        move |plugin, caller, capability, kind, interface, operation, payload| {
+            if operation == "restore-view-script-state-for" {
+                return recovery_router(
+                    plugin, caller, capability, kind, interface, operation, payload,
+                );
+            }
+            base(
+                plugin, caller, capability, kind, interface, operation, payload,
+            )
+        },
+    ));
+    let plugin = ThemePlugin::default();
+    let a = context(1);
+    let revision = current(&plugin, &a).revision;
+    let token: Result<u64, String> = invoke(
+        &plugin,
+        &a,
+        "theme-control-v1",
+        "begin-preview",
+        &control_contract::theme_control_v1::client::BeginPreviewRequest {
+            expected_revision: revision,
+        },
+    );
+    token.expect("preview begins");
+    let view = plugin.view(&host(&a)).expect("view");
+    // Not yet expired: nothing to restore.
+    let activation = crate::tests::routed_services(None);
+    block(expire_unattended_previews(&plugin.views, &activation));
+    assert!(restored_for.lock().expect("restores").is_empty());
+    block(async {
+        view.state
+            .preview
+            .lock()
+            .await
+            .as_mut()
+            .expect("active preview")
+            .expires_at = std::time::Instant::now();
+    });
+
+    block(expire_unattended_previews(&plugin.views, &activation));
+
+    assert_eq!(
+        &*restored_for.lock().expect("restores"),
+        &[a.caller_client_id.expect("owner")]
+    );
+    assert!(view.state.preview.try_lock().expect("preview").is_none());
+    assert!(
+        !view
+            .state
+            .recovery_required
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+}

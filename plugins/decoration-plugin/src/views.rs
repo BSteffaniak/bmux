@@ -27,6 +27,9 @@ struct Entry {
     retired: VecDeque<Uuid>,
     revision: u64,
     closed: bool,
+    /// The theme coordinator holds a checkpoint of this view (made through
+    /// `checkpoint-view-script-state`, not yet restored or discarded).
+    theme_checkpoint: bool,
 }
 
 impl Entry {
@@ -309,6 +312,7 @@ impl ViewRegistry {
                     retired: VecDeque::new(),
                     revision: 0,
                     closed: false,
+                    theme_checkpoint: false,
                 })),
             );
         }
@@ -422,7 +426,7 @@ impl ViewRegistry {
         let caller = Self::authenticated(caller)?;
         Self::require_checkpoint_owner(caller_plugin)?;
         self.with_view(caller, shared, |entry| {
-            send_engine_command_blocking(&entry.state, |reply| match operation {
+            let result = send_engine_command_blocking(&entry.state, |reply| match operation {
                 ViewCheckpoint::Checkpoint => DecorationEngineCommand::ScriptCheckpoint {
                     restore: false,
                     reply,
@@ -435,8 +439,71 @@ impl ViewRegistry {
                     DecorationEngineCommand::DiscardScriptCheckpoint { reply }
                 }
             })
-            .unwrap_or_else(|| Err("view engine unavailable".into()))
+            .unwrap_or_else(|| Err("view engine unavailable".into()));
+            match operation {
+                ViewCheckpoint::Checkpoint if result.is_ok() => entry.theme_checkpoint = true,
+                ViewCheckpoint::Restore | ViewCheckpoint::Discard if result.is_ok() => {
+                    entry.theme_checkpoint = false;
+                }
+                _ => {}
+            }
+            result
         })
+    }
+
+    /// `restore-view-script-state-for`: restore `client`'s personal view
+    /// checkpoint without a call from that client.
+    ///
+    /// Only the theme coordinator may, and only while a checkpoint it made
+    /// for that client exists (an expired preview lease whose attachment
+    /// stopped renewing it). Refused for any other caller, for a client
+    /// without a view, and for a view without a theme-made checkpoint. The
+    /// view is never created here.
+    pub(super) fn restore_for_client(
+        &self,
+        caller_plugin: Option<&str>,
+        client: Uuid,
+        shared: &SharedState,
+    ) -> Result<Result<(), String>, String> {
+        Self::require_checkpoint_owner(caller_plugin)?;
+        let client = Self::authenticated(Some(client))?;
+        let entry = self
+            .entries
+            .lock()
+            .map_err(|_| "view registry poisoned".to_string())?
+            .get(&client)
+            .cloned()
+            .ok_or_else(|| "client has no view checkpoint".to_string())?;
+        let mut entry = entry
+            .lock()
+            .map_err(|_| "view operation lock poisoned".to_string())?;
+        if entry.closed {
+            return Err("view disconnected".into());
+        }
+        if !entry.theme_checkpoint {
+            return Err("client has no theme checkpoint".into());
+        }
+        let overrides = shared.read_model(|model| model.panes.clone());
+        if entry.state.read_model(|model| model.panes != overrides) {
+            send_engine_command_blocking(&entry.state, |reply| {
+                DecorationEngineCommand::CopyOverrides {
+                    panes: overrides,
+                    reply,
+                }
+            })
+            .ok_or_else(|| "view engine unavailable".to_string())?;
+        }
+        let result = send_engine_command_blocking(&entry.state, |reply| {
+            DecorationEngineCommand::ScriptCheckpoint {
+                restore: true,
+                reply,
+            }
+        })
+        .unwrap_or_else(|| Err("view engine unavailable".into()));
+        if result.is_ok() {
+            entry.theme_checkpoint = false;
+        }
+        Ok(result)
     }
 
     /// `decoration-input-hooks.handle-input` on `caller`'s view: only a hook

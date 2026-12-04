@@ -469,3 +469,82 @@ fn subscriptions_cancel_on_reapply_empty_clear_and_checkpoint_without_events() {
     wait();
     assert_eq!(sender.receiver_count(), 0);
 }
+
+/// `restore-view-script-state-for`: the theme coordinator restores a
+/// client's checkpoint it made, without a call from that client; every other
+/// case is refused and leaves the checkpoint in place.
+#[test]
+fn only_the_theme_restores_a_clients_theme_checkpoint_for_it() {
+    let plugin = DecorationPlugin::new();
+    let (views, state) = (&plugin.views, &plugin.state);
+    let previewing = id(901);
+    let other = id(902);
+    let unknown = id(903);
+    for client in [previewing, other] {
+        let _ = call(
+            &plugin,
+            client,
+            "decoration-view-v1",
+            "update-layout",
+            &layout(id(904), id(905), 20, 1),
+        );
+    }
+    views
+        .checkpoint_for(
+            Some(previewing),
+            Some("bmux.theme"),
+            state,
+            ViewCheckpoint::Checkpoint,
+        )
+        .unwrap()
+        .unwrap();
+    // Another plugin may not restore it.
+    assert!(
+        views
+            .restore_for_client(Some("example.other"), previewing, state)
+            .is_err()
+    );
+    assert!(views.restore_for_client(None, previewing, state).is_err());
+    // A client without a view, or without a checkpoint, has nothing to restore.
+    assert!(
+        views
+            .restore_for_client(Some("bmux.theme"), unknown, state)
+            .is_err()
+    );
+    assert!(views.entries.lock().unwrap().get(&unknown).is_none());
+    assert!(
+        views
+            .restore_for_client(Some("bmux.theme"), other, state)
+            .is_err()
+    );
+    // A checkpoint the theme did not make (the view's engine checkpointed
+    // directly) is not the theme's to restore.
+    let other_state = views.entries.lock().unwrap()[&other]
+        .lock()
+        .unwrap()
+        .state
+        .clone();
+    send_engine_command_blocking(&other_state, |reply| {
+        DecorationEngineCommand::ScriptCheckpoint {
+            restore: false,
+            reply,
+        }
+    })
+    .unwrap()
+    .unwrap();
+    assert!(
+        views
+            .restore_for_client(Some("bmux.theme"), other, state)
+            .is_err()
+    );
+    // The theme's own checkpoint for the previewing client: restored once.
+    assert_eq!(
+        views.restore_for_client(Some("bmux.theme"), previewing, state),
+        Ok(Ok(()))
+    );
+    assert!(
+        views
+            .restore_for_client(Some("bmux.theme"), previewing, state)
+            .is_err()
+    );
+}

@@ -439,11 +439,23 @@ interface decoration-input-hooks {
     command handle-input(event: input-event) -> input-result;
 }
 
+@capability(DECORATION_WRITE)
+@access(input)
+interface decoration-checkpoint-recovery {
+    // Restore `client-id`'s personal view checkpoint without a call from that
+    // client, when its preview lease expired because the attachment stopped
+    // renewing it. Only the theme coordinator may call it, and only while a
+    // checkpoint the theme made for that client exists; every other case is
+    // refused.
+    command restore-view-script-state-for(client-id: uuid) -> result<unit, string>;
+}
+
 /// What `bmux.decoration` provides to and requires from the host and other plugins.
 world decoration {
     provide decoration-view-v1;
     provide decoration-state;
     provide decoration-commands;
+    provide decoration-checkpoint-recovery;
     provide decoration-input-hooks;
     provide scene.scene-protocol capability bmux.decoration.read;
     require capability bmux.events.subscribe;

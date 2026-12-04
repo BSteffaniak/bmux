@@ -59,6 +59,7 @@ use bmux_scene_protocol::scene_protocol::{
     InputHookFilter, InteractiveRegion, NamedColor, PaintCommand, Rect, Style, SurfaceDecoration,
     VisualAdapterRequest,
 };
+use declaration::provides::decoration_checkpoint_recovery::v1::DecorationCheckpointRecovery;
 use declaration::provides::decoration_commands::v1::DecorationCommands;
 use declaration::provides::decoration_input_hooks::v3::DecorationInputHooks;
 use declaration::provides::decoration_state::v1::DecorationState;
@@ -3058,6 +3059,7 @@ impl Plugin for DecorationPlugin {
         d.provide::<dyn DecorationViewV1>()
             .provide::<dyn DecorationState>()
             .provide::<dyn DecorationCommands>()
+            .provide::<dyn DecorationCheckpointRecovery>()
             .provide::<dyn DecorationInputHooks>();
     }
 
@@ -3227,6 +3229,20 @@ impl DecorationState for DecorationPlugin {
         toml: String,
     ) -> author::Result<ValidationResult> {
         Ok(validate_theme_extension_toml(&toml))
+    }
+}
+
+impl DecorationCheckpointRecovery for DecorationPlugin {
+    async fn restore_view_script_state_for(
+        &self,
+        cx: &Call,
+        client_id: Uuid,
+    ) -> author::Result<Result<(), String>> {
+        let caller_plugin = cx.caller_plugin_id().map(str::to_string);
+        self.on_views("decoration-view-restore-for", move |views, state| {
+            views.restore_for_client(caller_plugin.as_deref(), client_id, state)
+        })
+        .await
     }
 }
 
