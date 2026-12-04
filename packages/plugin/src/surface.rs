@@ -297,6 +297,12 @@ const fn visible_by_default() -> bool {
 }
 
 impl PluginSurface {
+    /// Move the surface, and the selection metadata that names its revision,
+    /// to `revision`: for a producer publishing whole snapshots it numbers itself.
+    pub fn set_revision(&mut self, revision: u64) {
+        stamp(self, revision);
+    }
+
     #[must_use]
     pub const fn layout(
         id: PluginSurfaceId,

@@ -588,3 +588,57 @@ fn items_are_keyed_in_paint_order() {
         .collect::<Vec<_>>();
     assert_eq!(painted, ["background", "under", "over"]);
 }
+
+/// Out of the attach client the same UI is published whole on a retained
+/// channel, and input forwarded to it republishes it.
+#[test]
+fn a_published_ui_carries_the_whole_ui_and_takes_forwarded_input() {
+    use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
+    let (ui, _, _) = runtime();
+    let layout = PluginLayoutId::new(OWNER, "side");
+    let mut published = crate::PublishedUi::new(
+        ui.into_app(),
+        Mount::new(OWNER, "tabs", PluginSurfaceTarget::Layout(layout.clone())),
+        Some(PluginLayoutRequest::split(
+            layout,
+            0,
+            LayoutEdge::Left,
+            LayoutExtent::Cells(20),
+        )),
+    );
+    // A split of a fixed width: the plugin knows its size.
+    let _ = published.resize(20, 6);
+    let first = published.presentation();
+    assert_eq!(first.revision, 1);
+    assert_eq!(first.layouts.len(), 1);
+    // What crosses the channel is JSON; attach clients read it back.
+    let json = serde_json::to_string(&first).unwrap();
+    let read: bmux_plugin::surface::PublishedPresentation = serde_json::from_str(&json).unwrap();
+    let direct = PluginSurfaceRegistry::new(4);
+    direct
+        .publish(
+            OWNER,
+            bmux_plugin::surface::PluginSurfaceSnapshot {
+                revision: first.revision,
+                surfaces: first.surfaces.clone(),
+            },
+        )
+        .expect("the whole UI is a valid snapshot");
+    let registry = PluginSurfaceRegistry::new(4);
+    registry
+        .publish(
+            OWNER,
+            bmux_plugin::surface::PluginSurfaceSnapshot {
+                revision: read.revision,
+                surfaces: read.surfaces,
+            },
+        )
+        .expect("and still is after crossing as JSON");
+    // Unchanged, nothing is republished; a click on a row is.
+    assert!(published.update(|_| {}).is_none());
+    let (result, next) = published.input(&click("/0/logs", 1));
+    assert!(result.consumed);
+    let next = next.expect("the selection changed what is shown");
+    assert_eq!(next.revision, first.revision + 1);
+    assert_ne!(next.surfaces, first.surfaces);
+}

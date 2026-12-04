@@ -15,6 +15,9 @@ bmux_plugin             = { workspace = true, features = ["tui"] }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default          = []
 fail-on-warnings = [

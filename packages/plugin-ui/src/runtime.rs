@@ -483,6 +483,21 @@ impl<A: PluginUi> UiRuntime<A> {
         self.diff(next)
     }
 
+    /// Every surface as last published, whole: for transports that carry
+    /// the whole UI each time (a retained state channel).
+    #[must_use]
+    pub fn whole_surfaces(&self) -> Vec<PluginSurface> {
+        let main = &self.mount.surface;
+        let mut surfaces = self
+            .published
+            .iter()
+            .map(|(id, surface)| (id != main, whole_surface(&self.mount.owner, id, surface)))
+            .collect::<Vec<_>>();
+        // The mount's surface first: layers attach to its regions.
+        surfaces.sort_by_key(|(layer, _)| *layer);
+        surfaces.into_iter().map(|(_, surface)| surface).collect()
+    }
+
     /// Forget what was published, so the next render publishes every surface
     /// whole: after a change set was rejected (the registry no longer holds
     /// what it patches).

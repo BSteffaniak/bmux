@@ -6016,6 +6016,7 @@ dependencies = [
  "bmux_plugin",
  "bmux_presentation_scene",
  "bmux_tui",
+ "serde_json",
 ]
 
 [[package]]
