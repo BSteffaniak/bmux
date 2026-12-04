@@ -12998,6 +12998,24 @@ impl<'a> AttachAppearanceResolver<'a> {
     }
 }
 
+/// The plugin surfaces this frame will retain. When they changed, they are the
+/// newly lowered ones, so a menu that just closed no longer clips the chrome
+/// painted where it was.
+fn previewed_plugin_surfaces(
+    view: &AttachViewState,
+    geometry: TerminalGeometry,
+) -> Vec<Arc<RetainedSurface>> {
+    if view.dirty.retained_surfaces_need_reconcile {
+        return retained_plugin_surfaces(view, DamageRect::new(0, 0, geometry.cols, geometry.rows));
+    }
+    view.retained_compositor
+        .surfaces()
+        .values()
+        .filter(|surface| view.retained_plugin_surface_ids.contains(&surface.id))
+        .cloned()
+        .collect()
+}
+
 fn refresh_retained_extensions(
     view: &mut AttachViewState,
     layout: &AttachLayoutState,
@@ -13018,13 +13036,7 @@ fn refresh_retained_extensions(
         .into_iter()
         .map(Arc::new)
         .collect::<Vec<_>>();
-    preview_surfaces.extend(
-        view.retained_compositor
-            .surfaces()
-            .values()
-            .filter(|surface| view.retained_plugin_surface_ids.contains(&surface.id))
-            .cloned(),
-    );
+    preview_surfaces.extend(previewed_plugin_surfaces(view, geometry));
     preview_surfaces.extend(current_overlays.iter().map(|surface| {
         Arc::new(retained_surface_from_attach_surface(
             surface,
@@ -21698,6 +21710,71 @@ mod tests {
             assert!(next.revision > committed.revision);
             assert_ne!(next.prepared.buffer(), committed.prepared.buffer());
         }
+    }
+
+    /// Pane chrome painted after a plugin surface closes is clipped by the
+    /// surfaces this frame shows, not the ones the last frame showed: a menu
+    /// that just closed must not hide the pane border it covered.
+    #[test]
+    fn a_closed_plugin_surface_no_longer_occludes_pane_chrome() {
+        struct Occluders(Arc<std::sync::Mutex<Vec<bmux_plugin::ExtensionRect>>>);
+        impl bmux_plugin::AttachRenderExtension for Occluders {
+            fn name(&self) -> &'static str {
+                "occluder-recorder"
+            }
+            fn render_layer_scene_with_context(
+                &self,
+                _: Uuid,
+                _: &bmux_plugin::ExtensionRect,
+                layer: bmux_plugin::RenderExtensionLayer,
+                context: &bmux_plugin::RenderExtensionContext,
+            ) -> Option<bmux_plugin::RenderLayerScene> {
+                if layer == bmux_plugin::RenderExtensionLayer::AfterPaneContent
+                    && context.surface_role == bmux_plugin::RenderSurfaceRole::Content
+                {
+                    *self.0.lock().unwrap() = context.opaque_occluders.clone();
+                }
+                None
+            }
+        }
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let layout = retry_test_layout(&mut state, pane, session);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+        state
+            .presentation_extensions
+            .register(Arc::new(Occluders(seen.clone())));
+        super::super::local_presentation::publish_notification(
+            &state.presentation_surfaces,
+            Some("menu"),
+            80,
+            24,
+        );
+        state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+        render_observed_test_frame(&mut state, &layout);
+        assert!(
+            !seen.lock().unwrap().is_empty(),
+            "the open surface occludes the pane"
+        );
+        super::super::local_presentation::publish_notification(
+            &state.presentation_surfaces,
+            None,
+            80,
+            24,
+        );
+        state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+        render_observed_test_frame(&mut state, &layout);
+        assert_eq!(*seen.lock().unwrap(), Vec::new());
     }
 
     #[test]
