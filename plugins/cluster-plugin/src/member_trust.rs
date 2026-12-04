@@ -9,19 +9,27 @@
 //! role. Membership already lets members run programs on each other, so it
 //! implies full mutual trust; pairing alone still never grants membership.
 //!
-//! Only entries this module created are recorded as cluster-owned, and only
-//! those are removed when their member leaves, is revoked, or changes keys.
-//! A member missing from a membership list is not removed: an issuer admits a
-//! joiner before the joiner's membership commits. Saved hosts and devices the
-//! owner created by hand are never changed.
+//! Only entries this module created, and the pairing a cluster invite made
+//! (claimed once the join succeeds), are recorded as cluster-owned. Only
+//! those are removed: a member's when it leaves, is revoked, or changes keys,
+//! and all of them when this node leaves or is revoked itself. A member
+//! missing from a membership list is not removed: an issuer admits a joiner
+//! before the joiner's membership commits. Saved hosts and devices the owner
+//! created by hand are never changed.
 use crate::ClusterRuntimeOps;
-use crate::membership::{load_identity_record, store_identity_record};
+use crate::membership::{load_cluster_id, load_identity_record, store_identity_record};
 use bmux_cluster_plugin_api::cluster_types::{ClusterMember, ClusterMemberState, MemberTransport};
 use bmux_connections_plugin_api::{peer_trust_commands, peer_trust_state, peer_trust_types};
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// When this process first saw each member that left: the start of its
+/// [`LEAVE_GRACE`]. Lost on restart, which only lengthens the grace.
+static LEAVES_SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
 
 const OWNED_STORAGE_KEY: &str = "cluster.transport.owned.v1";
 const OWNED_VERSION: u8 = 1;
@@ -73,22 +81,75 @@ pub trait PeerTrust {
     fn revoke_device(&self, device_key: &str) -> impl Future<Output = Result<bool, String>> + Send;
 }
 
+/// How long members keep trusting a member that left: its leave commits in
+/// steps (voter removal, then acceptance by its issuer) over the connection
+/// that trust carries, so revoking at the first step would cut the rest.
+pub const LEAVE_GRACE: Duration = Duration::from_secs(15);
+
 /// What a membership list asks of this node: the members to trust (active,
-/// with an advertised endpoint and a transport identity) and the node ids of
-/// members that left or were revoked.
+/// with an advertised endpoint and a transport identity), the node ids of
+/// members to remove (revoked, or left longer than [`LEAVE_GRACE`] ago), and
+/// those that left more recently (kept for now). `release_all` removes
+/// everything the cluster owns: this node is no longer a member.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
     pub wanted: Vec<Wanted>,
     pub departed: Vec<String>,
+    pub leaving: Vec<String>,
+    pub release_all: bool,
+}
+
+impl Plan {
+    const RELEASE_ALL: Self = Self {
+        wanted: Vec::new(),
+        departed: Vec::new(),
+        leaving: Vec::new(),
+        release_all: true,
+    };
+
+    /// Move members whose leave was first seen (recorded in `seen`) at least
+    /// [`LEAVE_GRACE`] before `now` to `departed`. Returns when the next
+    /// remaining one is due.
+    fn settle(&mut self, now: Instant, seen: &mut BTreeMap<String, Instant>) -> Option<Instant> {
+        seen.retain(|node_id, _| self.leaving.contains(node_id));
+        let mut next = None::<Instant>;
+        let leaving = std::mem::take(&mut self.leaving);
+        for node_id in leaving {
+            let due = *seen.entry(node_id.clone()).or_insert(now) + LEAVE_GRACE;
+            if due <= now {
+                self.departed.push(node_id);
+            } else {
+                next = Some(next.map_or(due, |next| next.min(due)));
+                self.leaving.push(node_id);
+            }
+        }
+        next
+    }
 }
 
 #[must_use]
 pub fn plan(members: &[ClusterMember], local_node_id: &str) -> Plan {
+    // A node that was revoked releases at once. One that is leaving still
+    // needs its trust to finish the leave and releases when the leave
+    // commits locally (its cluster identity is then gone).
+    if members.iter().any(|member| {
+        member.node_id == local_node_id && member.state == ClusterMemberState::Revoked
+    }) {
+        return Plan::RELEASE_ALL;
+    }
     let mut plan = Plan::default();
     for member in members {
-        if member.state != ClusterMemberState::Active {
-            plan.departed.push(member.node_id.clone());
-            continue;
+        match member.state {
+            ClusterMemberState::Active => {}
+            ClusterMemberState::Revoked => {
+                plan.departed.push(member.node_id.clone());
+                continue;
+            }
+            ClusterMemberState::Left if member.node_id == local_node_id => continue,
+            ClusterMemberState::Left => {
+                plan.leaving.push(member.node_id.clone());
+                continue;
+            }
         }
         if let (Some(alias), Some(transport)) = (&member.endpoint, &member.transport) {
             plan.wanted.push(Wanted {
@@ -112,7 +173,7 @@ pub async fn apply(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let wanted = plan.wanted.as_slice();
-    let departed = |node_id: &str| plan.departed.iter().any(|id| id == node_id);
+    let departed = |node_id: &str| plan.release_all || plan.departed.iter().any(|id| id == node_id);
     // Remove what this node owns for members that departed or changed first,
     // so a changed alias or key is re-created below.
     let stale_host = |node_id: &str, host: &OwnedHost| {
@@ -189,23 +250,36 @@ pub async fn apply(
 }
 
 /// Reconcile this node's connections state with `members` under the cluster's
-/// durable mutation lock.
+/// durable mutation lock. A node that holds no cluster identity (it left)
+/// releases everything the cluster owns, whatever `members` says.
 // The cluster's durable mutation lock is thread-bound, so this future is not
 // `Send`: callers drive it to completion on one thread (`block_on` from a
 // service handler, or on a blocking thread for the background pass).
 #[allow(clippy::future_not_send)]
-pub async fn reconcile<C>(caller: &C, local_node_id: &str, members: &[ClusterMember]) -> Vec<String>
+pub async fn reconcile<C>(caller: &C, local_node_id: &str, members: &[ClusterMember]) -> Reconciled
 where
     C: ServiceCaller + ClusterRuntimeOps + Sync,
 {
-    let plan = plan(members, local_node_id);
+    let failed = |problem: String| Reconciled {
+        problems: vec![problem],
+        recheck_at: None,
+    };
     let _guard = match caller.durable_mutation() {
         Ok(guard) => guard,
-        Err(error) => return vec![format!("cluster storage is unavailable: {error}")],
+        Err(error) => return failed(format!("cluster storage is unavailable: {error}")),
     };
+    let mut plan = match load_cluster_id(caller) {
+        Ok(Some(_)) => plan(members, local_node_id),
+        Ok(None) => Plan::RELEASE_ALL,
+        Err(error) => return failed(error),
+    };
+    let recheck_at = plan.settle(
+        Instant::now(),
+        &mut LEAVES_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+    );
     let mut owned = match load_owned(caller) {
         Ok(owned) => owned,
-        Err(error) => return vec![error],
+        Err(error) => return failed(error),
     };
     let before = owned.clone();
     let mut problems = apply(&Connections(caller), &mut owned, &plan).await;
@@ -217,7 +291,81 @@ where
     for problem in &problems {
         switchy_log::warn!(%problem, "cluster member transport trust incomplete");
     }
-    problems
+    Reconciled {
+        problems,
+        recheck_at,
+    }
+}
+
+/// The outcome of one reconciliation pass.
+#[derive(Debug, Default)]
+pub struct Reconciled {
+    /// Members that could not be trusted or released; retried later.
+    pub problems: Vec<String>,
+    /// When a member that left is due to be released: run again then.
+    pub recheck_at: Option<Instant>,
+}
+
+/// An entry the invite flow created outside reconciliation, claimed for
+/// `node_id` once that member joined so it is removed like the others.
+pub enum Claim<'a> {
+    /// The saved host a joiner paired with the invite's issuer.
+    Host { alias: &'a str, host_key: &'a str },
+    /// The device an issuer approved from the invite's pairing.
+    Device { device_key: &'a str },
+}
+
+/// Record `claim` as cluster-owned for `node_id`, unless the cluster already
+/// owns an entry of that kind for it.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn claim<C: ClusterRuntimeOps>(
+    caller: &C,
+    node_id: &str,
+    claim: &Claim<'_>,
+) -> Result<(), String> {
+    let _guard = caller.durable_mutation()?;
+    let mut owned = load_owned(caller)?;
+    let before = owned.clone();
+    match *claim {
+        Claim::Host { alias, host_key } => {
+            owned
+                .hosts
+                .entry(node_id.to_string())
+                .or_insert_with(|| OwnedHost {
+                    alias: alias.to_string(),
+                    host_key: host_key.to_string(),
+                });
+        }
+        Claim::Device { device_key } => {
+            owned
+                .devices
+                .entry(node_id.to_string())
+                .or_insert_with(|| device_key.to_string());
+        }
+    }
+    if owned == before {
+        return Ok(());
+    }
+    store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+}
+
+/// Remove an invite's pairing that never became a membership: the joiner's
+/// saved host for the issuer, or the issuer's approved device.
+///
+/// # Errors
+/// Fails when the connections plugin refuses or is unavailable.
+pub async fn undo_pairing<C: ServiceCaller + Sync + ?Sized>(
+    caller: &C,
+    claim: &Claim<'_>,
+) -> Result<(), String> {
+    let peers = Connections(caller);
+    match *claim {
+        Claim::Host { alias, host_key } => peers.forget_saved_host(alias, host_key).await,
+        Claim::Device { device_key } => peers.revoke_device(device_key).await,
+    }
+    .map(drop)
 }
 
 fn load_owned<C: ClusterRuntimeOps>(caller: &C) -> Result<OwnedTrust, String> {
@@ -394,7 +542,7 @@ mod tests {
                 want("n1", "laptop", "h1", "d1", true),
                 want("n2", "desktop", "h2", "d2", false),
             ],
-            departed: Vec::new(),
+            ..Plan::default()
         };
         assert_eq!(
             apply(&fake, &mut owned, &wanted).await,
@@ -428,7 +576,7 @@ mod tests {
                 want("n2", "desktop", "h2", "d2", false),
                 want("n3", "server", "h3", "d3", false),
             ],
-            departed: Vec::new(),
+            ..Plan::default()
         };
         assert_eq!(apply(&fake, &mut owned, &all).await, Vec::<String>::new());
         assert_eq!(owned.hosts.len(), 1);
@@ -444,6 +592,7 @@ mod tests {
         let gone = Plan {
             wanted: Vec::new(),
             departed: vec!["n2".into(), "n3".into()],
+            ..Plan::default()
         };
         assert_eq!(apply(&fake, &mut owned, &gone).await, Vec::<String>::new());
         assert!(owned.hosts.is_empty() && owned.devices.is_empty());
@@ -474,7 +623,7 @@ mod tests {
                     want("n2", "desktop", "h2", "d2", false),
                     want("n3", "server", "h3", "d3", false),
                 ],
-                departed: Vec::new(),
+                ..Plan::default()
             },
         )
         .await;
@@ -489,7 +638,7 @@ mod tests {
         let mut owned = OwnedTrust::default();
         let one = |device: &str| Plan {
             wanted: vec![want("n2", "desktop", "h2", device, false)],
-            departed: Vec::new(),
+            ..Plan::default()
         };
         apply(&fake, &mut owned, &one("d2")).await;
         apply(&fake, &mut owned, &one("d2b")).await;
@@ -532,9 +681,68 @@ mod tests {
         let mut no_transport = base.clone();
         no_transport.node_id = "n3".into();
         no_transport.transport = None;
-        let plan = plan(&[base, left, no_transport], "n1");
+        let plan = plan(&[base, left.clone(), no_transport], "n1");
         assert_eq!(plan.wanted.len(), 1);
         assert!(plan.wanted[0].local);
-        assert_eq!(plan.departed, vec!["n2".to_string()]);
+        assert_eq!(plan.departed, Vec::<String>::new());
+        assert_eq!(plan.leaving, vec!["n2".to_string()]);
+        assert!(!plan.release_all);
+
+        let mut revoked_self = left;
+        revoked_self.node_id = "n1".into();
+        revoked_self.state = ClusterMemberState::Revoked;
+        assert_eq!(super::plan(&[revoked_self], "n1"), Plan::RELEASE_ALL);
+    }
+
+    #[test]
+    fn members_that_left_are_released_after_the_grace() {
+        let start = Instant::now();
+        let mut seen = BTreeMap::new();
+        let leaving = || Plan {
+            leaving: vec!["n2".into()],
+            ..Plan::default()
+        };
+        let mut first = leaving();
+        assert_eq!(first.settle(start, &mut seen), Some(start + LEAVE_GRACE));
+        assert_eq!(first.departed, Vec::<String>::new());
+        let mut later = leaving();
+        assert_eq!(later.settle(start + LEAVE_GRACE, &mut seen), None);
+        assert_eq!(later.departed, vec!["n2".to_string()]);
+        // A member no longer leaving (forgotten, or rejoined) starts over.
+        Plan::default().settle(start, &mut seen);
+        assert_eq!(seen, BTreeMap::new());
+    }
+
+    #[switchy_async::test]
+    async fn leaving_releases_everything_the_cluster_owns_and_nothing_else() {
+        let fake = Fake::default();
+        fake.hosts
+            .lock()
+            .unwrap()
+            .insert("mine".into(), "hm".into());
+        fake.devices.lock().unwrap().push("dm".into());
+        let mut owned = OwnedTrust::default();
+        let all = Plan {
+            wanted: vec![
+                want("n1", "laptop", "h1", "d1", true),
+                want("n2", "desktop", "h2", "d2", false),
+            ],
+            ..Plan::default()
+        };
+        apply(&fake, &mut owned, &all).await;
+        // A pairing claimed from an invite is released too.
+        fake.devices.lock().unwrap().push("d3".into());
+        owned.devices.insert("n3".into(), "d3".into());
+
+        assert_eq!(
+            apply(&fake, &mut owned, &Plan::RELEASE_ALL).await,
+            Vec::<String>::new()
+        );
+        assert_eq!(owned, OwnedTrust::default());
+        assert_eq!(
+            fake.hosts.lock().unwrap().keys().collect::<Vec<_>>(),
+            vec!["mine"]
+        );
+        assert_eq!(*fake.devices.lock().unwrap(), vec!["dm".to_string()]);
     }
 }

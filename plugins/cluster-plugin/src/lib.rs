@@ -426,6 +426,7 @@ async fn reconcile_member_trust(
 ) {
     let mut revisions = node.revision_watch();
     let mut last: Option<Vec<ClusterMember>> = None;
+    let mut recheck_at: Option<std::time::Instant> = None;
     loop {
         if let Ok(view) = node.read_stale_view()
             && last.as_ref() != Some(&view.members)
@@ -438,23 +439,35 @@ async fn reconcile_member_trust(
             let local = local_node_id.clone();
             let applied = members.clone();
             let reconciled = tokio::task::spawn_blocking(move || {
-                handle
-                    .block_on(member_trust::reconcile(
-                        pass_caller.as_ref(),
-                        &local,
-                        &applied,
-                    ))
-                    .is_empty()
+                handle.block_on(member_trust::reconcile(
+                    pass_caller.as_ref(),
+                    &local,
+                    &applied,
+                ))
             })
             .await
-            .unwrap_or(false);
+            .unwrap_or_else(|error| member_trust::Reconciled {
+                problems: vec![error.to_string()],
+                recheck_at: None,
+            });
+            recheck_at = reconciled.recheck_at;
             // Retry problems on the next committed change.
-            if reconciled {
+            if reconciled.problems.is_empty() {
                 last = Some(members);
             }
         }
-        if revisions.changed().await.is_err() {
-            return;
+        // A member that left is released when its grace ends, even if
+        // nothing else commits meanwhile.
+        let wait = recheck_at.map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        tokio::select! {
+            changed = revisions.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                last = None;
+            }
         }
     }
 }
@@ -1213,8 +1226,12 @@ fn invoke_cluster_lifecycle_service(
                 .map_err(|error| ServiceResponse::error("leave_prepare_failed", error))
         },
         "cluster-command/v1", "leave" => |req: bmux_cluster_plugin_api::cluster_command::client::LeaveRequest, ctx| {
-            commit_leave(ctx, &req.leave_id)
-                .map_err(|error| ServiceResponse::error("leave_failed", error))
+            let result = commit_leave(ctx, &req.leave_id)
+                .map_err(|error| ServiceResponse::error("leave_failed", error))?;
+            // No cluster identity remains: release every saved host and
+            // device the cluster created on this machine.
+            reconcile_member_trust_now(activation_caller, &result.node_id, &[]);
+            Ok(result)
         },
         "cluster-command/v1", "accept_leave" => |req: ClusterCommandAcceptLeaveRequest, ctx| {
             let prospective = accept_leave_prepare(ctx, &req)

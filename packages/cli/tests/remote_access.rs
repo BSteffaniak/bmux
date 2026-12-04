@@ -921,6 +921,49 @@ fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
     let typed = marker("typed");
     attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
     attach.wait_text(&format!("SEEN:{typed}"), STEP);
+    drop(attach);
+
+    // Leaving undoes the trust the cluster created, the invite's pairing included: the
+    // leaver keeps no saved host or admitted device, and the creator forgets the leaver.
+    let left = node_b.ok(&["cluster", "leave"], "leave the cluster");
+    assert!(left.contains("left cluster:"), "{left}");
+    let trust = |node: &Host| {
+        let output = node.run(&["remote", "status", "--json"]);
+        support::assert_success(&output, "remote status --json");
+        let status = json_of(&output, "remote status");
+        let saved: Vec<String> = status["client"]["saved_hosts"]
+            .as_array()
+            .expect("saved hosts")
+            .iter()
+            .filter_map(|host| host["alias"].as_str().map(str::to_owned))
+            .collect();
+        let active: Vec<String> = status["host"]["devices"]
+            .as_array()
+            .expect("devices")
+            .iter()
+            .filter(|device| device["state"] == "active")
+            .filter_map(|device| device["name"].as_str().map(str::to_owned))
+            .collect();
+        (saved, active)
+    };
+    assert_eq!(
+        trust(&node_b),
+        (Vec::new(), Vec::new()),
+        "the leaver keeps no cluster trust"
+    );
+    // The creator reconciles once the departure commits.
+    let deadline = std::time::Instant::now() + STEP;
+    loop {
+        let (saved, active) = trust(&node_a);
+        if saved == ["node-a"] && active.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the creator still trusts the leaver: saved={saved:?} active={active:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 // ---------------------------------------------------------------------------------------

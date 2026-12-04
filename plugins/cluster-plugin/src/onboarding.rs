@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::invite::Invite;
+use crate::member_trust::Claim;
 use bmux_cluster_plugin_api::cluster_types::{ControlCommandError, ControlServiceError};
 use bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch;
 use bmux_cluster_plugin_api::{cluster_command, cluster_query, cluster_workspace_command};
@@ -283,6 +284,15 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
                         .is_some_and(|transport| transport.device_key == device_key)
             })
         {
+            // The approved device now belongs to the cluster: it is revoked
+            // when that member leaves.
+            crate::member_trust::claim(
+                context,
+                &joined.node_id,
+                &Claim::Device {
+                    device_key: &device_key,
+                },
+            )?;
             println!(
                 "'{}' joined the cluster.",
                 joined.endpoint.as_deref().unwrap_or(&joined.node_id)
@@ -290,7 +300,21 @@ pub fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, String>
             return Ok(EXIT_OK);
         }
         if std::time::Instant::now() >= deadline {
-            return Err("the paired machine did not finish joining in time".to_string());
+            // The pairing exists only for the join; do not leave it behind.
+            let undone = block(crate::member_trust::undo_pairing(
+                context,
+                &Claim::Device {
+                    device_key: &device_key,
+                },
+            ))
+            .and_then(|result| result);
+            let note = undone
+                .err()
+                .map(|error| format!(" (revoking its pairing also failed: {error})"))
+                .unwrap_or_default();
+            return Err(format!(
+                "the paired machine did not finish joining in time{note}"
+            ));
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -316,6 +340,11 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
     }
     // Reach the issuer: pair with it unless this machine already saved it.
     let saved = endpoint::saved_hosts(context)?;
+    let paired = Claim::Host {
+        alias: &issuer,
+        host_key: &invite.issuer_host_key,
+    };
+    let mut paired_now = false;
     match saved.iter().find(|host| host.alias == issuer) {
         Some(host) if host.host_key == invite.issuer_host_key => {}
         Some(_) => {
@@ -334,15 +363,33 @@ pub fn run_join_invite(context: &NativeCommandContext, text: &str) -> Result<i32
                 },
             ))?
             .map_err(|error| format!("pairing with '{issuer}' failed: {error}"))?;
+            paired_now = true;
         }
     }
-    let result = join_with_token(
+    let result = match join_with_token(
         context,
         &token_text,
         &issuer,
         Some(node.clone()),
         Some(transport),
-    )?;
+    ) {
+        Ok(result) => result,
+        Err(error) if paired_now => {
+            // The pairing exists only for the join; do not leave it behind.
+            let undo_failure = block(crate::member_trust::undo_pairing(context, &paired))
+                .and_then(|result| result)
+                .err()
+                .map(|undo| format!(" (forgetting the pairing also failed: {undo})"))
+                .unwrap_or_default();
+            return Err(format!("{error}{undo_failure}"));
+        }
+        Err(error) => return Err(error),
+    };
+    if paired_now {
+        // The saved host now belongs to the cluster: it is forgotten when
+        // this machine or the issuer leaves.
+        crate::member_trust::claim(context, &token.claims.issuer_node_id, &paired)?;
+    }
     let cluster = result
         .identity
         .cluster_name
