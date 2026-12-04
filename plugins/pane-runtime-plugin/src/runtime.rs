@@ -9229,6 +9229,9 @@ impl SessionRuntimeManager {
             // deciding about the console below: ConPTY output ends only at
             // ClosePseudoConsole, so keeping the console here would leave the
             // reader, and the supervision join after it, waiting forever.
+            // Only drained output (EOF) means the console no longer matters: a
+            // projection reader that stopped early, or never started, leaves
+            // the raw capture thread reading the console's pipe.
             let console_owns_output = bmux_pty::behavior().output_ends_with_console;
             while console_owns_output
                 && execution_for_task.group_kill_issued.load(Ordering::SeqCst)
@@ -9236,7 +9239,7 @@ impl SessionRuntimeManager {
                     .terminal_owner_retired
                     .load(Ordering::SeqCst)
                 && !execution_for_task.cleanup_failed.load(Ordering::SeqCst)
-                && !reader_thread_done.load(Ordering::SeqCst)
+                && !execution_for_task.output_drained.load(Ordering::SeqCst)
             {
                 if execution_changes.changed().await.is_err() {
                     break;
