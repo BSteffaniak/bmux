@@ -1,0 +1,19 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming", "os"]
+description = "Find the TCP ports processes listen on, by process tree, for bmux ports"
+edition     = { workspace = true }
+keywords    = ["bmux", "ports", "listen", "process"]
+license     = { workspace = true }
+name        = "bmux_ports_discovery"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+listeners = { workspace = true }
+sysinfo   = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

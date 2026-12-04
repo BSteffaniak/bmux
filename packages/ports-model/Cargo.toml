@@ -1,0 +1,22 @@
+[package]
+authors     = { workspace = true }
+categories  = ["network-programming"]
+description = "Names, endpoints, routing and sharing rules for apps reached through bmux ports"
+edition     = { workspace = true }
+keywords    = ["bmux", "ports", "localhost", "proxy"]
+license     = { workspace = true }
+name        = "bmux_ports_model"
+readme      = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+serde        = { workspace = true, features = ["derive", "std"] }
+switchy_uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

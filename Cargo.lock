@@ -6018,6 +6018,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_ports_discovery"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "listeners",
+ "sysinfo 0.40.4",
+]
+
+[[package]]
+name = "bmux_ports_model"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "serde",
+ "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_presentation_scene"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -8292,7 +8309,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -12189,6 +12206,19 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "listeners"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "504c4ecfa20498c07ae4ff19b632d212e1fdcef83195b8e9eb2552306c42205f"
+dependencies = [
+ "byteorder",
+ "cc",
+ "libc",
+ "rustix 1.1.6",
+ "windows",
+]
 
 [[package]]
 name = "litemap"
@@ -18842,17 +18872,6 @@ name = "symlink"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
-
-[[package]]
-name = "syn"
-version = "1.0.109"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
 
 [[package]]
 name = "syn"
