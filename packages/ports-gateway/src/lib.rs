@@ -58,13 +58,17 @@ pub enum Unreachable {
 /// A boxed connection attempt, so routers can be shared as `dyn Router`.
 pub type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Upstream, Unreachable>> + Send + 'a>>;
 
+/// A boxed listing of apps, so routers can be shared as `dyn Router`.
+pub type Listing<'a> = Pin<Box<dyn Future<Output = Vec<Route>> + Send + 'a>>;
+
 /// What routes reach, supplied by the embedder.
 pub trait Router: Send + Sync {
     /// Open a stream to the app `route` names.
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a>;
 
     /// Every app currently reachable, for the index and not-found pages.
-    fn apps(&self) -> Vec<Route>;
+    /// Asked only for those pages, so a router may look before answering.
+    fn apps(&self) -> Listing<'_>;
 }
 
 /// The gateway's own address, for links on its pages.
@@ -115,7 +119,7 @@ pub async fn serve<C: Stream>(
             let body = format!(
                 "<p>No app is called <b>{}</b>.</p>{}",
                 escape(&route.host_name()),
-                app_list(router, listening)
+                app_list(router, listening).await
             );
             return respond(&mut client, 404, "No such app", &body).await;
         }
@@ -222,13 +226,13 @@ async fn index<C: Stream>(
 ) -> std::io::Result<()> {
     let body = format!(
         "<p>Apps reachable through this gateway:</p>{}",
-        app_list(router, listening)
+        app_list(router, listening).await
     );
     respond(client, 200, "bmux ports", &body).await
 }
 
-fn app_list(router: &dyn Router, listening: Listening) -> String {
-    let mut apps = router.apps();
+async fn app_list(router: &dyn Router, listening: Listening) -> String {
+    let mut apps = router.apps().await;
     if apps.is_empty() {
         return "<p><i>None yet. Start a server in a bmux pane, or name a port with <code>bmux ports expose</code>.</i></p>".to_owned();
     }

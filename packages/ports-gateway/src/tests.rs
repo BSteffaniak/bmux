@@ -31,11 +31,13 @@ impl Router for Echoes {
         })
     }
 
-    fn apps(&self) -> Vec<Route> {
-        vec![
-            Route::parse("web.desk.localhost").unwrap(),
-            Route::parse("api.localhost").unwrap(),
-        ]
+    fn apps(&self) -> Listing<'_> {
+        Box::pin(async {
+            vec![
+                Route::parse("web.desk.localhost").unwrap(),
+                Route::parse("api.localhost").unwrap(),
+            ]
+        })
     }
 }
 
