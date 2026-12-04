@@ -4,28 +4,144 @@
 
 use std::sync::{Arc, Mutex};
 
-use bmux_plugin::AttachPresentationResources;
 use bmux_plugin::layout::{PluginLayoutRequest, PluginLayoutSnapshot};
 use bmux_plugin::surface::{PluginSurfacePublication, PluginSurfaceTarget};
+use bmux_plugin::{AttachInputResult, AttachPresentationResources};
 
 use crate::runtime::{Mount, PluginUi, UiRuntime};
 
-/// A UI mounted in one attach presentation. Dropping it takes the UI down.
-pub struct MountedUi<A: PluginUi> {
-    runtime: Arc<Mutex<UiRuntime<A>>>,
+/// A UI and the registries it publishes into: everything a [`UiHandle`] and
+/// the host's callbacks share.
+struct Shared<A: PluginUi> {
+    runtime: Mutex<UiRuntime<A>>,
     surfaces: Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
     layouts: Arc<bmux_plugin::layout::PluginLayoutRegistry>,
+    /// The layout request last published, so an unchanged one is not resent.
+    layout: Mutex<Option<PluginLayoutRequest>>,
+}
+
+impl<A: PluginUi> Shared<A> {
+    /// Do `work`, publish what it changed, and republish the layout request if
+    /// the app now asks for different space.
+    fn publish_with<T>(
+        &self,
+        work: impl FnOnce(&mut UiRuntime<A>) -> (T, PluginSurfacePublication),
+    ) -> Option<T> {
+        let mut ui = self.runtime.lock().ok()?;
+        let owner = ui.mount().owner.clone();
+        let (value, publication) = work(&mut ui);
+        if !publication.is_empty() && self.surfaces.apply(&owner, publication).is_err() {
+            // The registry no longer holds what the change set patches (an
+            // owner's surfaces were replaced or removed): publish whole.
+            ui.forget_published();
+            let whole = ui.render();
+            let _ = self.surfaces.apply(&owner, whole);
+        }
+        let request = ui.app().layout(&ui.cx());
+        drop(ui);
+        self.republish_layout(&owner, request);
+        Some(value)
+    }
+
+    fn republish_layout(&self, owner: &str, request: Option<PluginLayoutRequest>) {
+        let Some(request) = request else {
+            return;
+        };
+        let Ok(mut last) = self.layout.lock() else {
+            return;
+        };
+        if last.as_ref() == Some(&request) {
+            return;
+        }
+        let revision = self
+            .layouts
+            .owner_revision(owner)
+            .unwrap_or(0)
+            .saturating_add(1);
+        if self
+            .layouts
+            .publish(
+                owner,
+                PluginLayoutSnapshot {
+                    revision,
+                    requests: vec![request.clone()],
+                },
+            )
+            .is_ok()
+        {
+            *last = Some(request);
+        }
+    }
+}
+
+/// A cloneable handle to a mounted UI, for the plugin's own tasks and
+/// callbacks: data arriving, service answers, commands.
+pub struct UiHandle<A: PluginUi> {
+    shared: Arc<Shared<A>>,
+}
+
+impl<A: PluginUi> Clone for UiHandle<A> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+impl<A: PluginUi> UiHandle<A> {
+    /// Change the app's state (data arriving) and publish what changed.
+    pub fn update(&self, change: impl FnOnce(&mut A)) {
+        self.shared.publish_with(|ui| ((), ui.with_app(change)));
+    }
+
+    /// Send the app a message and publish what changed.
+    pub fn send(&self, msg: A::Msg) {
+        self.shared.publish_with(|ui| ((), ui.send(msg)));
+    }
+
+    /// Run `msg` as input (a command or a service answer the host routed
+    /// here): what the host should do, after publishing what changed.
+    #[must_use]
+    pub fn input(&self, msg: A::Msg) -> AttachInputResult {
+        self.shared
+            .publish_with(|ui| ui.dispatch(Some(msg)))
+            .unwrap_or_default()
+    }
+
+    /// Handle an input event the host delivered some other way (a shortcut
+    /// bound to the UI): what the host should do, after publishing.
+    #[must_use]
+    pub fn event(&self, event: &bmux_plugin::AttachInputEvent) -> AttachInputResult {
+        self.shared
+            .publish_with(|ui| ui.input(event))
+            .unwrap_or_default()
+    }
+
+    /// Publish what live handles changed, without running the view.
+    pub fn flush_live(&self) {
+        self.shared.publish_with(|ui| ((), ui.flush_live()));
+    }
+
+    /// Read the app.
+    pub fn read<T>(&self, read: impl FnOnce(&A) -> T) -> Option<T> {
+        self.shared.runtime.lock().ok().map(|ui| read(ui.app()))
+    }
+}
+
+/// A UI mounted in one attach presentation. Dropping it takes the UI down.
+pub struct MountedUi<A: PluginUi> {
+    handle: UiHandle<A>,
     allocations: Arc<bmux_plugin::layout::AllocationRegistry>,
     input: Arc<bmux_plugin::AttachPresentationInputRegistry>,
-    has_layout: bool,
 }
 
 impl<A> MountedUi<A>
 where
     A: PluginUi + Send + 'static,
 {
-    /// Show `app` as `mount`'s surface. With a `layout`, the surface is placed
-    /// by it (its target must name that layout) and sized by the allocation.
+    /// Show `app` as `mount`'s surface. With a `layout` (or one the app's
+    /// [`PluginUi::layout`] asks for), the surface is placed by it (its target
+    /// must name that layout) and sized by the allocation.
     pub fn mount(
         resources: &AttachPresentationResources,
         app: A,
@@ -35,144 +151,110 @@ where
         let owner = mount.owner.clone();
         let endpoint = mount.endpoint();
         let target = mount.target.clone();
-        let runtime = Arc::new(Mutex::new(UiRuntime::new(app, mount)));
-        let has_layout = layout.is_some();
-        if let (Some(request), PluginSurfaceTarget::Layout(id)) = (layout, target) {
-            let surfaces = resources.surfaces.clone();
-            let ui = runtime.clone();
-            let publisher = owner.clone();
+        let shared = Arc::new(Shared {
+            runtime: Mutex::new(UiRuntime::new(app, mount)),
+            surfaces: resources.surfaces.clone(),
+            layouts: resources.layouts.clone(),
+            layout: Mutex::new(None),
+        });
+        if let PluginSurfaceTarget::Layout(id) = target {
+            let ui = Arc::downgrade(&shared);
             resources.allocations.register(
                 id,
                 Arc::new(move |rect| {
-                    let publication = ui
-                        .lock()
-                        .map(|mut ui| ui.resize(rect.w, rect.h))
-                        .unwrap_or_default();
-                    publish(&surfaces, &publisher, publication);
+                    if let Some(ui) = ui.upgrade() {
+                        ui.publish_with(|ui| ((), ui.resize(rect.w, rect.h)));
+                    }
                 }),
             );
-            let revision = resources
-                .layouts
-                .owner_revision(&owner)
-                .unwrap_or(0)
-                .saturating_add(1);
-            let _ = resources.layouts.publish(
-                &owner,
-                PluginLayoutSnapshot {
-                    revision,
-                    requests: vec![request],
-                },
-            );
         }
-        let surfaces = resources.surfaces.clone();
-        let ui = runtime.clone();
-        let publisher = owner.clone();
+        if let Some(request) = layout {
+            shared.republish_layout(&owner, Some(request));
+        }
+        let ui = Arc::downgrade(&shared);
         resources.input.register(
             endpoint.clone(),
+            // Input nothing in the UI takes is declined, so the host can
+            // route it elsewhere.
             Arc::new(move |event| {
-                let (result, publication) = ui.lock().ok()?.input(event);
-                publish(&surfaces, &publisher, publication);
-                Some(result)
+                ui.upgrade()?
+                    .publish_with(|ui| ui.input(event))
+                    .filter(|result| *result != AttachInputResult::default())
             }),
         );
-        let (surfaces, ui, publisher) =
-            (resources.surfaces.clone(), runtime.clone(), owner.clone());
+        let ui = Arc::downgrade(&shared);
         resources.input.register_paste(
             endpoint.clone(),
             Arc::new(move |_hook, text| {
-                let Ok(mut ui) = ui.lock() else {
-                    return bmux_plugin::AttachInputResult::default();
-                };
-                let (result, publication) = ui.paste(text);
-                drop(ui);
-                publish(&surfaces, &publisher, publication);
-                result
+                ui.upgrade()
+                    .and_then(|ui| ui.publish_with(|ui| ui.paste(text)))
+                    .unwrap_or_default()
             }),
         );
-        let (surfaces, ui, publisher) = (resources.surfaces.clone(), runtime.clone(), owner);
+        let ui = Arc::downgrade(&shared);
         resources.input.register_focus_lost(
             endpoint,
             Arc::new(move |_hook| {
-                let Ok(mut ui) = ui.lock() else {
-                    return false;
-                };
-                let publication = ui.focus_lost();
-                drop(ui);
-                let changed = !publication.is_empty();
-                publish(&surfaces, &publisher, publication);
-                changed
+                ui.upgrade()
+                    .and_then(|ui| {
+                        ui.publish_with(|ui| {
+                            let publication = ui.focus_lost();
+                            (!publication.is_empty(), publication)
+                        })
+                    })
+                    .unwrap_or(false)
             }),
         );
-        let mounted = Self {
-            runtime,
-            surfaces: resources.surfaces.clone(),
-            layouts: resources.layouts.clone(),
+        shared.publish_with(|ui| ((), ui.render()));
+        Self {
+            handle: UiHandle { shared },
             allocations: resources.allocations.clone(),
             input: resources.input.clone(),
-            has_layout,
-        };
-        mounted.publish_with(UiRuntime::render);
-        mounted
+        }
+    }
+
+    /// A handle for the plugin's tasks and callbacks.
+    #[must_use]
+    pub fn handle(&self) -> UiHandle<A> {
+        self.handle.clone()
     }
 
     /// Change the app's state (data arriving) and publish what changed.
     pub fn update(&self, change: impl FnOnce(&mut A)) {
-        self.publish_with(|ui| ui.with_app(change));
+        self.handle.update(change);
     }
 
     /// Send the app a message and publish what changed.
     pub fn send(&self, msg: A::Msg) {
-        self.publish_with(|ui| ui.send(msg));
+        self.handle.send(msg);
     }
 
     /// Publish what live handles changed, without running the view.
     pub fn flush_live(&self) {
-        self.publish_with(UiRuntime::flush_live);
+        self.handle.flush_live();
     }
 
     /// Read the app.
     pub fn read<T>(&self, read: impl FnOnce(&A) -> T) -> Option<T> {
-        self.runtime.lock().ok().map(|ui| read(ui.app()))
-    }
-
-    fn publish_with(&self, work: impl FnOnce(&mut UiRuntime<A>) -> PluginSurfacePublication) {
-        let Ok(mut ui) = self.runtime.lock() else {
-            return;
-        };
-        let owner = ui.mount().owner.clone();
-        let publication = work(&mut ui);
-        drop(ui);
-        publish(&self.surfaces, &owner, publication);
+        self.handle.read(read)
     }
 }
 
 impl<A: PluginUi> Drop for MountedUi<A> {
     fn drop(&mut self) {
-        let Ok(ui) = self.runtime.lock() else {
+        let shared = &self.handle.shared;
+        let Ok(ui) = shared.runtime.lock() else {
             return;
         };
         let mount = ui.mount().clone();
         drop(ui);
         self.input.remove(&mount.endpoint());
-        self.surfaces.remove_owner(&mount.owner);
-        if self.has_layout {
-            if let PluginSurfaceTarget::Layout(id) = &mount.target {
-                self.allocations.remove(id);
-            }
-            self.layouts.remove_owner(&mount.owner);
+        shared.surfaces.remove_owner(&mount.owner);
+        if let PluginSurfaceTarget::Layout(id) = &mount.target {
+            self.allocations.remove(id);
+        }
+        if shared.layout.lock().is_ok_and(|layout| layout.is_some()) {
+            shared.layouts.remove_owner(&mount.owner);
         }
     }
-}
-
-fn publish(
-    surfaces: &bmux_plugin::surface::PluginSurfaceRegistry,
-    owner: &str,
-    publication: PluginSurfacePublication,
-) {
-    if publication.is_empty() {
-        return;
-    }
-    // A rejected change set leaves the last good surface up; the runtime
-    // republishes on its next change.
-    let _ = surfaces.apply(owner, publication);
 }

@@ -152,7 +152,7 @@ fn a_view_publishes_once_then_only_what_changed() {
     let published = items(&registry);
     let logs = published
         .iter()
-        .find(|(key, _)| key == "/0/logs#0")
+        .find(|(key, _)| key.ends_with("/0/logs#0"))
         .expect("logs row");
     assert!(matches!(
         &logs.1,
@@ -456,7 +456,7 @@ fn layers_are_surfaces_of_their_own_attached_where_the_view_says() {
     let surfaces = registry.surface_arcs();
     let menu = surfaces
         .iter()
-        .find(|surface| surface.id.local_id == "editor/menu")
+        .find(|surface| surface.id.local_id == "menu")
         .expect("the menu is its own surface");
     let PluginSurfaceTarget::Overlay(bmux_presentation_scene::scene::OverlayPlacement::Attached {
         surface,
@@ -478,7 +478,7 @@ fn layers_are_surfaces_of_their_own_attached_where_the_view_says() {
     let (_, publication) = ui.input(&click("/4/1", 1));
     assert!(matches!(
         &publication.changes[..],
-        [PluginSurfaceChange::Remove { local_id }] if local_id == "editor/menu"
+        [PluginSurfaceChange::Remove { local_id }] if local_id == "menu"
     ));
     registry.apply(OWNER, publication).unwrap();
     assert_eq!(registry.surface_arcs().len(), 1);
@@ -536,7 +536,55 @@ fn a_virtual_list_builds_only_the_rows_in_view() {
     let shown = surface
         .items
         .iter()
-        .filter(|item| item.key.0.starts_with("/3/"))
+        .filter(|item| item.key.0.contains("/3/"))
         .count();
     assert_eq!(shown, 5);
+}
+
+/// The host paints a surface's items in key order: what a view paints later
+/// (a row's text over its background, a placed child over the ones before
+/// it) must still show on top, whatever the elements' keys are.
+#[test]
+fn items_are_keyed_in_paint_order() {
+    struct Layered;
+    impl PluginUi for Layered {
+        type Msg = ();
+        fn view(&self, _cx: &ViewCx) -> Element<()> {
+            let fill = RenderStyle::new().reverse();
+            Element::place(vec![
+                (
+                    ExtensionRect::new(0, 0, 6, 1),
+                    Element::text("under", RenderStyle::new())
+                        .background(fill)
+                        .key("z"),
+                ),
+                (
+                    ExtensionRect::new(0, 0, 6, 1),
+                    Element::text("over", RenderStyle::new()).key("a"),
+                ),
+            ])
+        }
+        fn update(&mut self, (): (), _fx: &mut Effects) {}
+    }
+    let mut ui = UiRuntime::new(
+        Layered,
+        Mount::new(
+            OWNER,
+            "layered",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 6, 1)),
+        ),
+    );
+    let registry = PluginSurfaceRegistry::new(4);
+    registry.apply(OWNER, ui.resize(6, 1)).unwrap();
+    let mut published = items(&registry);
+    published.sort_by(|left, right| left.0.cmp(&right.0));
+    let painted = published
+        .iter()
+        .map(|(_, op)| match op {
+            RenderOp::ClearRect { .. } => "background",
+            RenderOp::TextRun { text, .. } => text.as_str(),
+            _ => "other",
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(painted, ["background", "under", "over"]);
 }

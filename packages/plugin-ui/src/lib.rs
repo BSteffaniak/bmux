@@ -51,10 +51,11 @@
 mod attach;
 mod element;
 mod runtime;
+pub mod widgets;
 
-pub use attach::MountedUi;
+pub use attach::{MountedUi, UiHandle};
 pub use element::{Element, Insets, Layer, Length, LiveHandle, Placement, Pointer};
-pub use runtime::{Effects, Mount, PluginUi, UiRuntime, ViewCx};
+pub use runtime::{Capture, Effects, Mount, PluginUi, UiRuntime, ViewCx};
 
 #[cfg(test)]
 mod tests;

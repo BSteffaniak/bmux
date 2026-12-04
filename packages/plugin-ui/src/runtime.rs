@@ -3,15 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use bmux_plugin::AttachInputModifiers;
+use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::{
     PluginSurface, PluginSurfaceChange, PluginSurfaceId, PluginSurfaceItemChange,
     PluginSurfaceMetadata, PluginSurfacePatch, PluginSurfacePublication, PluginSurfaceRegion,
     PluginSurfaceTarget, PluginSurfaceTextCursor,
 };
 use bmux_plugin::{
-    AttachInput, AttachInputEndpoint, AttachInputEvent, AttachInputResult, AttachKeyPhase,
-    AttachPointerButton, AttachPointerInput, AttachPointerPhase, ExtensionRect, RenderOp,
-    RenderSceneItem, RenderSceneItemKey,
+    AttachInput, AttachInputEndpoint, AttachInputEvent, AttachInputResult,
+    AttachInputServiceInvocation, AttachKeyPhase, AttachPointerButton, AttachPointerInput,
+    AttachPointerPhase, ExtensionRect, RenderOp, RenderSceneItem, RenderSceneItemKey,
 };
 use bmux_presentation_scene::scene::{OverlayPlacement, Size};
 
@@ -27,11 +29,29 @@ pub struct ViewCx {
     pub height: u16,
 }
 
+/// Who should get input next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    /// Every key comes to this UI until released (an editor or menu is open).
+    Keyboard,
+    /// Keys and the pointer go back where they normally go.
+    Release,
+}
+
 /// What an update asks of the runtime besides redrawing.
 #[derive(Debug, Default)]
 pub struct Effects {
+    /// The size the view is drawn at.
+    pub cx: ViewCx,
     pub status: Option<String>,
     pub skip_render: bool,
+    /// A service to call (a plugin command: switch, rename, close...).
+    pub invocation: Option<AttachInputServiceInvocation>,
+    pub capture: Option<Capture>,
+    /// Let the input go on to what is under the UI as well.
+    pub pass_through: bool,
+    /// Keep keyboard focus where it was.
+    pub preserve_focus: bool,
 }
 
 impl Effects {
@@ -43,6 +63,33 @@ impl Effects {
     /// The update changed nothing the view shows.
     pub const fn unchanged(&mut self) {
         self.skip_render = true;
+    }
+
+    /// Call a service once the input is handled.
+    pub fn invoke(&mut self, invocation: Option<AttachInputServiceInvocation>) {
+        if invocation.is_some() {
+            self.invocation = invocation;
+        }
+    }
+
+    /// Take every key until released (an editor or a menu is open).
+    pub const fn capture_keyboard(&mut self) {
+        self.capture = Some(Capture::Keyboard);
+    }
+
+    /// Give the keyboard and pointer back.
+    pub const fn release_capture(&mut self) {
+        self.capture = Some(Capture::Release);
+    }
+
+    /// The input was seen but not used: let it reach what is under the UI.
+    pub const fn pass_through(&mut self) {
+        self.pass_through = true;
+    }
+
+    /// Handle the input without moving keyboard focus.
+    pub const fn preserve_focus(&mut self) {
+        self.preserve_focus = true;
     }
 }
 
@@ -56,6 +103,39 @@ pub trait PluginUi {
     fn view(&self, cx: &ViewCx) -> Element<Self::Msg>;
 
     fn update(&mut self, msg: Self::Msg, fx: &mut Effects);
+
+    /// A key no element took: one with no focused element to go to, a key
+    /// while the UI holds the keyboard, or a shortcut bound to the UI
+    /// (`shortcut`). Menus and editors that capture the keyboard read keys here.
+    fn key(&self, key: &str, modifiers: AttachInputModifiers, shortcut: bool) -> Option<Self::Msg> {
+        let _ = (key, modifiers, shortcut);
+        None
+    }
+
+    /// Text pasted while the UI had the keyboard and no focused element took it.
+    fn paste(&self, text: &str) -> Option<Self::Msg> {
+        let _ = text;
+        None
+    }
+
+    /// Whether the mount's own surface is shown. A UI that hides it (a bar
+    /// the user turned off) keeps its layers, such as toasts.
+    fn visible(&self) -> bool {
+        true
+    }
+
+    /// The UI lost the keyboard (a click elsewhere, focus moved to a pane).
+    fn focus_lost(&self) -> Option<Self::Msg> {
+        None
+    }
+
+    /// The space the UI asks the host for, as its state now needs it (a bar
+    /// that grows a row as its tabs wrap). Mounted UIs republish it whenever
+    /// it changes.
+    fn layout(&self, cx: &ViewCx) -> Option<PluginLayoutRequest> {
+        let _ = cx;
+        None
+    }
 }
 
 /// Where a UI's surface is shown and how it stacks.
@@ -63,6 +143,9 @@ pub trait PluginUi {
 pub struct Mount {
     /// The publishing plugin.
     pub owner: String,
+    /// Where input arrives, when not the UI's own endpoint (a plugin keeping
+    /// the endpoint its services already answer at).
+    pub input: Option<AttachInputEndpoint>,
     /// The surface's owner-local name.
     pub surface: String,
     pub target: PluginSurfaceTarget,
@@ -80,6 +163,7 @@ impl Mount {
     ) -> Self {
         Self {
             owner: owner.into(),
+            input: None,
             surface: surface.into(),
             target,
             layer: 0,
@@ -88,9 +172,26 @@ impl Mount {
         }
     }
 
+    /// Take input at `endpoint` instead of the UI's own.
+    #[must_use]
+    pub fn input(mut self, endpoint: AttachInputEndpoint) -> Self {
+        self.input = Some(endpoint);
+        self
+    }
+
+    #[must_use]
+    pub const fn order(mut self, layer: i16, z: i32) -> Self {
+        self.layer = layer;
+        self.z = z;
+        self
+    }
+
     /// The endpoint input on this UI arrives at.
     #[must_use]
     pub fn endpoint(&self) -> AttachInputEndpoint {
+        if let Some(endpoint) = &self.input {
+            return endpoint.clone();
+        }
         AttachInputEndpoint {
             capability: self.owner.clone(),
             interface_id: "bmux.plugin-ui".to_owned(),
@@ -117,6 +218,7 @@ struct Shape {
     z: i32,
     opaque: bool,
     modal: bool,
+    visible: bool,
 }
 
 /// A [`PluginUi`] and everything published for it.
@@ -134,7 +236,8 @@ pub struct UiRuntime<A: PluginUi> {
     focused: Option<String>,
     /// The region a press landed on: drags and the release go there.
     pressed: Option<String>,
-    status: Option<String>,
+    /// Regions on modal surfaces: input on them is this UI's, used or not.
+    modal_regions: std::collections::BTreeSet<String>,
 }
 
 impl<A: PluginUi> UiRuntime<A> {
@@ -151,7 +254,7 @@ impl<A: PluginUi> UiRuntime<A> {
             live: Vec::new(),
             focused: None,
             pressed: None,
-            status: None,
+            modal_regions: std::collections::BTreeSet::new(),
         }
     }
 
@@ -169,6 +272,12 @@ impl<A: PluginUi> UiRuntime<A> {
     #[must_use]
     pub const fn mount(&self) -> &Mount {
         &self.mount
+    }
+
+    /// The size the view is drawn at.
+    #[must_use]
+    pub const fn cx(&self) -> ViewCx {
+        self.cx
     }
 
     /// The owner-local ids of the surfaces currently published.
@@ -195,49 +304,46 @@ impl<A: PluginUi> UiRuntime<A> {
 
     /// Run `msg` through the app and return what to publish.
     pub fn send(&mut self, msg: A::Msg) -> PluginSurfacePublication {
-        let mut fx = Effects::default();
+        self.run(msg).1
+    }
+
+    /// Run `msg` through the app: what it asked for, and what to publish.
+    pub fn run(&mut self, msg: A::Msg) -> (Effects, PluginSurfacePublication) {
+        let mut fx = Effects {
+            cx: self.cx,
+            ..Effects::default()
+        };
         self.app.update(msg, &mut fx);
-        if fx.status.is_some() {
-            self.status = fx.status;
-        }
-        if fx.skip_render {
-            return PluginSurfacePublication::default();
-        }
-        self.render()
+        let publication = if fx.skip_render {
+            PluginSurfacePublication::default()
+        } else {
+            self.render()
+        };
+        (fx, publication)
     }
 
     /// The view, painted and compared with what was published: the change set
     /// that brings the published surfaces up to date (empty when nothing changed).
     pub fn render(&mut self) -> PluginSurfacePublication {
         self.rendered = true;
-        let mut view = self.app.view(&self.cx);
-        view.expand(&self.lazy, "");
-        let mut painted = Painted::default();
-        self.lazy.used.clear();
-        view.paint(
-            ExtensionRect::new(0, 0, self.cx.width, self.cx.height),
-            "",
-            &mut self.lazy,
-            &mut painted,
-        );
-        let used = std::mem::take(&mut self.lazy.used);
-        self.lazy.memos.retain(|path, _| used.contains(path));
+        let mut painted = self.paint_view();
         let layers = std::mem::take(&mut painted.layers);
         let main = self.mount.surface.clone();
         let mut surfaces = vec![(
-            main.clone(),
+            main,
             Some(Shape {
                 target: self.mount.target.clone(),
                 layer: self.mount.layer,
                 z: self.mount.z,
                 opaque: self.mount.opaque,
                 modal: false,
+                visible: self.app.visible(),
             }),
             painted,
         )];
         let mut placements = Vec::new();
         for layer in layers {
-            let id = format!("{main}/{}", layer.layer.key);
+            let id = layer.layer.key.clone();
             placements.push((id.clone(), layer.layer, layer.size));
             surfaces.push((id, None, layer.painted));
         }
@@ -257,14 +363,28 @@ impl<A: PluginUi> UiRuntime<A> {
         }
         self.handlers.clear();
         self.live.clear();
+        self.modal_regions.clear();
         let mut next = BTreeMap::new();
         for (id, shape, painted) in surfaces {
             // A layer attached to an element that is not shown is not shown.
             let Some(shape) = shape else {
                 continue;
             };
+            if shape.modal {
+                self.modal_regions
+                    .extend(painted.regions.iter().map(|region| region.local_id.clone()));
+            }
             self.handlers.extend(painted.handlers);
-            let mut items = painted.items;
+            // The host paints a surface's items in key order: key them in the
+            // order they were painted, so what is drawn later shows on top.
+            let mut items = painted
+                .items
+                .into_iter()
+                .enumerate()
+                .map(|(order, (key, op))| (format!("{order:06}{key}"), op))
+                .collect::<BTreeMap<_, _>>();
+            // Live content is keyed apart (its keys sort after every painted
+            // item's), so patching it never disturbs the view's keys.
             for handle in painted.live {
                 items.extend(live_items(&handle));
                 self.live.push((id.clone(), handle));
@@ -275,7 +395,7 @@ impl<A: PluginUi> UiRuntime<A> {
                     shape,
                     items,
                     regions: painted.regions,
-                    metadata: selection_metadata(&painted.text),
+                    metadata: selection_metadata(&painted.text, &painted.roles),
                     text_cursor: painted.caret.map(|(x, y)| PluginSurfaceTextCursor { x, y }),
                 },
             );
@@ -288,6 +408,47 @@ impl<A: PluginUi> UiRuntime<A> {
             self.focused = None;
         }
         self.diff(next)
+    }
+
+    /// Forget what was published, so the next render publishes every surface
+    /// whole: after a change set was rejected (the registry no longer holds
+    /// what it patches).
+    pub fn forget_published(&mut self) {
+        self.published.clear();
+    }
+
+    /// The view, painted at the surface's size. Before the host gives the
+    /// surface a size, the view draws at the size it needs; the host clips it
+    /// to what it allocates.
+    fn paint_view(&mut self) -> Painted<A::Msg> {
+        let mut view = self.app.view(&self.cx);
+        view.expand(&self.lazy, "");
+        let mut painted = Painted::default();
+        self.lazy.used.clear();
+        let natural = if self.cx.width == 0 || self.cx.height == 0 {
+            view.measure(&self.lazy)
+        } else {
+            (0, 0)
+        };
+        let width = if self.cx.width == 0 {
+            natural.0
+        } else {
+            self.cx.width
+        };
+        let height = if self.cx.height == 0 {
+            natural.1
+        } else {
+            self.cx.height
+        };
+        view.paint(
+            ExtensionRect::new(0, 0, width, height),
+            "",
+            &mut self.lazy,
+            &mut painted,
+        );
+        let used = std::mem::take(&mut self.lazy.used);
+        self.lazy.memos.retain(|path, _| used.contains(path));
+        painted
     }
 
     /// Live handles' changes, without running the view.
@@ -398,8 +559,16 @@ impl<A: PluginUi> UiRuntime<A> {
             .as_ref()
             .map(|target| target.region.clone())
             .or_else(|| event.hook_id.rsplit(':').next().map(str::to_owned));
+        let modal = region
+            .as_ref()
+            .is_some_and(|region| self.modal_regions.contains(region));
+        let mut pointer_capture = None;
         let msg = match event.input() {
-            AttachInput::Pointer(pointer) => self.pointer_message(region, &pointer),
+            AttachInput::Pointer(pointer) => {
+                let (msg, capture) = self.pointer_message(region, &pointer, event);
+                pointer_capture = capture;
+                msg
+            }
             AttachInput::Key {
                 key,
                 phase: AttachKeyPhase::Press | AttachKeyPhase::Repeat,
@@ -409,10 +578,34 @@ impl<A: PluginUi> UiRuntime<A> {
                 .or(self.focused.as_ref())
                 .and_then(|region| self.handlers.get(region))
                 .and_then(|handlers| handlers.key.as_ref())
-                .and_then(|on_key| on_key(key)),
+                .and_then(|on_key| on_key(key))
+                .or_else(|| self.app.key(key, event.modifiers, false)),
+            AttachInput::Shortcut { key } => self.app.key(key, event.modifiers, true),
             _ => None,
         };
-        self.dispatch(msg)
+        let held = (pointer_capture.is_some() || modal) && msg.is_none();
+        let (mut result, publication) = self.dispatch(msg);
+        if held {
+            // A press or release an element follows is taken even when it
+            // sends nothing (a press on a button, a release off it), and so is
+            // anything on a modal surface (a menu takes input while it is open).
+            result.consumed = true;
+        }
+        match pointer_capture {
+            // A press an element follows keeps the pointer while it is held,
+            // across the republications its drag feedback makes.
+            Some(true) if result.consumed && !result.release_capture => {
+                result.capture_pointer = true;
+                result.preserve_capture_across_revisions = true;
+            }
+            // The release ends the press's hold, unless the update took the
+            // keyboard (a menu item that opens an editor).
+            Some(false) if result.consumed && result.capture_keyboard.is_empty() => {
+                result.release_capture = true;
+            }
+            _ => {}
+        }
+        (result, publication)
     }
 
     /// Text pasted while this UI had focus.
@@ -422,7 +615,8 @@ impl<A: PluginUi> UiRuntime<A> {
             .as_ref()
             .and_then(|region| self.handlers.get(region))
             .and_then(|handlers| handlers.paste.as_ref())
-            .map(|on_paste| on_paste(text));
+            .map(|on_paste| on_paste(text))
+            .or_else(|| self.app.paste(text));
         self.dispatch(msg)
     }
 
@@ -432,60 +626,110 @@ impl<A: PluginUi> UiRuntime<A> {
             .focused
             .take()
             .and_then(|region| self.handlers.get(&region))
-            .and_then(|handlers| handlers.focus_lost.clone());
+            .and_then(|handlers| handlers.focus_lost.clone())
+            .or_else(|| self.app.focus_lost());
         msg.map_or_else(PluginSurfacePublication::default, |msg| self.send(msg))
     }
 
-    fn dispatch(&mut self, msg: Option<A::Msg>) -> (AttachInputResult, PluginSurfacePublication) {
+    /// Run `msg` as input: what the host should do (capture, call a service,
+    /// show a status) and what to publish. `None` declines the input.
+    pub fn dispatch(
+        &mut self,
+        msg: Option<A::Msg>,
+    ) -> (AttachInputResult, PluginSurfacePublication) {
         let Some(msg) = msg else {
             return (
                 AttachInputResult::default(),
                 PluginSurfacePublication::default(),
             );
         };
-        let publication = self.send(msg);
+        let (fx, publication) = self.run(msg);
         let result = AttachInputResult {
-            consumed: true,
-            status_message: self.status.take(),
+            consumed: !fx.pass_through,
+            preserve_focus: fx.preserve_focus,
+            capture_keyboard: if fx.capture == Some(Capture::Keyboard) {
+                vec!["*".to_owned()]
+            } else {
+                Vec::new()
+            },
+            release_capture: fx.capture == Some(Capture::Release),
+            dirty: !publication.is_empty(),
+            status_message: fx.status,
+            service_invocation: fx.invocation,
             ..AttachInputResult::default()
         };
         (result, publication)
     }
 
+    /// The message for a pointer event, and whether the pointer is now held by
+    /// an element following it (`Some(true)`) or released (`Some(false)`).
     fn pointer_message(
         &mut self,
         region: Option<String>,
         pointer: &AttachPointerInput,
-    ) -> Option<A::Msg> {
+        event: &AttachInputEvent,
+    ) -> (Option<A::Msg>, Option<bool>) {
         // A press captures the pointer: its drags and release go where it began.
         let region = match pointer.phase {
             AttachPointerPhase::Drag | AttachPointerPhase::Up => self.pressed.clone().or(region),
             _ => region,
         };
+        let held = self.pressed.is_some();
         if pointer.phase == AttachPointerPhase::Up {
             self.pressed = None;
         }
-        let handlers = region
-            .as_ref()
-            .and_then(|region| self.handlers.get(region))?;
+        let Some(handlers) = region.as_ref().and_then(|region| self.handlers.get(region)) else {
+            return (None, None);
+        };
         if let Some(on_pointer) = &handlers.pointer {
             let local = Pointer {
                 phase: pointer.phase,
                 button: pointer.button,
                 x: i32::from(pointer.col) - i32::from(handlers.rect.x),
                 y: i32::from(pointer.row) - i32::from(handlers.rect.y),
+                col: pointer.col,
+                row: pointer.row,
                 screen_x: pointer.screen_col,
                 screen_y: pointer.screen_row,
                 clicks: pointer.clicks,
+                modifiers: event.modifiers,
             };
             if let Some(msg) = on_pointer(&local) {
-                if pointer.phase == AttachPointerPhase::Down {
-                    self.pressed.clone_from(&region);
-                }
-                return Some(msg);
+                let capture = match pointer.phase {
+                    AttachPointerPhase::Down => {
+                        self.pressed.clone_from(&region);
+                        Some(true)
+                    }
+                    AttachPointerPhase::Drag => Some(true),
+                    AttachPointerPhase::Up => held.then_some(false),
+                    _ => None,
+                };
+                return (Some(msg), capture);
             }
         }
-        match pointer.phase {
+        if handlers.activate.is_some()
+            && pointer
+                .button
+                .is_none_or(|button| button == AttachPointerButton::Left)
+        {
+            return match pointer.phase {
+                AttachPointerPhase::Down => {
+                    self.pressed.clone_from(&region);
+                    (None, Some(true))
+                }
+                AttachPointerPhase::Up => {
+                    let rect = handlers.rect;
+                    let inside = (rect.x..rect.right()).contains(&pointer.col)
+                        && (rect.y..rect.bottom()).contains(&pointer.row);
+                    (
+                        inside.then(|| handlers.activate.clone()).flatten(),
+                        Some(false),
+                    )
+                }
+                _ => (None, None),
+            };
+        }
+        let msg = match pointer.phase {
             AttachPointerPhase::Down => {
                 self.pressed.clone_from(&region);
                 if handlers.key.is_some() || handlers.paste.is_some() {
@@ -511,7 +755,8 @@ impl<A: PluginUi> UiRuntime<A> {
                 .as_ref()
                 .map(|on_scroll| on_scroll(pointer.wheel_delta)),
             _ => None,
-        }
+        };
+        (msg, None)
     }
 }
 
@@ -554,6 +799,7 @@ fn layer_shape(
         z: layer.z,
         opaque: layer.opaque,
         modal: layer.modal,
+        visible: true,
     })
 }
 
@@ -611,7 +857,7 @@ fn whole_surface(owner: &str, id: &str, surface: &Published) -> PluginSurface {
         z: surface.shape.z,
         opaque: surface.shape.opaque,
         modal: surface.shape.modal,
-        visible: true,
+        visible: surface.shape.visible,
         ops: Vec::new(),
         items: surface
             .items
@@ -653,12 +899,26 @@ fn live_items(handle: &LiveHandle) -> Vec<(String, RenderOp)> {
 }
 
 /// Selection metadata for the text a view shows, so copying it just works.
-fn selection_metadata(text: &[(String, ExtensionRect, String)]) -> Option<PluginSurfaceMetadata> {
+fn selection_metadata(
+    text: &[(String, ExtensionRect, String)],
+    roles: &[(String, ExtensionRect, String)],
+) -> Option<PluginSurfaceMetadata> {
     use bmux_tui::geometry::Rect;
     use bmux_tui::selection::{SelectionScene, SelectionScope, plain_text_fragments};
-    if text.is_empty() {
+    if text.is_empty() && roles.is_empty() {
         return None;
     }
+    let semantics = (!roles.is_empty()).then(|| {
+        let mut scene = bmux_tui::semantic::SemanticScene::new();
+        for (id, area, role) in roles {
+            scene.push(bmux_tui::semantic::SemanticRegion::new(
+                id.clone(),
+                Rect::new(area.x, area.y, area.w, area.h),
+                role.clone(),
+            ));
+        }
+        scene
+    });
     let mut selection = SelectionScene::new();
     let mut contents = BTreeMap::new();
     for (order, (id, area, shown)) in text.iter().enumerate() {
@@ -679,7 +939,7 @@ fn selection_metadata(text: &[(String, ExtensionRect, String)]) -> Option<Plugin
     }
     Some(PluginSurfaceMetadata {
         selection: Some(selection),
-        semantics: None,
+        semantics,
         text: contents,
     })
 }
