@@ -12,7 +12,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use bmux_plugin::surface::{PluginSurfaceCursor, PluginSurfaceRegion, PluginSurfaceRegionStates};
-use bmux_plugin::{ExtensionRect, RenderOp, RenderStyle, RenderTextSpan};
+use bmux_plugin::{
+    AttachPointerButton, AttachPointerPhase, ExtensionRect, RenderOp, RenderStyle, RenderTextSpan,
+};
+use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
 use bmux_presentation_scene::{StateStyle, clip_render_text_run_to_rect, render_text_width_u16};
 
 /// A size along one axis.
@@ -62,6 +65,139 @@ impl Insets {
 type ScrollHandler<Msg> = Arc<dyn Fn(i16) -> Msg + Send + Sync>;
 /// A message produced by a key press, when the element takes the key.
 type KeyHandler<Msg> = Arc<dyn Fn(&str) -> Option<Msg> + Send + Sync>;
+/// A message produced by any pointer event on the element.
+type PointerHandler<Msg> = Arc<dyn Fn(&Pointer) -> Option<Msg> + Send + Sync>;
+/// A message produced by text pasted into the focused element.
+type PasteHandler<Msg> = Arc<dyn Fn(&str) -> Msg + Send + Sync>;
+/// One row of a virtual list, built on demand.
+type RowBuilder<Msg> = Box<dyn Fn(usize) -> Element<Msg> + Send>;
+
+/// A pointer event on an element, in the element's own cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    pub phase: AttachPointerPhase,
+    pub button: Option<AttachPointerButton>,
+    /// Cell within the element (a drag may leave it: then it is clamped to
+    /// the surface, and can lie outside).
+    pub x: i32,
+    pub y: i32,
+    /// Cell within the whole terminal.
+    pub screen_x: u16,
+    pub screen_y: u16,
+    /// For a press, its place in a run of quick presses.
+    pub clicks: u8,
+}
+
+/// Where a [`Layer`] is shown. The host resolves the position, so it follows
+/// what it is attached to as that moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    /// Beside the element with this `id` (in any of this UI's surfaces).
+    Attached {
+        region: String,
+        side: Side,
+        align: Align,
+        /// Use the opposite side when the preferred one does not fit.
+        flip: bool,
+    },
+    /// Anchored inside an area of the terminal.
+    Anchored {
+        area: OverlayArea,
+        anchor: Anchor,
+        margin: bmux_presentation_scene::scene::Insets,
+    },
+}
+
+/// A part of a view shown as its own surface over the others: a menu, a
+/// popover, a toast stack. It is sized by its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layer {
+    /// Unique among the UI's layers.
+    pub key: String,
+    pub placement: Placement,
+    pub layer: i16,
+    pub z: i32,
+    pub opaque: bool,
+    /// Input outside it closes nothing by itself, but the host routes it here.
+    pub modal: bool,
+}
+
+impl Layer {
+    /// A layer beside the element whose `id` is `region`.
+    #[must_use]
+    pub fn attached(key: impl Into<String>, region: impl Into<String>, side: Side) -> Self {
+        Self {
+            key: key.into(),
+            placement: Placement::Attached {
+                region: region.into(),
+                side,
+                align: Align::Start,
+                flip: true,
+            },
+            layer: 0,
+            z: 100,
+            opaque: true,
+            modal: false,
+        }
+    }
+
+    /// A layer anchored in the space layout leaves.
+    #[must_use]
+    pub fn anchored(key: impl Into<String>, anchor: Anchor) -> Self {
+        Self {
+            key: key.into(),
+            placement: Placement::Anchored {
+                area: OverlayArea::Remaining,
+                anchor,
+                margin: bmux_presentation_scene::scene::Insets::default(),
+            },
+            layer: 0,
+            z: 100,
+            opaque: true,
+            modal: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn align(mut self, to: Align) -> Self {
+        if let Placement::Attached { align, .. } = &mut self.placement {
+            *align = to;
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn margin(mut self, insets: bmux_presentation_scene::scene::Insets) -> Self {
+        if let Placement::Anchored { margin, .. } = &mut self.placement {
+            *margin = insets;
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn z(mut self, z: i32) -> Self {
+        self.z = z;
+        self
+    }
+
+    #[must_use]
+    pub const fn layer(mut self, layer: i16) -> Self {
+        self.layer = layer;
+        self
+    }
+
+    #[must_use]
+    pub const fn modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
+    }
+
+    #[must_use]
+    pub const fn opaque(mut self, opaque: bool) -> Self {
+        self.opaque = opaque;
+        self
+    }
+}
 
 /// What an interactive element does with input, and how the host paints its
 /// interaction states.
@@ -69,8 +205,12 @@ pub struct Interaction<Msg> {
     pub id: Option<String>,
     pub on_click: Option<Msg>,
     pub on_double_click: Option<Msg>,
+    pub on_right_click: Option<Msg>,
     pub on_scroll: Option<ScrollHandler<Msg>>,
     pub on_key: Option<KeyHandler<Msg>>,
+    pub on_pointer: Option<PointerHandler<Msg>>,
+    pub on_paste: Option<PasteHandler<Msg>>,
+    pub on_focus_lost: Option<Msg>,
     pub states: PluginSurfaceRegionStates,
     pub focusable: bool,
     pub cursor: PluginSurfaceCursor,
@@ -82,8 +222,12 @@ impl<Msg> Default for Interaction<Msg> {
             id: None,
             on_click: None,
             on_double_click: None,
+            on_right_click: None,
             on_scroll: None,
             on_key: None,
+            on_pointer: None,
+            on_paste: None,
+            on_focus_lost: None,
             states: PluginSurfaceRegionStates::default(),
             focusable: false,
             cursor: PluginSurfaceCursor::Pointer,
@@ -148,6 +292,18 @@ enum Kind<Msg> {
         child: Box<Element<Msg>>,
     },
     Live(LiveHandle),
+    Layer {
+        layer: Layer,
+        child: Box<Element<Msg>>,
+    },
+    /// `count` rows of `row_height`, scrolled down `offset` rows; only the
+    /// rows in view are built.
+    Virtual {
+        count: usize,
+        row_height: u16,
+        offset: usize,
+        build: RowBuilder<Msg>,
+    },
 }
 
 /// One node of a view.
@@ -159,6 +315,8 @@ pub struct Element<Msg> {
     padding: Insets,
     background: Option<RenderStyle>,
     interaction: Option<Interaction<Msg>>,
+    /// Where the terminal cursor shows, in the element's cells.
+    caret: Option<(u16, u16)>,
 }
 
 impl<Msg> Element<Msg> {
@@ -171,6 +329,7 @@ impl<Msg> Element<Msg> {
             padding: Insets::default(),
             background: None,
             interaction: None,
+            caret: None,
         }
     }
 
@@ -229,6 +388,34 @@ impl<Msg> Element<Msg> {
             build: Box::new(build),
         })
         .key(key)
+    }
+
+    /// `child` shown as its own surface, placed by `layer` and sized by its
+    /// content. It takes no space where it appears in the view.
+    #[must_use]
+    pub fn layer(layer: Layer, child: Self) -> Self {
+        Self::of(Kind::Layer {
+            layer,
+            child: Box::new(child),
+        })
+    }
+
+    /// A list of `count` rows, each `row_height` cells tall, scrolled down
+    /// `offset` rows: `build` runs only for the rows in view, so a list of
+    /// any length costs what the visible rows cost.
+    #[must_use]
+    pub fn virtual_list(
+        count: usize,
+        row_height: u16,
+        offset: usize,
+        build: impl Fn(usize) -> Self + Send + 'static,
+    ) -> Self {
+        Self::of(Kind::Virtual {
+            count,
+            row_height: row_height.max(1),
+            offset,
+            build: Box::new(build),
+        })
     }
 
     /// Content a [`LiveHandle`] updates directly, many times a second if need be.
@@ -291,6 +478,56 @@ impl<Msg> Element<Msg> {
     #[must_use]
     pub fn on_double_click(mut self, msg: Msg) -> Self {
         self.interaction().on_double_click = Some(msg);
+        self
+    }
+
+    /// Send `msg` on a right click (typically to open a menu).
+    #[must_use]
+    pub fn on_right_click(mut self, msg: Msg) -> Self {
+        self.interaction().on_right_click = Some(msg);
+        self
+    }
+
+    /// Send a message for any pointer event on the element: presses, drags
+    /// (which keep coming here while the button is held, wherever the pointer
+    /// goes), releases and moves the host delivers. Clicks and scrolls still
+    /// reach their own handlers when this returns `None`.
+    #[must_use]
+    pub fn on_pointer(
+        mut self,
+        handler: impl Fn(&Pointer) -> Option<Msg> + Send + Sync + 'static,
+    ) -> Self {
+        let interaction = self.interaction();
+        interaction.on_pointer = Some(Arc::new(handler));
+        interaction.states.notify_hover = true;
+        self
+    }
+
+    /// Send a message with text pasted while the element has focus.
+    #[must_use]
+    pub fn on_paste(mut self, handler: impl Fn(&str) -> Msg + Send + Sync + 'static) -> Self {
+        let interaction = self.interaction();
+        interaction.on_paste = Some(Arc::new(handler));
+        interaction.focusable = true;
+        self
+    }
+
+    /// Send `msg` when the element loses keyboard focus (the user clicked
+    /// elsewhere, or focus moved to a pane).
+    #[must_use]
+    pub fn on_focus_lost(mut self, msg: Msg) -> Self {
+        let interaction = self.interaction();
+        interaction.on_focus_lost = Some(msg);
+        interaction.focusable = true;
+        self
+    }
+
+    /// Show the terminal cursor at cell (`x`, `y`) of the element: an editor's
+    /// caret. The host draws the real cursor, so it blinks and is reported
+    /// to accessibility tools like any other.
+    #[must_use]
+    pub const fn caret(mut self, x: u16, y: u16) -> Self {
+        self.caret = Some((x, y));
         self
     }
 
@@ -358,8 +595,22 @@ impl<Msg> Element<Msg> {
 pub struct Handlers<Msg> {
     pub click: Option<Msg>,
     pub double_click: Option<Msg>,
+    pub right_click: Option<Msg>,
     pub scroll: Option<ScrollHandler<Msg>>,
     pub key: Option<KeyHandler<Msg>>,
+    pub pointer: Option<PointerHandler<Msg>>,
+    pub paste: Option<PasteHandler<Msg>>,
+    pub focus_lost: Option<Msg>,
+    /// The region's area, surface-local, for element-local coordinates.
+    pub rect: ExtensionRect,
+}
+
+/// A layer painted for a view: its own surface's content.
+#[derive(Clone)]
+pub struct PaintedLayer<Msg> {
+    pub layer: Layer,
+    pub size: (u16, u16),
+    pub painted: Painted<Msg>,
 }
 
 /// What painting a view produced.
@@ -372,6 +623,10 @@ pub struct Painted<Msg> {
     /// Text by selection id, with the area it is shown in.
     pub text: Vec<(String, ExtensionRect, String)>,
     pub live: Vec<LiveHandle>,
+    /// Layers, each its own surface.
+    pub layers: Vec<PaintedLayer<Msg>>,
+    /// Where the terminal cursor shows, surface-local.
+    pub caret: Option<(u16, u16)>,
 }
 
 impl<Msg> Painted<Msg> {
@@ -381,6 +636,10 @@ impl<Msg> Painted<Msg> {
         self.handlers.extend(other.handlers);
         self.text.extend(other.text);
         self.live.extend(other.live);
+        self.layers.extend(other.layers);
+        if other.caret.is_some() {
+            self.caret = other.caret;
+        }
     }
 }
 
@@ -392,6 +651,8 @@ impl<Msg> Default for Painted<Msg> {
             handlers: BTreeMap::new(),
             text: Vec::new(),
             live: Vec::new(),
+            layers: Vec::new(),
+            caret: None,
         }
     }
 }
@@ -464,14 +725,26 @@ impl<Msg: Clone> Element<Msg> {
                     child: Box::new(child),
                 };
             }
-            Kind::Built { child, .. } => child.expand(cache, path),
-            Kind::Empty | Kind::Text(_) | Kind::Canvas(_) | Kind::Live(_) => {}
+            Kind::Built { child, .. } | Kind::Layer { child, .. } => child.expand(cache, path),
+            Kind::Empty
+            | Kind::Text(_)
+            | Kind::Canvas(_)
+            | Kind::Live(_)
+            | Kind::Virtual { .. } => {}
         }
     }
 
     fn natural(&self, cache: &LazyCache<Msg>, path: &str) -> (u16, u16) {
         let content = match &self.kind {
-            Kind::Empty | Kind::Canvas(_) | Kind::Live(_) => (0, 0),
+            Kind::Empty | Kind::Canvas(_) | Kind::Live(_) | Kind::Layer { .. } => (0, 0),
+            Kind::Virtual {
+                count, row_height, ..
+            } => (
+                0,
+                u16::try_from(*count)
+                    .unwrap_or(u16::MAX)
+                    .saturating_mul(*row_height),
+            ),
             Kind::Text(spans) => (spans_width(spans), 1),
             Kind::Row(children) => {
                 children
@@ -529,6 +802,11 @@ impl<Msg: Clone> Element<Msg> {
         cache: &mut LazyCache<Msg>,
         out: &mut Painted<Msg>,
     ) {
+        // A layer takes no space in its parent: it paints at its own size.
+        if let Kind::Layer { layer, child } = self.kind {
+            paint_layer(layer, *child, path, cache, out);
+            return;
+        }
         if rect.w == 0 || rect.h == 0 {
             return;
         }
@@ -550,10 +828,21 @@ impl<Msg: Clone> Element<Msg> {
                 Handlers {
                     click: interaction.on_click,
                     double_click: interaction.on_double_click,
+                    right_click: interaction.on_right_click,
                     scroll: interaction.on_scroll,
                     key: interaction.on_key,
+                    pointer: interaction.on_pointer,
+                    paste: interaction.on_paste,
+                    focus_lost: interaction.on_focus_lost,
+                    rect,
                 },
             );
+        }
+        if let Some((x, y)) = self.caret
+            && x < rect.w
+            && y < rect.h
+        {
+            out.caret = Some((rect.x.saturating_add(x), rect.y.saturating_add(y)));
         }
         let inner = shrink(rect, self.padding);
         match self.kind {
@@ -596,7 +885,71 @@ impl<Msg: Clone> Element<Msg> {
                 paint_built(deps, child, inner, path, cache, out);
             }
             Kind::Built { deps, child } => paint_built(deps, *child, inner, path, cache, out),
+            Kind::Layer { .. } => unreachable!("layers are painted before layout"),
+            Kind::Virtual {
+                count,
+                row_height,
+                offset,
+                build,
+            } => paint_rows(count, row_height, offset, &*build, inner, path, cache, out),
         }
+    }
+}
+
+/// Paint `child` as a layer: its own surface, sized by its content.
+fn paint_layer<Msg: Clone>(
+    layer: Layer,
+    child: Element<Msg>,
+    path: &str,
+    cache: &mut LazyCache<Msg>,
+    out: &mut Painted<Msg>,
+) {
+    let size = child.natural(cache, path);
+    let mut painted = Painted::default();
+    child.paint(
+        ExtensionRect::new(0, 0, size.0, size.1),
+        path,
+        cache,
+        &mut painted,
+    );
+    // Layers inside a layer are surfaces of their own too.
+    let nested = std::mem::take(&mut painted.layers);
+    out.layers.push(PaintedLayer {
+        layer,
+        size,
+        painted,
+    });
+    out.layers.extend(nested);
+}
+
+/// Paint the rows of a virtual list that fall inside `inner`.
+#[allow(clippy::too_many_arguments)] // A virtual list's fields plus the paint context.
+fn paint_rows<Msg: Clone>(
+    count: usize,
+    row_height: u16,
+    offset: usize,
+    build: &(dyn Fn(usize) -> Element<Msg> + Send),
+    inner: ExtensionRect,
+    path: &str,
+    cache: &mut LazyCache<Msg>,
+    out: &mut Painted<Msg>,
+) {
+    let shown = usize::from(inner.h / row_height + u16::from(!inner.h.is_multiple_of(row_height)));
+    for index in offset..count.min(offset.saturating_add(shown)) {
+        let row = u16::try_from(index - offset).unwrap_or(u16::MAX);
+        let y = inner.y.saturating_add(row.saturating_mul(row_height));
+        let height = row_height.min(inner.bottom().saturating_sub(y));
+        let child = build(index);
+        let child_path = child
+            .key
+            .as_ref()
+            .map_or_else(|| format!("{path}/{index}"), |key| format!("{path}/{key}"));
+        child.paint(
+            ExtensionRect::new(inner.x, y, inner.w, height),
+            &child_path,
+            cache,
+            out,
+        );
     }
 }
 

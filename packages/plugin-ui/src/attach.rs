@@ -66,13 +66,41 @@ where
         }
         let surfaces = resources.surfaces.clone();
         let ui = runtime.clone();
-        let publisher = owner;
+        let publisher = owner.clone();
         resources.input.register(
-            endpoint,
+            endpoint.clone(),
             Arc::new(move |event| {
                 let (result, publication) = ui.lock().ok()?.input(event);
                 publish(&surfaces, &publisher, publication);
                 Some(result)
+            }),
+        );
+        let (surfaces, ui, publisher) =
+            (resources.surfaces.clone(), runtime.clone(), owner.clone());
+        resources.input.register_paste(
+            endpoint.clone(),
+            Arc::new(move |_hook, text| {
+                let Ok(mut ui) = ui.lock() else {
+                    return bmux_plugin::AttachInputResult::default();
+                };
+                let (result, publication) = ui.paste(text);
+                drop(ui);
+                publish(&surfaces, &publisher, publication);
+                result
+            }),
+        );
+        let (surfaces, ui, publisher) = (resources.surfaces.clone(), runtime.clone(), owner);
+        resources.input.register_focus_lost(
+            endpoint,
+            Arc::new(move |_hook| {
+                let Ok(mut ui) = ui.lock() else {
+                    return false;
+                };
+                let publication = ui.focus_lost();
+                drop(ui);
+                let changed = !publication.is_empty();
+                publish(&surfaces, &publisher, publication);
+                changed
             }),
         );
         let mounted = Self {

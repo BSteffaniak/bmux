@@ -601,6 +601,9 @@ pub struct PluginSurfacePatch {
     pub metadata: Option<Option<PluginSurfaceMetadata>>,
     #[serde(default)]
     pub visible: Option<bool>,
+    /// Replace the text cursor (`Some(None)` hides it).
+    #[serde(default)]
+    pub text_cursor: Option<Option<PluginSurfaceTextCursor>>,
 }
 
 /// A keyed item added, replaced or removed by a patch.
@@ -641,6 +644,9 @@ impl PluginSurfacePatch {
         }
         if let Some(visible) = self.visible {
             surface.visible = visible;
+        }
+        if let Some(text_cursor) = self.text_cursor {
+            surface.text_cursor = text_cursor;
         }
     }
 }

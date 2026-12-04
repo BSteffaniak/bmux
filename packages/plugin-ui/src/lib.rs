@@ -53,7 +53,7 @@ mod element;
 mod runtime;
 
 pub use attach::MountedUi;
-pub use element::{Element, Insets, Length, LiveHandle};
+pub use element::{Element, Insets, Layer, Length, LiveHandle, Placement, Pointer};
 pub use runtime::{Effects, Mount, PluginUi, UiRuntime, ViewCx};
 
 #[cfg(test)]

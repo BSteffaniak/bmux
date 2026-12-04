@@ -337,3 +337,206 @@ fn a_mounted_ui_follows_its_allocation_and_takes_its_input() {
     assert_eq!(resources.surfaces.surface_arcs().len(), 0);
     assert_eq!(resources.layouts.requests().len(), 0);
 }
+
+/// A strip of rows, a menu attached to the row it was opened on, an editor
+/// with a caret, and a long virtual list.
+#[derive(Default)]
+struct Editor {
+    menu: Option<usize>,
+    text: String,
+    dragged_to: Option<(i32, i32)>,
+    scrolled: usize,
+    blurred: bool,
+}
+
+#[derive(Clone, Debug)]
+enum EditMsg {
+    OpenMenu(usize),
+    CloseMenu,
+    Typed(String),
+    Pasted(String),
+    Drag(i32, i32),
+    Blur,
+}
+
+impl PluginUi for Editor {
+    type Msg = EditMsg;
+
+    fn view(&self, _cx: &ViewCx) -> Element<EditMsg> {
+        use bmux_presentation_scene::scene::Side;
+        let menu = self.menu.map(|row| {
+            Element::layer(
+                crate::Layer::attached("menu", format!("row{row}"), Side::Below),
+                Element::column(vec![
+                    Element::text("Rename", RenderStyle::new()),
+                    Element::text("Close", RenderStyle::new()).on_click(EditMsg::CloseMenu),
+                ])
+                .id("menu"),
+            )
+        });
+        let rows = (0..2).map(|row| {
+            Element::text(format!("row {row}"), RenderStyle::new())
+                .id(format!("row{row}"))
+                .on_right_click(EditMsg::OpenMenu(row))
+                .on_pointer(|pointer| {
+                    (pointer.phase == bmux_plugin::AttachPointerPhase::Drag)
+                        .then_some(EditMsg::Drag(pointer.x, pointer.y))
+                })
+        });
+        let width = u16::try_from(self.text.len()).unwrap_or(0);
+        let editor = Element::text(self.text.clone(), RenderStyle::new())
+            .id("editor")
+            .width(Length::Cells(10))
+            .on_key(|key| Some(EditMsg::Typed(key.to_owned())))
+            .on_paste(|text| EditMsg::Pasted(text.to_owned()))
+            .on_focus_lost(EditMsg::Blur)
+            .caret(width, 0);
+        let list = Element::virtual_list(10_000, 1, self.scrolled, |index| {
+            Element::text(format!("item {index}"), RenderStyle::new())
+        })
+        .height(Length::Fill);
+        Element::column(rows.chain([editor, list]).chain(menu).collect())
+    }
+
+    fn update(&mut self, msg: EditMsg, _fx: &mut Effects) {
+        match msg {
+            EditMsg::OpenMenu(row) => self.menu = Some(row),
+            EditMsg::CloseMenu => self.menu = None,
+            EditMsg::Typed(key) => self.text.push_str(&key),
+            EditMsg::Pasted(text) => self.text.push_str(&text),
+            EditMsg::Drag(x, y) => self.dragged_to = Some((x, y)),
+            EditMsg::Blur => self.blurred = true,
+        }
+    }
+}
+
+fn pointer(phase: &str, button: &str, region: &str, col: u16, row: u16) -> AttachInputEvent {
+    AttachInputEvent {
+        event_kind: "pointer".to_owned(),
+        phase: phase.to_owned(),
+        button: Some(button.to_owned()),
+        col: Some(col),
+        row: Some(row),
+        click_count: u8::from(phase == "down"),
+        target: Some(AttachInputTarget {
+            surface: "editor".to_owned(),
+            region: region.to_owned(),
+            revision: 1,
+            key: None,
+        }),
+        ..AttachInputEvent::default()
+    }
+}
+
+fn editor() -> (UiRuntime<Editor>, PluginSurfaceRegistry) {
+    let mut ui = UiRuntime::new(
+        Editor::default(),
+        Mount::new(
+            OWNER,
+            "editor",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 8)),
+        ),
+    );
+    let registry = PluginSurfaceRegistry::new(8);
+    registry.apply(OWNER, ui.resize(20, 8)).unwrap();
+    (ui, registry)
+}
+
+#[test]
+fn layers_are_surfaces_of_their_own_attached_where_the_view_says() {
+    let (mut ui, registry) = editor();
+    assert_eq!(registry.surface_arcs().len(), 1);
+    // A left click opens nothing; a right click opens the menu on that row.
+    assert!(!ui.input(&pointer("down", "left", "row1", 0, 1)).0.consumed);
+    let (result, publication) = ui.input(&pointer("down", "right", "row1", 0, 1));
+    assert!(result.consumed);
+    registry
+        .apply(OWNER, publication)
+        .expect("the menu attaches");
+    let surfaces = registry.surface_arcs();
+    let menu = surfaces
+        .iter()
+        .find(|surface| surface.id.local_id == "editor/menu")
+        .expect("the menu is its own surface");
+    let PluginSurfaceTarget::Overlay(bmux_presentation_scene::scene::OverlayPlacement::Attached {
+        surface,
+        region,
+        size,
+        ..
+    }) = &menu.target
+    else {
+        panic!("attached: {:?}", menu.target);
+    };
+    assert_eq!((surface.as_str(), region.as_str()), ("editor", "row1"));
+    assert_eq!(*size, bmux_presentation_scene::scene::Size::cells(6, 2));
+    // Its own items start at its own origin, and its input reaches the app.
+    assert!(
+        menu.interactive_regions.iter().any(
+            |region| region.local_id == "/4/1" && region.rect == ExtensionRect::new(0, 1, 6, 1)
+        )
+    );
+    let (_, publication) = ui.input(&click("/4/1", 1));
+    assert!(matches!(
+        &publication.changes[..],
+        [PluginSurfaceChange::Remove { local_id }] if local_id == "editor/menu"
+    ));
+    registry.apply(OWNER, publication).unwrap();
+    assert_eq!(registry.surface_arcs().len(), 1);
+}
+
+#[test]
+fn a_press_captures_its_drags_in_element_cells() {
+    let (mut ui, _) = editor();
+    let _ = ui.input(&pointer("down", "left", "row1", 3, 1));
+    // The drag leaves the row (the host still names whatever is under it):
+    // it reaches the row it began on, in that row's cells.
+    let _ = ui.input(&pointer("drag", "left", "editor", 7, 4));
+    assert_eq!(ui.app().dragged_to, Some((7, 3)));
+}
+
+#[test]
+fn an_editor_takes_keys_and_pastes_and_shows_a_real_cursor() {
+    let (mut ui, registry) = editor();
+    assert_eq!(
+        registry.surface_arcs()[0].text_cursor,
+        Some(bmux_plugin::surface::PluginSurfaceTextCursor { x: 0, y: 2 })
+    );
+    let _ = ui.input(&pointer("down", "left", "editor", 0, 2));
+    let key = AttachInputEvent {
+        event_kind: "key".to_owned(),
+        phase: "press".to_owned(),
+        key: Some("a".to_owned()),
+        ..AttachInputEvent::default()
+    };
+    registry.apply(OWNER, ui.input(&key).1).unwrap();
+    let (result, publication) = ui.paste("bc");
+    assert!(result.consumed);
+    let [PluginSurfaceChange::Patch(patch)] = &publication.changes[..] else {
+        panic!("a patch");
+    };
+    assert_eq!(
+        patch.text_cursor,
+        Some(Some(bmux_plugin::surface::PluginSurfaceTextCursor {
+            x: 3,
+            y: 2
+        }))
+    );
+    registry.apply(OWNER, publication).unwrap();
+    assert_eq!(ui.app().text, "abc");
+    let _ = ui.focus_lost();
+    assert!(ui.app().blurred);
+}
+
+#[test]
+fn a_virtual_list_builds_only_the_rows_in_view() {
+    let (ui, registry) = editor();
+    drop(ui);
+    let surface = registry.surface_arcs()[0].clone();
+    // Rows 3 to 7 of the 8-row surface show the list: five of ten thousand.
+    let shown = surface
+        .items
+        .iter()
+        .filter(|item| item.key.0.starts_with("/3/"))
+        .count();
+    assert_eq!(shown, 5);
+}
