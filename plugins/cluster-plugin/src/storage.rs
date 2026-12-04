@@ -8,7 +8,7 @@ pub fn pane_binding_storage_key(pane_id: &str) -> bmux_plugin_sdk::StorageKey {
 }
 
 pub fn set_cluster_pane_binding(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     pane_id: &str,
     binding: Option<&ClusterPaneBinding>,
 ) -> Result<(), String> {
@@ -19,7 +19,7 @@ pub fn set_cluster_pane_binding(
         Vec::new()
     };
     caller
-        .storage_set(&StorageSetRequest::new(
+        .write_storage(&StorageSetRequest::new(
             pane_binding_storage_key(pane_id),
             value,
         ))
@@ -27,11 +27,11 @@ pub fn set_cluster_pane_binding(
 }
 
 pub fn get_cluster_pane_binding(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     pane_id: &str,
 ) -> Result<Option<ClusterPaneBinding>, String> {
     let response = caller
-        .storage_get(&StorageGetRequest::new(pane_binding_storage_key(pane_id)))
+        .read_storage(&StorageGetRequest::new(pane_binding_storage_key(pane_id)))
         .map_err(|error| format!("failed reading pane metadata: {error}"))?;
     let Some(value) = response.value else {
         return Ok(None);
@@ -45,10 +45,10 @@ pub fn get_cluster_pane_binding(
 }
 
 pub fn get_cluster_connection_events(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
 ) -> Result<Vec<ClusterConnectionEvent>, String> {
     let response = caller
-        .storage_get(&StorageGetRequest::new(bmux_plugin_sdk::storage_key!(
+        .read_storage(&StorageGetRequest::new(bmux_plugin_sdk::storage_key!(
             "cluster.connection.events"
         )))
         .map_err(|error| format!("failed reading connection events: {error}"))?;
@@ -63,13 +63,13 @@ pub fn get_cluster_connection_events(
 }
 
 pub fn set_cluster_connection_events(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     events: &[ClusterConnectionEvent],
 ) -> Result<(), String> {
     let value = serde_json::to_vec(events)
         .map_err(|error| format!("failed encoding connection events: {error}"))?;
     caller
-        .storage_set(&StorageSetRequest::new(
+        .write_storage(&StorageSetRequest::new(
             bmux_plugin_sdk::storage_key!("cluster.connection.events"),
             value,
         ))
@@ -77,7 +77,7 @@ pub fn set_cluster_connection_events(
 }
 
 pub fn append_cluster_connection_event(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     event: ClusterConnectionEvent,
 ) -> Result<(), String> {
     let _transaction = caller.durable_mutation()?;

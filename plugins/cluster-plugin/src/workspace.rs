@@ -24,7 +24,7 @@ pub struct ClusterLaunchOutcome {
 
 /// `prompts` asks a person under the prompt failure policy.
 pub async fn execute_cluster_up(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&bmux_plugin::prompt::PromptPort>,
     inventory: &ClusterInventory,
     args: ClusterUpArgs,
@@ -47,10 +47,10 @@ pub async fn execute_cluster_up(
     }
 
     let mut statuses =
-        build_cluster_launch_statuses(caller, &selected_hosts, &inventory.saved_hosts);
+        build_cluster_launch_statuses(caller, &selected_hosts, &inventory.saved_hosts).await;
 
     let session_name = format!("cluster-{}", args.cluster);
-    let session_selector = ensure_cluster_session(caller, &session_name)?;
+    let session_selector = ensure_cluster_session(caller, &session_name).await?;
     let session_id_text = match &session_selector {
         SessionSelector::ById(id) => id.to_string(),
         SessionSelector::ByName(name) => name.clone(),
@@ -59,6 +59,7 @@ pub async fn execute_cluster_up(
         .session_select(&SessionSelectRequest {
             selector: session_selector.clone(),
         })
+        .await
         .map_err(|error| format!("failed selecting cluster session '{session_name}': {error}"))?;
 
     launch_ready_cluster_panes(
@@ -78,8 +79,8 @@ pub async fn execute_cluster_up(
     })
 }
 
-pub fn build_cluster_launch_statuses(
-    caller: &impl ClusterRuntimeOps,
+pub async fn build_cluster_launch_statuses(
+    caller: &impl LaunchOps,
     selected_hosts: &[String],
     saved_hosts: &BTreeSet<String>,
 ) -> Vec<ClusterLaunchStatus> {
@@ -94,7 +95,7 @@ pub fn build_cluster_launch_statuses(
             });
             continue;
         }
-        match run_health_probe(caller, target, HealthProbe::Test) {
+        match probe_launch_target(caller, target, HealthProbe::Test).await {
             Ok(()) => statuses.push(ClusterLaunchStatus {
                 target: target.clone(),
                 state: ClusterHostState::Ready,
@@ -113,7 +114,7 @@ pub fn build_cluster_launch_statuses(
 }
 
 pub async fn launch_ready_cluster_panes(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&bmux_plugin::prompt::PromptPort>,
     session_selector: &SessionSelector,
     cluster: &str,
@@ -174,7 +175,7 @@ pub async fn launch_ready_cluster_panes(
 }
 
 pub async fn launch_cluster_host(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&bmux_plugin::prompt::PromptPort>,
     session_selector: &SessionSelector,
     cluster: &str,
@@ -202,7 +203,10 @@ pub async fn launch_cluster_host(
                 ]),
             },
         })
-        .map_err(|error| {
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
             let failure = format!("pane launch failed: {error}");
             let _ = append_cluster_connection_event(
                 caller,
@@ -216,8 +220,9 @@ pub async fn launch_cluster_host(
                     message: failure.clone(),
                 },
             );
-            failure
-        })?;
+            return Err(failure);
+        }
+    };
 
     let pane_id = response.id.to_string();
     let mut binding = ClusterPaneBinding {
@@ -267,12 +272,22 @@ pub async fn launch_cluster_host(
     })
 }
 
-pub fn ensure_cluster_session(
-    caller: &impl ClusterRuntimeOps,
+/// Probe `target` for a launch through its host.
+pub async fn probe_launch_target(
+    caller: &impl LaunchOps,
+    target: &str,
+    probe: HealthProbe,
+) -> Result<(), String> {
+    caller.probe_member(probe, target).await
+}
+
+pub async fn ensure_cluster_session(
+    caller: &impl LaunchOps,
     session_name: &str,
 ) -> Result<SessionSelector, String> {
     let sessions = caller
         .session_list()
+        .await
         .map_err(|error| format!("failed listing sessions: {error}"))?;
     if let Some(existing) = sessions
         .sessions
@@ -286,6 +301,7 @@ pub fn ensure_cluster_session(
         .session_create(&SessionCreateRequest {
             name: Some(session_name.to_string()),
         })
+        .await
         .map_err(|error| format!("failed creating cluster session '{session_name}': {error}"))?;
     Ok(SessionSelector::ById(created.id))
 }

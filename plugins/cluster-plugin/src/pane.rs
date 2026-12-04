@@ -10,7 +10,7 @@ use bmux_pane_runtime_plugin_api::{
 };
 use bmux_plugin::prompt::PromptPort;
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
-use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest};
+use bmux_plugin_sdk::{StorageGetRequest, StorageSetRequest, TypedDispatchClient};
 use bmux_sessions_plugin_api::sessions_state as api_sessions_state;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,18 +140,6 @@ pub trait ClusterRuntimeOps: Sync {
     fn saved_hosts(&self) -> Result<BTreeSet<String>, String>;
     /// A read-only check of one saved host over the paired transport.
     fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String>;
-    fn session_list(&self) -> Result<SessionListResponse, String>;
-    fn session_create(
-        &self,
-        request: &SessionCreateRequest,
-    ) -> Result<SessionCreateResponse, String>;
-    fn session_select(
-        &self,
-        request: &SessionSelectRequest,
-    ) -> Result<SessionSelectResponse, String>;
-    fn pane_list(&self, request: &PaneListRequest) -> Result<PaneListResponse, String>;
-    fn pane_launch(&self, request: &PaneLaunchRequest) -> Result<PaneLaunchResponse, String>;
-    fn pane_close(&self, request: &PaneCloseRequest) -> Result<PaneCloseResponse, String>;
     fn storage_get(
         &self,
         request: &StorageGetRequest,
@@ -180,36 +168,6 @@ impl<T: HostRuntimeApi + Sync> ClusterRuntimeOps for T {
         crate::endpoint::probe_saved_host(self, probe, target)
     }
 
-    fn session_list(&self) -> Result<SessionListResponse, String> {
-        session_list(self)
-    }
-
-    fn session_create(
-        &self,
-        request: &SessionCreateRequest,
-    ) -> Result<SessionCreateResponse, String> {
-        session_create(self, request)
-    }
-
-    fn session_select(
-        &self,
-        request: &SessionSelectRequest,
-    ) -> Result<SessionSelectResponse, String> {
-        session_select(self, request)
-    }
-
-    fn pane_list(&self, request: &PaneListRequest) -> Result<PaneListResponse, String> {
-        pane_list(self, request)
-    }
-
-    fn pane_launch(&self, request: &PaneLaunchRequest) -> Result<PaneLaunchResponse, String> {
-        pane_launch(self, request)
-    }
-
-    fn pane_close(&self, request: &PaneCloseRequest) -> Result<PaneCloseResponse, String> {
-        pane_close(self, request)
-    }
-
     fn storage_get(
         &self,
         request: &StorageGetRequest,
@@ -219,6 +177,211 @@ impl<T: HostRuntimeApi + Sync> ClusterRuntimeOps for T {
 
     fn storage_set(&self, request: &StorageSetRequest) -> Result<(), String> {
         HostRuntimeApi::storage_set(self, request).map_err(|error| error.to_string())
+    }
+}
+
+type LaunchResult<T> = Result<T, String>;
+
+/// What a cluster launch needs from its host. Every call is awaited, so a
+/// launch an attachment started can run after its command returned, over the
+/// attachment's captured async route ([`AttachedLaunch`]), and wait for a
+/// person's answer in between.
+pub trait LaunchOps: Sync {
+    fn durable_mutation(&self) -> LaunchResult<crate::durable_storage::MutationGuard>;
+    /// A read-only check of one saved host over the paired transport.
+    fn probe_member(
+        &self,
+        probe: HealthProbe,
+        target: &str,
+    ) -> impl std::future::Future<Output = LaunchResult<()>> + Send;
+    fn session_list(
+        &self,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionListResponse>> + Send;
+    fn session_create(
+        &self,
+        request: &SessionCreateRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionCreateResponse>> + Send;
+    fn session_select(
+        &self,
+        request: &SessionSelectRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionSelectResponse>> + Send;
+    fn pane_list(
+        &self,
+        request: &PaneListRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneListResponse>> + Send;
+    fn pane_launch(
+        &self,
+        request: &PaneLaunchRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneLaunchResponse>> + Send;
+    fn pane_close(
+        &self,
+        request: &PaneCloseRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneCloseResponse>> + Send;
+    /// Plugin storage is a host built-in, answered in process.
+    fn read_storage(
+        &self,
+        request: &StorageGetRequest,
+    ) -> LaunchResult<bmux_plugin_sdk::StorageGetResponse>;
+    fn write_storage(&self, request: &StorageSetRequest) -> LaunchResult<()>;
+}
+
+/// A command or service context runs a launch through its own host route,
+/// which answers each call before returning.
+impl<T: HostRuntimeApi + Sync> LaunchOps for T {
+    fn durable_mutation(&self) -> LaunchResult<crate::durable_storage::MutationGuard> {
+        ClusterRuntimeOps::durable_mutation(self)
+    }
+    fn probe_member(
+        &self,
+        probe: HealthProbe,
+        target: &str,
+    ) -> impl std::future::Future<Output = LaunchResult<()>> + Send {
+        std::future::ready(ClusterRuntimeOps::probe_member(self, probe, target))
+    }
+    fn session_list(
+        &self,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionListResponse>> + Send {
+        let mut client = dispatch_client(self);
+        async move { session_list(&mut client).await }
+    }
+    fn session_create(
+        &self,
+        request: &SessionCreateRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionCreateResponse>> + Send {
+        let mut client = dispatch_client(self);
+        let request = request.clone();
+        async move { session_create(&mut client, &request).await }
+    }
+    fn session_select(
+        &self,
+        request: &SessionSelectRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionSelectResponse>> + Send {
+        let mut client = dispatch_client(self);
+        let request = request.clone();
+        async move { session_select(&mut client, &request).await }
+    }
+    fn pane_list(
+        &self,
+        request: &PaneListRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneListResponse>> + Send {
+        let mut client = dispatch_client(self);
+        let request = request.clone();
+        async move { pane_list(&mut client, &request).await }
+    }
+    fn pane_launch(
+        &self,
+        request: &PaneLaunchRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneLaunchResponse>> + Send {
+        let mut client = dispatch_client(self);
+        let request = request.clone();
+        async move { pane_launch(&mut client, &request).await }
+    }
+    fn pane_close(
+        &self,
+        request: &PaneCloseRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneCloseResponse>> + Send {
+        let mut client = dispatch_client(self);
+        let request = request.clone();
+        async move { pane_close(&mut client, &request).await }
+    }
+    fn read_storage(
+        &self,
+        request: &StorageGetRequest,
+    ) -> LaunchResult<bmux_plugin_sdk::StorageGetResponse> {
+        ClusterRuntimeOps::storage_get(self, request)
+    }
+    fn write_storage(&self, request: &StorageSetRequest) -> LaunchResult<()> {
+        ClusterRuntimeOps::storage_set(self, request)
+    }
+}
+
+/// A launch an attachment started, after its command returned: sessions,
+/// panes and member probes go over the attachment's captured async route
+/// (under the attachment's identity), and plugin storage and the durable
+/// mutation lock through the host services of the attachment's kept
+/// activation, which serves this plugin's storage in process.
+pub struct AttachedLaunch {
+    route: bmux_plugin::AsyncServiceClient,
+    host: std::sync::Arc<bmux_plugin::TypedServiceCaller>,
+}
+
+impl AttachedLaunch {
+    #[must_use]
+    pub const fn new(
+        route: bmux_plugin::AsyncServiceClient,
+        host: std::sync::Arc<bmux_plugin::TypedServiceCaller>,
+    ) -> Self {
+        Self { route, host }
+    }
+}
+
+impl LaunchOps for AttachedLaunch {
+    fn durable_mutation(&self) -> LaunchResult<crate::durable_storage::MutationGuard> {
+        ClusterRuntimeOps::durable_mutation(&*self.host)
+    }
+    fn probe_member(
+        &self,
+        probe: HealthProbe,
+        target: &str,
+    ) -> impl std::future::Future<Output = LaunchResult<()>> + Send {
+        let mut route = self.route.clone();
+        let target = target.to_owned();
+        async move { crate::endpoint::probe_saved_host_via(&mut route, probe, &target).await }
+    }
+    fn session_list(
+        &self,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionListResponse>> + Send {
+        let mut route = self.route.clone();
+        async move { session_list(&mut route).await }
+    }
+    fn session_create(
+        &self,
+        request: &SessionCreateRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionCreateResponse>> + Send {
+        let mut route = self.route.clone();
+        let request = request.clone();
+        async move { session_create(&mut route, &request).await }
+    }
+    fn session_select(
+        &self,
+        request: &SessionSelectRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<SessionSelectResponse>> + Send {
+        let mut route = self.route.clone();
+        let request = request.clone();
+        async move { session_select(&mut route, &request).await }
+    }
+    fn pane_list(
+        &self,
+        request: &PaneListRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneListResponse>> + Send {
+        let mut route = self.route.clone();
+        let request = request.clone();
+        async move { pane_list(&mut route, &request).await }
+    }
+    fn pane_launch(
+        &self,
+        request: &PaneLaunchRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneLaunchResponse>> + Send {
+        let mut route = self.route.clone();
+        let request = request.clone();
+        async move { pane_launch(&mut route, &request).await }
+    }
+    fn pane_close(
+        &self,
+        request: &PaneCloseRequest,
+    ) -> impl std::future::Future<Output = LaunchResult<PaneCloseResponse>> + Send {
+        let mut route = self.route.clone();
+        let request = request.clone();
+        async move { pane_close(&mut route, &request).await }
+    }
+    fn read_storage(
+        &self,
+        request: &StorageGetRequest,
+    ) -> LaunchResult<bmux_plugin_sdk::StorageGetResponse> {
+        ClusterRuntimeOps::storage_get(&*self.host, request)
+    }
+    fn write_storage(&self, request: &StorageSetRequest) -> LaunchResult<()> {
+        ClusterRuntimeOps::storage_set(&*self.host, request)
     }
 }
 
@@ -260,34 +423,30 @@ fn session_selector_to_attach_api(
     }
 }
 
-fn session_list(caller: &(impl ServiceCaller + Sync)) -> Result<SessionListResponse, String> {
-    let mut client = dispatch_client(caller);
-    let sessions = bmux_plugin::block_on_typed_dispatch(api_sessions_state::client::list_sessions(
-        &mut client,
-    ))
-    .map_err(|err| typed_service_error("sessions-state/list-sessions", err))?
-    .into_iter()
-    .map(|session| SessionSummary {
-        id: session.id,
-        name: session.name,
-        client_count: session.client_count,
-    })
-    .collect();
+async fn session_list(client: &mut impl TypedDispatchClient) -> LaunchResult<SessionListResponse> {
+    let sessions = api_sessions_state::client::list_sessions(client)
+        .await
+        .map_err(|err| typed_service_error("sessions-state/list-sessions", err))?
+        .into_iter()
+        .map(|session| SessionSummary {
+            id: session.id,
+            name: session.name,
+            client_count: session.client_count,
+        })
+        .collect();
     Ok(SessionListResponse { sessions })
 }
 
-fn session_create(
-    caller: &(impl ServiceCaller + Sync),
+async fn session_create(
+    client: &mut impl TypedDispatchClient,
     request: &SessionCreateRequest,
-) -> Result<SessionCreateResponse, String> {
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::new_session_with_runtime(
-            &mut client,
-            request.name.clone(),
-        ),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/new-session-with-runtime", err))?;
+) -> LaunchResult<SessionCreateResponse> {
+    let result =
+        api_pane_runtime_commands::client::new_session_with_runtime(client, request.name.clone())
+            .await
+            .map_err(|err| {
+                typed_service_error("pane-runtime-commands/new-session-with-runtime", err)
+            })?;
     let ack = result.map_err(|err| format!("new-session-with-runtime failed: {err:?}"))?;
     Ok(SessionCreateResponse {
         id: ack.session_id,
@@ -295,18 +454,17 @@ fn session_create(
     })
 }
 
-fn session_select(
-    caller: &(impl ServiceCaller + Sync),
+async fn session_select(
+    client: &mut impl TypedDispatchClient,
     request: &SessionSelectRequest,
-) -> Result<SessionSelectResponse, String> {
-    let mut client = dispatch_client(caller);
-    let result =
-        bmux_plugin::block_on_typed_dispatch(api_attach_runtime_commands::client::attach_session(
-            &mut client,
-            session_selector_to_attach_api(&request.selector),
-            true,
-        ))
-        .map_err(|err| typed_service_error("attach-runtime-commands/attach-session", err))?;
+) -> LaunchResult<SessionSelectResponse> {
+    let result = api_attach_runtime_commands::client::attach_session(
+        client,
+        session_selector_to_attach_api(&request.selector),
+        true,
+    )
+    .await
+    .map_err(|err| typed_service_error("attach-runtime-commands/attach-session", err))?;
     let grant = result.map_err(|err| format!("attach-session failed: {err:?}"))?;
     Ok(SessionSelectResponse {
         session_id: grant.session_id,
@@ -315,30 +473,25 @@ fn session_select(
     })
 }
 
-pub fn resolve_session_uuid(
-    caller: &(impl ServiceCaller + Sync),
+async fn resolve_session_uuid(
+    client: &mut impl TypedDispatchClient,
     selector: Option<&SessionSelector>,
-) -> Result<switchy_uuid::Uuid, String> {
+) -> LaunchResult<switchy_uuid::Uuid> {
     match selector {
         Some(SessionSelector::ById(id)) => Ok(*id),
-        Some(SessionSelector::ByName(_)) => {
-            let mut client = dispatch_client(caller);
+        Some(named @ SessionSelector::ByName(_)) => {
             let result =
-                bmux_plugin::block_on_typed_dispatch(api_sessions_state::client::get_session(
-                    &mut client,
-                    session_selector_to_api(selector.expect("selector present")),
-                ))
-                .map_err(|err| typed_service_error("sessions-state/get-session", err))?;
+                api_sessions_state::client::get_session(client, session_selector_to_api(named))
+                    .await
+                    .map_err(|err| typed_service_error("sessions-state/get-session", err))?;
             result
                 .map(|session| session.id)
                 .map_err(|err| format!("session selector did not resolve: {err:?}"))
         }
         None => {
-            let mut client = dispatch_client(caller);
-            let result = bmux_plugin::block_on_typed_dispatch(
-                api_clients_state::client::current_client(&mut client),
-            )
-            .map_err(|err| typed_service_error("clients-state/current-client", err))?;
+            let result = api_clients_state::client::current_client(client)
+                .await
+                .map_err(|err| typed_service_error("clients-state/current-client", err))?;
             result
                 .map_err(|err| format!("current client unavailable: {err:?}"))?
                 .selected_session_id
@@ -347,20 +500,17 @@ pub fn resolve_session_uuid(
     }
 }
 
-fn pane_list(
-    caller: &(impl ServiceCaller + Sync),
+async fn pane_list(
+    client: &mut impl TypedDispatchClient,
     request: &PaneListRequest,
-) -> Result<PaneListResponse, String> {
+) -> LaunchResult<PaneListResponse> {
     let session_id = match request.session.as_ref() {
-        Some(selector) => Some(resolve_session_uuid(caller, Some(selector))?),
+        Some(selector) => Some(resolve_session_uuid(client, Some(selector)).await?),
         None => None,
     };
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(api_pane_runtime_state::client::list_panes(
-        &mut client,
-        session_id,
-    ))
-    .map_err(|err| typed_service_error("pane-runtime-state/list-panes", err))?;
+    let result = api_pane_runtime_state::client::list_panes(client, session_id)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-state/list-panes", err))?;
     let panes = result
         .map_err(|err| format!("list-panes failed: {err:?}"))?
         .panes
@@ -390,26 +540,25 @@ const fn split_direction_name(direction: PaneSplitDirection) -> &'static str {
     }
 }
 
-fn pane_launch(
-    caller: &(impl ServiceCaller + Sync),
+async fn pane_launch(
+    client: &mut impl TypedDispatchClient,
     request: &PaneLaunchRequest,
-) -> Result<PaneLaunchResponse, String> {
-    let session_id = resolve_session_uuid(caller, request.session.as_ref())?;
+) -> LaunchResult<PaneLaunchResponse> {
+    let session_id = resolve_session_uuid(client, request.session.as_ref()).await?;
     let target = pane_target_uuid(request.target.as_ref());
-    let mut client = dispatch_client(caller);
-    let result =
-        bmux_plugin::block_on_typed_dispatch(api_pane_runtime_commands::client::launch_pane(
-            &mut client,
-            session_id,
-            target,
-            split_direction_name(request.direction).to_string(),
-            50,
-            request.name.clone(),
-            request.command.program.clone(),
-            request.command.args.clone(),
-            request.command.cwd.clone(),
-        ))
-        .map_err(|err| typed_service_error("pane-runtime-commands/launch-pane", err))?;
+    let result = api_pane_runtime_commands::client::launch_pane(
+        client,
+        session_id,
+        target,
+        split_direction_name(request.direction).to_string(),
+        50,
+        request.name.clone(),
+        request.command.program.clone(),
+        request.command.args.clone(),
+        request.command.cwd.clone(),
+    )
+    .await
+    .map_err(|err| typed_service_error("pane-runtime-commands/launch-pane", err))?;
     let ack = result.map_err(|err| format!("launch-pane failed: {err:?}"))?;
     Ok(PaneLaunchResponse {
         id: ack.pane_id,
@@ -417,17 +566,15 @@ fn pane_launch(
     })
 }
 
-fn pane_close(
-    caller: &(impl ServiceCaller + Sync),
+async fn pane_close(
+    client: &mut impl TypedDispatchClient,
     request: &PaneCloseRequest,
-) -> Result<PaneCloseResponse, String> {
-    let session_id = resolve_session_uuid(caller, request.session.as_ref())?;
+) -> LaunchResult<PaneCloseResponse> {
+    let session_id = resolve_session_uuid(client, request.session.as_ref()).await?;
     let target = pane_target_uuid(request.target.as_ref());
-    let mut client = dispatch_client(caller);
-    let result = bmux_plugin::block_on_typed_dispatch(
-        api_pane_runtime_commands::client::close_pane(&mut client, session_id, target),
-    )
-    .map_err(|err| typed_service_error("pane-runtime-commands/close-pane", err))?;
+    let result = api_pane_runtime_commands::client::close_pane(client, session_id, target)
+        .await
+        .map_err(|err| typed_service_error("pane-runtime-commands/close-pane", err))?;
     let ack = result.map_err(|err| format!("close-pane failed: {err:?}"))?;
     Ok(PaneCloseResponse {
         id: ack.pane_id,
@@ -484,11 +631,12 @@ pub struct ClusterPaneBinding {
 }
 
 pub async fn execute_cluster_pane_new(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     args: ClusterPaneNewArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
     let host = args.host.as_str();
-    run_health_probe(caller, host, HealthProbe::Test)
+    probe_launch_target(caller, host, HealthProbe::Test)
+        .await
         .map_err(|error| format!("target '{host}' is not ready: {error}"))?;
 
     let pane_name = args.name.or_else(|| Some(format!("host:{host}")));
@@ -509,6 +657,7 @@ pub async fn execute_cluster_pane_new(
                 env: BTreeMap::from([("BMUX_CLUSTER_TARGET".to_string(), host.to_string())]),
             },
         })
+        .await
         .map_err(|error| format!("failed to create cluster pane for '{host}': {error}"))?;
 
     let binding = ClusterPaneBinding {
@@ -555,12 +704,13 @@ pub async fn execute_cluster_pane_new(
 
 /// `prompts` asks a person under the prompt failure policy.
 pub async fn execute_cluster_pane_retry(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&PromptPort>,
     args: &ClusterPaneRetryArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
     let list = caller
         .pane_list(&PaneListRequest { session: None })
+        .await
         .map_err(|error| format!("failed listing panes: {error}"))?;
 
     let pane = resolve_retry_pane(&list.panes, &args.pane)?;
@@ -594,6 +744,7 @@ pub async fn execute_cluster_pane_retry(
                 env: BTreeMap::from([("BMUX_CLUSTER_TARGET".to_string(), binding.target.clone())]),
             },
         })
+        .await
         .map_err(|error| format!("failed relaunching pane for '{}': {error}", binding.target))?;
 
     let new_binding = ClusterPaneBinding {
@@ -634,6 +785,7 @@ pub async fn execute_cluster_pane_retry(
             session: None,
             target: Some(PaneSelector::ById(pane.id)),
         })
+        .await
         .map_err(|error| format!("failed closing old pane {}: {error}", pane.id))?;
     set_cluster_pane_binding(caller, &pane.id.to_string(), None)?;
 
@@ -647,7 +799,7 @@ pub async fn execute_cluster_pane_retry(
 }
 
 pub fn mark_retry_started(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     pane_id: &str,
     mut binding: ClusterPaneBinding,
 ) -> Result<ClusterPaneBinding, String> {
@@ -673,7 +825,7 @@ pub fn mark_retry_started(
 }
 
 pub fn mark_retry_probe_failed(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     pane_id: &str,
     binding: &ClusterPaneBinding,
     error: &str,
@@ -711,7 +863,7 @@ pub enum RetryPromptDecision {
 }
 
 pub async fn run_retry_probe_with_policy(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&PromptPort>,
     pane_id: &str,
     binding: &ClusterPaneBinding,
@@ -719,7 +871,7 @@ pub async fn run_retry_probe_with_policy(
 ) -> Result<(), String> {
     let mut remaining_retries = args.retries;
     loop {
-        match run_health_probe(caller, &binding.target, HealthProbe::Test) {
+        match probe_launch_target(caller, &binding.target, HealthProbe::Test).await {
             Ok(()) => return Ok(()),
             Err(error) => {
                 let message = mark_retry_probe_failed(caller, pane_id, binding, &error);
@@ -777,7 +929,7 @@ pub async fn run_retry_probe_with_policy(
 }
 
 pub async fn verify_launched_binding(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     prompts: Option<&PromptPort>,
     pane_id: &str,
     binding: &mut ClusterPaneBinding,
@@ -786,7 +938,7 @@ pub async fn verify_launched_binding(
 ) -> Result<Option<String>, String> {
     let mut retries_remaining = retries;
     loop {
-        match run_health_probe(caller, &binding.target, HealthProbe::Test) {
+        match probe_launch_target(caller, &binding.target, HealthProbe::Test).await {
             Ok(()) => {
                 binding.state = ClusterConnectionState::Ready;
                 binding.last_error = None;
@@ -933,16 +1085,18 @@ pub fn settle<T>(
 }
 
 pub async fn execute_cluster_pane_move(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     args: ClusterPaneMoveArgs,
 ) -> Result<ClusterCommandPaneMutationResponse, String> {
     let list = caller
         .pane_list(&PaneListRequest { session: None })
+        .await
         .map_err(|error| format!("failed listing panes: {error}"))?;
 
     let pane = resolve_retry_pane(&list.panes, &args.pane)?;
     let previous_binding = resolve_cluster_binding_for_pane(caller, pane)?;
-    run_health_probe(caller, &args.host, HealthProbe::Test)
+    probe_launch_target(caller, &args.host, HealthProbe::Test)
+        .await
         .map_err(|error| format!("target '{}' is not ready: {error}", args.host))?;
 
     let pane_name = retarget_pane_name_with_cluster(
@@ -967,6 +1121,7 @@ pub async fn execute_cluster_pane_move(
                 env: BTreeMap::from([("BMUX_CLUSTER_TARGET".to_string(), args.host.clone())]),
             },
         })
+        .await
         .map_err(|error| format!("failed moving pane to '{}': {error}", args.host))?;
 
     let new_binding = ClusterPaneBinding {
@@ -1007,6 +1162,7 @@ pub async fn execute_cluster_pane_move(
             session: None,
             target: Some(PaneSelector::ById(pane.id)),
         })
+        .await
         .map_err(|error| format!("failed closing old pane {}: {error}", pane.id))?;
     set_cluster_pane_binding(caller, &pane.id.to_string(), None)?;
 
@@ -1108,7 +1264,7 @@ pub fn retarget_pane_name_with_cluster(
 }
 
 pub fn resolve_cluster_binding_for_pane(
-    caller: &impl ClusterRuntimeOps,
+    caller: &impl LaunchOps,
     pane: &PaneSummary,
 ) -> Result<ClusterPaneBinding, String> {
     let pane_id = pane.id.to_string();
@@ -1279,30 +1435,6 @@ mod probe_authority_tests {
         }
         fn probe_member(&self, probe: HealthProbe, target: &str) -> Result<(), String> {
             crate::endpoint::probe_saved_host(self.0, probe, target)
-        }
-        fn session_list(&self) -> Result<SessionListResponse, String> {
-            unreachable!()
-        }
-        fn session_create(
-            &self,
-            _: &SessionCreateRequest,
-        ) -> Result<SessionCreateResponse, String> {
-            unreachable!()
-        }
-        fn session_select(
-            &self,
-            _: &SessionSelectRequest,
-        ) -> Result<SessionSelectResponse, String> {
-            unreachable!()
-        }
-        fn pane_list(&self, _: &PaneListRequest) -> Result<PaneListResponse, String> {
-            unreachable!()
-        }
-        fn pane_launch(&self, _: &PaneLaunchRequest) -> Result<PaneLaunchResponse, String> {
-            unreachable!()
-        }
-        fn pane_close(&self, _: &PaneCloseRequest) -> Result<PaneCloseResponse, String> {
-            unreachable!()
         }
         fn storage_get(
             &self,

@@ -1361,8 +1361,14 @@ cli-command cluster-members "List durable public cluster membership" {
     alias cluster members;
 }
 
+// `cluster-up` and `cluster-pane-retry` run on an attachment's kept
+// instance, whose activation holds the attachment's prompt and action ports:
+// the launch outlives the command, asks under `--on-failure prompt`, and
+// reports through `cluster-report`. Outside an attachment they run as before.
 cli-command cluster-up "Start or attach a cluster session" {
     alias cluster up;
+    execution caller-process;
+    host-instance;
     positional 0 cluster: string required value-name "CLUSTER";
     option host: string multiple short "h" value-name "HOST";
     positional 1 targets: string multiple trailing-var-arg value-name "TARGET";
@@ -1555,6 +1561,8 @@ cli-command cluster-pane-move "Move a pane to another host" {
 
 cli-command cluster-pane-retry "Retry a failed cluster pane" {
     alias cluster pane retry;
+    execution caller-process;
+    host-instance;
     option pane: string value-name "PANE";
     positional 0 pane_ref: string value-name "PANE";
     option on_failure: string long "on-failure" value-name "POLICY";
@@ -1567,4 +1575,11 @@ cli-command cluster-pane-retry "Retry a failed cluster pane" {
     option dry_run: boolean long "dry-run";
     option why: boolean;
     option format: string value-name "FORMAT";
+}
+
+cli-command cluster-report "Show the outcome of a cluster launch an attachment started" {
+    execution caller-process;
+    host-instance;
+    hidden;
+    option message: string value-name "MESSAGE";
 }

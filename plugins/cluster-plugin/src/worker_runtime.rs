@@ -1983,39 +1983,6 @@ mod tests {
             fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
                 Err("unused".to_string())
             }
-            fn session_list(&self) -> Result<crate::SessionListResponse, String> {
-                Err("unused".to_string())
-            }
-            fn session_create(
-                &self,
-                _: &crate::SessionCreateRequest,
-            ) -> Result<crate::SessionCreateResponse, String> {
-                Err("unused".to_string())
-            }
-            fn session_select(
-                &self,
-                _: &crate::SessionSelectRequest,
-            ) -> Result<crate::SessionSelectResponse, String> {
-                Err("unused".to_string())
-            }
-            fn pane_list(
-                &self,
-                _: &crate::PaneListRequest,
-            ) -> Result<crate::PaneListResponse, String> {
-                Err("unused".to_string())
-            }
-            fn pane_launch(
-                &self,
-                _: &crate::PaneLaunchRequest,
-            ) -> Result<crate::PaneLaunchResponse, String> {
-                Err("unused".to_string())
-            }
-            fn pane_close(
-                &self,
-                _: &crate::PaneCloseRequest,
-            ) -> Result<crate::PaneCloseResponse, String> {
-                Err("unused".to_string())
-            }
             fn storage_get(
                 &self,
                 _: &bmux_plugin_sdk::StorageGetRequest,

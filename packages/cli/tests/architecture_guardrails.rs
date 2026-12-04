@@ -4135,7 +4135,7 @@ const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
     ("blocking_activate", 7),
     ("blocking_deactivate", 6),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 65),
+    ("block_on_typed_dispatch", 57),
     ("typed_services", 4),
     ("native_services", 0),
     ("bundled_only", 8),

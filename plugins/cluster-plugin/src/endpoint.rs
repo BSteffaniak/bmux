@@ -58,41 +58,18 @@ where
         operation: &str,
         payload: Vec<u8>,
     ) -> impl Future<Output = Result<Vec<u8>, TypedDispatchClientError>> + Send {
-        let invocation = ServiceInvocation {
-            target: self.endpoint.clone(),
-            capability: capability.to_string(),
-            kind: match kind {
-                bmux_ipc::InvokeServiceKind::Query => ServiceInvokeKind::InvokeQuery,
-                bmux_ipc::InvokeServiceKind::Command => ServiceInvokeKind::InvokeCommand,
-            },
-            interface_id: interface_id.to_string(),
-            operation: operation.to_string(),
+        let invocation = endpoint_invocation(
+            &self.endpoint,
+            self.options.clone(),
+            capability,
+            kind,
+            interface_id,
+            operation,
             payload,
-            options: self.options.clone(),
-        };
+        );
         let caller = self.caller;
         async move {
-            let interface = invocation.interface_id.clone();
-            let operation = invocation.operation.clone();
-            connections_commands::client::invoke_service(
-                &mut ServiceCallerDispatchClient::new(caller),
-                invocation,
-            )
-            .await
-            .map_err(|error| {
-                TypedDispatchClientError::transport(
-                    &interface,
-                    &operation,
-                    format!("connections service dispatch failed: {error}"),
-                )
-            })?
-            .map_err(|error| {
-                TypedDispatchClientError::transport(
-                    interface,
-                    operation,
-                    format!("endpoint invocation failed: {error:?}"),
-                )
-            })
+            invoke_at_endpoint(&mut ServiceCallerDispatchClient::new(caller), invocation).await
         }
     }
 }
@@ -124,18 +101,39 @@ pub fn probe_saved_host<C: ServiceCaller + Sync + ?Sized>(
     probe: crate::HealthProbe,
     target: &str,
 ) -> Result<(), String> {
+    bmux_plugin::block_on_typed_dispatch(probe_saved_host_via(
+        &mut ServiceCallerDispatchClient::new(caller),
+        probe,
+        target,
+    ))
+}
+
+/// [`probe_saved_host`] over any typed dispatch transport `client`, such as
+/// an attachment's captured async route.
+pub async fn probe_saved_host_via<D: TypedDispatchClient>(
+    client: &mut D,
+    probe: crate::HealthProbe,
+    target: &str,
+) -> Result<(), String> {
     let target = target.trim();
     if target.is_empty() || target == "local" {
         return Err(
             "the local runtime is not a cluster member endpoint; name a saved host".to_string(),
         );
     }
-    let saved = saved_hosts(caller)?
+    let saved = saved_hosts_state::client::list_saved_hosts(client)
+        .await
+        .map_err(|error| format!("listing saved hosts failed: {error}"))?
         .into_iter()
         .find(|host| host.alias == target)
         .ok_or_else(|| not_a_saved_host(target))?;
-    let mut remote = EndpointDispatchClient::new(caller, target).with_options(PROBE_OPTIONS);
-    let status = bmux_plugin::block_on_typed_dispatch(hosting_state::client::status(&mut remote))
+    let mut remote = RoutedEndpointClient {
+        inner: client,
+        endpoint: target.to_string(),
+        options: Some(PROBE_OPTIONS),
+    };
+    let status = hosting_state::client::status(&mut remote)
+        .await
         .map_err(|error| format!("member did not answer: {error}"))?;
     if matches!(probe, crate::HealthProbe::Doctor) {
         if status.endpoint_id != saved.host_key {
@@ -155,6 +153,84 @@ pub fn probe_saved_host<C: ServiceCaller + Sync + ?Sized>(
         }
     }
     Ok(())
+}
+
+/// An endpoint client over a borrowed typed dispatch transport: each call is
+/// one `bmux.connections` invocation at `endpoint` through `inner`.
+struct RoutedEndpointClient<'a, D> {
+    inner: &'a mut D,
+    endpoint: String,
+    options: Option<InvocationOptions>,
+}
+
+impl<D: TypedDispatchClient> TypedDispatchClient for RoutedEndpointClient<'_, D> {
+    fn invoke_service_raw(
+        &mut self,
+        capability: &str,
+        kind: bmux_ipc::InvokeServiceKind,
+        interface_id: &str,
+        operation: &str,
+        payload: Vec<u8>,
+    ) -> impl Future<Output = Result<Vec<u8>, TypedDispatchClientError>> + Send {
+        let invocation = endpoint_invocation(
+            &self.endpoint,
+            self.options.clone(),
+            capability,
+            kind,
+            interface_id,
+            operation,
+            payload,
+        );
+        let inner = &mut *self.inner;
+        async move { invoke_at_endpoint(inner, invocation).await }
+    }
+}
+
+fn endpoint_invocation(
+    endpoint: &str,
+    options: Option<InvocationOptions>,
+    capability: &str,
+    kind: bmux_ipc::InvokeServiceKind,
+    interface_id: &str,
+    operation: &str,
+    payload: Vec<u8>,
+) -> ServiceInvocation {
+    ServiceInvocation {
+        target: endpoint.to_string(),
+        capability: capability.to_string(),
+        kind: match kind {
+            bmux_ipc::InvokeServiceKind::Query => ServiceInvokeKind::InvokeQuery,
+            bmux_ipc::InvokeServiceKind::Command => ServiceInvokeKind::InvokeCommand,
+        },
+        interface_id: interface_id.to_string(),
+        operation: operation.to_string(),
+        payload,
+        options,
+    }
+}
+
+async fn invoke_at_endpoint(
+    client: &mut impl TypedDispatchClient,
+    invocation: ServiceInvocation,
+) -> Result<Vec<u8>, TypedDispatchClientError> {
+    let interface = invocation.interface_id.clone();
+    let operation = invocation.operation.clone();
+    connections_commands::client::invoke_service(client, invocation)
+        .await
+        .map_err(|error| {
+            TypedDispatchClientError::transport(
+                &interface,
+                &operation,
+                format!("connections service dispatch failed: {error}"),
+            )
+        })?
+        .map_err(|error| {
+            TypedDispatchClientError::transport(
+                interface,
+                operation,
+                format!("endpoint invocation failed: {error:?}"),
+            )
+        })
 }
 
 /// Why `target` cannot be a cluster member.

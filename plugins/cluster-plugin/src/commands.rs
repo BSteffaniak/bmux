@@ -752,14 +752,18 @@ fn run_membership_diagnostics(context: &NativeCommandContext, doctor: bool) -> R
     )
 }
 
-/// `prompts` asks a person under `--on-failure prompt`.
-pub async fn run_cluster_up(
-    context: &NativeCommandContext,
-    prompts: Option<&bmux_plugin::prompt::PromptPort>,
-) -> Result<i32, String> {
+/// The refusal of `--on-failure prompt` where no attachment can ask.
+pub const PROMPT_NEEDS_ATTACHMENT: &str = "--on-failure prompt asks in an attachment: run this command from one (a keybinding or the command palette), or choose --on-failure abort|continue";
+
+/// `cluster up` outside an attachment: the launch runs before the command
+/// returns, and its summary is printed.
+pub async fn run_cluster_up(context: &NativeCommandContext) -> Result<i32, String> {
     let inventory = load_cluster_inventory(context)?;
     let args = parse_cluster_up_args(&context.arguments)?;
-    let result = execute_cluster_up(context, prompts, &inventory, args.clone()).await?;
+    if args.on_failure == RetryFailurePolicy::Prompt {
+        return Err(PROMPT_NEEDS_ATTACHMENT.to_string());
+    }
+    let result = execute_cluster_up(context, None, &inventory, args.clone()).await?;
 
     print_cluster_up_summary(&args.cluster, &result.session_id, &result.statuses);
     let launched_count = result
@@ -769,6 +773,118 @@ pub async fn run_cluster_up(
         .count();
 
     Ok(if launched_count > 0 { EXIT_OK } else { 1 })
+}
+
+/// A launch an attachment started: it runs after its command returned, on a
+/// task of the attachment's kept activation, and asks through that
+/// activation's prompt port under `--on-failure prompt`.
+pub enum AttachedLaunchJob {
+    Up {
+        inventory: ClusterInventory,
+        args: ClusterUpArgs,
+    },
+    PaneRetry {
+        args: ClusterPaneRetryArgs,
+    },
+}
+
+impl AttachedLaunchJob {
+    /// The job of `context`'s command, with everything it needs from the
+    /// command's own route gathered now.
+    ///
+    /// # Errors
+    /// Invalid arguments or an unreadable cluster inventory.
+    pub fn plan(context: &NativeCommandContext) -> Result<Self, String> {
+        if context.command == "cluster-up" {
+            Ok(Self::Up {
+                inventory: load_cluster_inventory(context)?,
+                args: parse_cluster_up_args(&context.arguments)?,
+            })
+        } else {
+            Ok(Self::PaneRetry {
+                args: parse_cluster_pane_retry_args(&context.arguments)?,
+            })
+        }
+    }
+
+    /// What the attachment shows once the command returned.
+    #[must_use]
+    pub fn started(&self) -> String {
+        match self {
+            Self::Up { args, .. } => format!("cluster up {}: launching", args.cluster),
+            Self::PaneRetry { .. } => "cluster pane retry: probing".to_string(),
+        }
+    }
+
+    /// Run the launch; the result is the line the attachment shows.
+    pub async fn run(
+        self,
+        launch: &impl LaunchOps,
+        prompts: &bmux_plugin::prompt::PromptPort,
+    ) -> String {
+        match self {
+            Self::Up { inventory, args } => {
+                let cluster = args.cluster.clone();
+                match execute_cluster_up(launch, Some(prompts), &inventory, args).await {
+                    Ok(result) => cluster_up_report(&cluster, &result.statuses),
+                    Err(error) => format!("cluster up {cluster} failed: {error}"),
+                }
+            }
+            Self::PaneRetry { args } => {
+                match execute_cluster_pane_retry(launch, Some(prompts), &args).await {
+                    Ok(result) => format!(
+                        "cluster pane retry: {} relaunched as pane {}",
+                        result.target, result.new_pane_id
+                    ),
+                    Err(error) => format!("cluster pane retry failed: {error}"),
+                }
+            }
+        }
+    }
+}
+
+/// One line for an attachment's status: each host's outcome.
+fn cluster_up_report(cluster: &str, statuses: &[ClusterLaunchStatus]) -> String {
+    let hosts: Vec<String> = statuses
+        .iter()
+        .map(|status| match (&status.state, &status.pane_id) {
+            (ClusterHostState::Ready, Some(_)) => format!("{} launched", status.target),
+            (ClusterHostState::Ready, None) => format!("{} ready", status.target),
+            (ClusterHostState::Degraded, _) => format!(
+                "{} degraded ({})",
+                status.target,
+                status.reason.as_deref().unwrap_or("unknown")
+            ),
+        })
+        .collect();
+    format!("cluster up {cluster}: {}", hosts.join(", "))
+}
+
+/// The action that shows `report` in the attachment that started a launch:
+/// `cluster-report` records it as its command's status message.
+#[must_use]
+pub fn cluster_report_action(report: &str) -> String {
+    let mut quoted = String::with_capacity(report.len() + 2);
+    quoted.push('"');
+    for ch in report.chars() {
+        if matches!(ch, '"' | '\\') {
+            quoted.push('\\');
+        }
+        if !ch.is_control() {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('"');
+    format!("plugin:bmux.cluster:cluster-report --message {quoted}")
+}
+
+/// `cluster-report --message M`: the line a launch an attachment started
+/// reports.
+#[must_use]
+pub fn report_message(context: &NativeCommandContext) -> String {
+    option_value(&context.arguments, "--message")
+        .unwrap_or_default()
+        .to_string()
 }
 
 pub fn run_cluster_events(context: &NativeCommandContext) -> Result<i32, String> {
@@ -813,13 +929,14 @@ pub fn run_cluster_pane_new(context: &NativeCommandContext) -> Result<i32, Strin
     Ok(EXIT_OK)
 }
 
-/// `prompts` asks a person under `--on-failure prompt`.
-pub async fn run_cluster_pane_retry(
-    context: &NativeCommandContext,
-    prompts: Option<&bmux_plugin::prompt::PromptPort>,
-) -> Result<i32, String> {
+/// `cluster pane retry` outside an attachment: the retry runs before the
+/// command returns, and its summary is printed.
+pub async fn run_cluster_pane_retry(context: &NativeCommandContext) -> Result<i32, String> {
     let args = parse_cluster_pane_retry_args(&context.arguments)?;
-    let result = execute_cluster_pane_retry(context, prompts, &args).await?;
+    if args.on_failure == RetryFailurePolicy::Prompt {
+        return Err(PROMPT_NEEDS_ATTACHMENT.to_string());
+    }
+    let result = execute_cluster_pane_retry(context, None, &args).await?;
 
     println!(
         "cluster pane retry: target={} old_pane_id={} new_pane_id={} session_id={}",

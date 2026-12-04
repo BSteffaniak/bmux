@@ -108,33 +108,6 @@ impl crate::ClusterRuntimeOps for UnusedRuntimeOps {
     fn probe_member(&self, _: crate::HealthProbe, _: &str) -> Result<(), String> {
         unreachable!()
     }
-    fn session_list(&self) -> Result<crate::SessionListResponse, String> {
-        unreachable!()
-    }
-    fn session_create(
-        &self,
-        _: &crate::SessionCreateRequest,
-    ) -> Result<crate::SessionCreateResponse, String> {
-        unreachable!()
-    }
-    fn session_select(
-        &self,
-        _: &crate::SessionSelectRequest,
-    ) -> Result<crate::SessionSelectResponse, String> {
-        unreachable!()
-    }
-    fn pane_list(&self, _: &crate::PaneListRequest) -> Result<crate::PaneListResponse, String> {
-        unreachable!()
-    }
-    fn pane_launch(
-        &self,
-        _: &crate::PaneLaunchRequest,
-    ) -> Result<crate::PaneLaunchResponse, String> {
-        unreachable!()
-    }
-    fn pane_close(&self, _: &crate::PaneCloseRequest) -> Result<crate::PaneCloseResponse, String> {
-        unreachable!()
-    }
     fn storage_get(
         &self,
         _: &bmux_plugin_sdk::StorageGetRequest,

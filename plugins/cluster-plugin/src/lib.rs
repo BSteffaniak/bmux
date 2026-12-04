@@ -483,17 +483,18 @@ async fn reconcile_member_trust(
 /// (gateway routing, then the command) off the async executor, since command
 /// bodies drive the host runtime with blocking typed calls.
 macro_rules! cluster_commands {
-    (prompting: [$($prompting:ident),* $(,)?]; $($method:ident),* $(,)?) => {
+    (own: [$($own:ident => $handler:ident),* $(,)?]; $($method:ident),* $(,)?) => {
         impl declaration::Commands for ClusterPlugin {
             $(
-                // The launch commands whose prompt failure policy awaits an
-                // answer: async bodies (see `run_prompting_command`).
-                async fn $prompting(
+                // Commands with an async body of their own: the launch
+                // commands, whose prompt failure policy awaits an answer
+                // (`run_prompting_command`), and the launch report.
+                async fn $own(
                     &self,
                     cx: &bmux_plugin_sdk::author::Call,
                     context: NativeCommandContext,
                 ) -> bmux_plugin_sdk::author::Result<i32> {
-                    self.run_prompting_command(cx, context).await
+                    self.$handler(cx, context).await
                 }
             )*
             $(
@@ -513,7 +514,11 @@ macro_rules! cluster_commands {
 }
 
 cluster_commands!(
-    prompting: [cluster_up, cluster_pane_retry];
+    own: [
+        cluster_up => run_prompting_command,
+        cluster_pane_retry => run_prompting_command,
+        cluster_report => run_report,
+    ];
     cluster_init,
     cluster_enrollment_token_create,
     cluster_enrollment_list,
@@ -557,7 +562,13 @@ impl Plugin for ClusterPlugin {
             Ok(()) if frontend => {
                 self.is_frontend
                     .store(true, std::sync::atomic::Ordering::Release);
-                Ok(())
+                // A launch an attachment starts reaches this plugin's storage
+                // through the kept activation's host services.
+                slot_mut(&self.activation_caller).map(|mut caller| {
+                    *caller = Some(Arc::new(
+                        bmux_plugin::TypedServiceCaller::from_lifecycle_context(cx.native()),
+                    ));
+                })
             }
             Err(error) if frontend => Err(error),
             Ok(()) | Err(_) => Ok(()),
@@ -570,6 +581,11 @@ impl Plugin for ClusterPlugin {
         &self,
         cx: &mut Deactivation,
     ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        if self.frontend_only()
+            && let Ok(mut caller) = slot_mut(&self.activation_caller)
+        {
+            *caller = None;
+        }
         std::future::ready(
             self.frontend
                 .close(cx.lifecycle())
@@ -970,12 +986,15 @@ impl ClusterPlugin {
         })
     }
 
-    /// `cluster-up` and `cluster-pane-retry`, whose prompt failure policy
-    /// waits for a person through this activation's prompt port. Without one
-    /// that policy aborts.
+    /// `cluster-up` and `cluster-pane-retry`. An attachment runs them on its
+    /// kept instance (`host-instance`), whose activation holds the
+    /// attachment's ports: the command returns at once and the launch runs on
+    /// a task of that activation, asking through the prompt port under
+    /// `--on-failure prompt` and reporting through the action port. Anywhere
+    /// else the launch runs before the command returns and prints its summary.
     async fn run_prompting_command(
         &self,
-        _cx: &Call,
+        cx: &Call,
         context: NativeCommandContext,
     ) -> author::Result<i32> {
         durable_storage::configure(&context.connection.data_dir)
@@ -992,13 +1011,68 @@ impl ClusterPlugin {
         if let Some(code) = routed {
             return Ok(i32::from(code));
         }
-        let prompts = self.frontend.ports().ok().map(|(prompts, _)| prompts);
+        if let Ok(ports) = self.frontend.ports() {
+            return self.start_attached_launch(cx, &context, ports);
+        }
         let result = if context.command == "cluster-up" {
-            run_cluster_up(&context, prompts.as_ref()).await
+            run_cluster_up(&context).await
         } else {
-            run_cluster_pane_retry(&context, prompts.as_ref()).await
+            run_cluster_pane_retry(&context).await
         };
         result.map_err(PluginCommandError::from)
+    }
+
+    /// Start `context`'s launch on a task of this kept activation. Everything
+    /// the launch needs from the command's own route is gathered first; the
+    /// launch then holds only the captured async route, which the attachment
+    /// serves after the command returned.
+    fn start_attached_launch(
+        &self,
+        cx: &Call,
+        context: &NativeCommandContext,
+        (prompts, actions): bmux_plugin::activation_ports::Ports,
+    ) -> author::Result<i32> {
+        let route = bmux_plugin::capture_async_command_route(bmux_plugin::ASYNC_SERVICE_ROUTE_V1)
+            .map_err(|error| {
+                PluginCommandError::unavailable(format!(
+                    "cluster launch requires an attach service route: {error}"
+                ))
+            })?
+            .with_backpressure();
+        let host = self
+            .activation_caller()
+            .map_err(PluginCommandError::unavailable)?;
+        let launch = AttachedLaunch::new(route, host);
+        let job = AttachedLaunchJob::plan(context).map_err(PluginCommandError::failed)?;
+        cx.set_status_message(job.started());
+        drop(bmux_plugin_sdk::rt::spawn_named(
+            "bmux-cluster-attached-launch",
+            async move {
+                let report = job.run(&launch, &prompts).await;
+                if let Err(error) = actions.dispatch(cluster_report_action(&report)) {
+                    switchy_log::warn!(%error, %report, "cluster launch outcome could not be reported");
+                }
+            },
+        ));
+        Ok(EXIT_OK)
+    }
+
+    /// `cluster-report`: show a launch's outcome as this command's status in
+    /// the attachment that dispatched it; print it anywhere else.
+    // The command handler signature hands the context over by value.
+    #[allow(clippy::needless_pass_by_value)]
+    fn run_report(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> std::future::Ready<author::Result<i32>> {
+        let message = report_message(&context);
+        if self.frontend.ports().is_ok() {
+            cx.set_status_message(message);
+        } else {
+            println!("{message}");
+        }
+        std::future::ready(Ok(EXIT_OK))
     }
 
     /// Serve one wire invocation. The worker's pane-runtime calls made while
@@ -1756,37 +1830,12 @@ mod tests {
         }
     }
 
-    impl ClusterRuntimeOps for FakeRuntime {
-        fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
-            Ok(self
-                .inner
-                .lock()
-                .expect("runtime lock poisoned")
-                .health
-                .keys()
-                .cloned()
-                .collect())
-        }
-
-        fn probe_member(&self, _: HealthProbe, target: &str) -> Result<(), String> {
-            let healthy = {
-                let mut guard = self.inner.lock().expect("runtime lock poisoned");
-                if let Some(sequence) = guard.health_sequences.get_mut(target)
-                    && let Some(next) = sequence.first().copied()
-                {
-                    sequence.remove(0);
-                    next
-                } else {
-                    guard.health.get(target).copied().unwrap_or(false)
-                }
-            };
-            if healthy {
-                Ok(())
-            } else {
-                Err("member did not answer".to_string())
-            }
-        }
-
+    // The host operations of a launch, answered at once: inherent, so the
+    // tests call them synchronously; `LaunchOps` hands them to launches.
+    // They keep the fallible signatures of the host operations they stand
+    // in for, even where the fake never fails.
+    #[allow(clippy::unnecessary_wraps)]
+    impl FakeRuntime {
         fn session_list(&self) -> Result<SessionListResponse, String> {
             let guard = self.inner.lock().expect("runtime lock poisoned");
             Ok(SessionListResponse {
@@ -1914,6 +1963,97 @@ mod tests {
                 session_id: guard.selected_session.unwrap_or(target_id),
                 session_closed: false,
             })
+        }
+    }
+
+    impl LaunchOps for FakeRuntime {
+        fn durable_mutation(&self) -> Result<crate::durable_storage::MutationGuard, String> {
+            ClusterRuntimeOps::durable_mutation(self)
+        }
+        fn probe_member(
+            &self,
+            probe: HealthProbe,
+            target: &str,
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+            std::future::ready(ClusterRuntimeOps::probe_member(self, probe, target))
+        }
+        fn session_list(
+            &self,
+        ) -> impl std::future::Future<Output = Result<SessionListResponse, String>> + Send {
+            std::future::ready(Self::session_list(self))
+        }
+        fn session_create(
+            &self,
+            request: &SessionCreateRequest,
+        ) -> impl std::future::Future<Output = Result<SessionCreateResponse, String>> + Send
+        {
+            std::future::ready(Self::session_create(self, request))
+        }
+        fn session_select(
+            &self,
+            request: &SessionSelectRequest,
+        ) -> impl std::future::Future<Output = Result<SessionSelectResponse, String>> + Send
+        {
+            std::future::ready(Self::session_select(self, request))
+        }
+        fn pane_list(
+            &self,
+            request: &PaneListRequest,
+        ) -> impl std::future::Future<Output = Result<PaneListResponse, String>> + Send {
+            std::future::ready(Self::pane_list(self, request))
+        }
+        fn pane_launch(
+            &self,
+            request: &PaneLaunchRequest,
+        ) -> impl std::future::Future<Output = Result<PaneLaunchResponse, String>> + Send {
+            std::future::ready(Self::pane_launch(self, request))
+        }
+        fn pane_close(
+            &self,
+            request: &PaneCloseRequest,
+        ) -> impl std::future::Future<Output = Result<PaneCloseResponse, String>> + Send {
+            std::future::ready(Self::pane_close(self, request))
+        }
+        fn read_storage(
+            &self,
+            request: &StorageGetRequest,
+        ) -> Result<bmux_plugin_sdk::StorageGetResponse, String> {
+            ClusterRuntimeOps::storage_get(self, request)
+        }
+        fn write_storage(&self, request: &StorageSetRequest) -> Result<(), String> {
+            ClusterRuntimeOps::storage_set(self, request)
+        }
+    }
+
+    impl ClusterRuntimeOps for FakeRuntime {
+        fn saved_hosts(&self) -> Result<BTreeSet<String>, String> {
+            Ok(self
+                .inner
+                .lock()
+                .expect("runtime lock poisoned")
+                .health
+                .keys()
+                .cloned()
+                .collect())
+        }
+
+        fn probe_member(&self, _: HealthProbe, target: &str) -> Result<(), String> {
+            let healthy = {
+                let mut guard = self.inner.lock().expect("runtime lock poisoned");
+                if let Some(sequence) = guard.health_sequences.get_mut(target)
+                    && let Some(next) = sequence.first().copied()
+                {
+                    sequence.remove(0);
+                    next
+                } else {
+                    guard.health.get(target).copied().unwrap_or(false)
+                }
+            };
+            if healthy {
+                Ok(())
+            } else {
+                Err("member did not answer".to_string())
+            }
         }
 
         fn storage_get(
