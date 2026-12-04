@@ -17299,20 +17299,14 @@ pub const fn record_attach_mouse_event(
     view_state.mouse.last_event_at = Some(now);
 }
 
-/// A surface producer reported its presentation changed (`AttachInputResult::dirty`).
-/// A root plugin surface's change is its own surfaces' change, which reconciling
-/// the root surfaces repaints where it differs; anything else (pane decorations
-/// drawn by render extensions) re-queries the extensions, repainting the scene.
-fn mark_surface_input_dirty(view_state: &mut AttachViewState, surface_id: Option<Uuid>) {
-    if surface_id.is_some_and(|id| view_state.retained_plugin_surface_ids.contains(&id)) {
-        view_state
-            .dirty
-            .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
-    } else {
-        view_state
-            .dirty
-            .mark_extension_dirty(AttachDirtySource::PluginCommand);
-    }
+/// A surface producer reported its presentation changed (`AttachInputResult::dirty`):
+/// re-query render extensions and repaint the scene. A root surface that closes
+/// over a pane uncovers chrome render extensions draw, which only that repaints.
+/// (Hover painted by the host needs no `dirty` at all.)
+fn mark_surface_input_dirty(view_state: &mut AttachViewState, _surface_id: Option<Uuid>) {
+    view_state
+        .dirty
+        .mark_extension_dirty(AttachDirtySource::PluginCommand);
 }
 
 /// The retained surface holding `region`.
