@@ -84,11 +84,13 @@ impl PublishedPaneScenes {
 fn same_content(previous: &[Arc<PluginSurface>], next: &[Arc<PluginSurface>]) -> bool {
     previous.len() == next.len()
         && previous.iter().zip(next).all(|(left, right)| {
-            left.id == right.id
-                && left.layer == right.layer
-                && left.z == right.z
-                && left.ops == right.ops
-                && left.items == right.items
+            // A surface a change set left alone is the same shared surface.
+            Arc::ptr_eq(left, right)
+                || left.id == right.id
+                    && left.layer == right.layer
+                    && left.z == right.z
+                    && left.ops == right.ops
+                    && left.items == right.items
         })
 }
 

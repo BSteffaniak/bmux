@@ -236,6 +236,7 @@ impl EmbeddedSurface {
             limits.max_bytes,
             limits.max_bytes,
         )
+        .map(drop)
         .map_err(|error| EmbeddedSurfaceError::Rejected(Box::new(error)))?;
         if self.declaration_count()? > limits.max_regions {
             return Err(EmbeddedSurfaceError::Limit);

@@ -255,9 +255,10 @@ struct PublishedDecoration {
     renderer: std::sync::Arc<dyn bmux_plugin::AttachRenderExtension>,
     surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
     revision: u64,
-    /// Each pane layer's items, by the renderer's revision for it: a layer the
-    /// renderer reports unchanged is not rebuilt.
-    built: std::collections::BTreeMap<(Uuid, bool), (u64, Vec<bmux_plugin::RenderSceneItem>)>,
+    /// Each published pane layer, by the renderer's revision for it (and its
+    /// surface's place and name): a layer the renderer reports unchanged is
+    /// neither rebuilt nor republished.
+    built: std::collections::BTreeMap<(Uuid, bool), (u64, usize, &'static str)>,
 }
 
 impl PublishedDecoration {
@@ -278,7 +279,10 @@ impl PublishedDecoration {
             surface_role: bmux_plugin::RenderSurfaceRole::Content,
             opaque_occluders: Vec::new(),
         };
-        let mut surfaces = Vec::new();
+        // Only layers the renderer changed are published, as a change set: the
+        // registry keeps every other layer's surface as it is.
+        let mut changes = Vec::new();
+        let mut present = std::collections::BTreeSet::new();
         for (index, pane) in scene
             .surfaces
             .iter()
@@ -301,23 +305,21 @@ impl PublishedDecoration {
             ] {
                 let key = (pane.id, layer == RenderExtensionLayer::BeforePaneContent);
                 let revision = self.renderer.render_layer_revision(pane.id, layer);
-                if let Some((built, items)) = self.built.get(&key)
+                if let Some((built, _, _)) = self.built.get(&key)
                     && Some(*built) == revision
                 {
-                    surfaces.push(pane_surface(
-                        self.revision,
-                        index,
-                        name,
-                        pane.id,
-                        depth,
-                        items.clone(),
-                    ));
+                    present.insert(key);
                     continue;
                 }
                 let Some(layer_scene) = self
                     .renderer
                     .render_layer_scene_with_context(pane.id, &rect, layer, &context)
                 else {
+                    if self.built.remove(&key).is_some() {
+                        changes.push(bmux_plugin::surface::PluginSurfaceChange::Remove {
+                            local_id: pane_surface_name(index, name),
+                        });
+                    }
                     continue;
                 };
                 let items: Vec<_> = layer_scene
@@ -337,29 +339,35 @@ impl PublishedDecoration {
                         item
                     })
                     .collect();
-                if let Some(revision) = revision {
-                    self.built.insert(key, (revision, items.clone()));
-                }
-                surfaces.push(pane_surface(
-                    self.revision,
-                    index,
-                    name,
-                    pane.id,
-                    depth,
-                    items,
+                self.built
+                    .insert(key, (revision.unwrap_or(u64::MAX), index, name));
+                present.insert(key);
+                changes.push(bmux_plugin::surface::PluginSurfaceChange::Upsert(
+                    pane_surface(self.revision, index, name, pane.id, depth, items),
                 ));
             }
         }
+        let gone = self
+            .built
+            .iter()
+            .filter(|(key, _)| !present.contains(key))
+            .map(|(key, (_, index, name))| (*key, pane_surface_name(*index, name)))
+            .collect::<Vec<_>>();
+        for (key, local_id) in gone {
+            self.built.remove(&key);
+            changes.push(bmux_plugin::surface::PluginSurfaceChange::Remove { local_id });
+        }
         self.surfaces
-            .publish_advancing(
+            .apply(
                 Self::OWNER,
-                bmux_plugin::surface::PluginSurfaceSnapshot {
-                    revision: self.revision,
-                    surfaces,
-                },
+                bmux_plugin::surface::PluginSurfacePublication::new(changes),
             )
             .expect("decoration surfaces within limits");
     }
+}
+
+fn pane_surface_name(index: usize, name: &str) -> String {
+    format!("pane-{index}-{name}")
 }
 
 /// One pane layer's published surface.
@@ -374,7 +382,7 @@ fn pane_surface(
     bmux_plugin::surface::PluginSurface::pane(
         bmux_plugin::surface::PluginSurfaceId::new(
             PublishedDecoration::OWNER,
-            format!("pane-{index}-{name}"),
+            pane_surface_name(index, name),
             Uuid::from_u128(
                 (u128::try_from(index).unwrap_or(0) << 1) + 1 + u128::from(name == "over"),
             ),

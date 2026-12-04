@@ -60,6 +60,21 @@ pub struct PluginSurfaceId {
 }
 
 impl PluginSurfaceId {
+    /// A surface identified by its owner and owner-local name alone: the
+    /// retained id is derived from both, so producers never allocate one and
+    /// two owners' surfaces cannot collide.
+    #[must_use]
+    pub fn keyed(owner_plugin_id: impl Into<String>, local_id: impl Into<String>) -> Self {
+        let owner_plugin_id = owner_plugin_id.into();
+        let local_id = local_id.into();
+        let retained_id = derived_retained_id(&owner_plugin_id, &local_id);
+        Self {
+            owner_plugin_id,
+            local_id,
+            retained_id,
+        }
+    }
+
     #[must_use]
     pub fn new(
         owner_plugin_id: impl Into<String>,
@@ -456,6 +471,114 @@ pub struct PublishedPresentation {
     pub surfaces: Vec<PluginSurface>,
 }
 
+/// The retained id of `owner`'s surface `local`: a name-based (version 8) UUID of
+/// both, stable across runs and hosts.
+fn derived_retained_id(owner: &str, local: &str) -> Uuid {
+    let mut input = Vec::with_capacity(owner.len() + local.len() + 16);
+    input.extend_from_slice(b"bmux.surface\0");
+    input.extend_from_slice(owner.as_bytes());
+    input.push(0);
+    input.extend_from_slice(local.as_bytes());
+    let digest = switchy_digest::sha256(&input);
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_u128(u128::from_be_bytes(bytes))
+}
+
+/// An incremental publication: changes to an owner's retained surfaces.
+///
+/// They are applied together on top of what the owner last published
+/// ([`PluginSurfaceRegistry::apply`]). Only the surfaces it names are rebuilt
+/// and validated; every other surface is kept as it is, shared.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginSurfacePublication {
+    pub changes: Vec<PluginSurfaceChange>,
+}
+
+impl PluginSurfacePublication {
+    #[must_use]
+    pub const fn new(changes: Vec<PluginSurfaceChange>) -> Self {
+        Self { changes }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+}
+
+/// One change to one of an owner's surfaces, named by its owner-local id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PluginSurfaceChange {
+    /// Add the surface, or replace the one with its local id (keeping its place
+    /// in the owner's order).
+    Upsert(PluginSurface),
+    /// Take the surface down.
+    Remove { local_id: String },
+    /// Change parts of a surface, leaving the rest as published.
+    Patch(PluginSurfacePatch),
+}
+
+/// The parts of one surface a [`PluginSurfaceChange::Patch`] replaces.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginSurfacePatch {
+    pub local_id: String,
+    /// Replace the plain ops.
+    #[serde(default)]
+    pub ops: Option<Vec<RenderOp>>,
+    /// Keyed items to add, replace (by key) or remove.
+    #[serde(default)]
+    pub items: Vec<PluginSurfaceItemChange>,
+    /// Replace the interactive regions.
+    #[serde(default)]
+    pub interactive_regions: Option<Vec<PluginSurfaceRegion>>,
+    /// Replace the metadata (`Some(None)` removes it).
+    #[serde(default)]
+    pub metadata: Option<Option<PluginSurfaceMetadata>>,
+    #[serde(default)]
+    pub visible: Option<bool>,
+}
+
+/// A keyed item added, replaced or removed by a patch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PluginSurfaceItemChange {
+    Upsert(crate::RenderSceneItem),
+    Remove(crate::RenderSceneItemKey),
+}
+
+impl PluginSurfacePatch {
+    fn apply_to(self, surface: &mut PluginSurface) {
+        if let Some(ops) = self.ops {
+            surface.ops = ops;
+        }
+        for change in self.items {
+            match change {
+                PluginSurfaceItemChange::Upsert(item) => {
+                    match surface.items.iter_mut().find(|current| current.key == item.key) {
+                        Some(current) => *current = item,
+                        None => surface.items.push(item),
+                    }
+                }
+                PluginSurfaceItemChange::Remove(key) => {
+                    surface.items.retain(|current| current.key != key);
+                }
+            }
+        }
+        if let Some(regions) = self.interactive_regions {
+            surface.accepts_input = surface.accepts_input || !regions.is_empty();
+            surface.interactive_regions = regions;
+        }
+        if let Some(metadata) = self.metadata {
+            surface.metadata = metadata;
+        }
+        if let Some(visible) = self.visible {
+            surface.visible = visible;
+        }
+    }
+}
+
 /// Atomic owner-scoped replacement of independent surfaces.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginSurfaceSnapshot {
@@ -522,6 +645,10 @@ pub enum PluginSurfacePublishError {
         id: PluginLayoutId,
     },
     ConflictingRevision,
+    /// A patch or removal names no surface the owner has.
+    UnknownSurface {
+        local_id: String,
+    },
     InvalidMetadata {
         id: PluginSurfaceId,
     },
@@ -555,6 +682,7 @@ pub enum PluginSurfacePublishError {
 }
 
 impl std::fmt::Display for PluginSurfacePublishError {
+    #[allow(clippy::too_many_lines)] // One message per rejection, in one match.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyOwner => formatter.write_str("plugin surface owner must not be empty"),
@@ -655,21 +783,28 @@ impl std::fmt::Display for PluginSurfacePublishError {
             Self::ConflictingRevision => {
                 formatter.write_str("surface revision conflicts with retained owner state")
             }
+            Self::UnknownSurface { local_id } => {
+                write!(formatter, "no surface '{local_id}' to change")
+            }
         }
     }
 }
 
 impl std::error::Error for PluginSurfacePublishError {}
 
-/// One owner's retained surfaces, each stored once and shared with readers.
-#[derive(Debug)]
+/// One owner's retained surfaces, each stored once and shared with readers,
+/// with the retained bytes each accounts for (so a change set re-counts only
+/// what it changes).
+#[derive(Debug, Clone)]
 struct StoredSnapshot {
     revision: u64,
     surfaces: Vec<std::sync::Arc<PluginSurface>>,
+    bytes: Vec<usize>,
 }
 
 impl StoredSnapshot {
-    fn new(snapshot: PluginSurfaceSnapshot) -> Self {
+    fn new(snapshot: PluginSurfaceSnapshot, bytes: Vec<usize>) -> Self {
+        debug_assert_eq!(snapshot.surfaces.len(), bytes.len());
         Self {
             revision: snapshot.revision,
             surfaces: snapshot
@@ -677,6 +812,7 @@ impl StoredSnapshot {
                 .into_iter()
                 .map(std::sync::Arc::new)
                 .collect(),
+            bytes,
         }
     }
 
@@ -728,14 +864,13 @@ impl RegistryState {
             })
     }
 
-    fn insert(&mut self, owner: &str, snapshot: PluginSurfaceSnapshot) {
+    fn insert(&mut self, owner: &str, stored: StoredSnapshot) {
         self.remove(owner);
-        for surface in &snapshot.surfaces {
+        for surface in &stored.surfaces {
             self.retained_owners
                 .insert(surface.id.retained_id, owner.to_owned());
         }
-        self.owners
-            .insert(owner.to_owned(), StoredSnapshot::new(snapshot));
+        self.owners.insert(owner.to_owned(), stored);
     }
 
     fn remove(&mut self, owner: &str) -> bool {
@@ -896,7 +1031,7 @@ impl PluginSurfaceRegistry {
         &self,
         owner_plugin_id: &str,
         snapshot: &PluginSurfaceSnapshot,
-    ) -> Result<(), PluginSurfacePublishError> {
+    ) -> Result<Vec<usize>, PluginSurfacePublishError> {
         validate_snapshot(
             owner_plugin_id,
             snapshot,
@@ -918,7 +1053,7 @@ impl PluginSurfaceRegistry {
         owner_plugin_id: &str,
         snapshot: PluginSurfaceSnapshot,
     ) -> Result<PluginSurfacePublishOutcome, PluginSurfacePublishError> {
-        self.validate(owner_plugin_id, &snapshot)?;
+        let bytes = self.validate(owner_plugin_id, &snapshot)?;
         let mut state = self
             .state
             .write()
@@ -938,7 +1073,7 @@ impl PluginSurfaceRegistry {
         if let Some(retained_id) = state.foreign_retained_id(owner_plugin_id, &snapshot) {
             return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
         }
-        state.insert(owner_plugin_id, snapshot);
+        state.insert(owner_plugin_id, StoredSnapshot::new(snapshot, bytes));
         drop(state);
         self.notify_changed();
         Ok(PluginSurfacePublishOutcome::Applied)
@@ -961,9 +1096,10 @@ impl PluginSurfaceRegistry {
         // freshness. Advancing cannot turn invalid source metadata into valid input,
         // and rebasing moves every revision together, so the rebased snapshot is
         // valid too.
-        if let Err(error) = self.validate(owner_plugin_id, &snapshot) {
-            return Err(PluginSurfacePublishRejected { error, snapshot });
-        }
+        let bytes = match self.validate(owner_plugin_id, &snapshot) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(PluginSurfacePublishRejected { error, snapshot }),
+        };
         let Ok(mut state) = self.state.write() else {
             return Err(PluginSurfacePublishRejected {
                 error: PluginSurfacePublishError::ConflictingRevision,
@@ -988,13 +1124,166 @@ impl PluginSurfaceRegistry {
             });
         }
         let revision = snapshot.revision;
-        state.insert(owner_plugin_id, snapshot);
+        state.insert(owner_plugin_id, StoredSnapshot::new(snapshot, bytes));
         drop(state);
         self.notify_changed();
         Ok(PluginSurfacePublished {
             outcome: PluginSurfacePublishOutcome::Applied,
             revision,
         })
+    }
+
+    /// Apply an incremental publication on top of the owner's surfaces, as one
+    /// new revision. Changed surfaces take that revision; unchanged ones keep
+    /// theirs and stay shared. Only changed surfaces are validated, so the work
+    /// under the lock is proportional to the change, not to the owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns the per-surface validation failures of [`Self::publish`], owner
+    /// limits for the result, and [`PluginSurfacePublishError::UnknownSurface`]
+    /// for a patch or removal naming no surface.
+    pub fn apply(
+        &self,
+        owner_plugin_id: &str,
+        publication: PluginSurfacePublication,
+    ) -> Result<PluginSurfacePublished, PluginSurfacePublishError> {
+        if owner_plugin_id.is_empty() {
+            return Err(PluginSurfacePublishError::EmptyOwner);
+        }
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| PluginSurfacePublishError::ConflictingRevision)?;
+        let base = state.owners.get(owner_plugin_id).cloned();
+        if publication.is_empty() {
+            return Ok(PluginSurfacePublished {
+                outcome: PluginSurfacePublishOutcome::Unchanged,
+                revision: base.map_or(0, |stored| stored.revision),
+            });
+        }
+        let next = self.applied(owner_plugin_id, base, publication)?;
+        if let Some(retained_id) = next
+            .surfaces
+            .iter()
+            .map(|surface| surface.id.retained_id)
+            .find(|id| {
+                state
+                    .retained_owners
+                    .get(id)
+                    .is_some_and(|holder| holder != owner_plugin_id)
+            })
+        {
+            return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
+        }
+        let revision = next.revision;
+        state.insert(owner_plugin_id, next);
+        drop(state);
+        self.notify_changed();
+        Ok(PluginSurfacePublished {
+            outcome: PluginSurfacePublishOutcome::Applied,
+            revision,
+        })
+    }
+
+    /// `publication` applied on `base`, its changed surfaces validated.
+    fn applied(
+        &self,
+        owner: &str,
+        base: Option<StoredSnapshot>,
+        publication: PluginSurfacePublication,
+    ) -> Result<StoredSnapshot, PluginSurfacePublishError> {
+        let mut next = base.unwrap_or(StoredSnapshot {
+            revision: 0,
+            surfaces: Vec::new(),
+            bytes: Vec::new(),
+        });
+        next.revision = next.revision.saturating_add(1).max(1);
+        let revision = next.revision;
+        let position = |next: &StoredSnapshot, local: &str| {
+            next.surfaces
+                .iter()
+                .position(|surface| surface.id.local_id == local)
+        };
+        let mut changed = BTreeSet::new();
+        for change in publication.changes {
+            match change {
+                PluginSurfaceChange::Upsert(mut surface) => {
+                    stamp(&mut surface, revision);
+                    changed.insert(surface.id.local_id.clone());
+                    if let Some(index) = position(&next, &surface.id.local_id) {
+                        next.surfaces[index] = std::sync::Arc::new(surface);
+                    } else {
+                        next.surfaces.push(std::sync::Arc::new(surface));
+                        next.bytes.push(0);
+                    }
+                }
+                PluginSurfaceChange::Remove { local_id } => {
+                    let index = position(&next, &local_id)
+                        .ok_or(PluginSurfacePublishError::UnknownSurface { local_id })?;
+                    next.surfaces.remove(index);
+                    next.bytes.remove(index);
+                }
+                PluginSurfaceChange::Patch(patch) => {
+                    let index = position(&next, &patch.local_id).ok_or_else(|| {
+                        PluginSurfacePublishError::UnknownSurface {
+                            local_id: patch.local_id.clone(),
+                        }
+                    })?;
+                    changed.insert(patch.local_id.clone());
+                    let surface = std::sync::Arc::make_mut(&mut next.surfaces[index]);
+                    patch.apply_to(surface);
+                    stamp(surface, revision);
+                }
+            }
+        }
+        if next.surfaces.len() > self.maximum_surfaces_per_owner {
+            return Err(PluginSurfacePublishError::TooManySurfaces {
+                count: next.surfaces.len(),
+                maximum: self.maximum_surfaces_per_owner,
+            });
+        }
+        let mut ids = BTreeSet::new();
+        let mut retained_ids = BTreeSet::new();
+        for (index, surface) in next.surfaces.iter().enumerate() {
+            if !ids.insert(&surface.id) {
+                return Err(PluginSurfacePublishError::DuplicateId {
+                    id: surface.id.clone(),
+                });
+            }
+            if !retained_ids.insert(surface.id.retained_id) {
+                return Err(PluginSurfacePublishError::DuplicateRetainedId {
+                    retained_id: surface.id.retained_id,
+                });
+            }
+            if !changed.contains(&surface.id.local_id) {
+                continue;
+            }
+            next.bytes[index] = surface_retained_bytes(
+                surface,
+                self.maximum_retained_items_per_surface,
+                self.maximum_text_bytes,
+            )?;
+            if surface.id.owner_plugin_id != owner {
+                return Err(PluginSurfacePublishError::OwnerMismatch {
+                    id: surface.id.clone(),
+                });
+            }
+            validate_surface_regions(surface)?;
+            validate_surface_target(SurfaceHost::Screen, owner, surface, |target| {
+                next.surfaces
+                    .iter()
+                    .any(|candidate| candidate.id.local_id == target)
+            })?;
+        }
+        let total = next.bytes.iter().fold(0_usize, |sum, bytes| sum.saturating_add(*bytes));
+        if total > self.maximum_snapshot_bytes {
+            return Err(PluginSurfacePublishError::SnapshotTooLarge {
+                bytes: total,
+                maximum: self.maximum_snapshot_bytes,
+            });
+        }
+        Ok(next)
     }
 
     pub fn remove_owner(&self, owner_plugin_id: &str) -> bool {
@@ -1094,23 +1383,28 @@ impl PluginSurfaceRegistry {
 fn rebase(snapshot: &mut PluginSurfaceSnapshot, revision: u64) {
     snapshot.revision = revision;
     for surface in &mut snapshot.surfaces {
-        surface.revision = revision;
-        if let Some(metadata) = &mut surface.metadata
-            && let Some(selection) = metadata.selection.take()
-        {
-            let mut rebased = bmux_tui::selection::SelectionScene::new();
-            for scope in selection.scopes() {
-                let mut scope = scope.clone();
-                scope.revision = revision;
-                rebased.push_scope(scope);
-            }
-            for fragment in selection.fragments() {
-                let mut fragment = fragment.clone();
-                fragment.revision = revision;
-                rebased.push_fragment(fragment);
-            }
-            metadata.selection = Some(rebased);
+        stamp(surface, revision);
+    }
+}
+
+/// Move `surface` and its selection metadata to `revision`.
+fn stamp(surface: &mut PluginSurface, revision: u64) {
+    surface.revision = revision;
+    if let Some(metadata) = &mut surface.metadata
+        && let Some(selection) = metadata.selection.take()
+    {
+        let mut rebased = bmux_tui::selection::SelectionScene::new();
+        for scope in selection.scopes() {
+            let mut scope = scope.clone();
+            scope.revision = revision;
+            rebased.push_scope(scope);
         }
+        for fragment in selection.fragments() {
+            let mut fragment = fragment.clone();
+            fragment.revision = revision;
+            rebased.push_fragment(fragment);
+        }
+        metadata.selection = Some(rebased);
     }
 }
 
@@ -1129,7 +1423,7 @@ fn validate_snapshot(
     maximum_retained_items_per_surface: usize,
     maximum_text_bytes: usize,
     maximum_snapshot_bytes: usize,
-) -> Result<(), PluginSurfacePublishError> {
+) -> Result<Vec<usize>, PluginSurfacePublishError> {
     validate_snapshot_for(
         SurfaceHost::Screen,
         owner_plugin_id,
@@ -1149,7 +1443,7 @@ pub(crate) fn validate_snapshot_for(
     maximum_retained_items_per_surface: usize,
     maximum_text_bytes: usize,
     maximum_snapshot_bytes: usize,
-) -> Result<(), PluginSurfacePublishError> {
+) -> Result<Vec<usize>, PluginSurfacePublishError> {
     if owner_plugin_id.is_empty() {
         return Err(PluginSurfacePublishError::EmptyOwner);
     }
@@ -1162,6 +1456,7 @@ pub(crate) fn validate_snapshot_for(
     let mut ids = BTreeSet::new();
     let mut retained_ids = BTreeSet::new();
     let mut snapshot_bytes = 0_usize;
+    let mut surface_bytes = Vec::with_capacity(snapshot.surfaces.len());
     for surface in &snapshot.surfaces {
         if surface.revision != snapshot.revision {
             return Err(PluginSurfacePublishError::SurfaceRevisionMismatch {
@@ -1170,39 +1465,13 @@ pub(crate) fn validate_snapshot_for(
                 snapshot_revision: snapshot.revision,
             });
         }
-        if surface.ops.len() > maximum_retained_items_per_surface {
-            return Err(PluginSurfacePublishError::TooManyRetainedItems {
-                id: surface.id.clone(),
-                count: surface.ops.len(),
-                maximum: maximum_retained_items_per_surface,
-            });
-        }
-        snapshot_bytes = snapshot_bytes.saturating_add(std::mem::size_of::<PluginSurface>());
-        for op in &surface.ops {
-            snapshot_bytes = snapshot_bytes.saturating_add(cell_block_bytes(surface, op)?);
-            let text_bytes = render_op_text_bytes(op);
-            if text_bytes > maximum_text_bytes {
-                return Err(PluginSurfacePublishError::TextTooLong {
-                    id: surface.id.clone(),
-                    bytes: text_bytes,
-                    maximum: maximum_text_bytes,
-                });
-            }
-            snapshot_bytes = snapshot_bytes
-                .saturating_add(std::mem::size_of::<RenderOp>())
-                .saturating_add(text_bytes);
-        }
-        snapshot_bytes = snapshot_bytes
-            .saturating_add(validate_surface_metadata(
-                surface,
-                maximum_retained_items_per_surface,
-                maximum_text_bytes,
-            )?)
-            .saturating_add(validate_surface_items(
-                surface,
-                maximum_retained_items_per_surface,
-                maximum_text_bytes,
-            )?);
+        let bytes = surface_retained_bytes(
+            surface,
+            maximum_retained_items_per_surface,
+            maximum_text_bytes,
+        )?;
+        surface_bytes.push(bytes);
+        snapshot_bytes = snapshot_bytes.saturating_add(bytes);
         if snapshot_bytes > maximum_snapshot_bytes {
             return Err(PluginSurfacePublishError::SnapshotTooLarge {
                 bytes: snapshot_bytes,
@@ -1224,27 +1493,80 @@ pub(crate) fn validate_snapshot_for(
                 retained_id: surface.id.retained_id,
             });
         }
-        if surface.accepts_input {
-            let mut region_ids = BTreeSet::new();
-            for region in &surface.interactive_regions {
-                if region.local_id.is_empty() {
-                    return Err(PluginSurfacePublishError::EmptyRegionId {
-                        id: surface.id.clone(),
-                    });
-                }
-                if !region_ids.insert(region.local_id.clone()) {
-                    return Err(PluginSurfacePublishError::DuplicateRegionId {
-                        id: surface.id.clone(),
-                        local_id: region.local_id.clone(),
-                    });
-                }
-            }
-        } else if !surface.interactive_regions.is_empty() {
-            return Err(PluginSurfacePublishError::RegionsWithoutInput {
+        validate_surface_regions(surface)?;
+        validate_surface_target(host, owner_plugin_id, surface, |target| {
+            snapshot
+                .surfaces
+                .iter()
+                .any(|candidate| candidate.id.local_id == target)
+        })?;
+    }
+    Ok(surface_bytes)
+}
+
+/// One surface's retained bytes, checking its ops, metadata and items against
+/// the per-surface limits.
+fn surface_retained_bytes(
+    surface: &PluginSurface,
+    maximum_retained_items_per_surface: usize,
+    maximum_text_bytes: usize,
+) -> Result<usize, PluginSurfacePublishError> {
+    if surface.ops.len() > maximum_retained_items_per_surface {
+        return Err(PluginSurfacePublishError::TooManyRetainedItems {
+            id: surface.id.clone(),
+            count: surface.ops.len(),
+            maximum: maximum_retained_items_per_surface,
+        });
+    }
+    let mut bytes = std::mem::size_of::<PluginSurface>();
+    for op in &surface.ops {
+        bytes = bytes.saturating_add(cell_block_bytes(surface, op)?);
+        let text_bytes = render_op_text_bytes(op);
+        if text_bytes > maximum_text_bytes {
+            return Err(PluginSurfacePublishError::TextTooLong {
                 id: surface.id.clone(),
+                bytes: text_bytes,
+                maximum: maximum_text_bytes,
             });
         }
-        validate_surface_target(host, owner_plugin_id, snapshot, surface)?;
+        bytes = bytes
+            .saturating_add(std::mem::size_of::<RenderOp>())
+            .saturating_add(text_bytes);
+    }
+    Ok(bytes
+        .saturating_add(validate_surface_metadata(
+            surface,
+            maximum_retained_items_per_surface,
+            maximum_text_bytes,
+        )?)
+        .saturating_add(validate_surface_items(
+            surface,
+            maximum_retained_items_per_surface,
+            maximum_text_bytes,
+        )?))
+}
+
+/// Region ids are non-empty and unique, and only surfaces taking input have regions.
+fn validate_surface_regions(surface: &PluginSurface) -> Result<(), PluginSurfacePublishError> {
+    if surface.accepts_input {
+        let mut region_ids = BTreeSet::new();
+        for region in &surface.interactive_regions {
+            if region.local_id.is_empty() {
+                return Err(PluginSurfacePublishError::EmptyRegionId {
+                    id: surface.id.clone(),
+                });
+            }
+            if !region_ids.insert(region.local_id.as_str()) {
+                return Err(PluginSurfacePublishError::DuplicateRegionId {
+                    id: surface.id.clone(),
+                    local_id: region.local_id.clone(),
+                });
+            }
+        }
+    } else if !surface.interactive_regions.is_empty() {
+        return Err(PluginSurfacePublishError::RegionsWithoutInput {
+            id: surface.id.clone(),
+        });
     }
     Ok(())
 }
@@ -1307,8 +1629,8 @@ fn validate_surface_items(
 fn validate_surface_target(
     host: SurfaceHost,
     owner_plugin_id: &str,
-    snapshot: &PluginSurfaceSnapshot,
     surface: &PluginSurface,
+    holds_surface: impl Fn(&str) -> bool,
 ) -> Result<(), PluginSurfacePublishError> {
     let embedded = matches!(surface.target, PluginSurfaceTarget::Embedded);
     match host {
@@ -1334,10 +1656,7 @@ fn validate_surface_target(
             bmux_presentation_scene::scene::OverlayPlacement::Attached {
                 surface: target, ..
             },
-        ) if !snapshot
-            .surfaces
-            .iter()
-            .any(|candidate| candidate.id.local_id == *target) =>
+        ) if !holds_surface(target) =>
         {
             Err(PluginSurfacePublishError::UnknownAttachTarget {
                 id: surface.id.clone(),
@@ -1687,6 +2006,123 @@ mod tests {
         assert_eq!(
             registry.owner_surface_arcs("owner").map(|(revision, _)| revision),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn change_sets_rebuild_only_what_they_name() {
+        let registry = PluginSurfaceRegistry::new(8);
+        let keyed = |local: &str| PluginSurface {
+            id: PluginSurfaceId::keyed("owner", local),
+            ..surface("owner", local, Uuid::nil())
+        };
+        let first = registry
+            .apply(
+                "owner",
+                PluginSurfacePublication::new(vec![
+                    PluginSurfaceChange::Upsert(keyed("a")),
+                    PluginSurfaceChange::Upsert(keyed("b")),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(first.revision, 1);
+        let before = registry.surface_arcs();
+        let patched = registry
+            .apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Patch(
+                    PluginSurfacePatch {
+                        local_id: "b".to_owned(),
+                        ops: Some(vec![RenderOp::text_run(0, 0, "y", RenderStyle::new())]),
+                        ..PluginSurfacePatch::default()
+                    },
+                )]),
+            )
+            .unwrap();
+        assert_eq!(patched.revision, 2);
+        let after = registry.surface_arcs();
+        // The surface it did not name is the same shared surface, at its own revision.
+        assert!(std::sync::Arc::ptr_eq(&before[0], &after[0]));
+        assert_eq!(after[0].revision, 1);
+        assert_eq!(after[1].revision, 2);
+        assert_eq!(
+            after[1].ops,
+            [RenderOp::text_run(0, 0, "y", RenderStyle::new())]
+        );
+        registry
+            .apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Remove {
+                    local_id: "a".to_owned(),
+                }]),
+            )
+            .unwrap();
+        assert_eq!(registry.surface_arcs().len(), 1);
+        assert_eq!(
+            registry.apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Remove {
+                    local_id: "a".to_owned(),
+                }]),
+            ),
+            Err(PluginSurfacePublishError::UnknownSurface {
+                local_id: "a".to_owned()
+            })
+        );
+        // A whole snapshot is still a valid publication on top.
+        assert_eq!(
+            registry.publish(
+                "owner",
+                PluginSurfaceSnapshot {
+                    revision: 9,
+                    surfaces: vec![PluginSurface {
+                        revision: 9,
+                        ..keyed("c")
+                    }],
+                },
+            ),
+            Ok(PluginSurfacePublishOutcome::Applied)
+        );
+    }
+
+    #[test]
+    fn change_sets_validate_what_they_change() {
+        let registry = PluginSurfaceRegistry::new(8);
+        let mut bad = surface("owner", "a", Uuid::from_u128(1));
+        bad.interactive_regions
+            .push(PluginSurfaceRegion::new("r", ExtensionRect::new(0, 0, 1, 1)));
+        assert!(matches!(
+            registry.apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Upsert(bad)]),
+            ),
+            Err(PluginSurfacePublishError::RegionsWithoutInput { .. })
+        ));
+        assert!(matches!(
+            registry.apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Upsert(surface(
+                    "other",
+                    "a",
+                    Uuid::from_u128(2),
+                ))]),
+            ),
+            Err(PluginSurfacePublishError::OwnerMismatch { .. })
+        ));
+        assert_eq!(registry.owner_revision("owner"), None);
+    }
+
+    #[test]
+    fn keyed_ids_are_stable_and_owner_scoped() {
+        let id = PluginSurfaceId::keyed("owner", "side");
+        assert_eq!(id, PluginSurfaceId::keyed("owner", "side"));
+        assert_ne!(
+            id.retained_id,
+            PluginSurfaceId::keyed("other", "side").retained_id
+        );
+        assert_ne!(
+            id.retained_id,
+            PluginSurfaceId::keyed("owner", "sid").retained_id
         );
     }
 
