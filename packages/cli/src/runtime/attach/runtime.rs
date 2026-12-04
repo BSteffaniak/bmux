@@ -679,53 +679,57 @@ pub enum NativeClipboardRequest {
 type NativeClipboardCallback =
     Arc<Mutex<Box<dyn FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send>>>;
 type NativeConfigLoader = Arc<dyn Fn() -> bmux_config::Result<BmuxConfig> + Send + Sync>;
-thread_local! {
-    static NATIVE_CONFIG_LOADER: std::cell::RefCell<Option<NativeConfigLoader>> = const { std::cell::RefCell::new(None) };
-    static NATIVE_CLIPBOARD: std::cell::RefCell<Option<NativeClipboardCallback>> = const { std::cell::RefCell::new(None) };
-    static NATIVE_CONFIG_PATHS: std::cell::RefCell<Option<ConfigPaths>> = const { std::cell::RefCell::new(None) };
+/// What one native attachment's lookups read: its config paths, a pinned
+/// config loader and its clipboard.
+#[derive(Clone, Default)]
+struct NativeAttachScope {
+    config_paths: Option<ConfigPaths>,
+    config_loader: Option<NativeConfigLoader>,
+    clipboard: Option<NativeClipboardCallback>,
 }
 
-struct NativeConfigLoaderScope(Option<NativeConfigLoader>);
-impl Drop for NativeConfigLoaderScope {
-    fn drop(&mut self) {
-        NATIVE_CONFIG_LOADER.with(|slot| *slot.borrow_mut() = self.0.take());
-    }
+switchy_async::task_local! {
+    // Set once per attachment future (`within_native_attach`), so attachments
+    // whose futures interleave on one thread never see each other's.
+    static NATIVE_ATTACH: NativeAttachScope;
 }
 
-struct NativeConfigScope(Option<ConfigPaths>);
-impl Drop for NativeConfigScope {
-    fn drop(&mut self) {
-        NATIVE_CONFIG_PATHS.with(|slot| *slot.borrow_mut() = self.0.take());
-    }
+/// Run `attachment` with `scope` as its native attach scope.
+async fn within_native_attach<F: std::future::Future>(
+    scope: NativeAttachScope,
+    attachment: F,
+) -> F::Output {
+    NATIVE_ATTACH.scope(scope, attachment).await
+}
+
+/// Read the running attachment's native scope; `None` outside one (a CLI
+/// attach, which reads the process's own paths, config and clipboard).
+fn native_attach<R>(read: impl FnOnce(&NativeAttachScope) -> Option<R>) -> Option<R> {
+    NATIVE_ATTACH.try_with(read).ok().flatten()
 }
 
 fn attach_config_paths() -> ConfigPaths {
-    NATIVE_CONFIG_PATHS
-        .with(|slot| slot.borrow().clone())
-        .unwrap_or_default()
+    native_attach(|scope| scope.config_paths.clone()).unwrap_or_default()
+}
+
+fn attach_config_loader() -> Option<NativeConfigLoader> {
+    native_attach(|scope| scope.config_loader.clone())
 }
 
 fn load_attach_config() -> bmux_config::Result<BmuxConfig> {
-    if let Some(loader) = NATIVE_CONFIG_LOADER.with(|slot| slot.borrow().clone()) {
+    if let Some(loader) = attach_config_loader() {
         return loader();
     }
-    NATIVE_CONFIG_PATHS
-        .with(|slot| slot.borrow().clone())
-        .map_or_else(BmuxConfig::load, |paths| {
-            BmuxConfig::load_isolated_with_paths_and_overrides(
-                &paths,
-                &bmux_config::ConfigLoadOverrides::default(),
-            )
-        })
+    native_attach(|scope| scope.config_paths.clone()).map_or_else(BmuxConfig::load, |paths| {
+        BmuxConfig::load_isolated_with_paths_and_overrides(
+            &paths,
+            &bmux_config::ConfigLoadOverrides::default(),
+        )
+    })
 }
-struct NativeClipboardScope(Option<NativeClipboardCallback>);
-impl Drop for NativeClipboardScope {
-    fn drop(&mut self) {
-        NATIVE_CLIPBOARD.with(|slot| *slot.borrow_mut() = self.0.take());
-    }
-}
+
 fn native_clipboard_request(request: NativeClipboardRequest) -> Option<Result<Option<String>>> {
-    let callback = NATIVE_CLIPBOARD.with(|slot| slot.borrow().clone())?;
+    let callback = native_attach(|scope| scope.clipboard.clone())?;
     Some(
         callback
             .lock()
@@ -1015,7 +1019,7 @@ impl AttachHost for NativeAttachHost {
 /// # Errors
 /// Returns runtime selection, attachment, input, or presentation failures.
 pub async fn run_native_with_client(
-    mut client: BmuxClient,
+    client: BmuxClient,
     target: &str,
     config: BmuxConfig,
     mut host: NativeAttachHost,
@@ -1025,20 +1029,31 @@ pub async fn run_native_with_client(
     let reconnect = host.config_paths.clone().map(|paths| {
         crate::runtime::attach_selected::local_attach_reconnect(config.clone(), paths)
     });
-    let _config_scope =
-        NativeConfigScope(NATIVE_CONFIG_PATHS.with(|slot| slot.replace(host.config_paths.take())));
-    let _loader_scope = NativeConfigLoaderScope(
-        NATIVE_CONFIG_LOADER.with(|slot| slot.replace(host.config_loader.take())),
-    );
     let clipboard = host.clipboard.take().or_else(|| {
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
             bmux_error::bail!("native clipboard is unavailable")
         })));
         Some(callback)
     });
-    let _clipboard_scope = NativeClipboardScope(
-        NATIVE_CLIPBOARD.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), clipboard)),
-    );
+    let scope = NativeAttachScope {
+        config_paths: host.config_paths.take(),
+        config_loader: host.config_loader.take(),
+        clipboard,
+    };
+    within_native_attach(
+        scope,
+        Box::pin(run_native_scoped(client, target, config, host, reconnect)),
+    )
+    .await
+}
+
+async fn run_native_scoped(
+    mut client: BmuxClient,
+    target: &str,
+    config: BmuxConfig,
+    mut host: NativeAttachHost,
+    reconnect: Option<super::reconnect::AttachReconnect>,
+) -> Result<AttachRunOutcome> {
     let default_target;
     let target = if target.is_empty() {
         default_target = crate::runtime::bootstrap::resolve_default_attach_target(&mut client)
@@ -4899,16 +4914,20 @@ async fn run_provider_session(
             .await
         }
         AttachProviderBackend::Session(provider_session) => {
-            // The provider loop reads its config through the scoped loader on
-            // this task's thread; a selected config replaces it for this run.
-            let _loader_scope = config.map(|config| {
-                let loader: NativeConfigLoader = Arc::new(move || Ok(config.clone()));
-                NativeConfigLoaderScope(
-                    NATIVE_CONFIG_LOADER.with(|slot| slot.replace(Some(loader))),
-                )
-            });
+            // The provider loop reads its config through its attach scope's
+            // loader; a selected config replaces it for this run.
             let mut terminal = RealAttachTerminal::new()?.with_embedder_frontend(frontend);
-            run_native_attach_session_with_terminal(provider_session, &mut terminal, reopen).await
+            let run =
+                run_native_attach_session_with_terminal(provider_session, &mut terminal, reopen);
+            match config {
+                Some(config) => {
+                    let mut scope = NATIVE_ATTACH.try_with(Clone::clone).unwrap_or_default();
+                    let loader: NativeConfigLoader = Arc::new(move || Ok(config.clone()));
+                    scope.config_loader = Some(loader);
+                    within_native_attach(scope, run).await
+                }
+                None => run.await,
+            }
         }
     }
 }
@@ -11896,7 +11915,7 @@ fn apply_attach_profile_switch_with_path(
     config_path: &std::path::Path,
 ) -> Result<()> {
     bmux_error::ensure!(
-        !NATIVE_CONFIG_LOADER.with(|slot| slot.borrow().is_some()),
+        attach_config_loader().is_none(),
         "this application pins configuration authority; select a profile in its source configuration and restart explicitly"
     );
     let previous_config_source = if config_path.exists() {
@@ -11919,7 +11938,7 @@ fn apply_attach_profile_switch_with_path(
 
     let result = (|| -> Result<()> {
         let (resolved_config, selected_profile) =
-            if NATIVE_CONFIG_PATHS.with(|slot| slot.borrow().is_some()) {
+            if native_attach(|scope| scope.config_paths.clone()).is_some() {
                 (load_attach_config()?, Some(profile_id.to_ascii_lowercase()))
             } else {
                 let (config, resolution) = bmux_config::BmuxConfig::load_from_path_with_resolution(
@@ -20869,6 +20888,72 @@ mod tests {
         }
     }
 
+    /// Two native attachments on one thread (one `join!`, as a host running
+    /// several views does) each keep their own config paths, config and
+    /// clipboard while their futures interleave: the scrollback-mode cache,
+    /// the profile switch (its config file and reload) and the clipboard all
+    /// read the attachment's own.
+    #[switchy_async::test]
+    async fn interleaved_native_attachments_keep_their_own_scope() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let attachment = |name: &'static str| {
+            let paths = ConfigPaths::new(
+                root.path().join(name).join("config"),
+                root.path().join(name).join("runtime"),
+                root.path().join(name).join("data"),
+                root.path().join(name).join("state"),
+            );
+            std::fs::create_dir_all(&paths.config_dir).unwrap();
+            std::fs::write(
+                paths.config_file(),
+                format!("[general]\ndefault_shell = '/{name}/shell'\n"),
+            )
+            .unwrap();
+            let copied = Arc::new(Mutex::new(Vec::new()));
+            let seen = copied.clone();
+            let clipboard: NativeClipboardCallback =
+                Arc::new(Mutex::new(Box::new(move |request| {
+                    if let NativeClipboardRequest::WriteText(text) = request {
+                        seen.lock().unwrap().push(text);
+                    }
+                    Ok(None)
+                })));
+            let scope = NativeAttachScope {
+                config_paths: Some(paths.clone()),
+                config_loader: None,
+                clipboard: Some(clipboard),
+            };
+            let run = within_native_attach(scope, async move {
+                for _ in 0..3 {
+                    let own = attach_config_paths();
+                    assert_eq!(
+                        own.scrollback_mode_state_file(),
+                        paths.scrollback_mode_state_file(),
+                        "{name}: scrollback-mode cache"
+                    );
+                    assert_eq!(
+                        own.config_file(),
+                        paths.config_file(),
+                        "{name}: profile file"
+                    );
+                    assert_eq!(
+                        load_attach_config().unwrap().general.default_shell,
+                        Some(format!("/{name}/shell")),
+                        "{name}: profile reload"
+                    );
+                    copy_text_with_clipboard_plugin(name).unwrap();
+                    switchy_async::task::yield_now().await;
+                }
+            });
+            (run, copied)
+        };
+        let (run_a, copied_a) = attachment("a");
+        let (run_b, copied_b) = attachment("b");
+        switchy_async::join!(run_a, run_b);
+        assert_eq!(*copied_a.lock().unwrap(), ["a"; 3], "a's clipboard");
+        assert_eq!(*copied_b.lock().unwrap(), ["b"; 3], "b's clipboard");
+    }
+
     #[test]
     fn native_config_reads_and_profile_paths_stay_in_selected_root() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -20884,21 +20969,24 @@ mod tests {
             "[general]\ndefault_shell = '/selected/runtime/shell'\n",
         )
         .unwrap();
-        let previous = NATIVE_CONFIG_PATHS.with(|slot| slot.replace(Some(paths.clone())));
-        let scope = NativeConfigScope(previous.clone());
-        assert_eq!(attach_config_paths().config_file(), paths.config_file());
-        assert_eq!(
-            load_attach_config()
-                .unwrap()
-                .general
-                .default_shell
-                .as_deref(),
-            Some("/selected/runtime/shell")
-        );
-        drop(scope);
-        assert_eq!(
-            NATIVE_CONFIG_PATHS.with(|slot| slot.borrow().as_ref().map(ConfigPaths::config_file)),
-            previous.as_ref().map(ConfigPaths::config_file)
+        let scope = NativeAttachScope {
+            config_paths: Some(paths.clone()),
+            ..NativeAttachScope::default()
+        };
+        NATIVE_ATTACH.sync_scope(scope, || {
+            assert_eq!(attach_config_paths().config_file(), paths.config_file());
+            assert_eq!(
+                load_attach_config()
+                    .unwrap()
+                    .general
+                    .default_shell
+                    .as_deref(),
+                Some("/selected/runtime/shell")
+            );
+        });
+        assert!(
+            native_attach(|scope| scope.config_paths.clone()).is_none(),
+            "the scope ends with its attachment"
         );
     }
 
@@ -20914,15 +21002,19 @@ mod tests {
                 }
                 NativeClipboardRequest::ReadText => Err(bmux_error::err!("clipboard read refused")),
             })));
-        let _scope =
-            NativeClipboardScope(NATIVE_CLIPBOARD.with(|slot| slot.replace(Some(callback))));
-        copy_text_with_clipboard_plugin("selected text").unwrap();
-        assert_eq!(*writes.lock().unwrap(), vec!["selected text"]);
-        assert!(
-            native_clipboard_request(NativeClipboardRequest::ReadText)
-                .unwrap()
-                .is_err()
-        );
+        let scope = NativeAttachScope {
+            clipboard: Some(callback),
+            ..NativeAttachScope::default()
+        };
+        NATIVE_ATTACH.sync_scope(scope, || {
+            copy_text_with_clipboard_plugin("selected text").unwrap();
+            assert_eq!(*writes.lock().unwrap(), vec!["selected text"]);
+            assert!(
+                native_clipboard_request(NativeClipboardRequest::ReadText)
+                    .unwrap()
+                    .is_err()
+            );
+        });
     }
 
     #[test]
@@ -20931,23 +21023,29 @@ mod tests {
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
             Err(bmux_error::err!("secret clipboard backend content"))
         })));
-        let _scope =
-            NativeClipboardScope(NATIVE_CLIPBOARD.with(|slot| slot.replace(Some(callback))));
-        assert!(native_clipboard_paste(&mut view).is_none());
+        let with_clipboard = |callback: NativeClipboardCallback| NativeAttachScope {
+            clipboard: Some(callback),
+            ..NativeAttachScope::default()
+        };
+        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
+            assert!(native_clipboard_paste(&mut view).is_none());
+        });
         assert_eq!(
             view.transient_status.as_deref(),
             Some("Clipboard paste unavailable")
         );
         let callback: NativeClipboardCallback =
             Arc::new(Mutex::new(Box::new(|_| Ok(Some("recovered\n世界".into())))));
-        NATIVE_CLIPBOARD.with(|slot| *slot.borrow_mut() = Some(callback));
-        assert_eq!(
-            native_clipboard_paste(&mut view),
-            Some(Event::Paste("recovered\n世界".into()))
-        );
+        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
+            assert_eq!(
+                native_clipboard_paste(&mut view),
+                Some(Event::Paste("recovered\n世界".into()))
+            );
+        });
         let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| Ok(None))));
-        NATIVE_CLIPBOARD.with(|slot| *slot.borrow_mut() = Some(callback));
-        assert!(native_clipboard_paste(&mut view).is_none());
+        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
+            assert!(native_clipboard_paste(&mut view).is_none());
+        });
     }
 
     #[switchy_async::test]
