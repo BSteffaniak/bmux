@@ -749,6 +749,26 @@ pub struct OutputPush {
     pub(super) received: Vec<crate::pane_runtime_client::PaneFrameResult>,
 }
 
+/// One plugin surface lowered into the retained graph, and what it was lowered from.
+pub struct LoweredPluginSurface {
+    pub source: std::sync::Arc<bmux_plugin::surface::PluginSurface>,
+    pub rect: bmux_plugin::ExtensionRect,
+    pub viewport: bmux_attach_pipeline::DamageRect,
+    pub lowered: Option<std::sync::Arc<bmux_attach_pipeline::RetainedSurface>>,
+}
+
+impl LoweredPluginSurface {
+    #[must_use]
+    pub fn lowered_from(
+        &self,
+        source: &std::sync::Arc<bmux_plugin::surface::PluginSurface>,
+        rect: bmux_plugin::ExtensionRect,
+        viewport: bmux_attach_pipeline::DamageRect,
+    ) -> bool {
+        std::sync::Arc::ptr_eq(&self.source, source) && self.rect == rect && self.viewport == viewport
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub struct AttachViewState {
     /// How server round trips have been going (attach failure policy state).
@@ -880,6 +900,10 @@ pub struct AttachViewState {
     pub retained_compositor: RetainedCompositor,
     /// IDs of owner-scoped plugin surfaces committed into the retained graph.
     pub retained_plugin_surface_ids: BTreeSet<Uuid>,
+    /// Each plugin surface as last lowered, kept while its published surface,
+    /// placement and the viewport are unchanged: reconciling the root surfaces
+    /// re-lowers only the ones that changed.
+    pub(super) plugin_lowering: std::sync::Mutex<BTreeMap<Uuid, LoweredPluginSurface>>,
     pub plugin_pointer_router: Box<RetainedPointerRouter>,
     pub plugin_focus: RetainedFocusState,
     /// The region its owner was last told has keyboard focus, and its endpoint
@@ -1412,6 +1436,7 @@ impl AttachViewState {
             last_attach_view_revision: None,
             retained_compositor: RetainedCompositor::new(),
             retained_plugin_surface_ids: BTreeSet::new(),
+            plugin_lowering: std::sync::Mutex::default(),
             plugin_pointer_router: Box::default(),
             plugin_focus: RetainedFocusState::default(),
             notified_plugin_focus: None,

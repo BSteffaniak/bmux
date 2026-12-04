@@ -652,7 +652,7 @@ mod tests {
                 .all(|region| region.area.right() <= 4)
         );
         graph.replace_surfaces(
-            Vec::new(),
+            Vec::<bmux_attach_pipeline::RetainedSurface>::new(),
             DamageRect::new(0, 0, 8, 2),
             DamageCoalescingPolicy::default(),
         );

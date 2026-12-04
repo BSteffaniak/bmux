@@ -443,10 +443,9 @@ impl Bench {
             Change::HoverSweep => {
                 let revision = self.next_revision(STRIP);
                 self.publish(STRIP, vec![strip_surface(revision, Some(1 + frame % (TABS - 1)))]);
-                // Producers mark a hover change dirty today, as `AttachInputResult::dirty`.
-                self.view
-                    .dirty
-                    .mark_extension_dirty(AttachDirtySource::PluginCommand);
+                // Producers mark a hover change dirty (`AttachInputResult::dirty`), which
+                // the host takes as the input path does.
+                super::mark_surface_input_dirty(&mut self.view, Some(Uuid::from_u128(0x57a1)));
             }
             Change::Menu => {
                 if frame.is_multiple_of(2) {

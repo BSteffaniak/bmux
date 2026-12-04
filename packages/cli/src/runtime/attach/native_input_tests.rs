@@ -103,6 +103,7 @@ async fn pane_zoom_requires_verified_execution_and_checks_geometry_before_intent
     let oversized = surfaces
         .iter_mut()
         .find(|surface| surface.id == current.view_id)
+        .map(std::sync::Arc::make_mut)
         .unwrap();
     oversized.content_rect = Some(bmux_attach_pipeline::DamageRect::new(0, 0, 2000, 1000));
     view.retained_compositor.replace_surfaces(

@@ -20,7 +20,7 @@ use bmux_attach_pipeline::{
     frame_damage_from_retained_repaint_plan, merge_retained_damages,
     queue_render_ops_with_capabilities, retained_damage_from_absolute_rects,
     retained_frame_damage_from_frame_damage, retained_layer_order,
-    retained_surfaces_from_attach_scene, retained_surfaces_from_plugin_surfaces_within,
+    retained_surfaces_from_attach_scene,
     update_protocol_hints_from_state,
 };
 use bmux_attach_view_protocol::{AttachLocalPresentationSnapshot, AttachViewComponent};
@@ -12355,7 +12355,7 @@ fn retained_plugin_repaints_for_frame(
     frame_plan: &RenderFramePlan,
     scene: &bmux_attach_layout_protocol::AttachScene,
     frame_damage: &bmux_attach_pipeline::FrameDamage,
-) -> Vec<(RetainedSurface, RetainedRepaintSurface)> {
+) -> Vec<(Arc<RetainedSurface>, RetainedRepaintSurface)> {
     let surfaces = view_state.retained_compositor.surfaces();
     let plugin_ids = &view_state.retained_plugin_surface_ids;
     let repaint_plan = &frame_plan.retained.repaint_plan;
@@ -12660,7 +12660,7 @@ impl RetainedFramePlan {
 fn retained_plugin_surfaces(
     view_state: &AttachViewState,
     viewport: DamageRect,
-) -> Vec<RetainedSurface> {
+) -> Vec<Arc<RetainedSurface>> {
     let plugin_layout = resolve_plugin_layout(
         ExtensionRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
         (1, 1),
@@ -12688,12 +12688,47 @@ fn retained_plugin_surfaces(
             bmux_plugin::surface::PluginSurfaceTarget::Pane { .. }
         )
     });
-    retained_surfaces_from_plugin_surfaces_within(&surfaces, &allocations, remaining, viewport)
+    let rects = bmux_attach_pipeline::resolve_plugin_surface_rects(
+        &surfaces,
+        &allocations,
+        remaining,
+        viewport,
+    );
+    // Lower only what changed since the last reconcile: a surface whose published
+    // Arc, placement and viewport are the same keeps its lowered Arc, which the
+    // compositor then recognises as unchanged without comparing it.
+    let mut cache = view_state
+        .plugin_lowering
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut next = BTreeMap::new();
+    let mut lowered = Vec::new();
+    for (index, surface) in surfaces.iter().enumerate() {
+        let Some(rect) = rects.get(&index).copied() else {
+            continue;
+        };
+        let id = surface.id.retained_id;
+        let entry = match cache.remove(&id) {
+            Some(entry) if entry.lowered_from(surface, rect, viewport) => entry,
+            _ => super::state::LoweredPluginSurface {
+                source: surface.clone(),
+                rect,
+                viewport,
+                lowered: bmux_attach_pipeline::lower_plugin_surface(surface, rect, viewport)
+                    .map(Arc::new),
+            },
+        };
+        lowered.extend(entry.lowered.clone());
+        next.insert(id, entry);
+    }
+    *cache = next;
+    drop(cache);
+    lowered
 }
 
 fn replace_retained_surfaces(
     view_state: &mut AttachViewState,
-    retained_surfaces: Vec<RetainedSurface>,
+    retained_surfaces: Vec<Arc<RetainedSurface>>,
     viewport: DamageRect,
     damage_policy: DamageCoalescingPolicy,
 ) -> RetainedDamage {
@@ -12732,7 +12767,10 @@ fn build_retained_frame_plan(
     }
     let explicit_ui_damage =
         retained_damage_from_absolute_rects(explicit_ui_damage_rects, viewport, damage_policy);
-    let mut retained_surfaces = retained_surfaces_from_attach_scene(&layout_state.scene);
+    let mut retained_surfaces = retained_surfaces_from_attach_scene(&layout_state.scene)
+        .into_iter()
+        .map(Arc::new)
+        .collect::<Vec<_>>();
     if view_state.dirty.retained_surfaces_need_reconcile {
         let plugin_surfaces = retained_plugin_surfaces(view_state, viewport);
         view_state.retained_plugin_surface_ids =
@@ -12748,8 +12786,8 @@ fn build_retained_frame_plan(
                 .cloned(),
         );
     }
-    retained_surfaces.extend(help_surface.iter().cloned());
-    retained_surfaces.extend(prompt_surface.iter().cloned());
+    retained_surfaces.extend(help_surface.iter().cloned().map(Arc::new));
+    retained_surfaces.extend(prompt_surface.iter().cloned().map(Arc::new));
     let rejection =
         super::pane_zoom_native::prepare_frame(view_state, layout_state, &mut retained_surfaces);
     let graph_damage =
@@ -12882,7 +12920,10 @@ fn refresh_retained_extensions(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    let mut preview_surfaces = retained_surfaces_from_attach_scene(&layout.scene);
+    let mut preview_surfaces = retained_surfaces_from_attach_scene(&layout.scene)
+        .into_iter()
+        .map(Arc::new)
+        .collect::<Vec<_>>();
     preview_surfaces.extend(
         view.retained_compositor
             .surfaces()
@@ -12891,7 +12932,11 @@ fn refresh_retained_extensions(
             .cloned(),
     );
     preview_surfaces.extend(current_overlays.iter().map(|surface| {
-        retained_surface_from_attach_surface(surface, RetainedOpacity::Opaque, Vec::new())
+        Arc::new(retained_surface_from_attach_surface(
+            surface,
+            RetainedOpacity::Opaque,
+            Vec::new(),
+        ))
     }));
     let geometry_preview =
         bmux_attach_pipeline::RetainedCompositor::from_surfaces(preview_surfaces);
@@ -17140,6 +17185,40 @@ pub const fn record_attach_mouse_event(
     view_state.mouse.last_event_at = Some(now);
 }
 
+/// A surface producer reported its presentation changed (`AttachInputResult::dirty`).
+/// A root plugin surface's change is its own surfaces' change, which reconciling
+/// the root surfaces repaints where it differs; anything else (pane decorations
+/// drawn by render extensions) re-queries the extensions, repainting the scene.
+fn mark_surface_input_dirty(view_state: &mut AttachViewState, surface_id: Option<Uuid>) {
+    if surface_id.is_some_and(|id| view_state.retained_plugin_surface_ids.contains(&id)) {
+        view_state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::PluginCommand);
+    } else {
+        view_state
+            .dirty
+            .mark_extension_dirty(AttachDirtySource::PluginCommand);
+    }
+}
+
+/// The retained surface holding `region`.
+fn surface_of_region(
+    view_state: &AttachViewState,
+    region: &bmux_plugin::surface::PluginSurfaceRegionId,
+) -> Option<Uuid> {
+    view_state
+        .retained_compositor
+        .surfaces()
+        .values()
+        .find(|surface| {
+            surface.owner.as_ref().is_some_and(|owner| {
+                bmux_plugin::surface::PluginSurfaceRegionId::new(owner, &region.region_local_id)
+                    == *region
+            })
+        })
+        .map(|surface| surface.id)
+}
+
 #[allow(clippy::too_many_lines)] // Pointer routing, local dispatch, and generic service follow-up form one ordered transaction.
 async fn invoke_plugin_surface_pointer_event(
     client: &mut StreamingBmuxClient,
@@ -17238,9 +17317,7 @@ async fn invoke_plugin_surface_pointer_event(
         }
     }
     if result.dirty {
-        view_state
-            .dirty
-            .mark_extension_dirty(AttachDirtySource::PluginCommand);
+        mark_surface_input_dirty(view_state, Some(event.hit.surface_id));
     }
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
@@ -17367,9 +17444,8 @@ fn try_handle_plugin_surface_paste(view_state: &mut AttachViewState, text: &str)
         return false;
     };
     if result.dirty {
-        view_state
-            .dirty
-            .mark_extension_dirty(AttachDirtySource::PluginCommand);
+        let surface = surface_of_region(view_state, target);
+        mark_surface_input_dirty(view_state, surface);
     }
     if let Some(message) = result.status_message {
         view_state.set_transient_status(
@@ -17493,9 +17569,8 @@ async fn try_handle_plugin_surface_key(
         let _ = view_state.plugin_focus.clear();
     }
     if result.dirty {
-        view_state
-            .dirty
-            .mark_extension_dirty(AttachDirtySource::PluginCommand);
+        let surface = surface_of_region(view_state, &target);
+        mark_surface_input_dirty(view_state, surface);
     }
     if let Some(message) = result.status_message.as_deref() {
         view_state.set_transient_status(
@@ -24758,7 +24833,7 @@ mod tests {
         assert_eq!(retained_plugin_surfaces(&first, viewport).len(), 1);
         assert_eq!(
             retained_plugin_surfaces(&second, viewport),
-            [] as [bmux_attach_pipeline::RetainedSurface; 0]
+            [] as [Arc<bmux_attach_pipeline::RetainedSurface>; 0]
         );
         super::super::local_presentation::publish_notification(
             &second.presentation_surfaces,
@@ -24770,7 +24845,7 @@ mod tests {
         first.presentation_layouts.clear();
         assert_eq!(
             retained_plugin_surfaces(&first, viewport),
-            [] as [bmux_attach_pipeline::RetainedSurface; 0]
+            [] as [Arc<bmux_attach_pipeline::RetainedSurface>; 0]
         );
         assert_eq!(retained_plugin_surfaces(&second, viewport).len(), 1);
         assert!(!std::sync::Arc::ptr_eq(
@@ -28180,7 +28255,7 @@ mod tests {
             focus_on_hover: false,
         });
         let mut surfaces = previous.surfaces().values().cloned().collect::<Vec<_>>();
-        surfaces.push(surface);
+        surfaces.push(Arc::new(surface));
         view.retained_compositor.replace_surfaces(
             surfaces,
             DamageRect::new(0, 0, 80, 24),

@@ -3,6 +3,7 @@ use bmux_attach_layout_protocol::{AttachLayer, AttachRect, AttachScene};
 use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegionId, PluginSurfaceTarget};
 use bmux_plugin::{ExtensionRect, RenderOp, render_text_width_u16};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use switchy_uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,84 +363,97 @@ pub fn retained_surfaces_from_plugin_surfaces_within<S: std::borrow::Borrow<Plug
         .map(std::borrow::Borrow::borrow)
         .enumerate()
         .filter_map(|(index, surface): (usize, &PluginSurface)| {
-            let rect = *rects.get(&index)?;
-            let rect = DamageRect::new(rect.x, rect.y, rect.w, rect.h);
-            if rect.w == 0 || rect.h == 0 {
-                return None;
-            }
-            let local_to_absolute = |local: ExtensionRect| {
-                DamageRect::new(
-                    rect.x.saturating_add(local.x),
-                    rect.y.saturating_add(local.y),
-                    local.w,
-                    local.h,
-                )
-            };
-            let base_clip = intersect_rects(rect, viewport)?;
-            let clip_rect = match surface.clip_rect.map(local_to_absolute) {
-                Some(clip) => {
-                    intersect_rects(clip, rect).and_then(|clip| intersect_rects(clip, viewport))?
-                }
-                None => base_clip,
-            };
-            let interactive_regions = if surface.accepts_input {
-                surface
-                    .interactive_regions
-                    .iter()
-                    .filter_map(|region| {
-                        let rect = intersect_rects(local_to_absolute(region.rect), rect)
-                            .and_then(|region| intersect_rects(region, clip_rect))?;
-                        Some(RetainedInteractiveRegion {
-                            id: Some(PluginSurfaceRegionId::new(&surface.id, &region.local_id)),
-                            rect,
-                            focusable: region.focusable,
-                            cursor: region.cursor,
-                            endpoint: region.endpoint.clone(),
-                            key: region.key,
-                            focus_on_hover: region.focus_on_hover,
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // Plain ops first, then keyed op items in (z, key) order. Graphics
-            // items are rejected on publish for root surfaces.
-            let mut keyed = surface
-                .items
-                .iter()
-                .filter_map(|item| match &item.item {
-                    bmux_plugin::RenderLayerItem::Op(op) => Some((item.z, &item.key, op)),
-                    bmux_plugin::RenderLayerItem::Graphic(_) => None,
-                })
-                .collect::<Vec<_>>();
-            keyed.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-            let render_ops = surface
-                .ops
-                .iter()
-                .chain(keyed.into_iter().map(|(_, _, op)| op))
-                .map(|op| translate_surface_render_op(op, rect.x, rect.y))
-                .collect();
-            let mut builder = RetainedSurface::builder(surface.id.retained_id, rect)
-                .layer(surface.layer)
-                .z(surface.z)
-                .modal(surface.modal)
-                .revision(surface.revision)
-                .render_ops(render_ops)
-                .clip_rect(clip_rect)
-                .retained_interactive_regions(interactive_regions);
-            builder = if surface.opaque {
-                builder.opaque()
-            } else {
-                builder.transparent()
-            };
-            let mut retained = builder.build();
-            retained.owner = Some(surface.id.clone());
-            retained.accepts_input = surface.accepts_input;
-            retained.metadata.clone_from(&surface.metadata);
-            Some(retained)
+            lower_plugin_surface(surface, *rects.get(&index)?, viewport)
         })
         .collect()
+}
+
+/// Lower one plugin surface into the retained surface the compositor holds.
+///
+/// `rect` is where [`resolve_plugin_surface_rects`] placed it. The result depends
+/// only on the surface, `rect` and `viewport`, so a caller may keep it while those
+/// are unchanged.
+#[must_use]
+pub fn lower_plugin_surface(
+    surface: &PluginSurface,
+    rect: ExtensionRect,
+    viewport: DamageRect,
+) -> Option<RetainedSurface> {
+    let rect = DamageRect::new(rect.x, rect.y, rect.w, rect.h);
+    if rect.w == 0 || rect.h == 0 {
+        return None;
+    }
+    let local_to_absolute = |local: ExtensionRect| {
+        DamageRect::new(
+            rect.x.saturating_add(local.x),
+            rect.y.saturating_add(local.y),
+            local.w,
+            local.h,
+        )
+    };
+    let base_clip = intersect_rects(rect, viewport)?;
+    let clip_rect = match surface.clip_rect.map(local_to_absolute) {
+        Some(clip) => {
+            intersect_rects(clip, rect).and_then(|clip| intersect_rects(clip, viewport))?
+        }
+        None => base_clip,
+    };
+    let interactive_regions = if surface.accepts_input {
+        surface
+            .interactive_regions
+            .iter()
+            .filter_map(|region| {
+                let rect = intersect_rects(local_to_absolute(region.rect), rect)
+                    .and_then(|region| intersect_rects(region, clip_rect))?;
+                Some(RetainedInteractiveRegion {
+                    id: Some(PluginSurfaceRegionId::new(&surface.id, &region.local_id)),
+                    rect,
+                    focusable: region.focusable,
+                    cursor: region.cursor,
+                    endpoint: region.endpoint.clone(),
+                    key: region.key,
+                    focus_on_hover: region.focus_on_hover,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Plain ops first, then keyed op items in (z, key) order. Graphics
+    // items are rejected on publish for root surfaces.
+    let mut keyed = surface
+        .items
+        .iter()
+        .filter_map(|item| match &item.item {
+            bmux_plugin::RenderLayerItem::Op(op) => Some((item.z, &item.key, op)),
+            bmux_plugin::RenderLayerItem::Graphic(_) => None,
+        })
+        .collect::<Vec<_>>();
+    keyed.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    let render_ops = surface
+        .ops
+        .iter()
+        .chain(keyed.into_iter().map(|(_, _, op)| op))
+        .map(|op| translate_surface_render_op(op, rect.x, rect.y))
+        .collect();
+    let mut builder = RetainedSurface::builder(surface.id.retained_id, rect)
+        .layer(surface.layer)
+        .z(surface.z)
+        .modal(surface.modal)
+        .revision(surface.revision)
+        .render_ops(render_ops)
+        .clip_rect(clip_rect)
+        .retained_interactive_regions(interactive_regions);
+    builder = if surface.opaque {
+        builder.opaque()
+    } else {
+        builder.transparent()
+    };
+    let mut retained = builder.build();
+    retained.owner = Some(surface.id.clone());
+    retained.accepts_input = surface.accepts_input;
+    retained.metadata.clone_from(&surface.metadata);
+    Some(retained)
 }
 
 fn translate_surface_render_op(op: &RenderOp, origin_x: u16, origin_y: u16) -> RenderOp {
@@ -1185,9 +1199,15 @@ impl RetainedFocusState {
     }
 }
 
+/// The retained surfaces of a frame, keyed by id.
+///
+/// Surfaces are shared (`Arc`): taking a copy of the compositor, as each frame
+/// does to keep the previous frame's state, copies no surface, and an unchanged
+/// surface handed back to [`Self::replace_surfaces`] is recognised by identity
+/// without comparing its contents.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RetainedCompositor {
-    surfaces: BTreeMap<Uuid, RetainedSurface>,
+    surfaces: BTreeMap<Uuid, Arc<RetainedSurface>>,
 }
 
 impl RetainedCompositor {
@@ -1201,23 +1221,28 @@ impl RetainedCompositor {
     /// A compositor holding `surfaces`, as [`Self::replace_surfaces`] leaves one, without
     /// computing the damage of the change.
     #[must_use]
-    pub fn from_surfaces(surfaces: impl IntoIterator<Item = RetainedSurface>) -> Self {
+    pub fn from_surfaces(
+        surfaces: impl IntoIterator<Item = impl Into<Arc<RetainedSurface>>>,
+    ) -> Self {
         Self {
             surfaces: surfaces
                 .into_iter()
-                .map(|surface| (surface.id, surface))
+                .map(|surface| {
+                    let surface = surface.into();
+                    (surface.id, surface)
+                })
                 .collect(),
         }
     }
 
     #[must_use]
-    pub const fn surfaces(&self) -> &BTreeMap<Uuid, RetainedSurface> {
+    pub const fn surfaces(&self) -> &BTreeMap<Uuid, Arc<RetainedSurface>> {
         &self.surfaces
     }
 
     #[must_use]
     pub fn ordered_surfaces(&self) -> Vec<&RetainedSurface> {
-        let mut surfaces = self.surfaces.values().collect::<Vec<_>>();
+        let mut surfaces = self.surfaces.values().map(|surface| &**surface).collect::<Vec<_>>();
         surfaces.sort_by_key(|surface| surface.z_key());
         surfaces
     }
@@ -1861,14 +1886,17 @@ impl RetainedCompositor {
 
     pub fn replace_surfaces(
         &mut self,
-        next_surfaces: impl IntoIterator<Item = RetainedSurface>,
+        next_surfaces: impl IntoIterator<Item = impl Into<Arc<RetainedSurface>>>,
         viewport: DamageRect,
         policy: DamageCoalescingPolicy,
     ) -> RetainedDamage {
         let previous = std::mem::take(&mut self.surfaces);
         let next = next_surfaces
             .into_iter()
-            .map(|surface| (surface.id, surface))
+            .map(|surface| {
+                let surface = surface.into();
+                (surface.id, surface)
+            })
             .collect::<BTreeMap<_, _>>();
         let damage = retained_scene_damage_between(&previous, &next, viewport, policy);
         self.surfaces = next;
@@ -2144,8 +2172,8 @@ const fn damage_rect_from_attach_rect(rect: AttachRect) -> DamageRect {
 }
 
 fn retained_scene_damage_between(
-    previous: &BTreeMap<Uuid, RetainedSurface>,
-    next: &BTreeMap<Uuid, RetainedSurface>,
+    previous: &BTreeMap<Uuid, Arc<RetainedSurface>>,
+    next: &BTreeMap<Uuid, Arc<RetainedSurface>>,
     viewport: DamageRect,
     policy: DamageCoalescingPolicy,
 ) -> RetainedDamage {
@@ -2157,12 +2185,19 @@ fn retained_scene_damage_between(
         .collect::<BTreeSet<_>>();
     for surface_id in surface_ids {
         match (previous.get(&surface_id), next.get(&surface_id)) {
-            (Some(prev), Some(next)) if prev == next => {}
+            // The same shared surface, or an equal one, changed nothing.
+            (Some(prev), Some(next)) if Arc::ptr_eq(prev, next) || prev == next => {}
             (Some(prev), Some(next)) if retained_surface_metadata_equal(prev, next) => {
                 damaged.extend(render_ops_damage_between(prev, next));
             }
+            // Moved, resized or restyled: the new bounds repaint, and of the old
+            // bounds only what the surface vacated.
             (Some(prev), Some(next)) => {
-                damaged.push(prev.rect);
+                damaged.extend(
+                    crate::reconcile::subtract_damage_rect(prev.rect, next.rect)
+                        .into_iter()
+                        .flatten(),
+                );
                 damaged.push(next.rect);
             }
             (Some(prev), None) => damaged.push(prev.rect),
@@ -2872,7 +2907,7 @@ mod tests {
 
         assert!(queue.push_pointer(pointer));
         compositor.replace_surfaces(
-            [],
+            [] as [RetainedSurface; 0],
             DamageRect::new(0, 0, 80, 24),
             DamageCoalescingPolicy::default(),
         );
@@ -3135,7 +3170,7 @@ mod tests {
         );
 
         compositor.replace_surfaces(
-            [],
+            [] as [RetainedSurface; 0],
             DamageRect::new(0, 0, 80, 24),
             DamageCoalescingPolicy::default(),
         );
@@ -3196,7 +3231,7 @@ mod tests {
         assert_eq!(dragged.hit.surface_revision, Some(2));
 
         router.capture(compositor.hit_test(4, 3).unwrap());
-        compositor.replace_surfaces([], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
         assert_eq!(
             router.reconcile(&compositor),
             [] as [crate::compositor::RetainedPointerEvent; 0]
@@ -3306,7 +3341,7 @@ mod tests {
                 .all(|dispatch| dispatch.endpoint == endpoint)
         );
 
-        compositor.replace_surfaces([], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
         let cleanup = router.reconcile(&compositor);
         assert_eq!(cleanup.len(), 1);
         assert_eq!(cleanup[0].phase, RetainedPointerPhase::Leave);
@@ -3465,7 +3500,7 @@ mod tests {
         assert_eq!(left[0].phase, RetainedPointerPhase::Leave);
 
         let _ = router.route_move(&compositor, 7, 4);
-        compositor.replace_surfaces([], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
         assert_eq!(
             router.reconcile(&compositor)[0].phase,
             RetainedPointerPhase::Leave
@@ -3758,7 +3793,7 @@ mod tests {
         compositor.replace_surfaces([base], viewport, DamageCoalescingPolicy::default());
         assert!(focus.reconcile(&compositor));
         assert_eq!(focus.focused, base_id);
-        compositor.replace_surfaces([], viewport, DamageCoalescingPolicy::default());
+        compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
         focus.reconcile(&compositor);
         assert!(focus.focused().is_none());
     }
@@ -4265,7 +4300,7 @@ mod tests {
             DamageCoalescingPolicy::default(),
         );
 
-        let removed = compositor.replace_surfaces([], viewport, DamageCoalescingPolicy::default());
+        let removed = compositor.replace_surfaces([] as [RetainedSurface; 0], viewport, DamageCoalescingPolicy::default());
 
         assert_eq!(removed.rects(), &[DamageRect::new(7, 4, 4, 2)]);
         assert!(compositor.surfaces().is_empty());

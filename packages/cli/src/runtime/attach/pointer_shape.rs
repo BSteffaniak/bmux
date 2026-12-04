@@ -127,7 +127,7 @@ mod tests {
             Some(ResolvedPointerShape::Shape(PointerShape::Text))
         );
         view.retained_compositor.replace_surfaces(
-            Vec::new(),
+            Vec::<bmux_attach_pipeline::RetainedSurface>::new(),
             DamageRect::new(0, 0, 10, 5),
             DamageCoalescingPolicy::default(),
         );

@@ -524,7 +524,7 @@ pub(super) struct PaneZoomState {
 pub(super) fn prepare_frame(
     view: &mut AttachViewState,
     layout: &bmux_client::AttachLayoutState,
-    surfaces: &mut [bmux_attach_pipeline::RetainedSurface],
+    surfaces: &mut [std::sync::Arc<bmux_attach_pipeline::RetainedSurface>],
 ) -> Option<bmux_attach_pipeline::projection::ProjectionFailure> {
     view.pane_zoom.cursor_owners = layout
         .scene
@@ -548,7 +548,7 @@ pub(super) fn prepare_frame(
 #[allow(clippy::too_many_lines)] // Live and pinned sources share one ordered preparation/admission boundary.
 pub(super) fn prepare(
     view: &mut AttachViewState,
-    surfaces: &mut [bmux_attach_pipeline::RetainedSurface],
+    surfaces: &mut [std::sync::Arc<bmux_attach_pipeline::RetainedSurface>],
 ) -> bmux_error::Result<()> {
     view.pane_zoom.prepared.clear();
     view.pane_zoom.prepared_history.clear();
@@ -568,6 +568,9 @@ pub(super) fn prepare(
         let RetainedSurfacePayload::Content { content_id: pane } = surface.payload else {
             continue;
         };
+        // Only pane content is prepared here; scene surfaces are built afresh each
+        // frame, so this takes them without copying.
+        let surface = std::sync::Arc::make_mut(surface);
         if !view.pane_buffers.contains_key(&pane) {
             continue;
         }
@@ -1369,11 +1372,11 @@ mod history_tests {
         let (mut view, pane, id) = history_fixture();
         let top = view.pane_zoom.prepared_history[&id].clone();
         let lower_id = Uuid::from_u128(1);
-        let mut lower = view.retained_compositor.surfaces()[&id].clone();
+        let mut lower = RetainedSurface::clone(&view.retained_compositor.surfaces()[&id]);
         lower.id = lower_id;
         lower.z = -1;
         lower.content_transform = GridTransform::new(Point::new(0, 0), 1000);
-        let upper = view.retained_compositor.surfaces()[&id].clone();
+        let upper = RetainedSurface::clone(&view.retained_compositor.surfaces()[&id]);
         view.retained_compositor.replace_surfaces(
             [lower, upper],
             DamageRect {
@@ -1437,7 +1440,7 @@ mod history_tests {
     #[test]
     fn pending_history_removes_source_and_input_authority() {
         let (view, _, id) = history_fixture();
-        let mut surface = view.retained_compositor.surfaces()[&id].clone();
+        let mut surface = RetainedSurface::clone(&view.retained_compositor.surfaces()[&id]);
         history_pending_surface(&mut surface);
         assert!(matches!(
             surface.payload,

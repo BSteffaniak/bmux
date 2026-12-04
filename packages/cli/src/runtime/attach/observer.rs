@@ -1128,7 +1128,7 @@ mod tests {
                 .all(|hit| hit.area.x == 2 && hit.area.width == 1 && !hit.focusable)
         );
         graph.replace_surfaces(
-            Vec::new(),
+            Vec::<bmux_attach_pipeline::RetainedSurface>::new(),
             DamageRect::new(0, 0, 8, 2),
             DamageCoalescingPolicy::default(),
         );
