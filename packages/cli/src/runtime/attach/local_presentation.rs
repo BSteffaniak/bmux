@@ -101,10 +101,10 @@ fn publish_row(
     cols: u16,
     rows: u16,
 ) {
-    let previous = registry.owner_snapshot(owner);
+    let previous = registry.owner_surface_arcs(owner);
     let revision = previous
         .as_ref()
-        .map_or(1, |snapshot| snapshot.revision.saturating_add(1).max(1));
+        .map_or(1, |(revision, _)| revision.saturating_add(1).max(1));
     let surfaces = row
         .filter(|row| !row.text.is_empty() && cols > 0 && rows > 0)
         .map(|row| PluginSurface {
@@ -139,7 +139,7 @@ fn publish_row(
 
     if previous
         .as_ref()
-        .is_some_and(|snapshot| snapshots_match(&snapshot.surfaces, &surfaces))
+        .is_some_and(|(_, previous)| snapshots_match(previous, &surfaces))
     {
         return;
     }
@@ -154,9 +154,7 @@ fn publish_row(
 #[must_use]
 pub fn rows_revision(registry: &PluginSurfaceRegistry) -> [Option<u64>; 2] {
     [OWNER, BANNER_OWNER].map(|owner| {
-        registry
-            .owner_snapshot(owner)
-            .map(|snapshot| snapshot.revision)
+        registry.owner_revision(owner)
     })
 }
 
@@ -165,7 +163,7 @@ pub fn uninstall(registry: &PluginSurfaceRegistry) {
     registry.remove_owner(BANNER_OWNER);
 }
 
-fn snapshots_match(previous: &[PluginSurface], current: &[PluginSurface]) -> bool {
+fn snapshots_match(previous: &[std::sync::Arc<PluginSurface>], current: &[PluginSurface]) -> bool {
     previous.len() == current.len()
         && previous.iter().zip(current).all(|(left, right)| {
             left.id == right.id

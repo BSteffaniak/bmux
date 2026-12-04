@@ -1440,11 +1440,8 @@ fn publish_surface(
 ) -> Result<u64, String> {
     registry
         .publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces })
-        .map_err(|error| format!("publishing tab-bar surface: {error:?}"))?;
-    registry
-        .owner_snapshot(OWNER)
-        .map(|snapshot| snapshot.revision)
-        .ok_or_else(|| "published surface is missing".to_string())
+        .map(|published| published.revision)
+        .map_err(|error| format!("publishing tab-bar surface: {error:?}"))
 }
 
 /// The layout request for the bar's visibility: a hidden bar keeps its

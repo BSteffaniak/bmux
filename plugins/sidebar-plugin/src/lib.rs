@@ -2318,36 +2318,35 @@ fn selection_id(index: usize, field: &str) -> String {
     format!("{index}:{}", field.get(..1).unwrap_or(field))
 }
 
+/// Publish the sidebar's surfaces and return the revision applied (publishing
+/// may rebase it).
 fn publish_surfaces(
     registry: &bmux_plugin::surface::PluginSurfaceRegistry,
     revision: u64,
-    mut surfaces: Vec<PluginSurface>,
-) -> Result<(), String> {
-    let Err(error) = registry.publish_advancing(
-        OWNER,
-        PluginSurfaceSnapshot {
-            revision,
-            surfaces: surfaces.clone(),
-        },
-    ) else {
-        return Ok(());
+    surfaces: Vec<PluginSurface>,
+) -> Result<u64, String> {
+    let rejected = match registry.publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces })
+    {
+        Ok(published) => return Ok(published.revision),
+        Err(rejected) => rejected,
     };
+    let (error, mut snapshot) = (rejected.error, rejected.snapshot);
     // Text selection is the part of the surface that grows with what it
     // shows; drawing the tabs without it beats drawing nothing.
-    if surfaces.iter().all(|surface| surface.metadata.is_none()) {
+    if snapshot.surfaces.iter().all(|surface| surface.metadata.is_none()) {
         return Err(format!("publishing sidebar surface: {error:?}"));
     }
     switchy_log::warn!(
         ?error,
         "sidebar surface rejected; publishing it without text selection"
     );
-    for surface in &mut surfaces {
+    for surface in &mut snapshot.surfaces {
         surface.metadata = None;
     }
     registry
-        .publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces })
-        .map_err(|error| format!("publishing sidebar surface: {error:?}"))?;
-    Ok(())
+        .publish_advancing(OWNER, snapshot)
+        .map(|published| published.revision)
+        .map_err(|error| format!("publishing sidebar surface: {error:?}"))
 }
 
 fn publish_companion(companion: &CompanionState) -> Result<(), String> {
@@ -2366,11 +2365,8 @@ fn publish_companion(companion: &CompanionState) -> Result<(), String> {
     } else {
         (Vec::new(), HitTable::new())
     };
-    publish_surfaces(registry, revision, surfaces)?;
     // Publishing may rebase the revision; input arrives with the applied one.
-    let applied = registry
-        .owner_snapshot(OWNER)
-        .map_or(revision, |snapshot| snapshot.revision);
+    let applied = publish_surfaces(registry, revision, surfaces)?;
     companion.hits.borrow_mut().publish(applied, hits);
     companion.presentation_pending.set(false);
     Ok(())

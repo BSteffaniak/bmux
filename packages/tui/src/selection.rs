@@ -5,7 +5,7 @@
 //! content while [`SelectionController`] retains the logical gesture state.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -975,9 +975,14 @@ impl SelectionScene {
     ///
     /// Returns the first invalid hierarchy or fragment reference.
     pub fn validate(&self) -> Result<(), SelectionSceneError> {
+        // Indexed once: lookups per scope and fragment stay logarithmic.
+        let mut scopes = BTreeMap::new();
+        for scope in &self.scopes {
+            scopes.entry(&scope.id).or_insert(scope);
+        }
         for scope in &self.scopes {
             if let Some(parent) = scope.parent.as_ref()
-                && self.scope(parent).is_none()
+                && !scopes.contains_key(parent)
             {
                 return Err(SelectionSceneError::MissingParent {
                     scope_id: scope.id.clone(),
@@ -990,11 +995,11 @@ impl SelectionScene {
                 if !visited.insert(id.clone()) {
                     return Err(SelectionSceneError::ScopeCycle(scope.id.clone()));
                 }
-                cursor = self.scope(id).and_then(|item| item.parent.as_ref());
+                cursor = scopes.get(id).and_then(|item| item.parent.as_ref());
             }
         }
         for fragment in self.fragments() {
-            if self.scope(&fragment.scope_id).is_none() {
+            if !scopes.contains_key(&fragment.scope_id) {
                 return Err(SelectionSceneError::MissingFragmentScope {
                     content_id: fragment.content_id.clone(),
                     scope_id: fragment.scope_id.clone(),

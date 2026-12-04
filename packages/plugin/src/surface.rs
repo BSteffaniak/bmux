@@ -661,37 +661,138 @@ impl std::fmt::Display for PluginSurfacePublishError {
 
 impl std::error::Error for PluginSurfacePublishError {}
 
+/// One owner's retained surfaces, each stored once and shared with readers.
 #[derive(Debug)]
 struct StoredSnapshot {
-    snapshot: PluginSurfaceSnapshot,
-    surface_arcs: Vec<std::sync::Arc<PluginSurface>>,
+    revision: u64,
+    surfaces: Vec<std::sync::Arc<PluginSurface>>,
 }
 
 impl StoredSnapshot {
     fn new(snapshot: PluginSurfaceSnapshot) -> Self {
-        let surface_arcs = snapshot
-            .surfaces
-            .iter()
-            .cloned()
-            .map(std::sync::Arc::new)
-            .collect();
         Self {
-            snapshot,
-            surface_arcs,
+            revision: snapshot.revision,
+            surfaces: snapshot
+                .surfaces
+                .into_iter()
+                .map(std::sync::Arc::new)
+                .collect(),
+        }
+    }
+
+    /// Whether this is `snapshot`, surface for surface.
+    fn equals(&self, snapshot: &PluginSurfaceSnapshot) -> bool {
+        self.revision == snapshot.revision && self.has_surfaces(snapshot)
+    }
+
+    /// Whether this holds `snapshot`'s surfaces (revisions included).
+    fn has_surfaces(&self, snapshot: &PluginSurfaceSnapshot) -> bool {
+        self.surfaces.len() == snapshot.surfaces.len()
+            && self
+                .surfaces
+                .iter()
+                .zip(&snapshot.surfaces)
+                .all(|(stored, surface)| **stored == *surface)
+    }
+
+    fn snapshot(&self) -> PluginSurfaceSnapshot {
+        PluginSurfaceSnapshot {
+            revision: self.revision,
+            surfaces: self
+                .surfaces
+                .iter()
+                .map(|surface| PluginSurface::clone(surface))
+                .collect(),
         }
     }
 }
 
+/// The registry's state: each owner's surfaces, and which owner holds each retained id.
+#[derive(Debug, Default)]
+struct RegistryState {
+    owners: BTreeMap<String, StoredSnapshot>,
+    retained_owners: BTreeMap<Uuid, String>,
+}
+
+impl RegistryState {
+    /// The first of `snapshot`'s retained ids another owner holds.
+    fn foreign_retained_id(&self, owner: &str, snapshot: &PluginSurfaceSnapshot) -> Option<Uuid> {
+        snapshot
+            .surfaces
+            .iter()
+            .map(|surface| surface.id.retained_id)
+            .find(|id| {
+                self.retained_owners
+                    .get(id)
+                    .is_some_and(|holder| holder != owner)
+            })
+    }
+
+    fn insert(&mut self, owner: &str, snapshot: PluginSurfaceSnapshot) {
+        self.remove(owner);
+        for surface in &snapshot.surfaces {
+            self.retained_owners
+                .insert(surface.id.retained_id, owner.to_owned());
+        }
+        self.owners
+            .insert(owner.to_owned(), StoredSnapshot::new(snapshot));
+    }
+
+    fn remove(&mut self, owner: &str) -> bool {
+        let Some(stored) = self.owners.remove(owner) else {
+            return false;
+        };
+        for surface in &stored.surfaces {
+            self.retained_owners.remove(&surface.id.retained_id);
+        }
+        true
+    }
+}
+
 /// Thread-safe retained surface snapshots keyed by plugin owner.
+///
+/// Each surface is stored once, behind an `Arc` that readers share
+/// ([`Self::surface_arcs`]): publishing and reading copy no surface.
+/// Validation runs before the registry's lock is taken.
 #[derive(Debug)]
 pub struct PluginSurfaceRegistry {
     maximum_surfaces_per_owner: usize,
     maximum_retained_items_per_surface: usize,
     maximum_text_bytes: usize,
     maximum_snapshot_bytes: usize,
-    snapshots: RwLock<BTreeMap<String, StoredSnapshot>>,
+    state: RwLock<RegistryState>,
     revision_tx: switchy_async::sync::watch::Sender<u64>,
 }
+
+/// What publishing applied: the outcome and the owner's revision after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginSurfacePublished {
+    pub outcome: PluginSurfacePublishOutcome,
+    /// The owner's revision once published: the one published, or the one
+    /// it was rebased to.
+    pub revision: u64,
+}
+
+/// A rejected publication, handed back so the producer can publish a
+/// reduced one without having kept a copy.
+pub struct PluginSurfacePublishRejected {
+    pub error: PluginSurfacePublishError,
+    pub snapshot: PluginSurfaceSnapshot,
+}
+
+impl std::fmt::Debug for PluginSurfacePublishRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.error, formatter)
+    }
+}
+
+impl std::fmt::Display for PluginSurfacePublishRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, formatter)
+    }
+}
+
+impl std::error::Error for PluginSurfacePublishRejected {}
 
 /// Owner-bound retained surface publisher.
 ///
@@ -765,7 +866,7 @@ impl PluginSurfaceRegistry {
             maximum_retained_items_per_surface,
             maximum_text_bytes,
             maximum_snapshot_bytes,
-            snapshots: RwLock::new(BTreeMap::new()),
+            state: RwLock::new(RegistryState::default()),
             revision_tx,
         }
     }
@@ -791,6 +892,21 @@ impl PluginSurfaceRegistry {
         }
     }
 
+    fn validate(
+        &self,
+        owner_plugin_id: &str,
+        snapshot: &PluginSurfaceSnapshot,
+    ) -> Result<(), PluginSurfacePublishError> {
+        validate_snapshot(
+            owner_plugin_id,
+            snapshot,
+            self.maximum_surfaces_per_owner,
+            self.maximum_retained_items_per_surface,
+            self.maximum_text_bytes,
+            self.maximum_snapshot_bytes,
+        )
+    }
+
     /// Replace all retained surfaces owned by `owner_plugin_id`.
     ///
     /// # Errors
@@ -802,167 +918,90 @@ impl PluginSurfaceRegistry {
         owner_plugin_id: &str,
         snapshot: PluginSurfaceSnapshot,
     ) -> Result<PluginSurfacePublishOutcome, PluginSurfacePublishError> {
-        validate_snapshot(
-            owner_plugin_id,
-            &snapshot,
-            self.maximum_surfaces_per_owner,
-            self.maximum_retained_items_per_surface,
-            self.maximum_text_bytes,
-            self.maximum_snapshot_bytes,
-        )?;
-        let mut snapshots = self
-            .snapshots
+        self.validate(owner_plugin_id, &snapshot)?;
+        let mut state = self
+            .state
             .write()
             .map_err(|_| PluginSurfacePublishError::ConflictingRevision)?;
-        if let Some(current) = snapshots.get(owner_plugin_id) {
-            if snapshot.revision < current.snapshot.revision {
+        if let Some(current) = state.owners.get(owner_plugin_id) {
+            if snapshot.revision < current.revision {
                 return Ok(PluginSurfacePublishOutcome::Stale);
             }
-            if snapshot.revision == current.snapshot.revision {
-                return if snapshot == current.snapshot {
+            if snapshot.revision == current.revision {
+                return if current.has_surfaces(&snapshot) {
                     Ok(PluginSurfacePublishOutcome::Unchanged)
                 } else {
                     Err(PluginSurfacePublishError::ConflictingRevision)
                 };
             }
         }
-        let has_other_owners = snapshots
-            .keys()
-            .any(|owner| owner.as_str() != owner_plugin_id);
-        if has_other_owners {
-            let retained_ids = snapshots
-                .iter()
-                .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
-                .flat_map(|(_, current)| {
-                    current
-                        .snapshot
-                        .surfaces
-                        .iter()
-                        .map(|surface| surface.id.retained_id)
-                })
-                .collect::<BTreeSet<_>>();
-            if let Some(retained_id) = snapshot
-                .surfaces
-                .iter()
-                .map(|surface| surface.id.retained_id)
-                .find(|retained_id| retained_ids.contains(retained_id))
-            {
-                return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
-            }
+        if let Some(retained_id) = state.foreign_retained_id(owner_plugin_id, &snapshot) {
+            return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
         }
-        snapshots.insert(owner_plugin_id.to_owned(), StoredSnapshot::new(snapshot));
-        drop(snapshots);
+        state.insert(owner_plugin_id, snapshot);
+        drop(state);
         self.notify_changed();
         Ok(PluginSurfacePublishOutcome::Applied)
     }
 
     /// Publish a complete owner snapshot, advancing its revision atomically when
     /// another producer for the same in-process companion has already moved it
-    /// forward.
+    /// forward. Returns the revision applied, so producers need not read it back.
     ///
     /// # Errors
     ///
     /// Returns the same ownership, identity, and resource-limit failures as
-    /// [`Self::publish`].
+    /// [`Self::publish`], with the rejected snapshot.
     pub fn publish_advancing(
         &self,
         owner_plugin_id: &str,
         mut snapshot: PluginSurfaceSnapshot,
-    ) -> Result<PluginSurfacePublishOutcome, PluginSurfacePublishError> {
-        let mut snapshots = self
-            .snapshots
-            .write()
-            .map_err(|_| PluginSurfacePublishError::ConflictingRevision)?;
+    ) -> Result<PluginSurfacePublished, PluginSurfacePublishRejected> {
         // Admit the producer's original revision and source ranges before rebasing
-        // freshness. Advancing cannot turn invalid source metadata into valid input.
-        validate_snapshot(
-            owner_plugin_id,
-            &snapshot,
-            self.maximum_surfaces_per_owner,
-            self.maximum_retained_items_per_surface,
-            self.maximum_text_bytes,
-            self.maximum_snapshot_bytes,
-        )?;
-        let mut rebased = false;
-        if let Some(current) = snapshots.get(owner_plugin_id)
-            && snapshot.revision <= current.snapshot.revision
-            && snapshot != current.snapshot
-        {
-            rebased = true;
-            snapshot.revision = current.snapshot.revision.saturating_add(1).max(1);
-            for surface in &mut snapshot.surfaces {
-                surface.revision = snapshot.revision;
-                if let Some(metadata) = &mut surface.metadata
-                    && let Some(selection) = metadata.selection.take()
-                {
-                    let mut rebased_selection = bmux_tui::selection::SelectionScene::new();
-                    for scope in selection.scopes() {
-                        let mut scope = scope.clone();
-                        scope.revision = snapshot.revision;
-                        rebased_selection.push_scope(scope);
-                    }
-                    for fragment in selection.fragments() {
-                        let mut fragment = fragment.clone();
-                        fragment.revision = snapshot.revision;
-                        rebased_selection.push_fragment(fragment);
-                    }
-                    metadata.selection = Some(rebased_selection);
-                }
+        // freshness. Advancing cannot turn invalid source metadata into valid input,
+        // and rebasing moves every revision together, so the rebased snapshot is
+        // valid too.
+        if let Err(error) = self.validate(owner_plugin_id, &snapshot) {
+            return Err(PluginSurfacePublishRejected { error, snapshot });
+        }
+        let Ok(mut state) = self.state.write() else {
+            return Err(PluginSurfacePublishRejected {
+                error: PluginSurfacePublishError::ConflictingRevision,
+                snapshot,
+            });
+        };
+        if let Some(current) = state.owners.get(owner_plugin_id) {
+            if current.equals(&snapshot) {
+                return Ok(PluginSurfacePublished {
+                    outcome: PluginSurfacePublishOutcome::Unchanged,
+                    revision: current.revision,
+                });
+            }
+            if snapshot.revision <= current.revision {
+                rebase(&mut snapshot, current.revision.saturating_add(1).max(1));
             }
         }
-        if rebased {
-            validate_snapshot(
-                owner_plugin_id,
-                &snapshot,
-                self.maximum_surfaces_per_owner,
-                self.maximum_retained_items_per_surface,
-                self.maximum_text_bytes,
-                self.maximum_snapshot_bytes,
-            )?;
+        if let Some(retained_id) = state.foreign_retained_id(owner_plugin_id, &snapshot) {
+            return Err(PluginSurfacePublishRejected {
+                error: PluginSurfacePublishError::DuplicateRetainedId { retained_id },
+                snapshot,
+            });
         }
-        if snapshots
-            .get(owner_plugin_id)
-            .is_some_and(|current| snapshot == current.snapshot)
-        {
-            return Ok(PluginSurfacePublishOutcome::Unchanged);
-        }
-        let has_other_owners = snapshots
-            .keys()
-            .any(|owner| owner.as_str() != owner_plugin_id);
-        if has_other_owners {
-            let retained_ids = snapshots
-                .iter()
-                .filter(|(owner, _)| owner.as_str() != owner_plugin_id)
-                .flat_map(|(_, current)| {
-                    current
-                        .snapshot
-                        .surfaces
-                        .iter()
-                        .map(|surface| surface.id.retained_id)
-                })
-                .collect::<BTreeSet<_>>();
-            if let Some(retained_id) = snapshot
-                .surfaces
-                .iter()
-                .map(|surface| surface.id.retained_id)
-                .find(|retained_id| retained_ids.contains(retained_id))
-            {
-                return Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id });
-            }
-        }
-        snapshots.insert(owner_plugin_id.to_owned(), StoredSnapshot::new(snapshot));
-        drop(snapshots);
+        let revision = snapshot.revision;
+        state.insert(owner_plugin_id, snapshot);
+        drop(state);
         self.notify_changed();
-        Ok(PluginSurfacePublishOutcome::Applied)
+        Ok(PluginSurfacePublished {
+            outcome: PluginSurfacePublishOutcome::Applied,
+            revision,
+        })
     }
 
     pub fn remove_owner(&self, owner_plugin_id: &str) -> bool {
         let removed = self
-            .snapshots
+            .state
             .write()
-            .ok()
-            .and_then(|mut snapshots| snapshots.remove(owner_plugin_id))
-            .is_some();
+            .is_ok_and(|mut state| state.remove(owner_plugin_id));
         if removed {
             self.notify_changed();
         }
@@ -970,9 +1009,9 @@ impl PluginSurfaceRegistry {
     }
 
     pub fn clear(&self) -> usize {
-        let removed = self.snapshots.write().map_or(0, |mut snapshots| {
-            let count = snapshots.len();
-            snapshots.clear();
+        let removed = self.state.write().map_or(0, |mut state| {
+            let count = state.owners.len();
+            *state = RegistryState::default();
             count
         });
         if removed > 0 {
@@ -982,36 +1021,58 @@ impl PluginSurfaceRegistry {
     }
 
     /// Return one owner's current retained snapshot for hydration/debugging.
+    /// This copies every surface; [`Self::owner_revision`] and
+    /// [`Self::surface_arcs`] do not.
     #[must_use]
     pub fn owner_snapshot(&self, owner_plugin_id: &str) -> Option<PluginSurfaceSnapshot> {
-        self.snapshots
+        self.state
             .read()
             .ok()
-            .and_then(|snapshots| snapshots.get(owner_plugin_id).map(|s| s.snapshot.clone()))
+            .and_then(|state| state.owners.get(owner_plugin_id).map(StoredSnapshot::snapshot))
     }
 
+    /// One owner's current revision and shared handles to its surfaces.
+    #[must_use]
+    pub fn owner_surface_arcs(
+        &self,
+        owner_plugin_id: &str,
+    ) -> Option<(u64, Vec<std::sync::Arc<PluginSurface>>)> {
+        self.state.read().ok().and_then(|state| {
+            state
+                .owners
+                .get(owner_plugin_id)
+                .map(|stored| (stored.revision, stored.surfaces.clone()))
+        })
+    }
+
+    /// One owner's current revision.
+    #[must_use]
+    pub fn owner_revision(&self, owner_plugin_id: &str) -> Option<u64> {
+        self.state
+            .read()
+            .ok()
+            .and_then(|state| state.owners.get(owner_plugin_id).map(|stored| stored.revision))
+    }
+
+    /// Every retained surface, copied. Prefer [`Self::surface_arcs`].
     #[must_use]
     pub fn surfaces(&self) -> Vec<PluginSurface> {
-        self.snapshots
-            .read()
-            .map(|snapshots| {
-                snapshots
-                    .values()
-                    .flat_map(|stored| stored.snapshot.surfaces.iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.surface_arcs()
+            .iter()
+            .map(|surface| PluginSurface::clone(surface))
+            .collect()
     }
 
     /// Return shared handles to all currently retained surfaces without deep-cloning payloads.
     #[must_use]
     pub fn surface_arcs(&self) -> Vec<std::sync::Arc<PluginSurface>> {
-        self.snapshots
+        self.state
             .read()
-            .map(|snapshots| {
-                snapshots
+            .map(|state| {
+                state
+                    .owners
                     .values()
-                    .flat_map(|stored| stored.surface_arcs.iter().cloned())
+                    .flat_map(|stored| stored.surfaces.iter().cloned())
                     .collect()
             })
             .unwrap_or_default()
@@ -1026,6 +1087,30 @@ impl PluginSurfaceRegistry {
         self.revision_tx.send_modify(|revision| {
             *revision = revision.wrapping_add(1);
         });
+    }
+}
+
+/// Move `snapshot` and everything in it that carries its revision to `revision`.
+fn rebase(snapshot: &mut PluginSurfaceSnapshot, revision: u64) {
+    snapshot.revision = revision;
+    for surface in &mut snapshot.surfaces {
+        surface.revision = revision;
+        if let Some(metadata) = &mut surface.metadata
+            && let Some(selection) = metadata.selection.take()
+        {
+            let mut rebased = bmux_tui::selection::SelectionScene::new();
+            for scope in selection.scopes() {
+                let mut scope = scope.clone();
+                scope.revision = revision;
+                rebased.push_scope(scope);
+            }
+            for fragment in selection.fragments() {
+                let mut fragment = fragment.clone();
+                fragment.revision = revision;
+                rebased.push_fragment(fragment);
+            }
+            metadata.selection = Some(rebased);
+        }
     }
 }
 
@@ -1302,24 +1387,26 @@ fn validate_surface_metadata(
         });
     }
     if selection.is_some_and(|scene| {
+        // Scopes indexed once (the first of an id, as lookups find it), so
+        // validation is linear in the scene, not scopes times fragments.
+        let mut scopes = BTreeMap::new();
+        for scope in scene.scopes() {
+            scopes.entry(&scope.id).or_insert(scope);
+        }
         scene.validate().is_err()
             || scene.scopes().iter().any(|scope| {
                 scope.revision != surface.revision
                     || scope.parent.as_ref().is_some_and(|id| {
-                        scene
-                            .scopes()
-                            .iter()
-                            .find(|parent| &parent.id == id)
+                        scopes
+                            .get(id)
                             .is_none_or(|parent| scope.area.intersection(parent.area) != scope.area)
                     })
             })
             || scene.fragments().iter().any(|fragment| {
                 metadata.text.get(&fragment.content_id).is_none_or(|text| {
                     fragment.revision != surface.revision
-                        || scene
-                            .scopes()
-                            .iter()
-                            .find(|scope| scope.id == fragment.scope_id)
+                        || scopes
+                            .get(&fragment.scope_id)
                             .is_none_or(|scope| {
                                 fragment.area.intersection(scope.area) != fragment.area
                             })
@@ -1549,12 +1636,116 @@ mod tests {
                     surfaces: vec![label],
                 }
             ),
-            Err(PluginSurfacePublishError::InvalidMetadata { .. })
+            Err(PluginSurfacePublishRejected {
+                error: PluginSurfacePublishError::InvalidMetadata { .. },
+                ..
+            })
         ));
         assert_eq!(
             registry.owner_snapshot("metadata-owner").unwrap(),
             committed
         );
+    }
+
+    #[test]
+    fn publishing_shares_surfaces_and_returns_the_applied_revision() {
+        let registry = PluginSurfaceRegistry::new(4);
+        let published = registry
+            .publish_advancing(
+                "owner",
+                PluginSurfaceSnapshot {
+                    revision: 1,
+                    surfaces: vec![surface("owner", "a", Uuid::from_u128(1))],
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            published,
+            PluginSurfacePublished {
+                outcome: PluginSurfacePublishOutcome::Applied,
+                revision: 1,
+            }
+        );
+        // A producer behind the registry is rebased past it, and told so.
+        let mut moved = surface("owner", "a", Uuid::from_u128(1));
+        moved.z += 1;
+        let rebased = registry
+            .publish_advancing(
+                "owner",
+                PluginSurfaceSnapshot {
+                    revision: 1,
+                    surfaces: vec![moved],
+                },
+            )
+            .unwrap();
+        assert_eq!(rebased.revision, 2);
+        assert_eq!(registry.owner_revision("owner"), Some(2));
+        // Readers share the stored surface instead of copying it.
+        let first = registry.surface_arcs();
+        let second = registry.surface_arcs();
+        assert!(std::sync::Arc::ptr_eq(&first[0], &second[0]));
+        assert_eq!(
+            registry.owner_surface_arcs("owner").map(|(revision, _)| revision),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn a_rejected_publication_comes_back_to_its_producer() {
+        let registry = PluginSurfaceRegistry::new(1);
+        let snapshot = PluginSurfaceSnapshot {
+            revision: 1,
+            surfaces: vec![
+                surface("owner", "a", Uuid::from_u128(1)),
+                surface("owner", "b", Uuid::from_u128(2)),
+            ],
+        };
+        let rejected = registry
+            .publish_advancing("owner", snapshot.clone())
+            .unwrap_err();
+        assert!(matches!(
+            rejected.error,
+            PluginSurfacePublishError::TooManySurfaces { .. }
+        ));
+        assert_eq!(rejected.snapshot, snapshot);
+    }
+
+    #[test]
+    fn retained_ids_are_freed_with_their_owner() {
+        let registry = PluginSurfaceRegistry::new(4);
+        let shared = Uuid::from_u128(7);
+        let publish = |owner: &str, revision| {
+            registry.publish(
+                owner,
+                PluginSurfaceSnapshot {
+                    revision,
+                    surfaces: vec![PluginSurface {
+                        revision,
+                        ..surface(owner, "a", shared)
+                    }],
+                },
+            )
+        };
+        assert_eq!(publish("first", 1), Ok(PluginSurfacePublishOutcome::Applied));
+        assert_eq!(
+            publish("second", 1),
+            Err(PluginSurfacePublishError::DuplicateRetainedId { retained_id: shared })
+        );
+        // Republishing keeps the owner's own id.
+        assert_eq!(publish("first", 2), Ok(PluginSurfacePublishOutcome::Applied));
+        assert!(registry.remove_owner("first"));
+        assert_eq!(publish("second", 1), Ok(PluginSurfacePublishOutcome::Applied));
+        // Replacing an owner's surfaces frees the ids it no longer uses.
+        registry
+            .publish(
+                "second",
+                PluginSurfaceSnapshot {
+                    revision: 2,
+                    surfaces: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(publish("first", 3), Ok(PluginSurfacePublishOutcome::Applied));
     }
 
     fn surface(owner: &str, local: &str, retained_id: Uuid) -> PluginSurface {

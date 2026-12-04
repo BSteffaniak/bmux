@@ -231,8 +231,8 @@ impl RetainedSurface {
 }
 
 #[must_use]
-pub fn retained_surfaces_from_plugin_surfaces(
-    surfaces: &[PluginSurface],
+pub fn retained_surfaces_from_plugin_surfaces<S: std::borrow::Borrow<PluginSurface>>(
+    surfaces: &[S],
     allocations: &BTreeMap<bmux_plugin::layout::PluginLayoutId, ExtensionRect>,
     viewport: DamageRect,
 ) -> Vec<RetainedSurface> {
@@ -248,8 +248,8 @@ pub fn retained_surfaces_from_plugin_surfaces(
 /// owner once that surface is resolved, so chains work and cycles resolve to
 /// nothing.
 #[must_use]
-pub fn resolve_plugin_surface_rects(
-    surfaces: &[PluginSurface],
+pub fn resolve_plugin_surface_rects<S: std::borrow::Borrow<PluginSurface>>(
+    surfaces: &[S],
     allocations: &BTreeMap<bmux_plugin::layout::PluginLayoutId, ExtensionRect>,
     remaining: ExtensionRect,
     viewport: DamageRect,
@@ -260,7 +260,7 @@ pub fn resolve_plugin_surface_rects(
     let whole = ExtensionRect::new(viewport.x, viewport.y, viewport.w, viewport.h);
     let mut resolved = BTreeMap::new();
     let mut pending = Vec::new();
-    for (index, surface) in surfaces.iter().enumerate() {
+    for (index, surface) in surfaces.iter().map(std::borrow::Borrow::borrow).enumerate() {
         if !surface.visible {
             continue;
         }
@@ -296,7 +296,7 @@ pub fn resolve_plugin_surface_rects(
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|&index| {
-            let surface = &surfaces[index];
+            let surface: &PluginSurface = surfaces[index].borrow();
             let PluginSurfaceTarget::Overlay(OverlayPlacement::Attached {
                 surface: target,
                 region,
@@ -308,8 +308,11 @@ pub fn resolve_plugin_surface_rects(
             else {
                 return false;
             };
-            let Some((target_index, target_surface)) =
-                surfaces.iter().enumerate().find(|(_, candidate)| {
+            let Some((target_index, target_surface)) = surfaces
+                .iter()
+                .map(std::borrow::Borrow::borrow)
+                .enumerate()
+                .find(|(_, candidate): &(usize, &PluginSurface)| {
                     candidate.id.owner_plugin_id == surface.id.owner_plugin_id
                         && candidate.id.local_id == *target
                 })
@@ -347,8 +350,8 @@ pub fn resolve_plugin_surface_rects(
 /// [`retained_surfaces_from_plugin_surfaces`] with the area left after layout
 /// splits, which anchored overlays are placed in.
 #[must_use]
-pub fn retained_surfaces_from_plugin_surfaces_within(
-    surfaces: &[PluginSurface],
+pub fn retained_surfaces_from_plugin_surfaces_within<S: std::borrow::Borrow<PluginSurface>>(
+    surfaces: &[S],
     allocations: &BTreeMap<bmux_plugin::layout::PluginLayoutId, ExtensionRect>,
     remaining: ExtensionRect,
     viewport: DamageRect,
@@ -356,8 +359,9 @@ pub fn retained_surfaces_from_plugin_surfaces_within(
     let rects = resolve_plugin_surface_rects(surfaces, allocations, remaining, viewport);
     surfaces
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .enumerate()
-        .filter_map(|(index, surface)| {
+        .filter_map(|(index, surface): (usize, &PluginSurface)| {
             let rect = *rects.get(&index)?;
             let rect = DamageRect::new(rect.x, rect.y, rect.w, rect.h);
             if rect.w == 0 || rect.h == 0 {

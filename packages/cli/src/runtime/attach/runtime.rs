@@ -1318,8 +1318,8 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
     let rect = ExtensionRect::new(cursor.position.x, cursor.position.y, width, 1);
     let revision = view
         .presentation_surfaces
-        .owner_snapshot(NATIVE_PREEDIT_OWNER)
-        .map_or(1, |snapshot| snapshot.revision.saturating_add(1));
+        .owner_revision(NATIVE_PREEDIT_OWNER)
+        .map_or(1, |revision| revision.saturating_add(1));
     view.presentation_surfaces
         .publish(
             NATIVE_PREEDIT_OWNER,
@@ -12680,7 +12680,14 @@ fn retained_plugin_surfaces(
         .into_iter()
         .map(|allocation| (allocation.id, allocation.rect))
         .collect::<BTreeMap<_, _>>();
-    let surfaces = view_state.presentation_surfaces.surfaces();
+    // Shared, not copied; pane-attached surfaces are painted in their panes' stages.
+    let mut surfaces = view_state.presentation_surfaces.surface_arcs();
+    surfaces.retain(|surface| {
+        !matches!(
+            surface.target,
+            bmux_plugin::surface::PluginSurfaceTarget::Pane { .. }
+        )
+    });
     retained_surfaces_from_plugin_surfaces_within(&surfaces, &allocations, remaining, viewport)
 }
 
