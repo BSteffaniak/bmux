@@ -27,8 +27,17 @@ bmux_ports_plugin_api        = { workspace = true }
 bmux_toml                    = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
+switchy_async                = { workspace = true, features = ["macros", "sync"] }
 switchy_log                  = { workspace = true }
 switchy_uuid                 = { workspace = true, features = ["serde"] }
+
+# The native runtime, except on Windows, which keeps the Tokio backend until the native
+# Windows driver is verified on Windows.
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, features = ["native"] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, features = ["tokio"] }
 
 [package.metadata.cargo-machete]
 # BPDL-generated clients and providers reference these crates directly.

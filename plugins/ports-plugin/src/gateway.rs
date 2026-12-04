@@ -5,8 +5,9 @@
 //! off this machine reaches it; paired devices reach apps through the
 //! connections plugin's forwarded streams instead, which check their role.
 use crate::registry::Registry;
+use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
-use bmux_ports_gateway::{Connecting, Listening, Router, Unreachable, Upstream, serve};
+use bmux_ports_gateway::{Connecting, Listening, Listing, Router, Unreachable, Upstream, serve};
 use bmux_ports_model::Route;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
@@ -49,6 +50,7 @@ impl Shared {
 /// Routes to apps on this machine.
 struct Local {
     registry: Arc<Registry>,
+    scanner: Arc<Scanner>,
 }
 
 impl Router for Local {
@@ -59,6 +61,15 @@ impl Router for Local {
                     "apps on other hosts aren't reachable through this gateway yet".to_owned(),
                 ));
             }
+            // A name nobody knows yet may be a server that just started, and
+            // one that refuses may have moved or stopped: look again, once,
+            // before answering.
+            if let Some(endpoint) = self.registry.get(&route.app)
+                && let Ok(stream) = rt::net::TcpStream::connect(endpoint.connect_address()).await
+            {
+                return Ok(Box::new(stream) as Upstream);
+            }
+            self.scanner.refresh().await;
             let endpoint = self.registry.get(&route.app).ok_or(Unreachable::NotFound)?;
             let stream = rt::net::TcpStream::connect(endpoint.connect_address())
                 .await
@@ -69,21 +80,24 @@ impl Router for Local {
         })
     }
 
-    fn apps(&self) -> Vec<Route> {
-        self.registry
-            .endpoints()
-            .into_iter()
-            .map(|endpoint| Route {
-                app: endpoint.name,
-                host: None,
-            })
-            .collect()
+    fn apps(&self) -> Listing<'_> {
+        Box::pin(async {
+            self.scanner.refresh().await;
+            self.registry
+                .endpoints()
+                .into_iter()
+                .map(|endpoint| Route {
+                    app: endpoint.name,
+                    host: None,
+                })
+                .collect()
+        })
     }
 }
 
 /// Listen on `port` on loopback and serve connections until the activation
 /// ends.
-pub async fn run(port: u16, registry: Arc<Registry>, status: Arc<Shared>) {
+pub async fn run(port: u16, registry: Arc<Registry>, scanner: Arc<Scanner>, status: Arc<Shared>) {
     let v4 =
         match rt::net::TcpListener::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)).await {
             Ok(listener) => listener,
@@ -102,7 +116,7 @@ pub async fn run(port: u16, registry: Arc<Registry>, status: Arc<Shared>) {
         error: None,
     });
     let port = address.map_or(port, |address| address.port());
-    let router: Arc<dyn Router> = Arc::new(Local { registry });
+    let router: Arc<dyn Router> = Arc::new(Local { registry, scanner });
     let listening = Listening {
         port,
         secure: false,

@@ -86,6 +86,10 @@ world ports {
     provide ports-commands;
     provide connections.forward-targets;
     require pane.pane-runtime-state;
+    // What starts the lookups: commands starting and finishing in panes
+    // (shell integration), and panes exiting or restarting.
+    require pane.pane-runtime-terminal-events;
+    require pane.pane-runtime-events;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

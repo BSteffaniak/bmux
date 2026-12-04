@@ -7,7 +7,7 @@
 //! by hand always wins, then found ports, each keeping the name it held while
 //! it still asks for it.
 use bmux_ports_model::{AppProtocol, Endpoint, Label, Origin, Sharing, Transport, names};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::RwLock;
 use switchy_uuid::Uuid;
@@ -80,13 +80,32 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Replace the ports found in panes with the latest scan's.
-    pub fn set_found(&self, found: Vec<Found>) {
+    /// Replace the ports found in the panes a lookup covered (`None`: every
+    /// pane) with what it found there. Returns the app names when they
+    /// changed.
+    pub fn set_found(
+        &self,
+        panes: Option<&HashSet<(Uuid, Uuid)>>,
+        found: Vec<Found>,
+    ) -> Option<Vec<String>> {
         let mut inner = self.write();
-        if inner.found != found {
-            inner.found = found;
-            inner.reassign();
+        let mut next: Vec<Found> = inner
+            .found
+            .iter()
+            .filter(|kept| panes.is_some_and(|panes| !panes.contains(&(kept.session, kept.pane))))
+            .cloned()
+            .chain(found)
+            .collect();
+        next.sort_by_key(|found| (found.session, found.pane, found.address.port()));
+        if inner.found == next {
+            return None;
         }
+        let before: Vec<Label> = inner.endpoints.keys().cloned().collect();
+        inner.found = next;
+        inner.reassign();
+        let after: Vec<Label> = inner.endpoints.keys().cloned().collect();
+        drop(inner);
+        (before != after).then(|| after.iter().map(ToString::to_string).collect())
     }
 
     /// Name `address` by hand. A name given by hand outranks one found in a
@@ -254,21 +273,37 @@ mod tests {
     #[test]
     fn found_ports_keep_their_names_across_scans() {
         let registry = Registry::default();
-        registry.set_found(vec![found(1, 3000, "web"), found(2, 5173, "web")]);
+        registry.set_found(None, vec![found(1, 3000, "web"), found(2, 5173, "web")]);
         assert_eq!(
             names(&registry),
             [("web".into(), 3000), ("web-2".into(), 5173)]
         );
         // The first app stops; the second keeps `web-2`.
-        registry.set_found(vec![found(2, 5173, "web")]);
+        registry.set_found(None, vec![found(2, 5173, "web")]);
         assert_eq!(names(&registry), [("web-2".into(), 5173)]);
         assert_eq!(registry.get(&label("web")), None);
     }
 
     #[test]
+    fn a_lookup_of_some_panes_keeps_the_others() {
+        let registry = Registry::default();
+        registry.set_found(None, vec![found(1, 3000, "web"), found(2, 5173, "docs")]);
+        let pane_two = HashSet::from([(Uuid::from_u128(1), Uuid::from_u128(2))]);
+        // Pane 2's server stopped; pane 1's is untouched.
+        registry.set_found(Some(&pane_two), Vec::new());
+        assert_eq!(names(&registry), [("web".into(), 3000)]);
+        // Pane 2 starts another.
+        registry.set_found(Some(&pane_two), vec![found(2, 8000, "docs")]);
+        assert_eq!(
+            names(&registry),
+            [("docs".into(), 8000), ("web".into(), 3000)]
+        );
+    }
+
+    #[test]
     fn exposed_names_outrank_found_ones_and_replace_their_port() {
         let registry = Registry::default();
-        registry.set_found(vec![found(1, 3000, "api"), found(2, 8080, "admin")]);
+        registry.set_found(None, vec![found(1, 3000, "api"), found(2, 8080, "admin")]);
         let exposed = registry
             .expose(
                 &label("api"),

@@ -84,14 +84,11 @@ fn settings_default_and_validate() {
     let defaults = Settings::load(None).unwrap();
     assert!(defaults.gateway.enabled);
     assert_eq!(defaults.gateway.port, 1355);
-    assert_eq!(defaults.scan.interval_ms, 2_000);
     let custom: bmux_toml::Value =
-        bmux_toml::from_str("[gateway]\nport = 8443\n[scan]\ninterval_ms = 500\n").unwrap();
+        bmux_toml::from_str("[gateway]\nport = 8443\nenabled = false\n").unwrap();
     let custom = Settings::load(Some(&custom)).unwrap();
     assert_eq!(custom.gateway.port, 8443);
-    assert_eq!(custom.scan.interval_ms, 500);
-    let fast: bmux_toml::Value = bmux_toml::from_str("[scan]\ninterval_ms = 1\n").unwrap();
-    assert!(Settings::load(Some(&fast)).is_err());
+    assert!(!custom.gateway.enabled);
     let unknown: bmux_toml::Value = bmux_toml::from_str("bogus = 1\n").unwrap();
     assert!(Settings::load(Some(&unknown)).is_err());
 }

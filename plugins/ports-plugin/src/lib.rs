@@ -5,8 +5,9 @@
 //! Apps in panes, reached by name instead of port.
 //!
 //! Start a dev server in a pane and it is `http://<dir>.localhost:1355/`:
-//! the plugin scans every pane's process tree for listening ports
-//! ([`scan`]), names each after what the pane is working on, and serves a
+//! when a command starts or ends in a pane, the plugin looks for listening
+//! ports in that pane's process tree ([`scan`]), names each after what it
+//! serves, and serves a
 //! gateway on loopback that routes by host name ([`gateway`]). `bmux ports
 //! expose 3000 --name api` names a port by hand; `bmux ports list` lists them.
 //!
@@ -22,9 +23,6 @@
 //! [gateway]
 //! enabled = true   # serve the local gateway
 //! port = 1355      # its port on 127.0.0.1 and ::1
-//!
-//! [scan]
-//! interval_ms = 2000   # how often panes are scanned for listening ports
 //! ```
 //!
 //! Names given with `expose` last until `unexpose` or until the server stops.
@@ -63,12 +61,13 @@ use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Route, Sharing};
 use declaration::provides::{forward_targets, ports_commands, ports_state};
-use declaration::requires::pane_runtime_state;
+use declaration::requires::{
+    pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
+};
 use registry::Registry;
 use serde::Deserialize;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use bmux_ports_plugin_api::ports_types;
 
@@ -76,7 +75,6 @@ use bmux_ports_plugin_api::ports_types;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     gateway: GatewaySettings,
-    scan: ScanSettings,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -86,24 +84,12 @@ struct GatewaySettings {
     port: u16,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ScanSettings {
-    interval_ms: u64,
-}
-
 impl Default for GatewaySettings {
     fn default() -> Self {
         Self {
             enabled: true,
             port: 1355,
         }
-    }
-}
-
-impl Default for ScanSettings {
-    fn default() -> Self {
-        Self { interval_ms: 2_000 }
     }
 }
 
@@ -117,11 +103,6 @@ impl Settings {
                 })
             },
         )?;
-        if !(100..=60_000).contains(&settings.scan.interval_ms) {
-            return Err(author::Error::failed(
-                "bmux.ports scan.interval_ms must be in 100..=60000",
-            ));
-        }
         Ok(settings)
     }
 }
@@ -134,6 +115,8 @@ pub struct PortsPlugin {
     gateway: Arc<gateway::Shared>,
     /// The gateway's port, when it was configured to run.
     gateway_port: RwLock<Option<u16>>,
+    /// The server instance's scanner, for lookups on demand.
+    scanner: RwLock<Option<Arc<scan::Scanner>>>,
 }
 
 impl PortsPlugin {
@@ -193,6 +176,8 @@ impl Plugin for PortsPlugin {
             .provide::<dyn ports_commands::v1::PortsCommands>()
             .provide::<dyn forward_targets::v1::ForwardTargets>()
             .require::<pane_runtime_state::v1::Client>()
+            .subscribe::<pane_runtime_terminal_events::v1::Client>()
+            .subscribe::<pane_runtime_events::v1::Client>()
             .commands::<dyn declaration::Commands>()
             .host_io(HostIo::TcpListen)
             .host_io(HostIo::TcpConnect);
@@ -207,13 +192,20 @@ impl Plugin for PortsPlugin {
                 return Ok(());
             }
             let settings = Settings::load(cx.settings())?;
-            let host = cx.host()?;
+            let scanner = Arc::new(scan::Scanner::new(
+                cx.service::<pane_runtime_state::v1::Client>()?,
+                Arc::clone(&self.registry),
+            ));
+            *self
+                .scanner
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&scanner));
             cx.spawn(
                 "ports-scan",
                 scan::run(
-                    host,
-                    Arc::clone(&self.registry),
-                    Duration::from_millis(settings.scan.interval_ms),
+                    Arc::clone(&scanner),
+                    cx.events::<pane_runtime_terminal_events::v1::Client>()?,
+                    cx.events::<pane_runtime_events::v1::Client>()?,
                 ),
             )?;
             if settings.gateway.enabled {
@@ -227,6 +219,7 @@ impl Plugin for PortsPlugin {
                     gateway::run(
                         settings.gateway.port,
                         Arc::clone(&self.registry),
+                        scanner,
                         Arc::clone(&self.gateway),
                     ),
                 )?;
@@ -238,17 +231,22 @@ impl Plugin for PortsPlugin {
 }
 
 impl ports_state::v1::PortsState for PortsPlugin {
-    fn list_endpoints(
-        &self,
-        _cx: &Call,
-    ) -> impl Future<Output = author::Result<Vec<ports_types::Endpoint>>> + Send {
-        let endpoints = self
+    async fn list_endpoints(&self, _cx: &Call) -> author::Result<Vec<ports_types::Endpoint>> {
+        // A listing answers from fresh lookups, not the last event's.
+        let scanner = self
+            .scanner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(scanner) = scanner {
+            scanner.refresh().await;
+        }
+        Ok(self
             .registry
             .endpoints()
             .iter()
             .map(|endpoint| self.wire(endpoint))
-            .collect();
-        std::future::ready(Ok(endpoints))
+            .collect())
     }
 
     fn gateway(
