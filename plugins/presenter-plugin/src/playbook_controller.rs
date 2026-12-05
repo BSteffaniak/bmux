@@ -4,6 +4,7 @@ use crate::playbook::{Approval, DemoConfig};
 use bmux_playbook_plugin_api::{
     playbook_commands as commands, playbook_state as state, playbook_types::Attempt,
 };
+use bmux_plugin_sdk::rt;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use switchy_async::sync::{mpsc, watch};
 
@@ -16,14 +17,14 @@ const READ_RETRY_MAX: Duration = Duration::from_secs(30);
 /// giving up) permits provider recovery while retaining unresolved ownership.
 #[derive(Default)]
 struct ReadRetry {
-    next: Option<switchy_async::time::Instant>,
+    next: Option<rt::time::Instant>,
     delay: Option<Duration>,
 }
 impl ReadRetry {
-    fn ready(&self, now: switchy_async::time::Instant) -> bool {
+    fn ready(&self, now: rt::time::Instant) -> bool {
         self.next.is_none_or(|next| now >= next)
     }
-    fn failed(&mut self, now: switchy_async::time::Instant) {
+    fn failed(&mut self, now: rt::time::Instant) {
         let delay = self.delay.map_or(READ_RETRY_INITIAL, |delay| {
             delay.saturating_mul(2).min(READ_RETRY_MAX)
         });
@@ -138,7 +139,7 @@ pub struct Controller {
     commands: mpsc::BoundedSender<Admitted>,
     snapshots: watch::Receiver<LifecycleSnapshot>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
-    task: Option<switchy_async::task::JoinHandle<()>>,
+    task: Option<rt::JoinHandle<()>>,
     cancellation: watch::Sender<u64>,
     shutdown: watch::Sender<bool>,
 }
@@ -180,7 +181,7 @@ impl Controller {
     }
     /// Requires an explicit async runtime owner. Does not prepare/start until Run.
     pub fn spawn(
-        runtime: &switchy_async::runtime::Handle,
+        runtime: &rt::RuntimeContext,
         paths: bmux_config::ConfigPaths,
         approval: Approval,
         config: DemoConfig,
@@ -197,7 +198,7 @@ impl Controller {
         )
     }
     pub(crate) fn spawn_connected(
-        runtime: &switchy_async::runtime::Handle,
+        runtime: &rt::RuntimeContext,
         connection: crate::owned_runtime::ExecutionConnection,
         approval: Approval,
         config: DemoConfig,
@@ -220,7 +221,9 @@ impl Controller {
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (capture_tx, capture_rx) = watch::channel(None);
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let task = runtime.spawn(
+        let _runtime = runtime.enter();
+        let task = rt::spawn_named(
+            "presenter-playbook-controller",
             Worker {
                 cancellation: cancellation_rx,
                 cancelled_through: 0,
@@ -334,7 +337,7 @@ impl Controller {
         if let Some(task) = self.task.as_mut() {
             // Borrow the handle while waiting: cancellation of a local UI deadline
             // must not silently remove explicit task ownership from the controller.
-            match switchy_async::time::timeout(Duration::from_secs(20), task).await {
+            match rt::time::timeout(Duration::from_secs(20), task).await {
                 Ok(result) => {
                     self.task.take();
                     result.map_err(|error| error.to_string())?;
@@ -368,7 +371,7 @@ fn expected_observer_end(observed: u64, current: Option<u64>, cleaned: bool, clo
 struct ObserverTask {
     generation: u64,
     stop: watch::Sender<bool>,
-    task: switchy_async::task::JoinHandle<Result<(), crate::playbook_observer::ObserverFailure>>,
+    task: rt::JoinHandle<Result<(), crate::playbook_observer::ObserverFailure>>,
 }
 
 struct Worker {
@@ -400,8 +403,7 @@ struct Worker {
 }
 impl Worker {
     async fn run(mut self) {
-        let mut tick = switchy_async::time::interval(POLL_INTERVAL);
-        tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
+        let mut tick = rt::time::interval(POLL_INTERVAL);
         loop {
             let cancellation_revision = *self.cancellation.borrow_and_update();
             if cancellation_revision != self.cancelled_through {
@@ -426,7 +428,7 @@ impl Worker {
                 }
                 if !self.stop_requested {
                     self.stop_requested = true;
-                    let result = match switchy_async::time::timeout(
+                    let result = match rt::time::timeout(
                         Duration::from_secs(15),
                         self.execute(Control::Stop),
                     )
@@ -467,7 +469,7 @@ impl Worker {
                     } else if admitted.expected_generation != generation {
                         Err("stale playbook generation; reconcile before submitting".into())
                     } else {
-                        match switchy_async::time::timeout(Duration::from_secs(15), self.execute(admitted.control)).await {
+                        match rt::time::timeout(Duration::from_secs(15), self.execute(admitted.control)).await {
                             Ok(result) => result,
                             Err(_) => { self.uncertain = true; Err("command timed out; outcome uncertain; do not replay".into()) }
                         }
@@ -476,13 +478,15 @@ impl Worker {
                     self.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 _ = tick.tick() => {
-                    if !self.read_retry.ready(switchy_async::time::Instant::now()) {
+                    // A late pass skips the ticks it missed.
+                    tick.reset();
+                    if !self.read_retry.ready(rt::time::Instant::now()) {
                         continue;
                     }
                     let result = if self.uncertain && self.attempt.is_none() {
                         self.lookup_preparation().await
                     } else if self.attempt.is_some() {
-                        match switchy_async::time::timeout(Duration::from_secs(5), self.refresh()).await {
+                        match rt::time::timeout(Duration::from_secs(5), self.refresh()).await {
                             Ok(result) => result,
                             Err(_) => { self.client = None; Err("status timed out; retaining last confirmed state".into()) },
                         }
@@ -490,7 +494,7 @@ impl Worker {
                         continue;
                     };
                     if let Err(error) = result {
-                        self.read_retry.failed(switchy_async::time::Instant::now());
+                        self.read_retry.failed(rt::time::Instant::now());
                         self.publish_result(Err(error));
                     } else {
                         self.read_retry.recovered();
@@ -499,7 +503,7 @@ impl Worker {
             }
         }
         while !self.close_observer().await {
-            switchy_async::time::sleep(POLL_INTERVAL).await;
+            rt::time::sleep(POLL_INTERVAL).await;
         }
         self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
     }
@@ -515,7 +519,7 @@ impl Worker {
         }) = self.observer.take()
         {
             stop.send_replace(true);
-            match switchy_async::time::timeout(Duration::from_secs(8), &mut task).await {
+            match rt::time::timeout(Duration::from_secs(8), &mut task).await {
                 Ok(Ok(Ok(()))) => {}
                 Ok(result) => {
                     let error =
@@ -605,7 +609,7 @@ impl Worker {
             let owner = self.snapshots.borrow().owner_epoch.to_string();
             let sender = self.capture_tx.clone();
             let (stop, receiver) = watch::channel(false);
-            let task = switchy_async::task::spawn(async move {
+            let task = rt::spawn_named("presenter-playbook-observer", async move {
                 crate::playbook_observer::observe(&executable, owner, &attempt, sender, receiver)
                     .await
             });
@@ -674,7 +678,7 @@ impl Worker {
             // if admission is uncertain or cleanup takes several status polls.
             self.observer_failed = self.attempt.as_ref().map(|attempt| attempt.generation);
         }
-        match switchy_async::time::timeout(Duration::from_secs(10), self.execute_inner(control)).await {
+        match rt::time::timeout(Duration::from_secs(10), self.execute_inner(control)).await {
             Ok(result) => result,
             Err(_) => {
                 self.uncertain = true;
@@ -806,7 +810,7 @@ impl Worker {
                 if settled.cleanup_acknowledged {
                     break;
                 }
-                switchy_async::time::sleep(Duration::from_millis(100)).await;
+                rt::time::sleep(Duration::from_millis(100)).await;
             }
         }
         if matches!(control, Control::Run | Control::Restart)
@@ -848,7 +852,7 @@ impl Worker {
         Ok(format!("{control:?} acknowledged by runner"))
     }
     async fn lookup_preparation(&mut self) -> Result<(), String> {
-        match switchy_async::time::timeout(Duration::from_secs(5), self.lookup_preparation_inner()).await {
+        match rt::time::timeout(Duration::from_secs(5), self.lookup_preparation_inner()).await {
             Ok(result) => result,
             Err(_) => {
                 self.client = None;

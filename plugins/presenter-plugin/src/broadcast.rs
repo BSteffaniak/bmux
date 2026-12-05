@@ -87,7 +87,8 @@ async fn authorize_source<C: bmux_plugin_sdk::TypedDispatchClient>(
     runtime: &std::path::Path,
 ) -> bool {
     if !matches!(
-        switchy_async::time::timeout(CALL_TIMEOUT, control::client::prepare_local(client)).await,
+        bmux_plugin_sdk::rt::time::timeout(CALL_TIMEOUT, control::client::prepare_local(client))
+            .await,
         Ok(Ok(true))
     ) {
         return false;
@@ -96,7 +97,8 @@ async fn authorize_source<C: bmux_plugin_sdk::TypedDispatchClient>(
         return false;
     };
     matches!(
-        switchy_async::time::timeout(CALL_TIMEOUT, control::client::authorize(client, proof)).await,
+        bmux_plugin_sdk::rt::time::timeout(CALL_TIMEOUT, control::client::authorize(client, proof))
+            .await,
         Ok(Ok(true))
     )
 }
@@ -106,7 +108,7 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
     profile: Option<String>,
     source: String,
 ) -> Option<String> {
-    let registered = switchy_async::time::timeout(
+    let registered = bmux_plugin_sdk::rt::time::timeout(
         CALL_TIMEOUT,
         turnkey::client::register(client, source.clone(), "Presentation".into()),
     )
@@ -115,7 +117,7 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
         eprintln!("Broadcast: profile registration unavailable; local playback continues");
         return None;
     }
-    match switchy_async::time::timeout(
+    match bmux_plugin_sdk::rt::time::timeout(
         START_TIMEOUT,
         turnkey::client::start_profile(client, profile, source),
     )
@@ -146,14 +148,17 @@ async fn start_publication<C: bmux_plugin_sdk::TypedDispatchClient>(
 pub(crate) struct Source {
     frames: watch::Sender<Option<Frame>>,
     stop: watch::Sender<bool>,
-    task: switchy_async::task::JoinHandle<()>,
+    task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
 
 impl Source {
     pub fn start(options: crate::cli::BroadcastOptions, paths: bmux_config::ConfigPaths) -> Self {
         let (frames, receiver) = watch::channel(None);
         let (stop, stopping) = watch::channel(false);
-        let task = switchy_async::task::spawn(run(options, paths, receiver, stopping));
+        let task = bmux_plugin_sdk::rt::spawn_named(
+            "presenter-broadcast-source",
+            run(options, paths, receiver, stopping),
+        );
         Self { frames, stop, task }
     }
 
@@ -186,7 +191,7 @@ async fn run(
     // Start at most once: reconnecting must never reclaim a superseding broadcast.
     let mut start_attempted = false;
     eprintln!("Broadcast source {source}: registering (audience output only)");
-    let mut retry = switchy_async::time::interval(Duration::from_secs(1));
+    let mut retry = bmux_plugin_sdk::rt::time::interval(Duration::from_secs(1));
     let mut unavailable = false;
     loop {
         switchy_async::select! {
@@ -196,7 +201,7 @@ async fn run(
         if *stop.borrow() {
             break;
         }
-        let connection = switchy_async::time::timeout(
+        let connection = bmux_plugin_sdk::rt::time::timeout(
             CALL_TIMEOUT,
             bmux_client::BmuxClient::connect_with_paths(&paths, "presenter broadcast source"),
         )
@@ -215,7 +220,7 @@ async fn run(
             unavailable = true;
             continue;
         }
-        let registered = switchy_async::time::timeout(
+        let registered = bmux_plugin_sdk::rt::time::timeout(
             CALL_TIMEOUT,
             output::client::register(&mut client, source.clone()),
         )
@@ -240,7 +245,7 @@ async fn run(
         let mut sent_content = None;
         let mut selected = None;
         let mut rejected = false;
-        let mut tick = switchy_async::time::interval(Duration::from_secs(1));
+        let mut tick = bmux_plugin_sdk::rt::time::interval(Duration::from_secs(1));
         loop {
             switchy_async::select! {
                 _ = stop.changed() => break,
@@ -249,7 +254,7 @@ async fn run(
             if *stop.borrow() {
                 break;
             }
-            let state = switchy_async::time::timeout(
+            let state = bmux_plugin_sdk::rt::time::timeout(
                 CALL_TIMEOUT,
                 output::client::poll(&mut client, source.clone()),
             )
@@ -283,16 +288,16 @@ async fn run(
                 sent = Some((state.refresh, revision));
                 continue;
             }
-            let mut encoded = switchy_async::task::spawn_blocking(move || {
+            let mut encoded = bmux_plugin_sdk::rt::spawn_blocking(move || {
                 bmux_web_renderer::encode_binary(&frame)
             });
-            let mut lease = switchy_async::time::interval(Duration::from_secs(1));
+            let mut lease = bmux_plugin_sdk::rt::time::interval(Duration::from_secs(1));
             let mut invalidated = false;
             let bytes = loop {
                 switchy_async::select! {
                     _ = stop.changed() => { invalidated = true; break None; }
                     _ = lease.tick() => {
-                        let renewed = switchy_async::time::timeout(CALL_TIMEOUT,
+                        let renewed = bmux_plugin_sdk::rt::time::timeout(CALL_TIMEOUT,
                             output::client::poll(&mut client, source.clone())).await;
                         match renewed {
                             Ok(Ok(current)) => {
@@ -323,7 +328,7 @@ async fn run(
                 continue;
             };
             // Async work may have crossed pause/resume/switch or a newer local commit.
-            let current = switchy_async::time::timeout(
+            let current = bmux_plugin_sdk::rt::time::timeout(
                 CALL_TIMEOUT,
                 output::client::poll(&mut client, source.clone()),
             )
@@ -341,7 +346,7 @@ async fn run(
             {
                 continue;
             }
-            let published = switchy_async::time::timeout(
+            let published = bmux_plugin_sdk::rt::time::timeout(
                 CALL_TIMEOUT,
                 output::client::publish(&mut client, source.clone(), current.refresh, bytes),
             )
@@ -360,13 +365,13 @@ async fn run(
         // and the controller's six-second source lease cover transport failure/crash.
         if let Some(token) = token {
             // A stale ownership token is a no-op, never a global stop.
-            let _ = switchy_async::time::timeout(
+            let _ = bmux_plugin_sdk::rt::time::timeout(
                 CALL_TIMEOUT,
                 turnkey::client::stop_owned(&mut client, token),
             )
             .await;
         }
-        let _ = switchy_async::time::timeout(
+        let _ = bmux_plugin_sdk::rt::time::timeout(
             CALL_TIMEOUT,
             output::client::unregister(&mut client, source.clone()),
         )

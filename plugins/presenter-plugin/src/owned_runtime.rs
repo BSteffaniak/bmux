@@ -1,8 +1,11 @@
 //! Presenter-owned foreground service. Construction is inert; only admitted Run boots it.
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_plugin_sdk::rt::{
+    self,
+    process::{Child, Command, Stdio},
+};
 use std::{
     path::PathBuf,
-    process::{Child, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -66,9 +69,9 @@ impl Drop for ServiceState {
     fn drop(&mut self) {
         // Emergency only: normal success is explicit service stop followed by reap.
         // Never signal an endpoint PID, ancestor, attempt runner, or host daemon.
+        // The child is killed on drop and reaped by the runtime that spawned it.
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = child.start_kill();
         }
     }
 }
@@ -201,7 +204,8 @@ impl OwnedRuntime {
             .env("BMUX_STATE_DIR", &paths.state_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         command
     }
     async fn ensure_started(&self) -> Result<ConfigPaths, String> {
@@ -236,11 +240,9 @@ impl OwnedRuntime {
             self.private_config()
                 .save_to_path(&paths.config_file())
                 .map_err(|error| error.to_string())?;
-            let diagnostics = std::fs::File::create(self.root.join("server.stderr.log"))
-                .map_err(|error| error.to_string())?;
             state.child = Some(
                 self.command(&paths)
-                    .stderr(Stdio::from(diagnostics))
+                    .stderr(Stdio::file(self.root.join("server.stderr.log")))
                     .spawn()
                     .map_err(|error| error.to_string())?,
             );
@@ -251,7 +253,7 @@ impl OwnedRuntime {
         }
         let paths = state.paths.clone().ok_or("owned service paths missing")?;
         // Child is stored before awaiting: cancellation never abandons its ownership.
-        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(5);
+        let deadline = rt::time::Instant::now() + Duration::from_secs(5);
         let mut retry_delay = Duration::from_millis(50);
         let mut last_error = "owned service socket not ready".to_owned();
         loop {
@@ -269,7 +271,7 @@ impl OwnedRuntime {
                 ));
             }
             if paths.server_pid_file().exists()
-                && let Ok(Ok(mut client)) = switchy_async::time::timeout(
+                && let Ok(Ok(mut client)) = rt::time::timeout(
                     Duration::from_millis(250),
                     bmux_client::BmuxClient::connect_with_paths(
                         &paths,
@@ -279,7 +281,7 @@ impl OwnedRuntime {
                 .await
             {
                 // Typed service availability, not just a listening socket.
-                let readiness = switchy_async::time::timeout(
+                let readiness = rt::time::timeout(
                     Duration::from_millis(250),
                     bmux_playbook_plugin_api::playbook_state::client::lookup_preparation(
                         &mut client,
@@ -303,7 +305,7 @@ impl OwnedRuntime {
                     Ok(Ok(Ok(_))) => unreachable!("successful readiness returned above"),
                 };
             }
-            if switchy_async::time::Instant::now() >= deadline {
+            if rt::time::Instant::now() >= deadline {
                 return Err(format!(
                     "owned presenter service startup timed out ({last_error}); child retained; diagnostics: {}; no fallback",
                     self.root.join("server.stderr.log").display()
@@ -311,8 +313,8 @@ impl OwnedRuntime {
             }
             // Readiness probes are observations, not preparation retries. Bound
             // missing/incompatible-provider traffic without abandoning the child.
-            switchy_async::time::sleep(
-                retry_delay.min(deadline.saturating_duration_since(switchy_async::time::Instant::now())),
+            rt::time::sleep(
+                retry_delay.min(deadline.saturating_duration_since(rt::time::Instant::now())),
             )
             .await;
             retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(1));
@@ -331,14 +333,17 @@ impl OwnedRuntime {
         let runtime = Arc::clone(self);
         // Service ownership survives a UI timeout. Only settled worker guards
         // trigger this continuation; it never aborts the enclosing owner task.
-        switchy_async::task::spawn(async move {
-            if let Err(error) = runtime.shutdown().await {
-                eprintln!("Presenter owned service shutdown NOT acknowledged: {error}");
-            }
-        });
+        drop(rt::spawn_named(
+            "presenter-owned-service-shutdown",
+            async move {
+                if let Err(error) = runtime.shutdown().await {
+                    eprintln!("Presenter owned service shutdown NOT acknowledged: {error}");
+                }
+            },
+        ));
     }
     pub async fn shutdown(&self) -> Result<(), String> {
-        switchy_async::time::timeout(Duration::from_secs(20), async {
+        rt::time::timeout(Duration::from_secs(20), async {
             while self.workers.load(Ordering::SeqCst) != 0 {
                 self.settled.notified().await;
             }
@@ -376,7 +381,7 @@ impl OwnedRuntime {
         }
         if !state.closed {
             let paths = state.paths.as_ref().ok_or("owned service paths missing")?;
-            let result = switchy_async::time::timeout(Duration::from_secs(2), async {
+            let result = rt::time::timeout(Duration::from_secs(2), async {
                 let mut client = bmux_client::BmuxClient::connect_with_paths(
                     paths,
                     "presenter owned service shutdown",
@@ -391,7 +396,7 @@ impl OwnedRuntime {
             state.stop_acknowledged = true;
             state.closed = true;
         }
-        let deadline = switchy_async::time::Instant::now() + Duration::from_secs(3);
+        let deadline = rt::time::Instant::now() + Duration::from_secs(3);
         loop {
             if state
                 .child
@@ -407,10 +412,10 @@ impl OwnedRuntime {
                 })?;
                 return Ok(());
             }
-            if switchy_async::time::Instant::now() >= deadline {
+            if rt::time::Instant::now() >= deadline {
                 return Err("owned service exit not confirmed; child retained".into());
             }
-            switchy_async::time::sleep(Duration::from_millis(25)).await;
+            rt::time::sleep(Duration::from_millis(25)).await;
         }
     }
 }
@@ -418,6 +423,21 @@ impl OwnedRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child that has exited with `code`, spawned from a scope granted
+    /// child processes, as the plugin's own scopes are.
+    #[cfg(unix)]
+    async fn spawn_exited(code: i32) -> Child {
+        let tasks = bmux_plugin_runtime::background::BackgroundTasks::new()
+            .with_host_io([bmux_plugin_sdk::rt::io::HostIo::Process].iter().collect());
+        let _scope = tasks.enter();
+        let mut child = Command::new("sh")
+            .args(["-c", &format!("exit {code}")])
+            .spawn()
+            .unwrap();
+        child.wait().await.unwrap();
+        child
+    }
     #[test]
     fn construction_is_lazy_and_config_is_explicit() {
         let root =
@@ -523,8 +543,7 @@ mod tests {
         std::fs::create_dir_all(&runtime.root).unwrap();
         // Model an owned, exited child after the stop acknowledgment. Shutdown
         // must remove both its short transport directory and durable service root.
-        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        child.wait().unwrap();
+        let child = spawn_exited(0).await;
         let _retained = temporary.keep();
         {
             let mut state = runtime.state.lock().await;
@@ -546,8 +565,7 @@ mod tests {
         let (paths, temporary) = runtime.allocate_paths().unwrap();
         std::fs::create_dir_all(&runtime.root).unwrap();
         std::fs::write(runtime.root.join("server.stderr.log"), "diagnostic").unwrap();
-        let mut child = Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
-        child.wait().unwrap();
+        let child = spawn_exited(1).await;
         {
             let mut state = runtime.state.lock().await;
             state.child = Some(child);

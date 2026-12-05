@@ -2,6 +2,7 @@
 //! are exclusively delegated to bmux_tui_runtime.
 use bmux_error::{Context, Result, ensure};
 use bmux_keyboard::KeyCode;
+use bmux_plugin_sdk::rt;
 use bmux_presenter::component::SpeakerNotesComponent;
 use bmux_presenter::custom::CustomRegistry;
 use bmux_presenter::theme::PresentationTheme;
@@ -20,7 +21,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) struct RemoteConnection {
     pub actions: switchy_async::sync::mpsc::BoundedSender<bmux_presenter_runtime::Action>,
-    pub updates: switchy_async::sync::mpsc::BoundedReceiver<Result<crate::viewer::RemoteUpdate, String>>,
+    pub updates:
+        switchy_async::sync::mpsc::BoundedReceiver<Result<crate::viewer::RemoteUpdate, String>>,
     pub receive_only: bool,
 }
 
@@ -204,7 +206,9 @@ pub(crate) struct Player {
     pub surfaces: Vec<bmux_presenter_runtime::mirror::MirrorFrame>,
     producer_run: Option<String>,
     producer_generation: u64,
-    reloads: Option<switchy_async::sync::mpsc::BoundedReceiver<Result<(Deck, crate::rich::RichAssets), String>>>,
+    reloads: Option<
+        switchy_async::sync::mpsc::BoundedReceiver<Result<(Deck, crate::rich::RichAssets), String>>,
+    >,
     pub remote: Option<RemoteConnection>,
     pub deck: Deck,
     pub state: PresentationState,
@@ -1163,7 +1167,9 @@ impl Program for Player {
                             if let (Some(demos), Some(slide)) =
                                 (&mut self.live_demos, &previous_slide)
                             {
-                                demos.leave(slide.as_str()).map_err(bmux_error::Error::msg)?;
+                                demos
+                                    .leave(slide.as_str())
+                                    .map_err(bmux_error::Error::msg)?;
                             }
                             self.local_view.viewer.reset_scroll();
                             self.local_view.focused_block = None;
@@ -1856,17 +1862,17 @@ pub(crate) async fn run(player: Player) -> Result<()> {
     }
 }
 
-fn start_reloads(player: &mut Player) -> Option<switchy_async::task::JoinHandle<()>> {
+fn start_reloads(player: &mut Player) -> Option<rt::JoinHandle<()>> {
     let mut reload_task = None;
     if let Some(source) = player.source.take() {
         let (sender, receiver) = switchy_async::sync::mpsc::channel(1);
         player.reloads = Some(receiver);
         let mut modified = player.last_source.take();
-        reload_task = Some(switchy_async::task::spawn(async move {
+        reload_task = Some(rt::spawn_named("presenter-reload", async move {
             loop {
-                switchy_async::time::sleep(Duration::from_millis(300)).await;
+                rt::time::sleep(Duration::from_millis(300)).await;
                 let path = source.clone();
-                let result = switchy_async::task::spawn_blocking(move || {
+                let result = rt::spawn_blocking(move || {
                     let next = std::fs::metadata(&path)
                         .and_then(|metadata| metadata.modified())
                         .ok();
@@ -1907,10 +1913,17 @@ pub(crate) async fn run_headless(
     eprintln!(
         "Static read-only audience view; browser navigation is disabled. Ctrl-C closes the listener."
     );
+    let mut interrupt = match rt::signal::Signal::new(rt::signal::SignalKind::Interrupt) {
+        Ok(interrupt) => interrupt,
+        Err(error) => {
+            browser.shutdown().await;
+            return Err(error.into());
+        }
+    };
     let reload_task = start_reloads(&mut player);
     let mut width = 80;
     let mut height = 24;
-    let mut tick = switchy_async::time::interval(Duration::from_millis(300));
+    let mut tick = rt::time::interval(Duration::from_millis(300));
     let mut publication_pending = match browser.publish(&mut player, width, height) {
         Ok(()) => false,
         Err(error) => {
@@ -1920,7 +1933,7 @@ pub(crate) async fn run_headless(
     };
     let result = loop {
         let changed = switchy_async::select! {
-            signal = switchy_async::signal::ctrl_c() => { break signal.map_err(bmux_error::Error::from); }
+            _ = interrupt.recv() => { break Ok(()); }
             request = browser.viewport_request() => {
                 if let Some(request) = request {
                     if browser.viewport_is_current(&request) {
@@ -1979,6 +1992,9 @@ fn install_native_selection_sources(
 }
 
 async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> {
+    // A listener that cannot be installed never fires; SIGTERM exists only on Unix.
+    let mut interrupt = rt::signal::Signal::new(rt::signal::SignalKind::Interrupt).ok();
+    let mut terminate = rt::signal::Signal::new(rt::signal::SignalKind::Terminate).ok();
     let reload_task = start_reloads(&mut player);
     let (cols, rows) = bmux_terminal::terminal::size()?;
     let terminal = Terminal::new(stdout(), Rect::new(0, 0, cols, rows));
@@ -2020,9 +2036,9 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
     let (runtime, handle) = Runtime::new(player, presenter, RuntimeConfig::default());
     let mut input = TerminalInput::start::<Player>(handle.clone(), Message::InputError);
     let tick_handle = handle.clone();
-    let tick = switchy_async::task::spawn(async move {
+    let tick = rt::spawn_named("presenter-reload-tick", async move {
         loop {
-            switchy_async::time::sleep(Duration::from_millis(300)).await;
+            rt::time::sleep(Duration::from_millis(300)).await;
             tick_handle.schedule_timer(
                 bmux_tui_runtime::TimerId::new("presentation.reload"),
                 Instant::now(),
@@ -2030,7 +2046,7 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
         }
     });
     let signal_handle = handle.clone();
-    let signals = switchy_async::task::spawn(async move {
+    let signals = rt::spawn_named("presenter-signals", async move {
         let external_stop = async {
             if let Some(mut stop) = stop {
                 while !*stop.borrow() {
@@ -2044,22 +2060,8 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
         };
         switchy_async::select! {
             _ = external_stop => (),
-            _ = async {
-        #[cfg(unix)]
-        {
-            if let Ok(mut terminate) =
-                switchy_async::signal::unix::signal(switchy_async::signal::unix::SignalKind::terminate())
-            {
-                switchy_async::select! { _ = switchy_async::signal::ctrl_c() => (), _ = terminate.recv() => () }
-            } else {
-                let _ = switchy_async::signal::ctrl_c().await;
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = switchy_async::signal::ctrl_c().await;
-        }
-            } => (),
+            _ = next_signal(interrupt.as_mut()) => (),
+            _ = next_signal(terminate.as_mut()) => (),
         }
         let _ = signal_handle.send(Message::Interrupted).await;
     });
@@ -2129,13 +2131,23 @@ async fn run_owned(mut player: Player, guard: &mut TerminalGuard) -> Result<()> 
     }
 }
 
+/// The next delivery of `signal`; never, without a listener.
+async fn next_signal(signal: Option<&mut rt::signal::Signal>) {
+    match signal {
+        Some(signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 async fn shutdown_local_demos(player: &mut Player) -> Result<()> {
     let Some(demos) = &mut player.live_demos else {
         return Ok(());
     };
     // One deadline for all demos, not twenty seconds per failed controller.
     // The service remains authoritative for unresolved resources after UI exit.
-    match switchy_async::time::timeout(Duration::from_secs(30), demos.shutdown()).await {
+    match rt::time::timeout(Duration::from_secs(30), demos.shutdown()).await {
         Ok(result) => result.map_err(bmux_error::Error::msg),
         Err(_) => Err(bmux_error::err!(
             "Presenter closed; playbook cleanup is NOT acknowledged. Owned runner must reconcile; do not restart until settled."

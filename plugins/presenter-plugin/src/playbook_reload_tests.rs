@@ -26,7 +26,7 @@ impl Fixture {
             approval,
             executable: std::env::current_exe().unwrap(),
             attempts_root: root.clone(),
-            runtime: switchy_async::runtime::Handle::current(),
+            runtime: bmux_plugin_sdk::rt::RuntimeContext::capture().unwrap(),
         };
         Self { root, environment }
     }

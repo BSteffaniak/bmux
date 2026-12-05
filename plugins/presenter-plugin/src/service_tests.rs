@@ -5,8 +5,10 @@ mod tests {
 
     #[switchy_async::test]
     async fn trusted_host_installs_initial_owner_once_and_keeps_stale_fence() {
-        let root =
-            std::env::temp_dir().join(format!("presenter-trusted-host-{}", switchy_uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "presenter-trusted-host-{}",
+            switchy_uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir(&root).unwrap();
         let source = root.join("deck.md");
         std::fs::write(&source, include_str!("../examples/live-demo.md")).unwrap();
@@ -23,7 +25,7 @@ mod tests {
             approval: crate::playbook::Approval::prepare(&source, &loaded.deck).unwrap(),
             executable: std::env::current_exe().unwrap(),
             attempts_root: root.clone(),
-            runtime: switchy_async::runtime::Handle::current(),
+            runtime: bmux_plugin_sdk::rt::RuntimeContext::capture().unwrap(),
         };
         // Host credentials require at least 32 bytes; this is test-only input.
         let credential = switchy_uuid::Uuid::new_v4().to_string();

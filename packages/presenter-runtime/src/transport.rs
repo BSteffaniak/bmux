@@ -35,6 +35,16 @@ impl Default for NetworkConfig {
     }
 }
 
+/// Bind the listener [`serve_tls`] and [`serve_local`] accept on. The
+/// transport runs on the async runtime of the image it is linked into, and so
+/// does its listener.
+///
+/// # Errors
+/// Resolution or bind failures.
+pub async fn listen(address: &str) -> io::Result<TcpListener> {
+    TcpListener::bind(address).await
+}
+
 /// Caller supplies a validated certificate/private key configuration. No plaintext fallback.
 pub async fn serve_tls(
     listener: TcpListener,

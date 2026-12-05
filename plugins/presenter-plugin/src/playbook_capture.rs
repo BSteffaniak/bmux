@@ -45,7 +45,7 @@ async fn read_part<R: AsyncRead + Unpin>(
     bytes: &mut [u8],
     stage: &'static str,
 ) -> Result<(), CaptureError> {
-    switchy_async::time::timeout(std::time::Duration::from_secs(5), reader.read_exact(bytes))
+    bmux_plugin_sdk::rt::time::timeout(std::time::Duration::from_secs(5), reader.read_exact(bytes))
         .await
         .map_err(|_| CaptureError::Failure(format!("observer {stage} timed out")))?
         .map_err(|error| {
@@ -145,7 +145,8 @@ mod tests {
         writer.write_all(session.as_bytes()).await.unwrap();
         writer.write_all(&[0]).await.unwrap();
         let (sender, _) = watch::channel(None);
-        let task = switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
+        let task =
+            switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
         switchy_async::task::yield_now().await;
         switchy_async::time::advance(std::time::Duration::from_secs(6)).await;
         assert!(
@@ -164,7 +165,8 @@ mod tests {
             .unwrap();
         writer.write_all(session.as_bytes()).await.unwrap();
         let (sender, _) = watch::channel(None);
-        let task = switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
+        let task =
+            switchy_async::task::spawn(read_capture(reader, "owner".into(), 1, session, sender));
         switchy_async::task::yield_now().await;
         switchy_async::time::advance(std::time::Duration::from_secs(60)).await;
         switchy_async::task::yield_now().await;

@@ -38,7 +38,7 @@ pub(crate) struct DemoEnvironment {
     pub approval: Approval,
     pub executable: PathBuf,
     pub attempts_root: PathBuf,
-    pub runtime: switchy_async::runtime::Handle,
+    pub runtime: bmux_plugin_sdk::rt::RuntimeContext,
 }
 impl LiveDemos {
     pub fn prepare(deck: &Deck, environment: &DemoEnvironment) -> Result<Self, String> {

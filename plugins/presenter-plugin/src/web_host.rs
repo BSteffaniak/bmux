@@ -32,13 +32,16 @@ pub(crate) async fn run(
         let mut player = audience_player(prepared);
         let mut width = 80;
         let mut height = 24;
-        let mut tick = switchy_async::time::interval(Duration::from_millis(300));
+        let mut interrupt = bmux_plugin_sdk::rt::signal::Signal::new(
+            bmux_plugin_sdk::rt::signal::SignalKind::Interrupt,
+        )?;
+        let mut tick = bmux_plugin_sdk::rt::time::interval(Duration::from_millis(300));
         if let Err(error) = browser.publish(&mut player, width, height) {
             eprintln!("Audience update rejected; committed scene retained: {error}");
         }
         loop {
             let changed = switchy_async::select! {
-                _ = switchy_async::signal::ctrl_c() => break,
+                _ = interrupt.recv() => break,
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() { break; }
                     false

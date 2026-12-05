@@ -1,6 +1,6 @@
 //! Native caller command orchestration; generated services own BMUX integration.
 use bmux_error::{Context, Result};
-use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::{NativeCommandContext, rt};
 use bmux_presenter_plugin_api::{presenter_host_v1 as manage, presenter_host_v2 as trusted_manage};
 use std::{
     sync::{Arc, Mutex},
@@ -15,6 +15,28 @@ pub(crate) fn paths(context: &NativeCommandContext) -> bmux_config::ConfigPaths 
         context.connection.state_dir.clone().into(),
     )
 }
+/// Refuse work that runs on a library's own async runtime when this plugin
+/// is a dynamic library.
+///
+/// The terminal UI runtime, the browser host and the TLS presentation
+/// transport spawn tasks, set timers and open sockets on the async runtime of
+/// the image they are linked into. plug-rt serves this plugin's own
+/// code in both packaging modes, but a dynamic library has no runtime of its
+/// own for those libraries, so only the bundled presenter runs them.
+pub(crate) fn image_runtime(what: &str) -> Result<()> {
+    bmux_error::ensure!(
+        !rt::is_dynamic_build(),
+        "{what} needs the bundled presenter: its terminal, browser and TLS libraries run on \
+         the async runtime of the image they are linked into, which a dynamic presenter \
+         library does not have"
+    );
+    Ok(())
+}
+
+fn host_runtime() -> Result<rt::RuntimeContext> {
+    rt::RuntimeContext::capture().context("host runtime unavailable for demo execution")
+}
+
 pub(crate) async fn run(
     command: crate::cli::Command,
     context: &NativeCommandContext,
@@ -32,6 +54,7 @@ pub(crate) async fn run(
             allow_playbooks,
             web,
         } => {
+            image_runtime("presentation playback")?;
             let loaded = crate::source::loaded(&source)?;
             let approval = allow_playbooks
                 .then(|| crate::playbook::Approval::prepare(&source, &loaded.deck))
@@ -47,7 +70,7 @@ pub(crate) async fn run(
                     approval,
                     executable: std::env::current_exe()?,
                     attempts_root,
-                    runtime: switchy_async::runtime::Handle::current(),
+                    runtime: host_runtime()?,
                 };
                 player.live_demos = Some(
                     crate::playbook_live::LiveDemos::prepare_local(
@@ -80,8 +103,12 @@ pub(crate) async fn run(
                 None => crate::player::run(player).await,
             }
         }
-        crate::cli::Command::Join(options) => crate::viewer::join(options, context).await,
+        crate::cli::Command::Join(options) => {
+            image_runtime("joining a presentation")?;
+            crate::viewer::join(options, context).await
+        }
         crate::cli::Command::Host(options) => {
+            image_runtime("presentation hosting")?;
             let browser = crate::web::Browser::start(options.web, &paths(context)).await?;
             let presenter = crate::source::credential(&options.presenter_credential)?;
             let audience = options
@@ -176,7 +203,7 @@ pub(crate) async fn run(
                         approval,
                         executable: std::env::current_exe()?,
                         attempts_root,
-                        runtime: switchy_async::runtime::Handle::current(),
+                        runtime: host_runtime()?,
                     };
                     crate::services::build_trusted(
                         &options.source,
@@ -195,8 +222,8 @@ pub(crate) async fn run(
                 };
                 let host = Arc::new(Mutex::new(host));
                 let update_host = Arc::downgrade(&host);
-                switchy_async::task::spawn(async move {
-                    let mut tick = switchy_async::time::interval(Duration::from_millis(50));
+                drop(rt::spawn_named("presenter-owner-advance", async move {
+                    let mut tick = rt::time::interval(Duration::from_millis(50));
                     loop {
                         tick.tick().await;
                         let Some(host) = update_host.upgrade() else {
@@ -206,7 +233,7 @@ pub(crate) async fn run(
                             let _ = host.advance_owner();
                         }
                     }
-                });
+                }));
                 let tls = crate::tls::server(
                     options
                         .cert
@@ -214,7 +241,7 @@ pub(crate) async fn run(
                         .context("TLS certificate required")?,
                     options.key.as_deref().context("TLS key required")?,
                 )?;
-                let listener = switchy_async::net::TcpListener::bind(&options.listen).await?;
+                let listener = bmux_presenter_runtime::transport::listen(&options.listen).await?;
                 println!("tls://{}", listener.local_addr()?);
                 let (shutdown, receiver) = switchy_async::sync::watch::channel(false);
                 let transport_stop = shutdown.clone();
@@ -273,14 +300,15 @@ pub(crate) async fn run(
                 let reload_host = Arc::clone(&host);
                 let reload_source = options.source;
                 let reload = options.reload;
-                let monitor = switchy_async::task::spawn(async move {
+                let mut interrupt = rt::signal::Signal::new(rt::signal::SignalKind::Interrupt)?;
+                let monitor = rt::spawn_named("presenter-host-monitor", async move {
                     let mut modified = std::fs::metadata(&reload_source)
                         .and_then(|m| m.modified())
                         .ok();
                     loop {
                         switchy_async::select! {
-                            _ = switchy_async::signal::ctrl_c() => { let _ = shutdown.send(true); break; }
-                            () = switchy_async::time::sleep(Duration::from_millis(300)), if reload => {
+                            _ = interrupt.recv() => { let _ = shutdown.send(true); break; }
+                            () = rt::time::sleep(Duration::from_millis(300)), if reload => {
                                 let next = std::fs::metadata(&reload_source).and_then(|m| m.modified()).ok();
                                 if next != modified {
                                     match crate::source::loaded(&reload_source).and_then(|loaded| reload_host.lock().map_err(|_| bmux_error::err!("host poisoned")).and_then(|mut host| crate::services::reload(&mut host, loaded))) {

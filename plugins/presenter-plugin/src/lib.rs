@@ -38,10 +38,10 @@ mod web_host;
 pub use demo::linked_registry as linked_demo_registry;
 pub use owner::LinkedOwner;
 
-use bmux_plugin_sdk::author::{Declarations, Plugin};
-use bmux_plugin_sdk::{
-    NativeCommandContext, NativeServiceContext, PluginCommandError, ServiceResponse,
-};
+use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::rt::io::HostIo;
+use declaration::provides::{presenter_host_v1, presenter_host_v2, presenter_view_v2};
 
 #[derive(Default)]
 pub struct PresenterPlugin {
@@ -49,71 +49,65 @@ pub struct PresenterPlugin {
 }
 impl Plugin for PresenterPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_command("present-play", Self::run_command)
-            .blocking_command("present-host", Self::run_command)
-            .blocking_command("present-join", Self::run_command)
-            .blocking_command("present-check", Self::run_command)
-            .blocking_services(Self::invoke_service, None);
+        d.provide::<dyn presenter_view_v2::v1::PresenterViewV2>()
+            .provide::<dyn presenter_host_v1::v1::PresenterHostV1>()
+            .provide::<dyn presenter_host_v2::v1::PresenterHostV2>()
+            .commands::<dyn declaration::Commands>()
+            // Standalone TLS hosts listen; owned playbook services are child
+            // processes; headless hosts stop on an interrupt.
+            .host_io(HostIo::TcpListen)
+            .host_io(HostIo::Process)
+            .host_io(HostIo::Signal);
     }
-}
 
-impl PresenterPlugin {
-    fn activate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.managed
-            .bind_runtime(switchy_async::runtime::Handle::try_current().ok());
-        Ok(())
+    fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
+        self.managed.bind_environment(cx.native());
+        std::future::ready(Ok(()))
     }
+
     fn deactivate(
         &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        self.managed.admit_retirement()?;
-        Ok(())
-    }
-
-    fn run_command(&self, context: &NativeCommandContext) -> Result<i32, PluginCommandError> {
-        self.run(context.clone())
-    }
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        services::invoke(&self.managed, context)
+        _cx: &mut Deactivation,
+    ) -> impl Future<Output = author::Result<()>> + Send {
+        std::future::ready(self.managed.admit_retirement())
     }
 }
 
-impl PresenterPlugin {
-    fn run(&self, context: NativeCommandContext) -> Result<i32, PluginCommandError> {
-        if !context.invocation_source.is_cli() {
-            return Err(PluginCommandError::failed(
-                "present commands require standalone CLI invocation; attach terminal is already owned",
-            ));
-        }
-        let command = cli::Command::parse(&context.command, &context.arguments)
-            .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        std::thread::scope(|scope| {
-            scope
-                .spawn(move || {
-                    let runtime = switchy_async::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-                    runtime
-                        .block_on(commands::run(command, &context))
-                        .map(|()| bmux_plugin_sdk::EXIT_OK)
-                        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))
-                })
-                .join()
-                .unwrap_or_else(|_| {
-                    Err(PluginCommandError::failed(
-                        "presentation command panicked; terminal cleanup attempted",
-                    ))
-                })
-        })
+// Every present command runs in the invoking CLI process on this instance.
+impl declaration::Commands for PresenterPlugin {
+    async fn present_play(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run(context).await
     }
+
+    async fn present_host(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run(context).await
+    }
+
+    async fn present_join(&self, _cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        run(context).await
+    }
+
+    async fn present_check(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        run(context).await
+    }
+}
+
+async fn run(context: NativeCommandContext) -> author::Result<i32> {
+    if !context.invocation_source.is_cli() {
+        return Err(author::Error::failed(
+            "present commands require standalone CLI invocation; attach terminal is already owned",
+        ));
+    }
+    let command = cli::Command::parse(&context.command, &context.arguments)
+        .map_err(|error| author::Error::failed(error.to_string()))?;
+    commands::run(command, &context)
+        .await
+        .map(|()| bmux_plugin_sdk::EXIT_OK)
+        .map_err(|error| author::Error::failed(format!("{error:#}")))
 }
 
 bmux_plugin_sdk::plugin!(PresenterPlugin);

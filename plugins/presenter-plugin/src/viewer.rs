@@ -300,7 +300,7 @@ impl Connection {
             });
         }
         let deck = snapshot.deck.clone();
-        let rich = switchy_async::task::spawn_blocking(move || {
+        let rich = bmux_plugin_sdk::rt::spawn_blocking(move || {
             let mut rich = crate::rich::RichAssets::prepare(&assets)?;
             rich.code = std::sync::Arc::new(crate::rich::highlight(&deck));
             Ok::<_, bmux_error::Error>(rich)
@@ -398,10 +398,12 @@ pub(crate) async fn connect(
                 .trim_matches(['[', ']'])
                 .to_owned()
         });
-        let socket = switchy_async::net::lookup_host(address)
-            .await?
-            .next()
-            .context("endpoint resolves to no addresses")?;
+        let lookup = address.to_owned();
+        let socket = bmux_plugin_sdk::rt::spawn_blocking(move || {
+            std::net::ToSocketAddrs::to_socket_addrs(&lookup).map(|mut addresses| addresses.next())
+        })
+        .await??
+        .context("endpoint resolves to no addresses")?;
         let tls = crate::tls::client(options.ca.as_deref().context("CA required")?)?;
         let mut client = bmux_presenter_runtime::transport::Client::connect_tls(
             socket,
@@ -463,7 +465,7 @@ pub(crate) async fn run_connected(
         receive_only,
     });
     let (stop, mut stopping) = switchy_async::sync::oneshot::channel();
-    let network = switchy_async::task::spawn(async move {
+    let network = bmux_plugin_sdk::rt::spawn_named("presenter-viewer-network", async move {
         let mut cursor = initial.cursor;
         let mut action_id = next_action_id.unwrap_or(1).saturating_sub(1);
         let mut acknowledgment = None;
@@ -478,7 +480,7 @@ pub(crate) async fn run_connected(
                         Err(error) => Err(error),
                     }
                 }
-                () = switchy_async::time::sleep(Duration::from_millis(150)), if !submit_only => connection.poll(cursor.clone()).await,
+                () = bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(150)), if !submit_only => connection.poll(cursor.clone()).await,
             };
             match result {
                 Ok(Some(snapshot)) => {
@@ -509,7 +511,7 @@ pub(crate) async fn run_connected(
                     }
                     let mut recovered = None;
                     for _ in 0..3 {
-                        switchy_async::time::sleep(Duration::from_millis(300)).await;
+                        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(300)).await;
                         if let Ok((mut candidate, next)) = connect(&options, &paths).await {
                             if let Ok(snapshot) = candidate.snapshot().await {
                                 if snapshot.cursor.run_id != run_id {

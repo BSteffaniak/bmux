@@ -80,7 +80,6 @@ component {
     roles backend frontend;
     execution native-fast;
     native-abi "1.1";
-    bundled-only "uses a private executor, host sockets, Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-command present-play "Play a Markdown or compiled Rust deck locally" {

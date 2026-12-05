@@ -40,7 +40,7 @@ pub async fn observe(
     let root = std::path::PathBuf::from(&attempt.root);
     let generation = attempt.generation;
     let mut cursor = ManagedCaptureCursor::default();
-    let mut interval = switchy_async::time::interval(Duration::from_millis(50));
+    let mut interval = bmux_plugin_sdk::rt::time::interval(Duration::from_millis(50));
     loop {
         if *shutdown.borrow() {
             return Ok(());
@@ -50,10 +50,11 @@ pub async fn observe(
             _ = interval.tick() => {}
         }
         let root = root.clone();
-        let packet = switchy_async::task::spawn_blocking(move || DisplayPacket::read(&root, generation))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+        let packet =
+            bmux_plugin_sdk::rt::spawn_blocking(move || DisplayPacket::read(&root, generation))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
         let Some(packet) = packet else {
             continue;
         };
