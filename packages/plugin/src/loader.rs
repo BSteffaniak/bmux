@@ -200,11 +200,29 @@ impl ProcessRuntimeMetrics {
 struct PersistentProcessWorker {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// The worker's response frames, in order. A thread reads its stdout all
+    /// the time: publications go to the bus as they arrive, even between
+    /// invocations (a long-running plugin publishes on its own), and
+    /// responses come here for the invocation waiting on them.
+    responses: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
     stderr_capture: Arc<Mutex<Vec<u8>>>,
 }
 
 impl PersistentProcessWorker {
+    /// The next response frame, waiting at most `timeout`.
+    fn next_response(&self, timeout: Duration) -> std::io::Result<Vec<u8>> {
+        match self.responses.recv_timeout(timeout) {
+            Ok(frame) => frame,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(std::io::Error::new(ErrorKind::TimedOut, "read timeout"))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "unexpected EOF",
+            )),
+        }
+    }
+
     fn stderr_snapshot(&self) -> Vec<u8> {
         self.stderr_capture
             .lock()
@@ -486,10 +504,7 @@ impl ProcessPluginRuntime {
 
             // Publications may precede the one final response.
             let response = loop {
-                let response_bytes = match read_framed_payload_with_timeout(
-                    &mut worker.stdout,
-                    timeout,
-                ) {
+                let response_bytes = match worker.next_response(timeout) {
                     Ok(frame_bytes) => frame_bytes,
                     Err(error) => {
                         if attempt == 0 {
@@ -618,6 +633,46 @@ impl ProcessPluginRuntime {
                 details: "persistent process stderr pipe missing".to_string(),
             })?;
 
+        let (responses_tx, responses) = std::sync::mpsc::channel();
+        let publisher = Arc::clone(&self.publisher);
+        let reader_plugin_id = plugin_id.to_string();
+        let _stdout_thread = thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let frame = read_framed_payload(&mut reader);
+                let failed = frame.is_err();
+                let frame = frame.map(|bytes| {
+                    // Publications are applied as they arrive; only responses
+                    // wait for an invocation.
+                    match decode_process_invocation_response(&bytes) {
+                        Ok(ProcessInvocationResponse::Publish {
+                            kind,
+                            state,
+                            payload,
+                            ..
+                        }) => {
+                            publisher.publish(&reader_plugin_id, &kind, state, &payload);
+                            None
+                        }
+                        _ => Some(bytes),
+                    }
+                });
+                match frame {
+                    Ok(None) => {}
+                    Ok(Some(bytes)) => {
+                        if responses_tx.send(Ok(bytes)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = responses_tx.send(Err(error));
+                    }
+                }
+                if failed {
+                    return;
+                }
+            }
+        });
         let stderr_capture = Arc::new(Mutex::new(Vec::new()));
         let stderr_capture_clone = Arc::clone(&stderr_capture);
         let _stderr_thread = thread::spawn(move || {
@@ -633,7 +688,7 @@ impl ProcessPluginRuntime {
         Ok(PersistentProcessWorker {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            responses,
             stderr_capture,
         })
     }
@@ -657,11 +712,9 @@ fn process_plugin_timeout() -> Duration {
     Duration::from_millis(timeout_ms)
 }
 
-fn read_framed_payload_with_timeout(
-    reader: &mut BufReader<ChildStdout>,
-    timeout: Duration,
-) -> std::io::Result<Vec<u8>> {
-    let started = Instant::now();
+/// The next frame on a worker's stdout (blocking: the worker's reader thread
+/// waits for it).
+fn read_framed_payload(reader: &mut BufReader<ChildStdout>) -> std::io::Result<Vec<u8>> {
     let mut header = [0_u8; 12];
     let mut read = 0_usize;
     while read < header.len() {
@@ -674,12 +727,6 @@ fn read_framed_payload_with_timeout(
             }
             Ok(n) => read += n,
             Err(error) if error.kind() == ErrorKind::Interrupted => (),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if started.elapsed() >= timeout {
-                    return Err(std::io::Error::new(ErrorKind::TimedOut, "read timeout"));
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
             Err(error) => return Err(error),
         }
     }
@@ -2845,6 +2892,57 @@ minimum = "1.0"
             drop(loaded);
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// A long-running worker publishes on its own: what it writes after its
+    /// last response reaches the bus without another invocation.
+    #[cfg(unix)]
+    #[switchy_async::test]
+    async fn persistent_workers_publish_between_invocations() {
+        use bmux_plugin_sdk::{ProcessInvocationResponse, encode_process_invocation_response};
+        // The response first, then a publication nothing asked for.
+        let mut stdout = b"BMUXPRC1\x00\x00\x00\x04\x00\x01\x00\x00".to_vec();
+        stdout.extend(
+            encode_process_invocation_response(&ProcessInvocationResponse::publish(
+                "test.publisher/presentation",
+                true,
+                br#"{"revision":2}"#.to_vec(),
+            ))
+            .unwrap(),
+        );
+        let root = std::env::temp_dir().join(format!(
+            "bmux-process-push-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let loaded = load_publishing_plugin(&root, &stdout, true);
+        let bus = std::sync::Arc::new(crate::EventBus::new());
+        loaded.bind_event_bus(bus.clone());
+        assert_eq!(loaded.run_command("hello", &[]).expect("command runs"), 0);
+        let kind =
+            bmux_plugin_sdk::PluginEventKind::from("test.publisher/presentation".to_string());
+        // Wait for the worker's own publication (the deadline only bounds a
+        // failure; the wait itself is on the registration and the value).
+        let published = switchy_async::time::timeout(std::time::Duration::from_secs(30), async {
+            let (mut value, mut rx) = bus
+                .subscribe_state_when_registered::<serde_json::Value>(&kind)
+                .await
+                .expect("the declared kind is registered");
+            while value.is_null() {
+                rx.changed().await.expect("the channel stays");
+                value = rx.borrow_and_update().clone();
+            }
+            value
+        })
+        .await
+        .expect("the publication arrives");
+        assert_eq!(*published, serde_json::json!({ "revision": 2 }));
+        drop(loaded);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
