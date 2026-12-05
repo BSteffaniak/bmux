@@ -11,19 +11,30 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_toml           = { workspace = true }
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
-bmux_codec          = { workspace = true }
-bmux_ipc            = { workspace = true }
+bmux_codec = { workspace = true }
+bmux_ipc = { workspace = true }
 bmux_perf_telemetry = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
-serde               = { workspace = true, features = ["derive", "std"] }
-serde_json          = { workspace = true }
+bmux_toml = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_error_derive = { workspace = true }
-switchy_random      = { workspace = true }
+switchy_random = { workspace = true }
 # Runtime-agnostic primitives only: plugins reach the host runtime through
 # plug-rt (`bmux_plugin_runtime::rt`), never a runtime of their own.
-switchy_log = { workspace = true }
+switchy_log  = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [build-dependencies]
@@ -37,19 +48,21 @@ ignored = ["bmux_plugin_schema"]
 
 [features]
 default = []
+# QUIC host IO (`rt::quic`), see bmux_plugin_runtime's `quic` feature.
 fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
     "switchy_random/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_perf_telemetry/fail-on-warnings",
 ]
+quic = ["bmux_plugin_runtime/quic"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
 # Linked by code the simulations run, but not exercised by them yet: before a simulation runs
 # it, remove this table so the check scans it.
-runs = false
 reason = "Plugin SDK types the pane runtime plugin is written against; the simulations do not exercise its code: no line of it ran in 800 instrumented pane runtime runs, standard and guided (2026-11-22)."
+runs   = false
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

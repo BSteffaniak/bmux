@@ -5,8 +5,8 @@
 //! nothing repolls. Reads copy straight into the caller's buffer and writes
 //! straight from it. Dropping a handle releases the host object.
 use super::abi::{
-    PlugRtV1, RT_CLOSED, RT_DENIED, RT_IO_ERROR, RT_PENDING, RT_READY, RT_TOO_SMALL, RtIoError,
-    RtStatus,
+    PlugRtV1, RT_CLOSED, RT_DENIED, RT_INVALID, RT_IO_ERROR, RT_PENDING, RT_READY, RT_TOO_SMALL,
+    RtIoError, RtStatus,
 };
 use super::io::{ObjectInfo, OpenRequest, import_error};
 use super::waker;
@@ -26,6 +26,15 @@ fn status_error(status: RtStatus, error: &RtIoError) -> io::Error {
     }
 }
 
+/// The error for a QUIC request the host cannot parse: it predates
+/// `rt::quic`.
+pub(crate) fn lacks_quic() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the host lacks QUIC: its plug-rt predates rt::quic (update bmux)",
+    )
+}
+
 /// One host IO object.
 pub(crate) struct RemoteObject {
     table: &'static PlugRtV1,
@@ -42,6 +51,20 @@ impl fmt::Debug for RemoteObject {
 }
 
 impl RemoteObject {
+    // Used by the `rt::quic` facade only.
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
+    pub(crate) const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Give up this handle without closing the host object (its new owner
+    /// closes it).
+    pub(crate) fn release(self) -> u64 {
+        let id = self.id;
+        std::mem::forget(self);
+        id
+    }
+
     pub(crate) const fn adopt(table: &'static PlugRtV1, matched: bool, id: u64) -> Self {
         Self { table, matched, id }
     }
@@ -54,7 +77,7 @@ impl RemoteObject {
         scope: u64,
         request: &OpenRequest,
     ) -> io::Result<(Self, bool)> {
-        let bytes = serde_json::to_vec(request).map_err(io::Error::other)?;
+        let mut bytes = serde_json::to_vec(request).map_err(io::Error::other)?;
         let mut id = 0;
         let mut error = RtIoError::empty();
         let status = unsafe {
@@ -67,9 +90,18 @@ impl RemoteObject {
                 &raw mut error,
             )
         };
+        if matches!(request, OpenRequest::QuicBind(_)) {
+            // The request carried an endpoint secret key.
+            for byte in &mut bytes {
+                // SAFETY: `byte` is a valid, aligned byte of the buffer.
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
+        }
         match status {
             RT_READY => Ok((Self::adopt(table, matched, id), true)),
             RT_PENDING => Ok((Self::adopt(table, matched, id), false)),
+            // A host from before a request kind cannot parse it.
+            RT_INVALID if request.capability() == super::io::HostIo::Quic => Err(lacks_quic()),
             other => Err(status_error(other, &error)),
         }
     }
@@ -102,6 +134,11 @@ impl RemoteObject {
     }
 
     pub(crate) fn info(&self) -> io::Result<ObjectInfo> {
+        serde_json::from_slice(&self.info_bytes()?).map_err(io::Error::other)
+    }
+
+    /// The host's serialized description of the object.
+    pub(crate) fn info_bytes(&self) -> io::Result<Vec<u8>> {
         let mut buffer = vec![0_u8; 512];
         loop {
             let mut length = 0;
@@ -116,7 +153,8 @@ impl RemoteObject {
             };
             match status {
                 RT_READY => {
-                    return serde_json::from_slice(&buffer[..length]).map_err(io::Error::other);
+                    buffer.truncate(length);
+                    return Ok(buffer);
                 }
                 RT_TOO_SMALL => buffer.resize(length, 0),
                 other => return Err(status_error(other, &RtIoError::empty())),

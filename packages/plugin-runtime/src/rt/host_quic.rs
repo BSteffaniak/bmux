@@ -1,0 +1,313 @@
+//! Host side of plug-rt QUIC: Iroh endpoints, incoming connections,
+//! connections and streams owned by the host's runtime on behalf of a plugin
+//! scope (a child of `host_io`).
+//!
+//! Every operation names its objects by id and is refused for an object of
+//! another scope. Iroh runs each endpoint's tasks on the host runtime, which
+//! `open` enters. An endpoint's secret key lives only inside its Iroh
+//! endpoint, which drops it when the object is closed.
+use super::super::quic_local::{
+    builder, close_reason, connect, connecting_error, incoming_addr, other, paths, relay_info,
+    stopped_outcome, varint, wire_addr,
+};
+use super::super::quic_wire::{IncomingAddr, QuicInfo};
+use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
+use std::io;
+
+/// One QUIC object.
+pub(super) enum QuicObject {
+    Endpoint(iroh::Endpoint),
+    /// Taken by the accept, refuse or ignore that consumes it.
+    Incoming(Option<Box<iroh::endpoint::Incoming>>),
+    Connection(iroh::endpoint::Connection),
+    /// A new stream's halves, split into two objects when settled.
+    Pair(Box<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)>),
+}
+
+/// How an operation proceeds.
+pub(super) enum Step {
+    Ready(Box<Object>),
+    Opening(Opening),
+}
+
+impl QuicObject {
+    pub(super) fn info(&self) -> QuicInfo {
+        match self {
+            Self::Endpoint(endpoint) => QuicInfo::Endpoint {
+                id: *endpoint.id().as_bytes(),
+                addr: wire_addr(&endpoint.addr()),
+                bound: endpoint.bound_sockets(),
+                relay: relay_info(endpoint),
+            },
+            Self::Incoming(incoming) => QuicInfo::Incoming {
+                remote: incoming
+                    .as_ref()
+                    .map_or(IncomingAddr::Other, |incoming| incoming_addr(incoming)),
+            },
+            Self::Connection(connection) => QuicInfo::Connection {
+                alpn: connection.alpn().to_vec(),
+                remote_id: *connection.remote_id().as_bytes(),
+                stable_id: connection.stable_id() as u64,
+                close_reason: connection.close_reason().as_ref().map(close_reason),
+                paths: paths(connection),
+            },
+            Self::Pair(..) => QuicInfo::Settled {
+                value: serde_json::Value::Null,
+            },
+        }
+    }
+}
+
+fn quic(object: Object) -> Step {
+    Step::Ready(Box::new(object))
+}
+
+impl PlugRtHost {
+    /// Run `f` on QUIC object `id` of `scope`.
+    fn with_quic<R>(
+        &self,
+        scope: u64,
+        id: u64,
+        f: impl FnOnce(&mut QuicObject) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let entry = self.owned_entry(scope, id)?;
+        let mut state = lock(&entry.state);
+        match &mut *state {
+            State::Open(object) => match object.as_mut() {
+                Object::Quic(quic) => f(quic),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a QUIC object",
+                )),
+            },
+            State::Opening(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the object is still opening",
+            )),
+        }
+    }
+
+    fn quic_endpoint(&self, scope: u64, id: u64) -> io::Result<iroh::Endpoint> {
+        self.with_quic(scope, id, |object| match object {
+            QuicObject::Endpoint(endpoint) => Ok(endpoint.clone()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an endpoint",
+            )),
+        })
+    }
+
+    fn quic_connection(&self, scope: u64, id: u64) -> io::Result<iroh::endpoint::Connection> {
+        self.with_quic(scope, id, |object| match object {
+            QuicObject::Connection(connection) => Ok(connection.clone()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a connection",
+            )),
+        })
+    }
+
+    fn quic_incoming(&self, scope: u64, id: u64) -> io::Result<iroh::endpoint::Incoming> {
+        self.with_quic(scope, id, |object| match object {
+            QuicObject::Incoming(incoming) => {
+                incoming.take().map(|incoming| *incoming).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "incoming connection already used",
+                    )
+                })
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an incoming connection",
+            )),
+        })
+    }
+
+    /// Run `f` on QUIC stream `id` of `scope`.
+    fn with_quic_stream<R>(
+        &self,
+        scope: u64,
+        id: u64,
+        f: impl FnOnce(&mut Stream) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let entry = self.owned_entry(scope, id)?;
+        let mut state = lock(&entry.state);
+        match &mut *state {
+            State::Open(object) => match object.as_mut() {
+                Object::Stream(stream @ (Stream::QuicSend(_) | Stream::QuicRecv(_))) => f(stream),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a QUIC stream",
+                )),
+            },
+            State::Opening(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the object is still opening",
+            )),
+        }
+    }
+
+    pub(super) fn open_quic(&self, scope: u64, request: OpenRequest) -> io::Result<Step> {
+        Ok(match request {
+            OpenRequest::QuicBind(config) => {
+                let builder = builder(&config)?;
+                drop(config);
+                Step::Opening(Box::pin(async move {
+                    builder
+                        .bind()
+                        .await
+                        .map(|endpoint| Object::Quic(Box::new(QuicObject::Endpoint(endpoint))))
+                        .map_err(|error| other(format_args!("{error:#}")))
+                }))
+            }
+            OpenRequest::QuicAccept { endpoint } => {
+                let endpoint = self.quic_endpoint(scope, endpoint)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(match endpoint.accept().await {
+                        Some(incoming) => {
+                            Object::Quic(Box::new(QuicObject::Incoming(Some(Box::new(incoming)))))
+                        }
+                        // The endpoint closed.
+                        None => settled(&()),
+                    })
+                }))
+            }
+            OpenRequest::QuicIncomingAccept { incoming } => {
+                let incoming = self.quic_incoming(scope, incoming)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(match incoming.await {
+                        Ok(connection) => {
+                            Object::Quic(Box::new(QuicObject::Connection(connection)))
+                        }
+                        Err(error) => settled(&connecting_error(&error)),
+                    })
+                }))
+            }
+            OpenRequest::QuicIncomingRefuse { incoming } => {
+                self.quic_incoming(scope, incoming)?.refuse();
+                quic(settled(&()))
+            }
+            OpenRequest::QuicIncomingIgnore { incoming } => {
+                self.quic_incoming(scope, incoming)?.ignore();
+                quic(settled(&()))
+            }
+            OpenRequest::QuicConnect {
+                endpoint,
+                addr,
+                alpn,
+                transport,
+            } => {
+                let endpoint = self.quic_endpoint(scope, endpoint)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(match connect(&endpoint, &addr, &alpn, &transport).await {
+                        Ok(connection) => {
+                            Object::Quic(Box::new(QuicObject::Connection(connection)))
+                        }
+                        Err(error) => settled(&error),
+                    })
+                }))
+            }
+            OpenRequest::QuicSetAlpns { endpoint, alpns } => {
+                self.quic_endpoint(scope, endpoint)?.set_alpns(alpns);
+                quic(settled(&()))
+            }
+            OpenRequest::QuicOnline { endpoint } => {
+                let endpoint = self.quic_endpoint(scope, endpoint)?;
+                Step::Opening(Box::pin(async move {
+                    endpoint.online().await;
+                    Ok(settled(&()))
+                }))
+            }
+            OpenRequest::QuicEndpointClose { endpoint } => {
+                let endpoint = self.quic_endpoint(scope, endpoint)?;
+                Step::Opening(Box::pin(async move {
+                    endpoint.close().await;
+                    Ok(settled(&()))
+                }))
+            }
+            OpenRequest::QuicOpenBi { connection } => {
+                let connection = self.quic_connection(scope, connection)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(match connection.open_bi().await {
+                        Ok((send, recv)) => {
+                            Object::Quic(Box::new(QuicObject::Pair(Box::new((send, recv)))))
+                        }
+                        Err(error) => settled(&Err::<(), _>(close_reason(&error))),
+                    })
+                }))
+            }
+            OpenRequest::QuicAcceptBi { connection } => {
+                let connection = self.quic_connection(scope, connection)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(match connection.accept_bi().await {
+                        Ok((send, recv)) => {
+                            Object::Quic(Box::new(QuicObject::Pair(Box::new((send, recv)))))
+                        }
+                        Err(error) => settled(&Err::<(), _>(close_reason(&error))),
+                    })
+                }))
+            }
+            OpenRequest::QuicClose {
+                connection,
+                code,
+                reason,
+            } => {
+                let code = varint(code)?;
+                self.quic_connection(scope, connection)?
+                    .close(code, &reason);
+                quic(settled(&()))
+            }
+            OpenRequest::QuicClosed { connection } => {
+                let connection = self.quic_connection(scope, connection)?;
+                Step::Opening(Box::pin(async move {
+                    Ok(settled(&close_reason(&connection.closed().await)))
+                }))
+            }
+            OpenRequest::QuicReset { stream, code } => {
+                let code = varint(code)?;
+                let result = self.with_quic_stream(scope, stream, |stream| match stream {
+                    Stream::QuicSend(send) => {
+                        Ok(send.reset(code).map_err(|error| error.to_string()))
+                    }
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not a send stream",
+                    )),
+                })?;
+                quic(settled(&result))
+            }
+            OpenRequest::QuicStop { stream, code } => {
+                let code = varint(code)?;
+                let result = self.with_quic_stream(scope, stream, |stream| match stream {
+                    Stream::QuicRecv(recv) => {
+                        Ok(recv.stop(code).map_err(|error| error.to_string()))
+                    }
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not a receive stream",
+                    )),
+                })?;
+                quic(settled(&result))
+            }
+            OpenRequest::QuicStopped { stream } => {
+                let stopped = self.with_quic_stream(scope, stream, |stream| match stream {
+                    Stream::QuicSend(send) => Ok(send.stopped()),
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "not a send stream",
+                    )),
+                })?;
+                Step::Opening(Box::pin(async move {
+                    Ok(settled(&stopped_outcome(stopped.await)))
+                }))
+            }
+            other_request => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("not a QUIC request: {:?}", other_request.capability()),
+                ));
+            }
+        })
+    }
+}

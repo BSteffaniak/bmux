@@ -8,6 +8,14 @@ use std::process::Command;
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(bmux_plugin_dylib)");
+    // QUIC runs in this image only with the `quic` feature outside a dynamic
+    // plugin; a dynamic plugin reaches its host's QUIC through the table.
+    println!("cargo::rustc-check-cfg=cfg(bmux_quic_local)");
+    if std::env::var_os("CARGO_FEATURE_QUIC").is_some()
+        && std::env::var_os("CARGO_CFG_BMUX_PLUGIN_DYLIB").is_none()
+    {
+        println!("cargo::rustc-cfg=bmux_quic_local");
+    }
     println!("cargo::rerun-if-env-changed=RUSTC");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let version = Command::new(&rustc)

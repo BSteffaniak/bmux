@@ -11,9 +11,21 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
+iroh-base = { workspace = true, optional = true, features = ["key", "relay"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
@@ -22,6 +34,10 @@ switchy_uuid = { workspace = true, features = ["native", "serde"] }
 
 [features]
 default = []
+# QUIC host IO (`rt::quic`): Iroh endpoints driven on the host runtime, which
+# Iroh needs to be Tokio's. A dynamic plugin build gets the facade without
+# Iroh itself (its host runs the endpoints).
+quic = ["dep:iroh", "dep:iroh-base", "switchy_async/tokio"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
@@ -32,6 +48,10 @@ only = ["shutdown_progress.rs"]
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
+
+# Iroh runs only in images that drive endpoints: never inside a dynamic plugin.
+[target.'cfg(not(bmux_plugin_dylib))'.dependencies]
+iroh = { workspace = true, optional = true, features = ["unstable-net-report"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }

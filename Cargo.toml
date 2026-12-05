@@ -492,6 +492,7 @@ futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false }
 httparse = { version = "1.10", default-features = false, features = ["std"] }
 iroh = { version = "1.5.0", default-features = true }
+iroh-base = { version = "1.5.0", default-features = false }
 iroh-relay = { version = "1.5.0", default-features = false }
 js-sys = { version = "0.3.107" }
 libc = { version = "0.2" }

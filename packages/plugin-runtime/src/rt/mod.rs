@@ -27,9 +27,15 @@ pub mod guest;
 // graph, and the host side never depends on the packaging mode.
 pub mod host;
 mod host_io;
+pub use host_io::HostDuplex;
 pub mod io;
 pub mod net;
 pub mod process;
+#[cfg(feature = "quic")]
+pub mod quic;
+#[cfg(bmux_quic_local)]
+mod quic_local;
+pub(crate) mod quic_wire;
 mod remote_io;
 pub(crate) mod scope;
 pub mod services;
@@ -126,5 +132,7 @@ pub const fn is_dynamic_build() -> bool {
 
 #[cfg(test)]
 mod io_tests;
+#[cfg(all(test, feature = "quic"))]
+mod quic_tests;
 #[cfg(test)]
 mod tests;

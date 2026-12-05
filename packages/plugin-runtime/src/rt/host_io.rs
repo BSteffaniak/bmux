@@ -27,6 +27,10 @@ use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 type Opening = Pin<Box<dyn Future<Output = io::Result<Object>> + Send>>;
 
+#[cfg(bmux_quic_local)]
+#[path = "host_quic.rs"]
+mod quic;
+
 /// One host IO object and the scope that owns it.
 pub(crate) struct IoEntry {
     pub(crate) scope: u64,
@@ -45,6 +49,10 @@ enum Object {
     UnixListener(switchy_async::net::UnixListener),
     // A Windows process child dwarfs the stream variants.
     Child(Box<Child>),
+    /// The JSON outcome of a settled operation (see `quic_wire::QuicInfo`).
+    Settled(Vec<u8>),
+    #[cfg(bmux_quic_local)]
+    Quic(Box<quic::QuicObject>),
 }
 
 struct Child {
@@ -62,6 +70,10 @@ enum Stream {
     Stdin(switchy_async::os::process::ChildStdin),
     Stdout(switchy_async::os::process::ChildStdout),
     Stderr(switchy_async::os::process::ChildStderr),
+    #[cfg(bmux_quic_local)]
+    QuicSend(iroh::endpoint::SendStream),
+    #[cfg(bmux_quic_local)]
+    QuicRecv(iroh::endpoint::RecvStream),
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -79,6 +91,10 @@ impl Stream {
             Self::Unix(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Stdout(pipe) => Pin::new(pipe).poll_read(cx, buf),
             Self::Stderr(pipe) => Pin::new(pipe).poll_read(cx, buf),
+            #[cfg(bmux_quic_local)]
+            Self::QuicRecv(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(bmux_quic_local)]
+            Self::QuicSend(_) => Poll::Ready(Err(unsupported("reading"))),
             Self::Stdin(_) => Poll::Ready(Err(unsupported("reading"))),
         }
     }
@@ -88,6 +104,10 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_write(cx, data),
             Self::Stdin(pipe) => Pin::new(pipe).poll_write(cx, data),
+            #[cfg(bmux_quic_local)]
+            Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
+            #[cfg(bmux_quic_local)]
+            Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("writing"))),
         }
     }
@@ -97,6 +117,10 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_flush(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_flush(cx),
+            #[cfg(bmux_quic_local)]
+            Self::QuicSend(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(bmux_quic_local)]
+            Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("flushing"))),
         }
     }
@@ -106,6 +130,10 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Stdin(pipe) => Pin::new(pipe).poll_shutdown(cx),
+            #[cfg(bmux_quic_local)]
+            Self::QuicSend(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(bmux_quic_local)]
+            Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
             Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("shutdown"))),
         }
     }
@@ -117,6 +145,16 @@ fn unix_path(addr: &switchy_async::net::unix::SocketAddr) -> Option<std::ffi::Os
 }
 
 impl Object {
+    /// The serialized description `io_info` reports.
+    fn info_bytes(&self) -> serde_json::Result<Vec<u8>> {
+        match self {
+            Self::Settled(value) => Ok(value.clone()),
+            #[cfg(bmux_quic_local)]
+            Self::Quic(object) => serde_json::to_vec(&object.info()),
+            _ => serde_json::to_vec(&self.info()),
+        }
+    }
+
     fn info(&self) -> ObjectInfo {
         let text = |addr: io::Result<std::net::SocketAddr>| addr.ok().map(|addr| addr.to_string());
         match self {
@@ -148,6 +186,9 @@ impl Object {
                 stderr: child.stderr,
                 ..ObjectInfo::default()
             },
+            Self::Settled(_) => ObjectInfo::default(),
+            #[cfg(bmux_quic_local)]
+            Self::Quic(_) => ObjectInfo::default(),
         }
     }
 }
@@ -182,6 +223,26 @@ impl PlugRtHost {
             }),
         );
         id
+    }
+
+    /// An object turned into what the plugin holds: a new stream pair
+    /// becomes two stream objects of `scope` and the settled ids.
+    fn settle(&self, scope: u64, object: Object) -> Object {
+        #[cfg(bmux_quic_local)]
+        if let Object::Quic(quic) = object {
+            let quic::QuicObject::Pair(pair) = *quic else {
+                return Object::Quic(quic);
+            };
+            let (send, recv) = *pair;
+            let open = |stream| State::Open(Box::new(Object::Stream(stream)));
+            let ids = super::quic_wire::BiIds {
+                send: self.insert_io(scope, open(Stream::QuicSend(send))),
+                recv: self.insert_io(scope, open(Stream::QuicRecv(recv))),
+            };
+            return settled(&Ok::<_, super::quic_wire::CloseReason>(ids));
+        }
+        let _ = scope;
+        object
     }
 
     /// Release every IO object `scope` owns.
@@ -268,7 +329,36 @@ impl PlugRtHost {
                     true,
                 ))
             }
+            #[cfg(bmux_quic_local)]
+            quic_request => match self.open_quic(scope, quic_request).map_err(io_error)? {
+                quic::Step::Ready(object) => {
+                    let object = self.settle(scope, *object);
+                    Ok((self.insert_io(scope, State::Open(Box::new(object))), true))
+                }
+                quic::Step::Opening(opening) => {
+                    Ok((self.insert_io(scope, State::Opening(opening)), false))
+                }
+            },
+            #[cfg(not(bmux_quic_local))]
+            _ => Err(io_error(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this host lacks QUIC (built without the plug-rt `quic` feature)",
+            ))),
         }
+    }
+
+    /// The object `id` if `scope` owns it. Another scope's object, or one
+    /// that does not exist, is not found the same way.
+    #[cfg_attr(not(bmux_quic_local), allow(dead_code))]
+    fn owned_entry(&self, scope: u64, id: u64) -> io::Result<Arc<IoEntry>> {
+        self.io_entry(id)
+            .filter(|entry| entry.scope == scope)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no such host IO object in this plugin scope",
+                )
+            })
     }
 
     fn spawn_child(&self, scope: u64, request: &SpawnRequest) -> io::Result<Child> {
@@ -306,6 +396,91 @@ impl PlugRtHost {
             stderr: child.stderr.take().map(|pipe_| pipe(Stream::Stderr(pipe_))),
             child,
         })
+    }
+}
+
+/// A stream taken over from a plugin scope's host IO objects: reads from
+/// one object and writes to another (the two halves of a QUIC stream, say).
+pub struct HostDuplex {
+    read: Stream,
+    write: Stream,
+}
+impl std::fmt::Debug for HostDuplex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("HostDuplex").finish_non_exhaustive()
+    }
+}
+impl AsyncRead for HostDuplex {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.get_mut().read.poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for HostDuplex {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.get_mut().write.poll_write(cx, data)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().write.poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().write.poll_shutdown(cx)
+    }
+}
+
+impl PlugRtHost {
+    /// Take the open stream objects `read` and `write` of `scope` out of its
+    /// IO table as one stream the host serves; the plugin's handles to them
+    /// then report the objects closed. Objects of another scope, unknown ones
+    /// and non-streams are refused and left as they are.
+    ///
+    /// # Errors
+    /// Either object is not an open stream `scope` owns, or one is in use by
+    /// an operation right now (both are closed then).
+    pub fn take_duplex(&self, scope: u64, read: u64, write: u64) -> io::Result<HostDuplex> {
+        let refused = || {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no such host stream in this plugin scope",
+            )
+        };
+        // Checked without the registry lock: polls lock an object's state
+        // first and the registry second.
+        let is_stream = |id: u64| {
+            self.io_entry(id).is_some_and(|entry| {
+                entry.scope == scope
+                    && matches!(
+                        &*lock(&entry.state),
+                        State::Open(object) if matches!(**object, Object::Stream(_))
+                    )
+            })
+        };
+        if scope == 0 || read == write || !is_stream(read) || !is_stream(write) {
+            return Err(refused());
+        }
+        let (read, write) = {
+            let mut objects = lock(&self.io);
+            (objects.remove(&read), objects.remove(&write))
+        };
+        let take =
+            |entry: Option<Arc<IoEntry>>| match Arc::into_inner(entry?)?.state.into_inner().ok()? {
+                State::Open(object) => match *object {
+                    Object::Stream(stream) => Some(stream),
+                    _ => None,
+                },
+                State::Opening(_) => None,
+            };
+        match (take(read), take(write)) {
+            (Some(read), Some(write)) => Ok(HostDuplex { read, write }),
+            _ => Err(refused()),
+        }
     }
 }
 
@@ -347,6 +522,15 @@ unsafe fn with_open<R>(
         }
     }))
     .unwrap_or(RT_PANICKED)
+}
+
+/// An operation's outcome as an object.
+#[cfg_attr(not(bmux_quic_local), allow(dead_code))]
+fn settled<T: serde::Serialize>(value: &T) -> Object {
+    let info = super::quic_wire::QuicInfo::Settled {
+        value: serde_json::to_value(value).unwrap_or(serde_json::Value::Null),
+    };
+    Object::Settled(serde_json::to_vec(&info).unwrap_or_default())
 }
 
 fn stream(object: &mut Object) -> io::Result<&mut Stream> {
@@ -419,7 +603,7 @@ pub(crate) unsafe extern "C" fn host_io_open_poll(
         match polled {
             Poll::Pending => RT_PENDING,
             Poll::Ready(Ok(object)) => {
-                *state = State::Open(Box::new(object));
+                *state = State::Open(Box::new(host.settle(entry.scope, object)));
                 RT_READY
             }
             Poll::Ready(Err(failure)) => {
@@ -448,11 +632,11 @@ pub(crate) unsafe extern "C" fn host_io_info(
         let Some(entry) = host.io_entry(id) else {
             return RT_CLOSED;
         };
-        let info = match &*lock(&entry.state) {
-            State::Open(object) => object.info(),
+        let bytes = match &*lock(&entry.state) {
+            State::Open(object) => object.info_bytes(),
             State::Opening(_) => return RT_INVALID,
         };
-        let Ok(bytes) = serde_json::to_vec(&info) else {
+        let Ok(bytes) = bytes else {
             return RT_INVALID;
         };
         unsafe { length.write(bytes.len()) };

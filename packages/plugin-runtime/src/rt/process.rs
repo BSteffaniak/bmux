@@ -496,4 +496,13 @@ impl HostIoRoute {
     pub fn spawn(self, command: &Command) -> io::Result<Child> {
         Command::spawn_request(self.0, &command.request)
     }
+    /// # Errors
+    /// As [`super::quic::Endpoint::bind`].
+    #[cfg(feature = "quic")]
+    pub async fn quic_bind(
+        self,
+        config: &super::quic::EndpointConfig,
+    ) -> io::Result<super::quic::Endpoint> {
+        super::quic::Endpoint::bind_via(self.0, config).await
+    }
 }

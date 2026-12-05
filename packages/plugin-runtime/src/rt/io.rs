@@ -10,6 +10,7 @@
 //! bundled facade in process, by the host table for a dynamic library.
 //! Code running outside any plugin scope holds no grant.
 use super::abi::{RT_IO_ERROR_MESSAGE, RtIoError};
+use super::quic_wire::{BindConfig, TransportLimits, WireAddr};
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io};
 
@@ -27,14 +28,18 @@ pub enum HostIo {
     UnixListen,
     /// Child processes ([`super::process::Command::spawn`]).
     Process,
+    /// QUIC endpoints and their connections and streams (`rt::quic`, with
+    /// the runtime's `quic` feature).
+    Quic,
 }
 impl HostIo {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::TcpConnect,
         Self::TcpListen,
         Self::UnixConnect,
         Self::UnixListen,
         Self::Process,
+        Self::Quic,
     ];
     const fn bit(self) -> u32 {
         1 << (self as u32)
@@ -47,6 +52,7 @@ impl HostIo {
             Self::UnixConnect => "unix-connect",
             Self::UnixListen => "unix-listen",
             Self::Process => "process",
+            Self::Quic => "quic",
         }
     }
 }
@@ -104,15 +110,127 @@ pub(crate) fn check_local(io: HostIo) -> io::Result<()> {
     }
 }
 
+/// A byte stream handed over to the host (to be served as a connection,
+/// say): in process when bundled, or host IO objects the calling scope owns
+/// inside a dynamic plugin.
+pub enum HandOff {
+    Local(Box<dyn Duplex>),
+    Remote(HostObjects),
+}
+impl std::fmt::Debug for HandOff {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Local(_) => "HandOff::Local",
+            Self::Remote(_) => "HandOff::Remote",
+        })
+    }
+}
+
+/// A readable and writable in-process stream.
+pub trait Duplex:
+    switchy_async::io::AsyncRead + switchy_async::io::AsyncWrite + Send + Unpin + 'static
+{
+}
+impl<T> Duplex for T where
+    T: switchy_async::io::AsyncRead + switchy_async::io::AsyncWrite + Send + Unpin + 'static
+{
+}
+
+/// The host IO objects of one handed-over stream: the one read from and the
+/// one written to. Dropped unreleased, they are closed.
+pub struct HostObjects {
+    pub(crate) read: super::remote_io::RemoteObject,
+    pub(crate) write: super::remote_io::RemoteObject,
+}
+impl std::fmt::Debug for HostObjects {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostObjects")
+            .finish_non_exhaustive()
+    }
+}
+impl HostObjects {
+    /// The objects' ids, for a host call that takes them over
+    /// ([`super::host::PlugRtHost::take_duplex`]); this side no longer
+    /// closes them.
+    #[must_use]
+    pub fn release(self) -> (u64, u64) {
+        (self.read.release(), self.write.release())
+    }
+}
+
 /// What the plugin asks the host to open.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub(crate) enum OpenRequest {
-    TcpConnect { addr: String },
-    TcpBind { addr: String },
-    UnixConnect { path: OsString },
-    UnixBind { path: OsString },
+    TcpConnect {
+        addr: String,
+    },
+    TcpBind {
+        addr: String,
+    },
+    UnixConnect {
+        path: OsString,
+    },
+    UnixBind {
+        path: OsString,
+    },
     Spawn(SpawnRequest),
+    // QUIC (see `quic_wire`). Every id names an object of the opening scope.
+    QuicBind(BindConfig),
+    QuicAccept {
+        endpoint: u64,
+    },
+    QuicIncomingAccept {
+        incoming: u64,
+    },
+    QuicIncomingRefuse {
+        incoming: u64,
+    },
+    QuicIncomingIgnore {
+        incoming: u64,
+    },
+    QuicConnect {
+        endpoint: u64,
+        addr: WireAddr,
+        alpn: Vec<u8>,
+        transport: TransportLimits,
+    },
+    QuicSetAlpns {
+        endpoint: u64,
+        alpns: Vec<Vec<u8>>,
+    },
+    QuicOnline {
+        endpoint: u64,
+    },
+    QuicEndpointClose {
+        endpoint: u64,
+    },
+    QuicOpenBi {
+        connection: u64,
+    },
+    QuicAcceptBi {
+        connection: u64,
+    },
+    QuicClose {
+        connection: u64,
+        code: u64,
+        reason: Vec<u8>,
+    },
+    QuicClosed {
+        connection: u64,
+    },
+    QuicReset {
+        stream: u64,
+        code: u64,
+    },
+    QuicStop {
+        stream: u64,
+        code: u64,
+    },
+    QuicStopped {
+        stream: u64,
+    },
 }
 impl OpenRequest {
     pub(crate) const fn capability(&self) -> HostIo {
@@ -122,6 +240,22 @@ impl OpenRequest {
             Self::UnixConnect { .. } => HostIo::UnixConnect,
             Self::UnixBind { .. } => HostIo::UnixListen,
             Self::Spawn(_) => HostIo::Process,
+            Self::QuicBind(_)
+            | Self::QuicAccept { .. }
+            | Self::QuicIncomingAccept { .. }
+            | Self::QuicIncomingRefuse { .. }
+            | Self::QuicIncomingIgnore { .. }
+            | Self::QuicConnect { .. }
+            | Self::QuicSetAlpns { .. }
+            | Self::QuicOnline { .. }
+            | Self::QuicEndpointClose { .. }
+            | Self::QuicOpenBi { .. }
+            | Self::QuicAcceptBi { .. }
+            | Self::QuicClose { .. }
+            | Self::QuicClosed { .. }
+            | Self::QuicReset { .. }
+            | Self::QuicStop { .. }
+            | Self::QuicStopped { .. } => HostIo::Quic,
         }
     }
 }
