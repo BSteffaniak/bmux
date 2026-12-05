@@ -5,7 +5,8 @@ use std::io::{self, IsTerminal};
 use std::process::Command as ProcessCommand;
 
 use super::attach::runtime::{
-    describe_timeout, effective_attach_keybindings, outer_paste_capture_enabled,
+    describe_timeout, effective_attach_keybindings_from, normalize_attach_keybinding_sets,
+    outer_paste_capture_enabled,
 };
 use super::{
     ProtocolDirection, ProtocolProfile, ProtocolTraceEvent, TerminalProfile,
@@ -358,15 +359,18 @@ fn run_terminal_doctor_with_config(
     Ok(0)
 }
 
+/// Keybindings the enabled plugins under `paths` propose. Scanning another
+/// root (the process's default paths for an isolated attach) would read a
+/// different user's plugins.
 pub(super) fn plugin_keybinding_proposals(
     config: &BmuxConfig,
+    paths: &ConfigPaths,
 ) -> (
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
 ) {
-    let paths = ConfigPaths::default();
-    let registry = match scan_available_plugins(config, &paths) {
+    let registry = match scan_available_plugins(config, paths) {
         Ok(registry) => registry,
         Err(error) => {
             eprintln!(
@@ -382,7 +386,7 @@ pub(super) fn plugin_keybinding_proposals(
     plugin_keybinding_proposals_from_registry(config, &registry)
 }
 
-fn plugin_keybinding_proposals_from_registry(
+pub(super) fn plugin_keybinding_proposals_from_registry(
     config: &BmuxConfig,
     registry: &bmux_plugin::PluginRegistry,
 ) -> (
@@ -437,15 +441,16 @@ fn canonicalize_keybindings(
 
 pub(super) fn merged_runtime_keybindings(
     config: &BmuxConfig,
+    paths: &ConfigPaths,
 ) -> (
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
 ) {
-    merged_keybindings_from_registry(config, None)
+    merged_keybindings_with_proposals(config, plugin_keybinding_proposals(config, paths))
 }
 
-type KeybindingProposals = (
+pub(super) type KeybindingProposals = (
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
     std::collections::BTreeMap<String, String>,
@@ -454,11 +459,25 @@ fn merged_keybindings_from_registry(
     config: &BmuxConfig,
     registry: Option<&bmux_plugin::PluginRegistry>,
 ) -> KeybindingProposals {
+    registry.map_or_else(
+        // The keymap doctor runs as this process's own command.
+        || merged_runtime_keybindings(config, &ConfigPaths::default()),
+        |registry| {
+            merged_keybindings_with_proposals(
+                config,
+                plugin_keybinding_proposals_from_registry(config, registry),
+            )
+        },
+    )
+}
+
+/// Defaults, then plugin proposals, then the configuration's own bindings.
+pub(super) fn merged_keybindings_with_proposals(
+    config: &BmuxConfig,
+    proposals: KeybindingProposals,
+) -> KeybindingProposals {
     let defaults = BmuxConfig::default();
-    let (plugin_runtime, plugin_global, plugin_scroll) = registry.map_or_else(
-        || plugin_keybinding_proposals(config),
-        |registry| plugin_keybinding_proposals_from_registry(config, registry),
-    );
+    let (plugin_runtime, plugin_global, plugin_scroll) = proposals;
 
     let mut runtime = canonicalize_keybindings(defaults.keybindings.runtime);
     runtime.extend(canonicalize_keybindings(plugin_runtime));
@@ -764,7 +783,12 @@ fn run_keymap_doctor_with_config(
     .context("failed to compile keymap")?;
 
     let report = keymap.doctor_report();
-    let attach_effective = effective_attach_keybindings(config);
+    // The bindings merged above, not a second scan of other roots.
+    let attach_effective = effective_attach_keybindings_from(&normalize_attach_keybinding_sets((
+        runtime_bindings,
+        global_bindings,
+        scroll_bindings,
+    )));
 
     if as_json {
         let payload = serde_json::json!({
@@ -963,6 +987,41 @@ mod tests {
 
     #[allow(clippy::wildcard_imports)]
     use super::*;
+
+    /// An isolated attach scans its own plugin roots, never the process's
+    /// default ones.
+    #[test]
+    fn plugin_keybinding_proposals_scan_the_supplied_roots() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let paths = ConfigPaths::new(
+            root.path().join("config"),
+            root.path().join("runtime"),
+            root.path().join("data"),
+            root.path().join("state"),
+        );
+        let plugin_dir = paths.plugins_dir().join("isolated-keys");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("isolated-keys.dylib"), []).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            "id = \"example.isolated_keys\"\nname = \"Isolated keys\"\nversion = \"0.1.0\"\n\
+             entry = \"isolated-keys.dylib\"\n\n[keybindings.runtime]\n\
+             \"ctrl+alt+z\" = \"plugin:example.isolated_keys:noop\"\n",
+        )
+        .unwrap();
+        let mut config = BmuxConfig::default();
+        config
+            .plugins
+            .enabled
+            .push("example.isolated_keys".to_string());
+
+        let (runtime, _, _) = plugin_keybinding_proposals(&config, &paths);
+        assert_eq!(
+            runtime.get("ctrl+alt+z").map(String::as_str),
+            Some("plugin:example.isolated_keys:noop"),
+            "proposals from the supplied plugin root: {runtime:?}"
+        );
+    }
 
     #[test]
     fn bracketed_paste_status_reports_build_and_config_capability() {

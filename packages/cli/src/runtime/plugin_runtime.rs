@@ -1102,24 +1102,23 @@ pub(super) fn install_enabled_client_adapters(
 /// started with (a playbook sandbox, for example). Client adapters of bundled
 /// plugins it enables are installed here if the process has not installed them
 /// yet, and companions of plugins it does not enable are left out.
-pub(in crate::runtime) fn attach_companions_for_config(
+/// `registry` is the attach's scan of its plugins under `paths`; without one
+/// (the scan failed) the installed companions start.
+pub(in crate::runtime) fn attach_companions_for_registry(
     config: &BmuxConfig,
+    registry: Option<&PluginRegistry>,
     paths: &ConfigPaths,
 ) -> AttachPresentationPlugins {
-    let companions = host_attach_companions().snapshot();
-    let registry = match scan_available_plugins(config, paths) {
-        Ok(registry) => registry,
-        Err(error) => {
-            switchy_log::warn!(%error, "attach could not scan its plugins; starting installed companions");
-            return AttachPresentationPlugins {
-                companions,
-                published: Vec::new(),
-                streamed: Vec::new(),
-            };
-        }
+    let Some(registry) = registry else {
+        switchy_log::warn!("attach has no plugin scan; starting installed companions");
+        return AttachPresentationPlugins {
+            companions: host_attach_companions().snapshot(),
+            published: Vec::new(),
+            streamed: Vec::new(),
+        };
     };
-    install_enabled_client_adapters(config, &registry, paths);
-    let enabled = effective_enabled_plugins(config, &registry)
+    install_enabled_client_adapters(config, registry, paths);
+    let enabled = effective_enabled_plugins(config, registry)
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
     let published = registry
@@ -5271,7 +5270,14 @@ allow_hyphen_values=true
             .runtime
             .insert("o".to_string(), "quit".to_string());
 
-        let (runtime, _global, _scroll) = merged_runtime_keybindings(&config);
+        let root = temp_dir();
+        let paths = ConfigPaths::new(
+            root.join("config"),
+            root.join("runtime"),
+            root.join("data"),
+            root.join("state"),
+        );
+        let (runtime, _global, _scroll) = merged_runtime_keybindings(&config, &paths);
 
         assert_eq!(runtime.get("o"), Some(&"quit".to_string()));
         assert_eq!(

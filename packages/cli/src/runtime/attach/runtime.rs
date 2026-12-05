@@ -6114,6 +6114,28 @@ impl From<TypedServiceClientError> for AdmissionError {
     }
 }
 
+/// The plugins an attachment sees, scanned on a blocking worker; `None` (with a
+/// warning) when the scan fails.
+async fn scan_attach_plugins(
+    config: &BmuxConfig,
+    paths: &ConfigPaths,
+) -> Option<bmux_plugin::PluginRegistry> {
+    let (config, paths) = (config.clone(), paths.clone());
+    let scanned =
+        switchy_async::task::spawn_blocking(move || scan_available_plugins(&config, &paths)).await;
+    match scanned {
+        Ok(Ok(registry)) => Some(registry),
+        Ok(Err(error)) => {
+            switchy_log::warn!(%error, "attach could not scan its plugins");
+            None
+        }
+        Err(error) => {
+            switchy_log::warn!(%error, "attach plugin scan task failed");
+            None
+        }
+    }
+}
+
 /// Grant and open `target` for admission ([`grant_and_open`]).
 async fn admit_grant(
     client: &mut BmuxClient,
@@ -6479,9 +6501,14 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         !terminal.observation_only() || follow.is_none(),
         "independent observer cannot mutate client following"
     );
-    // Merging plugin keybinding proposals scans the plugin registry
-    // synchronously on this task's thread: do it once for both.
-    let attach_bindings = filtered_attach_keybindings(&attach_config);
+    // One scan of this attachment's plugins serves its keybindings and its
+    // companions. A scan reads plugin roots and parses every manifest, so it
+    // runs on a blocking worker: this task's thread may carry other work
+    // (native hosts run several attachments on one thread).
+    let attach_paths = attach_config_paths();
+    let attach_registry = scan_attach_plugins(&attach_config, &attach_paths).await;
+    let attach_bindings =
+        filtered_attach_keybindings_from_registry(&attach_config, attach_registry.as_ref());
     let attach_keymap = attach_keymap_from_bindings(&attach_config, &attach_bindings);
     let attach_help_lines = build_attach_help_lines_from(&attach_config, &attach_bindings);
     let mut perf_emitter = perf_telemetry::PerfEventEmitter::new(
@@ -6729,10 +6756,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         local_state_dir: Some(attach_config_paths().state_dir()),
     };
     let mut started_companions = Vec::new();
-    let presentation_plugins = super::super::plugin_runtime::attach_companions_for_config(
+    let presentation_plugins = super::super::plugin_runtime::attach_companions_for_registry(
         &attach_config,
-        &attach_config_paths(),
+        attach_registry.as_ref(),
+        &attach_paths,
     );
+    drop(attach_registry);
     // Held for the attach's lifetime; dropping it withdraws what it lowered.
     let _published_presentations = super::published_presentations::PublishedPresentations::install(
         &presentation_plugins.published,
@@ -6760,12 +6789,25 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let ready_tracker = super::super::plugin_runtime::ready_tracker_snapshot();
     let startup_gates =
         bmux_plugin::StartupReadyGateRegistry::in_host(&presentation_resources.states).snapshot();
-    for gate in startup_gates {
-        if ready_tracker
-            .status(&gate.plugin_id, &gate.signal)
-            .is_some()
-        {
-            let _ = ready_tracker.await_ready(&gate.plugin_id, &gate.signal, gate.timeout);
+    let startup_gates = startup_gates
+        .into_iter()
+        .filter(|gate| {
+            ready_tracker
+                .status(&gate.plugin_id, &gate.signal)
+                .is_some()
+        })
+        .collect::<Vec<_>>();
+    if !startup_gates.is_empty() {
+        // The wait blocks; keep it off this task's thread, which other
+        // attachments (and the work that marks a gate ready) may share.
+        let waited = switchy_async::task::spawn_blocking(move || {
+            for gate in startup_gates {
+                let _ = ready_tracker.await_ready(&gate.plugin_id, &gate.signal, gate.timeout);
+            }
+        })
+        .await;
+        if let Err(error) = waited {
+            switchy_log::warn!(%error, "attach startup gate wait failed");
         }
     }
 
@@ -14181,8 +14223,31 @@ pub fn attach_keymap_from_bindings(
     }
 }
 
+/// The attach keybindings, with plugin proposals from this attachment's own
+/// plugin roots.
 pub fn filtered_attach_keybindings(config: &BmuxConfig) -> AttachKeybindingSets {
-    let (runtime, global, scroll) = merged_runtime_keybindings(config);
+    normalize_attach_keybinding_sets(merged_runtime_keybindings(config, &attach_config_paths()))
+}
+
+/// As [`filtered_attach_keybindings`], with the proposals of an already
+/// scanned `registry` (none when the scan failed).
+pub fn filtered_attach_keybindings_from_registry(
+    config: &BmuxConfig,
+    registry: Option<&bmux_plugin::PluginRegistry>,
+) -> AttachKeybindingSets {
+    let proposals = registry.map_or_else(Default::default, |registry| {
+        super::super::terminal_doctor::plugin_keybinding_proposals_from_registry(config, registry)
+    });
+    normalize_attach_keybinding_sets(
+        super::super::terminal_doctor::merged_keybindings_with_proposals(config, proposals),
+    )
+}
+
+/// Normalize merged runtime, global and scroll bindings for attach and add
+/// attach's global defaults.
+pub fn normalize_attach_keybinding_sets(
+    (runtime, global, scroll): AttachKeybindingSets,
+) -> AttachKeybindingSets {
     let runtime = normalize_attach_keybindings(runtime, "runtime");
     let mut global = normalize_attach_keybindings(global, "global");
     let scroll = normalize_attach_keybindings(scroll, "scroll");
@@ -14214,6 +14279,7 @@ pub struct AttachKeybindingEntry {
     pub action_name: String,
 }
 
+#[cfg(test)]
 pub fn effective_attach_keybindings(config: &BmuxConfig) -> Vec<AttachKeybindingEntry> {
     effective_attach_keybindings_from(&filtered_attach_keybindings(config))
 }
