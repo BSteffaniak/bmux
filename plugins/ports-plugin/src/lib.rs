@@ -62,7 +62,7 @@ use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Route, Sharing};
 use declaration::provides::{forward_targets, ports_commands, ports_state};
 use declaration::requires::{
-    pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
+    forward_tunnels, pane_runtime_events, pane_runtime_state, pane_runtime_terminal_events,
 };
 use registry::Registry;
 use serde::Deserialize;
@@ -176,6 +176,7 @@ impl Plugin for PortsPlugin {
             .provide::<dyn ports_commands::v1::PortsCommands>()
             .provide::<dyn forward_targets::v1::ForwardTargets>()
             .require::<pane_runtime_state::v1::Client>()
+            .require::<forward_tunnels::v1::Client>()
             .subscribe::<pane_runtime_terminal_events::v1::Client>()
             .subscribe::<pane_runtime_events::v1::Client>()
             .commands::<dyn declaration::Commands>()
@@ -214,14 +215,15 @@ impl Plugin for PortsPlugin {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     Some(settings.gateway.port);
+                let router = gateway::Local {
+                    registry: Arc::clone(&self.registry),
+                    scanner,
+                    tunnels: cx.service::<forward_tunnels::v1::Client>()?,
+                    this_host: gateway::this_host(),
+                };
                 cx.spawn(
                     "ports-gateway",
-                    gateway::run(
-                        settings.gateway.port,
-                        Arc::clone(&self.registry),
-                        scanner,
-                        Arc::clone(&self.gateway),
-                    ),
+                    gateway::run(settings.gateway.port, router, Arc::clone(&self.gateway)),
                 )?;
             }
             Ok(())

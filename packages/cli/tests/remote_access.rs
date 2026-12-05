@@ -818,6 +818,110 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Gate 11: apps on a paired host by name through this machine's ports gateway.
+// ---------------------------------------------------------------------------------------
+
+/// A free loopback TCP port, for a gateway to listen on.
+#[cfg(feature = "bundled-plugin-ports")]
+fn free_tcp_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .expect("reserve a tcp port")
+}
+
+/// One HTTP/1.1 request to the gateway on `port` for `host`; the whole response.
+#[cfg(feature = "bundled-plugin-ports")]
+fn gateway_get(port: u16, host: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let deadline = Instant::now() + STEP;
+    let mut stream = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => break stream,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "gateway on {port}: {error}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    stream.set_read_timeout(Some(STEP)).expect("read timeout");
+    write!(
+        stream,
+        "GET / HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    response
+}
+
+/// An HTTP server on loopback answering every request with `body`.
+#[cfg(feature = "bundled-plugin-ports")]
+fn serve_http(body: &'static str) -> u16 {
+    use std::io::{BufRead as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind app");
+    let port = listener.local_addr().expect("app address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|read| read > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// The gateway on one machine reaches an app on a paired host as
+/// `<app>.<host>.localhost`, answers 404 for an app the host doesn't have,
+/// and names an alias no host is saved under.
+#[test]
+#[cfg(feature = "bundled-plugin-ports")]
+fn gate11_apps_on_a_paired_host_are_reached_through_the_gateway() {
+    let gateway = |port: u16| format!("[plugins.settings.\"bmux.ports\".gateway]\nport = {port}\n");
+    let (a_gateway, b_gateway) = (free_tcp_port(), free_tcp_port());
+    let node_a = Host::start_with(
+        "ports-a",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+        &gateway(a_gateway),
+    );
+    let node_b = Host::start_with(
+        "ports-b",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+        &gateway(b_gateway),
+    );
+    // Node B's owner saves node A as `node-a`.
+    pair_only(&node_a, &node_b, "node-a", "node-b", Role::Full);
+    let app_port = serve_http("hello from node a");
+    node_a.ok(
+        &["ports", "expose", &app_port.to_string(), "--name", "api"],
+        "expose the app on node a",
+    );
+    // Node A's own gateway serves it locally.
+    let local = gateway_get(a_gateway, "api.localhost");
+    assert!(local.ends_with("hello from node a"), "{local}");
+
+    let remote = gateway_get(b_gateway, "api.node-a.localhost");
+    assert!(remote.starts_with("HTTP/1.1 200"), "{remote}");
+    assert!(remote.ends_with("hello from node a"), "{remote}");
+    // Every request is its own forwarded stream on the one connection.
+    let again = gateway_get(b_gateway, "api.node-a.localhost");
+    assert!(again.ends_with("hello from node a"), "{again}");
+
+    let missing = gateway_get(b_gateway, "nothing.node-a.localhost");
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    let unknown = gateway_get(b_gateway, "api.nowhere.localhost");
+    assert!(unknown.starts_with("HTTP/1.1 502"), "{unknown}");
+    assert!(unknown.contains("no saved host is named"), "{unknown}");
+}
+
+// ---------------------------------------------------------------------------------------
 // Gate 10: a cluster from fresh machines with `cluster create`, `invite` and `join`.
 // ---------------------------------------------------------------------------------------
 

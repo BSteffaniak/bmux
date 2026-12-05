@@ -286,6 +286,14 @@ impl Snapshot {
     }
 }
 
+/// This machine's host name, as the operating system reports it.
+#[must_use]
+pub fn host_name() -> Option<String> {
+    sysinfo::System::host_name()
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 /// A process's command line, its arguments joined by spaces.
 fn command_line(process: &sysinfo::Process) -> Option<String> {
     let command = process

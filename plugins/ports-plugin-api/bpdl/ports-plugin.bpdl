@@ -90,6 +90,9 @@ world ports {
     // (shell integration), and panes exiting or restarting.
     require pane.pane-runtime-terminal-events;
     require pane.pane-runtime-events;
+    // Apps on saved hosts (`api.desk.localhost`), when remote access is
+    // installed.
+    require optional connections.forward-tunnels;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

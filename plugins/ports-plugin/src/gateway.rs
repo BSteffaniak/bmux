@@ -1,16 +1,22 @@
 //! The gateway on this machine: `api.localhost:<port>` reaches the app
-//! named `api`.
+//! named `api`, and `api.desk.localhost:<port>` the app named `api` on the
+//! saved host `desk`.
 //!
 //! It listens on loopback only (IPv4, and IPv6 when available), so nothing
 //! off this machine reaches it; paired devices reach apps through the
 //! connections plugin's forwarded streams instead, which check their role.
+//! Apps on saved hosts come the same way in reverse: the connections plugin
+//! asks the host for the app and offers the stream on a one-shot loopback
+//! port, which the gateway connects to as if the app ran here.
+use crate::declaration::requires::forward_tunnels;
 use crate::registry::Registry;
 use crate::scan::Scanner;
 use bmux_plugin_sdk::rt;
 use bmux_ports_gateway::{Connecting, Listening, Listing, Router, Unreachable, Upstream, serve};
-use bmux_ports_model::Route;
+use bmux_ports_model::{Label, Route};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
+use switchy_async::io::AsyncWriteExt as _;
 
 /// Where the gateway listens, or why it doesn't.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,36 +53,107 @@ impl Shared {
     }
 }
 
-/// Routes to apps on this machine.
-struct Local {
-    registry: Arc<Registry>,
-    scanner: Arc<Scanner>,
+/// Routes to apps on this machine and on saved hosts.
+pub struct Local {
+    pub registry: Arc<Registry>,
+    pub scanner: Arc<Scanner>,
+    pub tunnels: forward_tunnels::v1::Client,
+    /// This machine's own name as a label: `api.<it>.localhost` is local.
+    pub this_host: Option<Label>,
+}
+
+/// This machine's name as a route label: its host name up to the first dot.
+pub fn this_host() -> Option<Label> {
+    bmux_ports_discovery::host_name()
+        .and_then(|name| name.split('.').next().and_then(Label::derive))
+}
+
+impl Local {
+    /// The app on this machine, looking again once when it isn't there.
+    async fn local(&self, app: &Label) -> Result<Upstream, Unreachable> {
+        // A name nobody knows yet may be a server that just started, and
+        // one that refuses may have moved or stopped: look again, once,
+        // before answering.
+        if let Some(endpoint) = self.registry.get(app)
+            && let Ok(stream) = rt::net::TcpStream::connect(endpoint.connect_address()).await
+        {
+            return Ok(Box::new(stream) as Upstream);
+        }
+        self.scanner.refresh().await;
+        let endpoint = self.registry.get(app).ok_or(Unreachable::NotFound)?;
+        let stream = rt::net::TcpStream::connect(endpoint.connect_address())
+            .await
+            .map_err(|error| {
+                Unreachable::Unavailable(format!("not accepting connections ({error})"))
+            })?;
+        Ok(Box::new(stream) as Upstream)
+    }
+
+    /// The app on saved host `host`, through a tunnel the connections plugin
+    /// offers; `None` when `host` turns out to be this machine.
+    async fn remote(&self, host: &Label, app: &Label) -> Option<Result<Upstream, Unreachable>> {
+        use forward_tunnels::TunnelError;
+        let answer = self.tunnels.open(host.to_string(), app.to_string()).await;
+        let tunnel = match answer {
+            Ok(Ok(tunnel)) => tunnel,
+            Ok(Err(TunnelError::ThisMachine)) => return None,
+            Ok(Err(TunnelError::HostNotFound)) => {
+                if self.this_host.as_ref() == Some(host) {
+                    return None;
+                }
+                return Some(Err(Unreachable::Unavailable(format!(
+                    "no saved host is named '{host}'; `bmux connect --pair` saves one"
+                ))));
+            }
+            Ok(Err(TunnelError::NotFound)) => return Some(Err(Unreachable::NotFound)),
+            Ok(Err(TunnelError::Forbidden)) => return Some(Err(Unreachable::Forbidden)),
+            Ok(Err(TunnelError::Unreachable { reason } | TunnelError::Unavailable { reason })) => {
+                return Some(Err(Unreachable::Unavailable(reason)));
+            }
+            Err(error) => {
+                if self.this_host.as_ref() == Some(host) {
+                    return None;
+                }
+                switchy_log::debug!(error = %error, "ports.gateway.tunnel_failed");
+                return Some(Err(Unreachable::Unavailable(
+                    "apps on other hosts need remote access (the bmux.connections plugin)"
+                        .to_owned(),
+                )));
+            }
+        };
+        Some(connect_tunnel(&tunnel).await.map_err(|error| {
+            Unreachable::Unavailable(format!("the tunnel to '{host}' closed ({error})"))
+        }))
+    }
+}
+
+/// Connect to an offered tunnel and send its token.
+async fn connect_tunnel(tunnel: &forward_tunnels::Tunnel) -> std::io::Result<Upstream> {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid tunnel offer");
+    let address: SocketAddr = tunnel.address.parse().map_err(|_| invalid())?;
+    let token = decode_hex(&tunnel.token).ok_or_else(invalid)?;
+    let mut stream = rt::net::TcpStream::connect(address).await?;
+    stream.write_all(&token).await?;
+    Ok(Box::new(stream) as Upstream)
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    text.len().is_multiple_of(2).then_some(())?;
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
 }
 
 impl Router for Local {
     fn connect<'a>(&'a self, route: &'a Route) -> Connecting<'a> {
         Box::pin(async move {
-            if route.host.is_some() {
-                return Err(Unreachable::Unavailable(
-                    "apps on other hosts aren't reachable through this gateway yet".to_owned(),
-                ));
-            }
-            // A name nobody knows yet may be a server that just started, and
-            // one that refuses may have moved or stopped: look again, once,
-            // before answering.
-            if let Some(endpoint) = self.registry.get(&route.app)
-                && let Ok(stream) = rt::net::TcpStream::connect(endpoint.connect_address()).await
+            if let Some(host) = &route.host
+                && let Some(remote) = self.remote(host, &route.app).await
             {
-                return Ok(Box::new(stream) as Upstream);
+                return remote;
             }
-            self.scanner.refresh().await;
-            let endpoint = self.registry.get(&route.app).ok_or(Unreachable::NotFound)?;
-            let stream = rt::net::TcpStream::connect(endpoint.connect_address())
-                .await
-                .map_err(|error| {
-                    Unreachable::Unavailable(format!("not accepting connections ({error})"))
-                })?;
-            Ok(Box::new(stream) as Upstream)
+            self.local(&route.app).await
         })
     }
 
@@ -95,9 +172,9 @@ impl Router for Local {
     }
 }
 
-/// Listen on `port` on loopback and serve connections until the activation
-/// ends.
-pub async fn run(port: u16, registry: Arc<Registry>, scanner: Arc<Scanner>, status: Arc<Shared>) {
+/// Listen on `port` on loopback and serve connections through `router`
+/// until the activation ends.
+pub async fn run(port: u16, router: Local, status: Arc<Shared>) {
     let v4 =
         match rt::net::TcpListener::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)).await {
             Ok(listener) => listener,
@@ -116,7 +193,7 @@ pub async fn run(port: u16, registry: Arc<Registry>, scanner: Arc<Scanner>, stat
         error: None,
     });
     let port = address.map_or(port, |address| address.port());
-    let router: Arc<dyn Router> = Arc::new(Local { registry, scanner });
+    let router: Arc<dyn Router> = Arc::new(router);
     let listening = Listening {
         port,
         secure: false,
