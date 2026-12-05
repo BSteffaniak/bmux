@@ -164,6 +164,63 @@ fn describe(error: &PortsError) -> String {
     }
 }
 
+/// `bmux ports open NAME`: the app's URL through the gateway, opened with
+/// this machine's opener (`open`, `xdg-open` or `start`). The URL is the
+/// server's gateway, so this opens it on the machine running the command.
+pub async fn open(cx: &Call, context: &NativeCommandContext) -> author::Result<i32> {
+    let name = positionals(&context.arguments, &[])
+        .first()
+        .copied()
+        .ok_or_else(|| failed("ports open", "give an app's name"))?
+        .to_owned();
+    let host = cx.require_host("ports-state/list-endpoints")?.clone();
+    let endpoints = ports_state::v1::Client::remote(host)
+        .list_endpoints()
+        .await
+        .map_err(|error| failed("list apps", error))?;
+    let endpoint = endpoints
+        .iter()
+        .find(|endpoint| endpoint.name == name)
+        .ok_or_else(|| failed("ports open", format!("no app is named {name}")))?;
+    let url = endpoint
+        .url
+        .clone()
+        .ok_or_else(|| failed("ports open", "the gateway isn't running"))?;
+    let mut opener = opener(&url);
+    let status = opener
+        .status()
+        .map_err(|error| failed(&format!("open {url}"), error))?;
+    if !status.success() {
+        eprintln!("could not open {url}");
+        return Ok(status.code().unwrap_or(1));
+    }
+    println!("{url}");
+    Ok(0)
+}
+
+/// This system's command for opening a URL.
+fn opener(url: &str) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    let opener = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(windows)]
+    let opener = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let opener = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    opener
+}
+
 /// `bmux ports run [--name NAME] [--] COMMAND...`: the name and the command.
 fn run_arguments(arguments: &[String]) -> Result<(Option<String>, Vec<String>), String> {
     let mut name = None;

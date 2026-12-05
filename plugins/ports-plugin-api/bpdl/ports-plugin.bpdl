@@ -151,6 +151,12 @@ cli-command unexpose "Stop reaching a port named with expose" {
     positional 0 name: string required value-name "NAME" summary "The app's name";
 }
 
+cli-command open "Open an app in this machine's browser" {
+    path ports open;
+    execution caller-process;
+    positional 0 name: string required value-name "NAME" summary "The app's name";
+}
+
 cli-command run "Run a command with a free port in PORT, reachable by name while it runs" {
     path ports run;
     execution caller-process;

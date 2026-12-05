@@ -14145,6 +14145,7 @@ Commands:
   list      List apps reachable by name
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
+  open      Open an app in this machine's browser
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14165,6 +14166,7 @@ Commands:
   list      List apps reachable by name
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
+  open      Open an app in this machine's browser
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14185,6 +14187,7 @@ Commands:
   list      List apps reachable by name
   expose    Name a port on this machine so it is reachable by name
   unexpose  Stop reaching a port named with expose
+  open      Open an app in this machine's browser
   run       Run a command with a free port in PORT, reachable by name while it runs
   help      Print this message or the help of the given subcommand(s)
 
@@ -14328,6 +14331,54 @@ exit 0 stdout
 Stop reaching a port named with expose
 
 Usage: bmux ports unexpose [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports open --help
+exit 0 stdout
+Open an app in this machine's browser
+
+Usage: bmux ports open [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux ports open -h
+exit 0 stdout
+Open an app in this machine's browser
+
+Usage: bmux ports open [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The app's name
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help ports open
+exit 0 stdout
+Open an app in this machine's browser
+
+Usage: bmux ports open [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  The app's name

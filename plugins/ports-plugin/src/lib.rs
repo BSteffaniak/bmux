@@ -419,6 +419,10 @@ impl declaration::Commands for PortsPlugin {
         cli::unexpose(cx, &context).await
     }
 
+    async fn open(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        cli::open(cx, &context).await
+    }
+
     fn run(
         &self,
         _cx: &Call,
