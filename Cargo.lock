@@ -6026,6 +6026,7 @@ dependencies = [
  "bmux_plugin",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
+ "bmux_toml",
  "serde",
  "serde_json",
  "switchy_async 0.5.0 (git+https://github.com/MoosicBox/MoosicBox?branch=master)",

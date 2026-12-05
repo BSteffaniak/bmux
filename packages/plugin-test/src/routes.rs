@@ -34,12 +34,14 @@ pub fn host_metadata() -> HostMetadata {
 
 /// The host's installation directories: only the data directory is set.
 pub fn connection(data_dir: &std::path::Path) -> HostConnectionInfo {
+    // Each host's own directories, under its data directory (removed with it).
+    let dir = |name: &str| data_dir.join(name).display().to_string();
     HostConnectionInfo {
-        config_dir: String::new(),
+        config_dir: dir("config"),
         config_dir_candidates: Vec::new(),
-        runtime_dir: String::new(),
+        runtime_dir: dir("runtime"),
         data_dir: data_dir.display().to_string(),
-        state_dir: String::new(),
+        state_dir: dir("state"),
     }
 }
 
@@ -65,6 +67,16 @@ pub async fn settle(
         });
     }
     Ok(outcome)
+}
+
+/// Answer the host intrinsic for an invocation's stream origin, as a server
+/// answers it from the invocation itself (no grant involved). Nothing reaches
+/// a test host over an admitted stream: every invocation is local.
+fn stream_origin(request: &HostServiceOwnedRequest) -> Option<bmux_plugin_sdk::Result<Vec<u8>>> {
+    (request.kind == bmux_plugin_sdk::ServiceKind::Query
+        && request.interface == bmux_plugin_sdk::CORE_INVOCATION_INTERFACE_V1
+        && request.operation == bmux_plugin_sdk::CORE_INVOCATION_STREAM_ORIGIN_OPERATION_V1)
+        .then(|| bmux_plugin_sdk::encode_service_message(&bmux_plugin::StreamOrigin::Local))
 }
 
 /// Who serves one interface.
@@ -218,6 +230,9 @@ impl Routes {
         let routes = Arc::clone(self);
         let caller = caller.to_owned();
         let denied = granted.is_some_and(|granted| !granted.contains(&request.capability));
+        if let Some(origin) = stream_origin(&request) {
+            return Box::pin(async move { origin });
+        }
         Box::pin(async move {
             if denied {
                 return Err(failure(format!(
@@ -284,6 +299,9 @@ impl Routes {
         let routes = Arc::clone(self);
         let caller = caller.to_owned();
         let denied = granted.is_some_and(|granted| !granted.contains(&request.capability));
+        if let Some(origin) = stream_origin(&request) {
+            return Box::pin(async move { origin });
+        }
         Box::pin(async move {
             if denied {
                 return Err(failure(format!(

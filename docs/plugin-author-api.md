@@ -631,10 +631,12 @@ component roles from the same package.
   providers just fail the call. Fixing it needs a distinct native status for
   a consumer refusal (the stream fails, the instance survives) on both sides
   of the ports ABI.
-- Iroh-based plugins (connections, cluster) cannot load as dylibs: Iroh opens
-  its own UDP sockets and spawns onto the Tokio runtime of the image it runs
-  in, which a dylib does not have. Proxied sockets do not help unless Iroh is
-  given a custom transport; they stay `bundled_only`.
+- A plugin that drives Iroh itself (cluster) cannot load as a dylib: Iroh
+  opens its own UDP sockets and spawns onto the Tokio runtime of the image it
+  runs in, which a dylib does not have. Its endpoints have to move to
+  `rt::quic` (the runtime's `quic` feature: the host owns and drives each
+  endpoint, as for the connections plugin); until then it stays
+  `bundled_only`.
 - `block_in_place` and private executors have no plug-rt equivalent by
   design: synchronous work goes to `rt::spawn_blocking` (or
   `HostAsyncHandle::run_blocking`), and bodies awaiting it become async.

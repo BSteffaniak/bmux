@@ -390,7 +390,6 @@ component {
     name "bmux Connections";
     roles backend frontend;
     execution native-standard;
-    bundled-only "uses Iroh (QUIC over host sockets; its endpoints spawn Tokio tasks) and Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-shared-namespace connect;

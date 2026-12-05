@@ -117,6 +117,11 @@ pub struct TestHost {
     routes: Arc<Routes>,
     extensions: ExtensionPoints,
     plugins: Vec<Loaded>,
+    /// Host state offered to every activation, as a server offers its
+    /// handles (a stream ingress, say); in both modes.
+    states: Option<Arc<bmux_plugin::PluginStateRegistry>>,
+    /// Plugin settings by plugin id, as a configuration's `[plugins.settings]`.
+    settings: std::collections::BTreeMap<String, bmux_toml::Value>,
     /// This host's installation data directory, removed with the host.
     data_dir: std::path::PathBuf,
 }
@@ -147,13 +152,19 @@ fn fresh_data_dir() -> std::path::PathBuf {
 /// Identity of calls the test itself makes.
 pub const TEST_CALLER: &str = "bmux.test-host";
 
-fn lifecycle(plugin_id: &str, routes: &Routes) -> Result<NativeLifecycleContext> {
-    serde_json::from_value(serde_json::json!({
+fn lifecycle(
+    plugin_id: &str,
+    routes: &Routes,
+    settings: Option<&bmux_toml::Value>,
+) -> Result<NativeLifecycleContext> {
+    let mut context: NativeLifecycleContext = serde_json::from_value(serde_json::json!({
         "plugin_id": plugin_id,
         "host": routes::host_metadata(),
         "connection": routes.connection(),
     }))
-    .map_err(|error| fail(error.to_string()))
+    .map_err(|error| fail(error.to_string()))?;
+    context.settings = settings.cloned();
+    Ok(context)
 }
 
 impl TestHost {
@@ -168,8 +179,33 @@ impl TestHost {
             routes: Arc::new(Routes::new(data_dir.clone())),
             extensions: ExtensionPoints::new(),
             plugins: Vec::new(),
+            states: None,
+            settings: std::collections::BTreeMap::new(),
             data_dir,
         }
+    }
+
+    /// Give plugin `plugin_id` these settings when it activates.
+    #[must_use]
+    pub fn settings(mut self, plugin_id: &str, settings: bmux_toml::Value) -> Self {
+        self.settings.insert(plugin_id.to_owned(), settings);
+        self
+    }
+
+    /// Accept admitted streams from plugins loaded afterwards, as a server
+    /// does: `ingress` receives them, with their bindings. A bundled
+    /// activation finds it in its host state; a dynamic one reaches it
+    /// through the host's stream admission service.
+    #[must_use]
+    pub fn stream_ingress(
+        mut self,
+        ingress: bmux_plugin::stream_admission::StreamIngressHandle,
+    ) -> Self {
+        let states = self
+            .states
+            .get_or_insert_with(|| Arc::new(bmux_plugin::PluginStateRegistry::new()));
+        states.register(&Arc::new(std::sync::RwLock::new(ingress)));
+        self
     }
 
     /// Declare extension point `E`, as a host program does; plugins loaded
@@ -249,8 +285,17 @@ impl TestHost {
         }))?;
         self.routes
             .add_plugin(&metadata.plugin_id, &execution, &declarations.services)?;
+        if let Some(states) = &self.states {
+            execution.bind_activation_binder(bmux_plugin::state_registry_activation_binder(
+                Arc::clone(states),
+            ))?;
+        }
         let id = execution.begin_activation(
-            lifecycle(&metadata.plugin_id, &self.routes)?,
+            lifecycle(
+                &metadata.plugin_id,
+                &self.routes,
+                self.settings.get(&metadata.plugin_id),
+            )?,
             PluginConcurrencyConfig::Concurrent,
         )?;
         match settle(&execution, id).await? {
@@ -441,7 +486,11 @@ impl TestHost {
             execution.cancel_background_tasks()?;
             execution.drain_background_tasks().await?;
             let id = execution
-                .begin_deactivation(lifecycle(&plugin.id, &self.routes)?)
+                .begin_deactivation(lifecycle(
+                    &plugin.id,
+                    &self.routes,
+                    self.settings.get(&plugin.id),
+                )?)
                 .await?;
             settle(execution, id)
                 .await
