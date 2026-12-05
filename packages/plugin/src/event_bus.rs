@@ -919,6 +919,38 @@ impl EventBus {
         }
     }
 
+    /// Await a state channel's registration without polling, like
+    /// [`Self::subscribe_state_when_registered`], and subscribe to its
+    /// serialized form: for channels a provider registers through the
+    /// serialized publication route (a dynamic plugin's, or any provider
+    /// publishing JSON), which typed subscriptions refuse. The value is JSON
+    /// `null` until the first publication.
+    ///
+    /// # Errors
+    /// Returns incompatible channel type or delivery errors immediately.
+    pub async fn subscribe_state_json_when_registered(
+        &self,
+        interface: &PluginEventKind,
+    ) -> EventBusResult<(Arc<JsonPluginEvent>, watch::Receiver<Arc<JsonPluginEvent>>)> {
+        if let Some(remote) = &self.remote {
+            return remote::subscribe_when_registered(remote, interface, || {
+                remote::subscribe_state_json(remote, interface, None)
+            })
+            .await;
+        }
+        let mut registrations = self.registration_changes()?;
+        loop {
+            match self.subscribe_state_json(interface) {
+                Err(EventBusError::ChannelNotRegistered { .. }) => {
+                    if registrations.changed().await.is_err() {
+                        return Err(EventBusError::Closed);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Register a broadcast channel for `E` keyed by `interface`.
     ///
     /// Returns the `Sender` so the registering plugin can keep a
