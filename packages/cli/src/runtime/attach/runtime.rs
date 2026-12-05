@@ -6689,6 +6689,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &presentation_plugins.published,
         &presentation_resources,
     );
+    let _published_streams = super::published_streams::PublishedStreams::install(
+        &presentation_plugins.streamed,
+        &presentation_resources,
+        &view_state.stream_resyncs,
+    );
     for companion in presentation_plugins.companions {
         let id = companion.id().to_owned();
         match companion.start_with_resources(&presentation_resources) {
@@ -9157,10 +9162,26 @@ fn encode_visual_projection_batch(
     Ok(payload)
 }
 
+/// Ask the plugins whose presentation streams this view must start again to
+/// send a snapshot.
+async fn flush_stream_resyncs(client: &mut StreamingBmuxClient, view_state: &AttachViewState) {
+    let kinds = view_state
+        .stream_resyncs
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default();
+    for kind in kinds {
+        if let Err(error) = client.emit_on_plugin_bus(kind.as_str(), Vec::new()).await {
+            switchy_log::debug!(%kind, %error, "presentation stream resync request failed");
+        }
+    }
+}
+
 async fn flush_visual_projection_updates(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
 ) {
+    flush_stream_resyncs(client, view_state).await;
     let updates = std::mem::take(&mut view_state.visual_projection_updates);
     let mut batches: BTreeMap<String, Vec<AttachVisualProjectionUpdate>> = BTreeMap::new();
     for update in updates {

@@ -69,8 +69,8 @@ struct ProcessPluginRuntime {
 /// to, limited to the kinds its manifest declares.
 #[derive(Default)]
 struct ProcessPublisher {
-    /// Declared kind to whether it is a retained state channel.
-    declared: BTreeMap<String, bool>,
+    /// Declared kind to how it is delivered.
+    declared: BTreeMap<String, bmux_plugin_sdk::PluginEventDelivery>,
     bus: Mutex<Option<Arc<crate::EventBus>>>,
     registered: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -90,12 +90,7 @@ impl ProcessPublisher {
             declared: declaration
                 .event_publications
                 .iter()
-                .map(|publication| {
-                    (
-                        publication.kind.as_str().to_string(),
-                        publication.delivery == bmux_plugin_sdk::PluginEventDelivery::State,
-                    )
-                })
+                .map(|publication| (publication.kind.as_str().to_string(), publication.delivery))
                 .collect(),
             ..Self::default()
         }
@@ -105,13 +100,21 @@ impl ProcessPublisher {
     /// declared one, or no bound bus drop it with a warning: a plugin cannot
     /// publish on kinds it did not declare.
     fn publish(&self, plugin_id: &str, kind: &str, state: bool, payload: &[u8]) {
-        if self.declared.get(kind) != Some(&state) {
+        use bmux_plugin_sdk::PluginEventDelivery;
+        // A publication's `state` flag says retained state or not; a stream
+        // is not retained.
+        let Some(delivery) = self
+            .declared
+            .get(kind)
+            .copied()
+            .filter(|delivery| (*delivery == PluginEventDelivery::State) == state)
+        else {
             warn!(
                 plugin_id,
                 kind, state, "process plugin published an undeclared event kind; dropped"
             );
             return;
-        }
+        };
         let Some(bus) = self.bus.lock().ok().and_then(|bus| bus.clone()) else {
             debug!(
                 plugin_id,
@@ -124,10 +127,10 @@ impl ProcessPublisher {
         };
         if !registered.contains(kind) {
             let interface = bmux_plugin_sdk::PluginEventKind::from(kind.to_string());
-            let result = if state {
-                bus.register_json_state_channel(interface)
-            } else {
-                bus.register_json_channel(interface)
+            let result = match delivery {
+                PluginEventDelivery::State => bus.register_json_state_channel(interface),
+                PluginEventDelivery::Broadcast => bus.register_json_channel(interface),
+                PluginEventDelivery::Stream => bus.register_bytes_channel(interface),
             };
             if let Err(error) = result {
                 warn!(plugin_id, kind, %error, "process plugin event channel refused");

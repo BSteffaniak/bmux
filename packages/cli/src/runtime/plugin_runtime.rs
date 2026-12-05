@@ -1090,6 +1090,7 @@ pub(in crate::runtime) fn attach_companions_for_config(
             return AttachPresentationPlugins {
                 companions,
                 published: Vec::new(),
+                streamed: Vec::new(),
             };
         }
     };
@@ -1114,6 +1115,23 @@ pub(in crate::runtime) fn attach_companions_for_config(
         })
         .map(|plugin| plugin.manifest.id.clone())
         .collect();
+    let streamed = registry
+        .iter()
+        .filter(|plugin| enabled.contains(plugin.manifest.id.as_str()))
+        .filter(|plugin| {
+            let kind = bmux_plugin::surface::presentation_stream_kind(&plugin.manifest.id);
+            plugin
+                .manifest
+                .event_publications
+                .iter()
+                .any(|publication| {
+                    publication.forward_to_streaming_clients
+                        && publication.delivery == bmux_plugin_sdk::PluginEventDelivery::Stream
+                        && publication.kind.as_str() == kind
+                })
+        })
+        .map(|plugin| plugin.manifest.id.clone())
+        .collect();
     AttachPresentationPlugins {
         companions: host_attach_companions()
             .snapshot()
@@ -1121,6 +1139,7 @@ pub(in crate::runtime) fn attach_companions_for_config(
             .filter(|companion| enabled.contains(companion.id()))
             .collect(),
         published,
+        streamed,
     }
 }
 
@@ -1130,6 +1149,9 @@ pub(in crate::runtime) fn attach_companions_for_config(
 pub(in crate::runtime) struct AttachPresentationPlugins {
     pub companions: Vec<bmux_plugin::AttachCompanion>,
     pub published: Vec<String>,
+    /// Enabled plugins that publish a presentation stream
+    /// (`<id>/presentation-stream`).
+    pub streamed: Vec<String>,
 }
 
 pub(super) fn validate_enabled_plugins(

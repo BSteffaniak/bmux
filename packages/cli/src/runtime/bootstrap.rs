@@ -854,6 +854,11 @@ async fn run_server_start_inner(
                 (_, bmux_plugin_sdk::PluginEventDelivery::State) => {
                     server.spawn_plugin_bus_json_state_forwarder(kind)
                 }
+                // Streams (presentation streams) are forwarded as the plugin
+                // published them, in order.
+                (_, bmux_plugin_sdk::PluginEventDelivery::Stream) => {
+                    server.spawn_plugin_bus_stream_forwarder(kind)
+                }
                 _ => {
                     switchy_log::warn!(
                         plugin_id = plugin.declaration.id.as_str(),

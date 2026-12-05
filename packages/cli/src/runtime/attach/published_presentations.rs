@@ -19,7 +19,7 @@ use bmux_plugin::{
     AttachPresentationResources, PluginEventKind,
 };
 
-type Endpoints = Arc<Mutex<BTreeMap<String, BTreeSet<AttachInputEndpoint>>>>;
+pub type Endpoints = Arc<Mutex<BTreeMap<String, BTreeSet<AttachInputEndpoint>>>>;
 
 /// The registries a published presentation is lowered into.
 #[derive(Clone)]
@@ -144,15 +144,59 @@ pub fn apply(
     for surface in &mut surfaces {
         surface.revision = revision;
     }
-    let wanted = surfaces
-        .iter()
-        .flat_map(|surface| &surface.interactive_regions)
-        .filter_map(|region| region.endpoint.clone())
-        .collect::<BTreeSet<_>>();
     resources
         .surfaces
         .publish_advancing(owner, PluginSurfaceSnapshot { revision, surfaces })
         .map_err(|error| format!("surfaces: {error:?}"))?;
+    follow_endpoints(owner, resources, endpoints)
+}
+
+/// Apply one stream frame's changes under `owner`: its layout requests when
+/// they changed, and its surfaces' change set.
+///
+/// # Errors
+/// Returns the registries' validation failures; the stream must resync.
+pub fn apply_changes(
+    owner: &str,
+    layouts: Option<Vec<bmux_plugin::layout::PluginLayoutRequest>>,
+    publication: bmux_plugin::surface::PluginSurfacePublication,
+    resources: &Registries,
+    endpoints: &Endpoints,
+) -> Result<(), String> {
+    if let Some(requests) = layouts {
+        let revision = resources
+            .layouts
+            .owner_revision(owner)
+            .unwrap_or(0)
+            .saturating_add(1);
+        resources
+            .layouts
+            .publish(owner, PluginLayoutSnapshot { revision, requests })
+            .map_err(|error| format!("layouts: {error:?}"))?;
+    }
+    resources
+        .surfaces
+        .apply(owner, publication)
+        .map_err(|error| format!("surfaces: {error:?}"))?;
+    follow_endpoints(owner, resources, endpoints)
+}
+
+/// Route input on `owner`'s regions to their endpoints, and stop routing it
+/// to endpoints no region names any more.
+fn follow_endpoints(
+    owner: &str,
+    resources: &Registries,
+    endpoints: &Endpoints,
+) -> Result<(), String> {
+    let wanted = resources
+        .surfaces
+        .owner_surface_arcs(owner)
+        .map(|(_, surfaces)| surfaces)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|surface| surface.interactive_regions.clone())
+        .filter_map(|region| region.endpoint)
+        .collect::<BTreeSet<_>>();
     let mut endpoints = endpoints.lock().map_err(|_| "endpoint lock poisoned")?;
     let held = endpoints.entry(owner.to_string()).or_default();
     for endpoint in held.difference(&wanted) {

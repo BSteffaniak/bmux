@@ -988,6 +988,8 @@ pub struct AttachViewState {
     /// Active inline tab rename editor, when a tab label is being edited.
     /// Open tab context menu, when one has been summoned.
     pub visual_projection_updates: Vec<AttachVisualProjectionUpdate>,
+    /// Presentation streams this view must start again from a snapshot.
+    pub stream_resyncs: super::published_streams::ResyncRequests,
     pub dirty: AttachDirtyFlags,
 
     /// Resolved host terminal support for left/right margin mode (`DECLRMM` / `DECSLRM`),
@@ -1512,6 +1514,7 @@ impl AttachViewState {
                 ..AttachMouseState::default()
             },
             visual_projection_updates: Vec::new(),
+            stream_resyncs: std::sync::Arc::default(),
             dirty: AttachDirtyFlags::default(),
             host_left_right_margins: None,
             #[cfg(any(

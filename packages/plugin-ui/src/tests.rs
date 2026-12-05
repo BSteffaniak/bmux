@@ -690,3 +690,67 @@ fn a_published_ui_carries_the_whole_ui_and_takes_forwarded_input() {
     assert_eq!(next.revision, first.revision + 1);
     assert_ne!(next.surfaces, first.surfaces);
 }
+
+/// A client that applies a streamed UI's snapshot and then its change sets,
+/// in order, holds what the UI shows; frames follow each other in one epoch.
+#[test]
+fn a_streamed_ui_sends_a_snapshot_then_only_what_changed() {
+    use bmux_plugin::surface::{PresentationFrame, PresentationFrameBody};
+    let decode = |bytes: &[u8]| -> PresentationFrame {
+        bmux_plugin_sdk::decode_service_message(bytes).expect("a frame")
+    };
+    let (ui, _, _) = runtime();
+    let mut streamed = crate::StreamedUi::new(
+        ui.into_app(),
+        Mount::new(
+            OWNER,
+            "tabs",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 6)),
+        ),
+        None,
+        42,
+    );
+    let _ = streamed.resize(20, 6);
+    let registry = PluginSurfaceRegistry::new(4);
+    let snapshot = decode(&streamed.snapshot());
+    let PresentationFrameBody::Snapshot(presentation) = snapshot.body else {
+        panic!("a snapshot first");
+    };
+    assert_eq!(snapshot.epoch, 42);
+    registry
+        .publish_advancing(
+            OWNER,
+            bmux_plugin::surface::PluginSurfaceSnapshot {
+                revision: presentation.revision,
+                surfaces: presentation.surfaces,
+            },
+        )
+        .expect("the snapshot is valid");
+    // Nothing changed: nothing to send.
+    assert!(streamed.update(|_| {}).is_none());
+    let (_, frame) = streamed.input(&click("/0/logs", 1));
+    let changes = decode(&frame.expect("the selection changed"));
+    assert_eq!(changes.sequence, snapshot.sequence + 1);
+    let PresentationFrameBody::Changes {
+        layouts,
+        publication,
+    } = changes.body
+    else {
+        panic!("changes after the snapshot");
+    };
+    assert!(layouts.is_none());
+    assert!(matches!(
+        &publication.changes[..],
+        [PluginSurfaceChange::Patch(patch)] if patch.items.len() == 2
+    ));
+    registry
+        .apply(OWNER, publication)
+        .expect("the changes apply");
+    // The client now shows what the UI does.
+    let shown = items(&registry);
+    assert!(shown.iter().any(|(_, op)| matches!(
+        op,
+        RenderOp::TextRun { text, style, .. }
+            if text == " logs" && style.fg == Some(RenderColor::Token(ThemeToken::Accent))
+    )));
+}

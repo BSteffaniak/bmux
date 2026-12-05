@@ -724,6 +724,7 @@ impl ProductionPlugin {
             // the in-process state registry cannot reach it.
             Backend::Process(plugin) => {
                 plugin.bind_event_bus(Arc::clone(bus));
+                follow_stream_resyncs(plugin, bus);
                 Ok(false)
             }
         }
@@ -1274,5 +1275,52 @@ impl ProductionPlugin {
             NativeOutcome::Service(response) => Ok(response),
             _ => Err(failure("unexpected streaming service outcome")),
         }
+    }
+}
+
+/// For each presentation stream `plugin` declares, deliver the resync requests
+/// attach clients send (on `<stream>/resync`) to the process as events, so it
+/// answers with a snapshot. The channel is registered here, on the server's
+/// bus, so requests are not dropped before the plugin publishes anything.
+fn follow_stream_resyncs(
+    plugin: &Arc<bmux_plugin::LoadedPlugin>,
+    bus: &Arc<bmux_plugin::EventBus>,
+) {
+    for publication in &plugin.declaration.event_publications {
+        if publication.delivery != bmux_plugin_sdk::PluginEventDelivery::Stream {
+            continue;
+        }
+        let kind = bmux_plugin_sdk::PluginEventKind::from(format!("{}/resync", publication.kind));
+        if let Err(error) = bus.register_bytes_channel(kind.clone()) {
+            switchy_log::warn!(%kind, %error, "cannot follow presentation stream resyncs");
+            continue;
+        }
+        let Ok(mut requests) = bus.subscribe::<bmux_plugin_sdk::EventBytes>(&kind) else {
+            continue;
+        };
+        let plugin = Arc::downgrade(plugin);
+        switchy_async::task::spawn(async move {
+            loop {
+                match requests.recv().await {
+                    Ok(_) | Err(switchy_async::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(switchy_async::sync::broadcast::error::RecvError::Closed) => return,
+                }
+                let Some(plugin) = plugin.upgrade() else {
+                    return;
+                };
+                let event = bmux_plugin_sdk::PluginEvent {
+                    kind: kind.clone(),
+                    payload: bmux_plugin_sdk::PluginEventPayload::default(),
+                };
+                // The process answers on a blocking worker, never on the
+                // runtime that polls the bus.
+                let delivered =
+                    switchy_async::task::spawn_blocking(move || plugin.dispatch_event(&event))
+                        .await;
+                if let Ok(Err(error)) = delivered {
+                    switchy_log::warn!(%error, "presentation stream resync not delivered");
+                }
+            }
+        });
     }
 }

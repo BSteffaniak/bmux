@@ -2474,6 +2474,76 @@ impl BmuxServer {
         Ok(())
     }
 
+    /// Forward a plugin's stream channel (ordered opaque bytes, such as a
+    /// presentation stream's frames) to streaming clients, unparsed and in
+    /// order.
+    ///
+    /// Like the JSON state forwarder it waits for the channel to be
+    /// registered and follows a reload's new channel. Nothing is replayed to
+    /// clients that attach later: a stream's frames carry their own sequence,
+    /// and a client that joins or misses frames asks the publisher to start
+    /// again. A forwarder that falls behind skips what it missed and goes on.
+    ///
+    /// # Errors
+    /// Never; kept fallible for symmetry with the other forwarders.
+    pub fn spawn_plugin_bus_stream_forwarder(
+        &self,
+        kind: &bmux_plugin_sdk::PluginEventKind,
+    ) -> Result<()> {
+        let kind_string = kind.as_str().to_string();
+        let state = Arc::downgrade(&self.state);
+        let bus = Arc::downgrade(&self.state.plugin_events);
+        let kind = kind.clone();
+        switchy_async::task::spawn(async move {
+            loop {
+                let Some(events) = bus.upgrade() else {
+                    return;
+                };
+                let subscription = events
+                    .subscribe_when_registered::<bmux_plugin_sdk::EventBytes>(&kind)
+                    .await;
+                drop(events);
+                let mut rx = match subscription {
+                    Ok(rx) => rx,
+                    Err(error) => {
+                        switchy_log::warn!(
+                            kind = %kind_string,
+                            error = %error,
+                            "plugin bus kind is not a stream channel; not forwarding",
+                        );
+                        return;
+                    }
+                };
+                loop {
+                    let frame = match rx.recv().await {
+                        Ok(frame) => frame,
+                        Err(switchy_async::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            switchy_log::warn!(
+                                kind = %kind_string,
+                                skipped,
+                                "stream forwarder fell behind; clients will resync",
+                            );
+                            continue;
+                        }
+                        // A reload replaced the channel: follow the new one.
+                        Err(switchy_async::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    let Some(state_ref) = state.upgrade() else {
+                        return;
+                    };
+                    let event = Event::PluginBusEvent {
+                        kind: kind_string.clone(),
+                        payload: frame.0.clone(),
+                    };
+                    if let Err(error) = emit_event(&state_ref, event) {
+                        switchy_log::warn!(kind = %kind_string, %error, "failed forwarding stream frame");
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Run the server accept loop until shutdown is requested.
     ///
     /// # Errors
@@ -3596,6 +3666,9 @@ async fn handle_connection(
         if is_enable_push && event_push_task.is_none() {
             state.event_push_clients.lock().await.insert(client_id);
             debug!(%client_id, "event_push.client_registered");
+            // Subscribe before replaying retained state, so nothing published
+            // during the replay is lost to this client (it arrives after it).
+            let mut event_rx = state.event_broadcast.subscribe();
             switchy_async::time::timeout(
                 std::time::Duration::from_secs(5),
                 replay_retained_plugin_state_to_client(
@@ -3604,7 +3677,6 @@ async fn handle_connection(
                     negotiated_frame_codec.as_deref(),
                 ),
             ).await.context("writer stalled during retained-state replay")?;
-            let mut event_rx = state.event_broadcast.subscribe();
             let retained_ready = Arc::clone(&retained_registration.ready);
             let push_frame_tx = frame_tx.clone();
             let push_frame_codec = negotiated_frame_codec.clone();

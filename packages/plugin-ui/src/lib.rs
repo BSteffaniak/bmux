@@ -52,6 +52,7 @@ mod attach;
 mod element;
 mod published;
 mod runtime;
+mod streamed;
 pub mod tui;
 pub mod widgets;
 
@@ -59,6 +60,7 @@ pub use attach::{MountedUi, UiHandle};
 pub use element::{Element, Insets, Layer, Length, LiveHandle, Placement, Pointer};
 pub use published::PublishedUi;
 pub use runtime::{Capture, Effects, Mount, PluginUi, UiRuntime, ViewCx};
+pub use streamed::StreamedUi;
 
 #[cfg(test)]
 mod tests;

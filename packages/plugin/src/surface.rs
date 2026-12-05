@@ -518,6 +518,48 @@ pub fn presentation_event_kind(plugin_id: &str) -> String {
     format!("{plugin_id}{PRESENTATION_EVENT_SUFFIX}")
 }
 
+/// The event kind a plugin's presentation stream is published on.
+#[must_use]
+pub fn presentation_stream_kind(plugin_id: &str) -> String {
+    format!("{plugin_id}{PRESENTATION_EVENT_SUFFIX}-stream")
+}
+
+/// The event kind that asks a plugin to send its presentation stream's
+/// whole presentation again (a client joined, or missed a frame).
+#[must_use]
+pub fn presentation_resync_kind(plugin_id: &str) -> String {
+    format!("{}/resync", presentation_stream_kind(plugin_id))
+}
+
+/// One frame of a plugin's presentation stream: the whole presentation, or
+/// only what changed since the frame before it.
+///
+/// Frames are encoded with the service codec and delivered in order. A client
+/// applies `Changes` only on top of the frame with the previous `sequence` in
+/// the same `epoch`; otherwise it asks for a resync (on
+/// [`presentation_resync_kind`]) and waits for the next `Snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PresentationFrame {
+    /// New each time the publisher starts.
+    pub epoch: u64,
+    /// Counts frames within an epoch, from 1.
+    pub sequence: u64,
+    pub body: PresentationFrameBody,
+}
+
+/// What a [`PresentationFrame`] carries.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PresentationFrameBody {
+    /// The whole presentation: what a client starts from.
+    Snapshot(PublishedPresentation),
+    /// What changed: the layout requests when they changed, and the surfaces'
+    /// change set.
+    Changes {
+        layouts: Option<Vec<crate::layout::PluginLayoutRequest>>,
+        publication: PluginSurfacePublication,
+    },
+}
+
 /// A plugin's complete presentation, published as retained state.
 ///
 /// It is published on [`presentation_event_kind`] and forwarded to every
@@ -1920,6 +1962,54 @@ fn render_op_text_bytes(op: &RenderOp) -> usize {
 mod tests {
     use super::*;
     use crate::RenderStyle;
+
+    /// Stream frames cross the wire with the service codec, surfaces and their
+    /// selection metadata included.
+    #[test]
+    fn presentation_frames_round_trip_through_the_service_codec() {
+        let mut surface = PluginSurface::layout(
+            PluginSurfaceId::keyed("owner", "panel"),
+            1,
+            crate::layout::PluginLayoutId::new("owner", "panel"),
+            vec![RenderOp::text_run(0, 0, "hello", RenderStyle::new())],
+        );
+        surface.text_cursor = Some(PluginSurfaceTextCursor { x: 1, y: 0 });
+        let frames = [
+            PresentationFrame {
+                epoch: 7,
+                sequence: 1,
+                body: PresentationFrameBody::Snapshot(PublishedPresentation {
+                    revision: 1,
+                    layouts: Vec::new(),
+                    surfaces: vec![surface],
+                }),
+            },
+            PresentationFrame {
+                epoch: 7,
+                sequence: 2,
+                body: PresentationFrameBody::Changes {
+                    layouts: None,
+                    publication: PluginSurfacePublication::new(vec![PluginSurfaceChange::Patch(
+                        PluginSurfacePatch {
+                            local_id: "panel".to_owned(),
+                            text_cursor: Some(None),
+                            ..PluginSurfacePatch::default()
+                        },
+                    )]),
+                },
+            },
+        ];
+        for frame in frames {
+            let bytes = bmux_plugin_sdk::encode_service_message(&frame).unwrap();
+            let read: PresentationFrame = bmux_plugin_sdk::decode_service_message(&bytes).unwrap();
+            assert_eq!(read, frame);
+        }
+        assert_eq!(presentation_stream_kind("a.b"), "a.b/presentation-stream");
+        assert_eq!(
+            presentation_resync_kind("a.b"),
+            "a.b/presentation-stream/resync"
+        );
+    }
 
     #[test]
     fn metadata_distinguishes_unavailable_empty_and_validated_source_ranges() {

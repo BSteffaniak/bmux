@@ -1031,6 +1031,24 @@ impl EventBus {
         self.insert_channel(interface, channel)
     }
 
+    /// Register an ordered stream of opaque bytes (schema
+    /// [`bmux_plugin_sdk::EVENT_BYTES_SCHEMA`]): every publication is
+    /// delivered in order and never parsed, for frames that carry their own
+    /// encoding and sequence (a presentation stream).
+    ///
+    /// # Errors
+    /// The view's scope closed, or the host refused a remote registration.
+    pub fn register_bytes_channel(&self, interface: PluginEventKind) -> EventBusResult<()> {
+        if let Some(remote) = &self.remote {
+            return remote::register::<bmux_plugin_sdk::EventBytes>(remote, &interface, None);
+        }
+        let (channel, _) = Channel::broadcast::<bmux_plugin_sdk::EventBytes>(
+            DEFAULT_EVENT_BUS_CAPACITY,
+            Arc::from(bmux_plugin_sdk::EVENT_BYTES_SCHEMA),
+        );
+        self.insert_channel(interface, channel)
+    }
+
     /// Register a retained state channel of untyped JSON values, owned like
     /// any other registration through this view. Its value is JSON `null`
     /// until the first publication.

@@ -23,6 +23,7 @@ mod prompt_search;
 pub mod prompt_ui;
 pub mod provider;
 mod published_presentations;
+mod published_streams;
 pub mod reconnect;
 pub mod render;
 mod replay_log;

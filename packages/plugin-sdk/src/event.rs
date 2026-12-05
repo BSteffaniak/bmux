@@ -130,6 +130,11 @@ pub enum PluginEventDelivery {
     /// replayed synchronously to new subscribers. Corresponds to
     /// `@state events <type>;` in the BPDL schema.
     State,
+    /// An ordered stream of opaque bytes (service-codec frames): every
+    /// publication is delivered in order, never merged, and forwarded without
+    /// being parsed. Its frames carry their own sequence, so a subscriber that
+    /// misses one asks the publisher to start again (a presentation stream).
+    Stream,
 }
 
 /// A declaration that a plugin publishes events of a given kind, with
