@@ -193,11 +193,23 @@ impl DecorationRendererCache {
     }
 }
 
+/// Which of the renderer's work an extension object does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parts {
+    /// Everything, sampled by the host each frame.
+    All,
+    /// Everything but pane layers, which are published (see [`Parts::Layers`]).
+    Chrome,
+    /// Pane layers only: the source a layer publisher reads.
+    Layers,
+}
+
 /// Render extension that applies the decoration plugin's
 /// per-surface paint commands to the attach render stream.
 struct DecorationRenderExtension {
     name: String,
     cache: Arc<Mutex<DecorationRendererCache>>,
+    parts: Parts,
 }
 
 impl AttachRenderExtension for DecorationRenderExtension {
@@ -225,6 +237,9 @@ impl AttachRenderExtension for DecorationRenderExtension {
     }
 
     fn render_layer_revision(&self, surface_id: Uuid, layer: RenderExtensionLayer) -> Option<u64> {
+        if self.parts == Parts::Chrome {
+            return None;
+        }
         let cache = self.cache.lock().ok()?;
         cache.layer_revision(&surface_id, layer)
     }
@@ -236,6 +251,13 @@ impl AttachRenderExtension for DecorationRenderExtension {
         layer: RenderExtensionLayer,
         context: &RenderExtensionContext,
     ) -> Option<RenderLayerScene> {
+        // Pane layers of a chrome-only renderer are published instead; host
+        // overlays (help, prompt) are still framed here.
+        if self.parts == Parts::Chrome
+            && context.surface_role != bmux_plugin::RenderSurfaceRole::Overlay
+        {
+            return None;
+        }
         let Ok(cache) = self.cache.lock() else {
             return Some(RenderLayerScene::new(None, Vec::new()));
         };
@@ -1883,6 +1905,7 @@ fn create_renderer(
     DecorationRenderExtension {
         name: "bmux.decoration.renderer".to_string(),
         cache,
+        parts: Parts::All,
     }
 }
 
@@ -1891,6 +1914,35 @@ fn create_renderer(
 /// `visual_adapters`. Dropping the extension releases its cache and receiver;
 /// no background task or process-wide registration is installed.
 #[must_use]
+/// The decoration renderer split for the push path: `chrome` is registered as
+/// a render extension for everything but pane layers (surface chrome, content
+/// rects, input hooks, visual adapters, host overlay frames); `layers` answers
+/// pane layers only, for a layer publisher to publish as pane-attached
+/// surfaces. Both read one scene.
+pub struct DecorationRenderers {
+    pub chrome: Arc<dyn AttachRenderExtension>,
+    pub layers: Arc<dyn AttachRenderExtension>,
+}
+
+/// [`DecorationRenderers`] subscribed to the supplied retained scene bus.
+pub fn publishing_renderers_for_bus(
+    bus: &bmux_plugin::EventBus,
+    visual_adapters: Arc<bmux_plugin::VisualAdapterRegistry>,
+) -> DecorationRenderers {
+    let renderer = create_renderer(bus, visual_adapters);
+    DecorationRenderers {
+        layers: Arc::new(DecorationRenderExtension {
+            name: "bmux.decoration.layers".to_string(),
+            cache: renderer.cache.clone(),
+            parts: Parts::Layers,
+        }),
+        chrome: Arc::new(DecorationRenderExtension {
+            parts: Parts::Chrome,
+            ..renderer
+        }),
+    }
+}
+
 pub fn renderer_for_bus(
     bus: &bmux_plugin::EventBus,
     visual_adapters: Arc<bmux_plugin::VisualAdapterRegistry>,
@@ -2057,6 +2109,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache: cache.clone(),
+            parts: Parts::All,
         };
         (extension, cache)
     }
@@ -2200,6 +2253,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache,
+            parts: Parts::All,
         };
 
         assert_eq!(
@@ -2273,6 +2327,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache: cache.clone(),
+            parts: Parts::All,
         };
         (extension, cache)
     }
@@ -2618,6 +2673,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache: cache.clone(),
+            parts: Parts::All,
         };
 
         tx.send(Arc::new(SceneReplica::from_scene(updated)))
@@ -2943,6 +2999,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache,
+            parts: Parts::All,
         };
 
         let ops = ops_of(scene_items(
@@ -3150,6 +3207,7 @@ mod tests {
         let extension = DecorationRenderExtension {
             name: "test.decoration.renderer".to_string(),
             cache,
+            parts: Parts::All,
         };
 
         let items = scene_items(
