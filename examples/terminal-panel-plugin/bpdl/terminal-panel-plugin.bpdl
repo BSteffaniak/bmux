@@ -1,0 +1,36 @@
+// The terminal panel example runs a program in a terminal of its own and shows
+// it in a right-hand panel of the attach view, by embedding the terminal's
+// content in the presentation it publishes.
+plugin example.terminal_panel version 1;
+
+import pane = bmux.pane_runtime;
+
+capability PANEL_SHOW = example.terminal_panel.show;
+
+/// The panel, held by the plugin's server instance.
+@capability(PANEL_SHOW)
+@interface-version(1)
+interface terminal-panel {
+    /// Show the terminal `content` (its pane id) under `title`.
+    command show(title: string, content: uuid) -> bool;
+}
+
+/// Run `program` (default `top`) in a terminal of its own and show it in the
+/// panel. Terminals start on a user's request, so this is a command.
+command open(program: string?) title "Open a terminal panel";
+
+world panel {
+    provide terminal-panel;
+    // A terminal of its own: a program session, outside any layout.
+    require pane.pane-runtime-execution-v4;
+    require plugin bmux.pane_runtime ">=0.0.1-alpha.0";
+    // Retained state forwarded to every attach client, which draws it.
+    publish "example.terminal_panel/presentation" state forward;
+}
+
+// ── Component and CLI surface (generated manifest settings) ──
+
+component {
+    name "Terminal Panel Example";
+    roles backend;
+}

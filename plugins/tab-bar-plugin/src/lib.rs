@@ -1665,7 +1665,8 @@ mod tests {
             .cloned()
             .chain(surface.items.iter().filter_map(|item| match &item.item {
                 bmux_plugin::RenderLayerItem::Op(op) => Some(op.clone()),
-                bmux_plugin::RenderLayerItem::Graphic(_) => None,
+                bmux_plugin::RenderLayerItem::Graphic(_)
+                | bmux_plugin::RenderLayerItem::Embed(_) => None,
             }))
             .collect()
     }

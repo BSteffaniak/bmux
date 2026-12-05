@@ -254,6 +254,7 @@ fn item_bounds(item: &RenderLayerItem) -> ExtensionRect {
         }
         RenderLayerItem::Op(RenderOp::Cells(block)) => block.rect(),
         RenderLayerItem::Graphic(graphic) => graphic.cell_rect,
+        RenderLayerItem::Embed(embed) => embed.rect,
     }
 }
 

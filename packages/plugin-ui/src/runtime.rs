@@ -13,7 +13,7 @@ use bmux_plugin::surface::{
 use bmux_plugin::{
     AttachInput, AttachInputEndpoint, AttachInputEvent, AttachInputResult,
     AttachInputServiceInvocation, AttachKeyPhase, AttachPointerButton, AttachPointerInput,
-    AttachPointerPhase, ExtensionRect, RenderOp, RenderSceneItem, RenderSceneItemKey,
+    AttachPointerPhase, ExtensionRect, RenderLayerItem, RenderSceneItem, RenderSceneItemKey,
 };
 use bmux_presentation_scene::scene::{OverlayPlacement, Size};
 
@@ -242,7 +242,7 @@ impl Mount {
 #[derive(Clone, PartialEq)]
 struct Published {
     shape: Shape,
-    items: BTreeMap<String, RenderOp>,
+    items: BTreeMap<String, RenderLayerItem>,
     regions: Vec<PluginSurfaceRegion>,
     metadata: Option<PluginSurfaceMetadata>,
     text_cursor: Option<PluginSurfaceTextCursor>,
@@ -578,14 +578,10 @@ impl<A: PluginUi> UiRuntime<A> {
                     key,
                 )));
             }
-            for (key, op) in next {
-                if published.items.get(&key) != Some(&op) {
-                    published.items.insert(key.clone(), op.clone());
-                    changes.push(PluginSurfaceItemChange::Upsert(RenderSceneItem::op(
-                        RenderSceneItemKey::new(key),
-                        0,
-                        op,
-                    )));
+            for (key, item) in next {
+                if published.items.get(&key) != Some(&item) {
+                    published.items.insert(key.clone(), item.clone());
+                    changes.push(PluginSurfaceItemChange::Upsert(scene_item(&key, item)));
                 }
             }
         }
@@ -915,15 +911,12 @@ fn patch(id: &str, previous: &Published, next: &Published) -> Option<PluginSurfa
                 )));
         }
     }
-    for (key, op) in &next.items {
-        if previous.items.get(key) != Some(op) {
-            patch
-                .items
-                .push(PluginSurfaceItemChange::Upsert(RenderSceneItem::op(
-                    RenderSceneItemKey::new(key.clone()),
-                    0,
-                    op.clone(),
-                )));
+    for (key, item) in &next.items {
+        if previous.items.get(key) != Some(item) {
+            patch.items.push(PluginSurfaceItemChange::Upsert(scene_item(
+                key,
+                item.clone(),
+            )));
         }
     }
     if previous.regions != next.regions {
@@ -959,9 +952,7 @@ fn whole_surface(owner: &str, id: &str, surface: &Published) -> PluginSurface {
         items: surface
             .items
             .iter()
-            .map(|(key, op)| {
-                RenderSceneItem::op(RenderSceneItemKey::new(key.clone()), 0, op.clone())
-            })
+            .map(|(key, item)| scene_item(key, item.clone()))
             .collect(),
         metadata: surface.metadata.clone(),
         text_cursor: surface.text_cursor,
@@ -977,7 +968,15 @@ fn live_prefix(handle: &LiveHandle) -> String {
 }
 
 /// A live handle's items, placed where the view last put it.
-fn live_items(handle: &LiveHandle) -> Vec<(String, RenderOp)> {
+fn scene_item(key: &str, item: RenderLayerItem) -> RenderSceneItem {
+    RenderSceneItem {
+        key: RenderSceneItemKey::new(key),
+        z: 0,
+        item,
+    }
+}
+
+fn live_items(handle: &LiveHandle) -> Vec<(String, RenderLayerItem)> {
     let Ok(state) = handle.inner.lock() else {
         return Vec::new();
     };
@@ -990,7 +989,12 @@ fn live_items(handle: &LiveHandle) -> Vec<(String, RenderOp)> {
         .iter()
         .enumerate()
         .filter_map(|(index, op)| {
-            offset_clipped(op.clone(), area).map(|op| (format!("live:{}#{index}", state.key), op))
+            offset_clipped(op.clone(), area).map(|op| {
+                (
+                    format!("live:{}#{index}", state.key),
+                    RenderLayerItem::Op(op),
+                )
+            })
         })
         .collect()
 }

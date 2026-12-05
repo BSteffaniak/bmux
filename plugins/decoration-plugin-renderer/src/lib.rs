@@ -2047,7 +2047,8 @@ mod tests {
             input_hooks: Vec::new(),
             visual_adapters: vec![visual_request()],
         };
-        let (_tx, rx) = switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(scene)));
+        let (_tx, rx) =
+            switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(scene)));
         let cache = Arc::new(Mutex::new(DecorationRendererCache {
             visual_adapters: test_visual_adapters(),
             ..DecorationRendererCache::default()
@@ -2607,7 +2608,8 @@ mod tests {
             input_hooks: Vec::new(),
             visual_adapters: Vec::new(),
         };
-        let (tx, rx) = switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(initial)));
+        let (tx, rx) =
+            switchy_async::sync::watch::channel(Arc::new(SceneReplica::from_scene(initial)));
         let cache = Arc::new(Mutex::new(DecorationRendererCache::default()));
         {
             let mut guard = cache.lock().expect("cache lock");
@@ -3207,11 +3209,11 @@ mod tests {
         }));
         assert!(items.iter().all(|item| match item {
             RenderLayerItem::Graphic(graphic) => graphic.z_index == -1,
-            RenderLayerItem::Op(_) => true,
+            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => true,
         }));
         assert!(items.iter().any(|item| match item {
             RenderLayerItem::Graphic(graphic) => graphic.cell_rect.intersects(header_rect),
-            RenderLayerItem::Op(_) => false,
+            RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => false,
         }));
     }
 
@@ -3281,7 +3283,7 @@ mod tests {
                     assert_eq!(graphic.z_index, -1);
                     Some(graphic.cell_rect)
                 }
-                RenderLayerItem::Op(_) => None,
+                RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -3305,7 +3307,9 @@ mod tests {
                 bmux_plugin::RenderLayerItem::Graphic(graphic) => {
                     Some((item.key.clone(), graphic.cell_rect))
                 }
-                bmux_plugin::RenderLayerItem::Op(_) => None,
+                bmux_plugin::RenderLayerItem::Op(_) | bmux_plugin::RenderLayerItem::Embed(_) => {
+                    None
+                }
             })
             .collect()
     }
@@ -3530,7 +3534,7 @@ mod tests {
             .into_iter()
             .filter_map(|item| match item {
                 RenderLayerItem::Op(op) => Some(op),
-                RenderLayerItem::Graphic(_) => None,
+                RenderLayerItem::Graphic(_) | RenderLayerItem::Embed(_) => None,
             })
             .collect()
     }

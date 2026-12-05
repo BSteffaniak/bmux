@@ -55,5 +55,5 @@ publishes what changed.
 
 Modules: `codec` (the bmux service codec, typed-stable mode), `protocol` (the
 process plugin protocol), `ui` (elements, the streamed runtime, the event
-loop). Tests: `python3 -m unittest` here; `tests/fixtures` holds frames the
-Rust side decodes in its own tests.
+loop). Tests: `python3 -m unittest tests/test_frames.py` here; `tests/fixtures`
+holds frames the Rust side decodes in its own tests.

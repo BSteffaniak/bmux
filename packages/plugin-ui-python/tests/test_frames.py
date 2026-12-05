@@ -1,13 +1,15 @@
 """The frames the Python runtime publishes, checked against the fixtures the
 Rust side decodes (`packages/plugin/src/surface.rs`,
-`python_frames_decode_and_apply`). Run with ``python3 -m unittest`` from
-``packages/plugin-ui-python``; ``BMUX_UPDATE_FIXTURES=1`` rewrites them."""
+`python_frames_decode_and_apply`). Run with
+``python3 -m unittest tests/test_frames.py`` from ``packages/plugin-ui-python``;
+``BMUX_UPDATE_FIXTURES=1`` rewrites them."""
 
 import os
 import pathlib
 import unittest
+import uuid
 
-from bmux_ui import StreamedUi, Style, column, named, split, text
+from bmux_ui import StreamedUi, Style, column, embed, named, split, text
 from bmux_ui.codec import I32, U8, U16, Map, Some, Variant, decode, encode
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
@@ -22,6 +24,7 @@ class Counter:
             [
                 text(f" clicked {self.clicks} ", Style(fg=named("Green"), bold=True)),
                 text(" + ", Style(reverse=True), on_click="increment"),
+                embed(uuid.UUID(int=42), 20, 3),
             ]
         )
 

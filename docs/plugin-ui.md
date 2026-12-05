@@ -117,7 +117,8 @@ event: answer it with `snapshot()`. Process plugins run long with
 
 `packages/plugin-ui-python` (`bmux_ui`) brings the same model to plugins
 written in Python: `view()` and `update(msg)`, elements with `on_click`,
-`run(app, layout=split("right", 22))`, published as a presentation stream.
+`run(app, layout=split("right", 22))`, published as a presentation stream;
+`embed(content, width, height)` shows a terminal.
 `examples/process-plugin-python-ui` is a complete plugin.
 
 ## Elements and layout
@@ -129,6 +130,7 @@ written in Python: `view()` and `update(msg)`, elements with `on_click`,
 | `Element::row(children)`, `column`, `stack` | Children left to right, top to bottom, or over each other |
 | `Element::place(vec![(rect, child)])` | Children at fixed cells, for layouts computed elsewhere |
 | `Element::canvas(ops)` | Custom drawing with `RenderOp`s, in the element's own cells |
+| `Element::embed(content)` | A live terminal (a pane's content) in the element's cells (see Terminals) |
 | `Element::virtual_list(count, row_height, offset, build)` | A long list; only the rows in view are built |
 | `Element::lazy(key, &deps, build)` | A subtree rebuilt only when `deps` change |
 | `Element::live(&handle)` | Content a `LiveHandle` updates without running the view |
@@ -210,6 +212,32 @@ layout leaves; `Layer::cover(key, cols, rows)` covers the terminal (a backdrop
 that dismisses a menu on a click outside it). A layer is sized by its content
 unless you give it `.size(w, h)`. Its key is its surface's id. Input on a modal
 layer is always the UI's, used or not.
+
+## Terminals
+
+`Element::embed(content)` shows live terminal content in the element's cells:
+the grid of `content`, a pane's id. The host composes it as it composes panes,
+with its colors, cursor, wide characters and graphics, as output arrives; the
+UI publishes nothing for it, so a busy terminal costs what a pane costs.
+
+```rust
+Element::column(vec![
+    Element::text(" build", RenderStyle::new().reverse()),
+    Element::embed(self.build_pane).height(Length::Fill),
+])
+```
+
+- The content keeps its own size. A terminal the plugin runs itself is a
+  program session (`pane-runtime-execution-v4/new-program-session`, a terminal
+  outside any layout): start it at the size of the cells it is shown in, and
+  resize it (`pane-runtime-execution-v4/resize`) when they change
+  (`PluginUi::resized`).
+- Content the layout already shows is not shown again: its size belongs to
+  the layout.
+- An embed is opaque and takes no input yet: what lands on it reaches neither
+  the terminal nor the UI under it.
+
+`examples/terminal-panel-plugin` runs `top` in a panel this way.
 
 ## Editors and the terminal cursor
 

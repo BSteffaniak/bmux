@@ -92,11 +92,11 @@ use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
 pub use bmux_presentation_scene::paint::{
-    BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderExtensionLayer,
-    RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder, RenderNamedColor, RenderOp,
-    RenderOpBatchBuilder, RenderSceneItem, RenderSceneItemKey, RenderStyle, RenderTextSpan,
-    RenderUnderCell, TerminalGraphicFill, TerminalGraphicOverlay, TerminalRenderCapabilities,
-    TerminalRgba, border_outline_rects, clip_render_text_run_to_rect,
+    BorderGlyphs, ContentEmbed, ExtensionRect, RenderCell, RenderColor, RenderDamage,
+    RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder,
+    RenderNamedColor, RenderOp, RenderOpBatchBuilder, RenderSceneItem, RenderSceneItemKey,
+    RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicFill, TerminalGraphicOverlay,
+    TerminalRenderCapabilities, TerminalRgba, border_outline_rects, clip_render_text_run_to_rect,
     render_char_display_width_u16, render_single_display_cell_char, render_text_width_u16,
 };
 

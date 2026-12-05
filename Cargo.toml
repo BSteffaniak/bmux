@@ -9,6 +9,7 @@ members = [
     "examples/hello-plugin",
     "examples/io-probe-plugin",
     "examples/presentation-plugin",
+    "examples/terminal-panel-plugin",
     "examples/native-plugin",
     "examples/prompt-showcase",
     "examples/prompt-plugin-showcase",

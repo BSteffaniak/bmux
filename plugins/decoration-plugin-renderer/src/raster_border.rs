@@ -541,7 +541,9 @@ mod tests {
                         assert_eq!(graphic.z_index, -1);
                         (graphic.key, graphic.cell_rect)
                     }
-                    RenderLayerItem::Op(_) => panic!("semantic border should emit graphics only"),
+                    RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => {
+                        panic!("semantic border should emit graphics only")
+                    }
                 })
                 .collect::<Vec<_>>()
         };

@@ -790,6 +790,11 @@ pub enum PluginSurfacePublishError {
     GraphicsNeedPaneTarget {
         id: PluginSurfaceId,
     },
+    /// Embedded content on a surface attached to a pane: content is composed
+    /// beside panes, not inside one.
+    EmbedInPane {
+        id: PluginSurfaceId,
+    },
     /// A surface for an embedding host's box published where the attach client
     /// would place it.
     EmbeddedTargetOnScreen {
@@ -892,6 +897,11 @@ impl std::fmt::Display for PluginSurfacePublishError {
             Self::GraphicsNeedPaneTarget { id } => write!(
                 formatter,
                 "{} draws terminal graphics but is not attached to a pane",
+                id.local_id
+            ),
+            Self::EmbedInPane { id } => write!(
+                formatter,
+                "{} embeds content but is attached to a pane",
                 id.local_id
             ),
             Self::EmbeddedTargetOnScreen { id } => {
@@ -1698,7 +1708,8 @@ fn validate_surface_regions(surface: &PluginSurface) -> Result<(), PluginSurface
     Ok(())
 }
 
-/// Keyed items: bounded with the ops, keys unique, graphics only on panes.
+/// Keyed items: bounded with the ops, keys unique, graphics only on panes and
+/// embeds never on them.
 /// Returns the retained bytes they account for.
 fn validate_surface_items(
     surface: &PluginSurface,
@@ -1745,7 +1756,12 @@ fn validate_surface_items(
                     id: surface.id.clone(),
                 });
             }
-            crate::RenderLayerItem::Graphic(_) => {}
+            crate::RenderLayerItem::Embed(_) if pane => {
+                return Err(PluginSurfacePublishError::EmbedInPane {
+                    id: surface.id.clone(),
+                });
+            }
+            crate::RenderLayerItem::Graphic(_) | crate::RenderLayerItem::Embed(_) => {}
         }
     }
     Ok(bytes)
@@ -2006,6 +2022,12 @@ mod tests {
             crate::RenderLayerItem::Op(RenderOp::TextRun { text, .. }) if text == " clicked 1 "
         )));
         assert_eq!(surface.interactive_regions[0].local_id, "/1");
+        assert!(surface.items.iter().any(|item| matches!(
+            &item.item,
+            crate::RenderLayerItem::Embed(embed)
+                if embed.content == Uuid::from_u128(42)
+                    && embed.rect == ExtensionRect::new(0, 2, 20, 3)
+        )));
     }
 
     /// Stream frames cross the wire with the service codec, surfaces and their
@@ -2299,6 +2321,43 @@ mod tests {
                 },
             ),
             Ok(PluginSurfacePublishOutcome::Applied)
+        );
+    }
+
+    #[test]
+    fn content_is_embedded_beside_panes_not_in_them() {
+        let registry = PluginSurfaceRegistry::new(8);
+        let embed = crate::RenderSceneItem {
+            key: crate::RenderSceneItemKey::new("terminal"),
+            z: 0,
+            item: crate::RenderLayerItem::Embed(crate::ContentEmbed {
+                rect: ExtensionRect::new(0, 1, 10, 4),
+                content: Uuid::from_u128(9),
+            }),
+        };
+        let in_pane = PluginSurface::pane(
+            PluginSurfaceId::new("owner", "chrome", Uuid::from_u128(1)),
+            1,
+            Uuid::from_u128(5),
+            bmux_presentation_scene::scene::PaneDepth::OverContent,
+            vec![embed.clone()],
+        );
+        assert!(matches!(
+            registry.apply(
+                "owner",
+                PluginSurfacePublication::new(vec![PluginSurfaceChange::Upsert(in_pane)]),
+            ),
+            Err(PluginSurfacePublishError::EmbedInPane { .. })
+        ));
+        let mut panel = surface("owner", "panel", Uuid::from_u128(2));
+        panel.items.push(embed);
+        assert!(
+            registry
+                .apply(
+                    "owner",
+                    PluginSurfacePublication::new(vec![PluginSurfaceChange::Upsert(panel)]),
+                )
+                .is_ok()
         );
     }
 

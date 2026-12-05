@@ -106,7 +106,9 @@ registers the channel and publishes through its host services
 (`register_event_channel(kind, true)`, `publish_event(kind, json)`), and
 publishes again whenever its presentation changes.
 `examples/presentation-plugin`
-is a complete example. `bmux_plugin_ui::PublishedUi` produces this payload
+is a complete example; `examples/terminal-panel-plugin` also embeds a terminal
+it runs (an `Embed` item, composed by the host as a pane is).
+`bmux_plugin_ui::PublishedUi` produces this payload
 from a `PluginUi` and takes the input forwarded to it.
 
 - The server forwards any declared state kind it has no typed specialization

@@ -954,6 +954,9 @@ pub struct AttachViewState {
     pub retained_compositor: RetainedCompositor,
     /// IDs of owner-scoped plugin surfaces committed into the retained graph.
     pub retained_plugin_surface_ids: BTreeSet<Uuid>,
+    /// Live content plugin surfaces embed, where it shows: added to each layout
+    /// the server sends as content surfaces of the scene.
+    pub embeds: Vec<bmux_attach_pipeline::PlacedEmbed>,
     /// Each plugin surface as last lowered, kept while its published surface,
     /// placement and the viewport are unchanged: reconciling the root surfaces
     /// re-lowers only the ones that changed.
@@ -1496,6 +1499,7 @@ impl AttachViewState {
             last_attach_view_revision: None,
             retained_compositor: RetainedCompositor::new(),
             retained_plugin_surface_ids: BTreeSet::new(),
+            embeds: Vec::new(),
             plugin_lowering: std::sync::Mutex::default(),
             clicks: ClickCounter::default(),
             theme: bmux_presentation_scene::ThemeColors::default(),

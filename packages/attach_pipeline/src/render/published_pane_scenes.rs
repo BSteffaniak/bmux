@@ -14,9 +14,9 @@ use std::sync::{Arc, RwLock};
 
 use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegistry, PluginSurfaceTarget};
 use bmux_plugin::{
-    AttachRenderExtension, ExtensionRect, RenderExtensionContext, RenderExtensionLayer,
-    RenderLayerItem, RenderLayerScene, RenderOp, RenderSceneItem, RenderSceneItemKey,
-    RenderSurfaceRole,
+    AttachRenderExtension, ContentEmbed, ExtensionRect, RenderExtensionContext,
+    RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderOp, RenderSceneItem,
+    RenderSceneItemKey, RenderSurfaceRole,
 };
 use bmux_presentation_scene::scene::{CellBlock, PaneDepth, SceneCell, SceneSymbol};
 use switchy_uuid::Uuid;
@@ -256,6 +256,10 @@ impl AttachRenderExtension for PublishedPaneScenes {
                                 translate_rect(graphic.cell_rect, surface_rect.x, surface_rect.y);
                             RenderLayerItem::Graphic(graphic)
                         }
+                        RenderLayerItem::Embed(embed) => RenderLayerItem::Embed(ContentEmbed {
+                            rect: translate_rect(embed.rect, surface_rect.x, surface_rect.y),
+                            content: embed.content,
+                        }),
                     },
                 };
                 if let Some(item) = clip_item(translated, occluders) {

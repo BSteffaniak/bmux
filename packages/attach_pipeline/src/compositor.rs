@@ -359,6 +359,128 @@ pub fn resolve_plugin_surface_rects<S: std::borrow::Borrow<PluginSurface>>(
     resolved
 }
 
+/// Live content a plugin surface embeds ([`bmux_plugin::ContentEmbed`]), placed
+/// on the screen: shown by a scene surface of its own, stacked just above the
+/// surface that embeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlacedEmbed {
+    /// The scene surface showing the content: stable for one embedding
+    /// surface and item key, so moving an embed is not a new surface.
+    pub id: Uuid,
+    pub content: Uuid,
+    /// Absolute cells, clipped to the embedding surface and the viewport.
+    pub rect: DamageRect,
+    pub layer: i16,
+    pub z: i32,
+}
+
+/// Where the embeds of `surfaces` show, given each surface's resolved rect
+/// (from [`resolve_plugin_surface_rects`]). An embed outside its surface or
+/// the viewport shows nothing.
+#[must_use]
+pub fn place_embeds<S: std::borrow::Borrow<PluginSurface>>(
+    surfaces: &[S],
+    rects: &BTreeMap<usize, ExtensionRect>,
+    viewport: DamageRect,
+) -> Vec<PlacedEmbed> {
+    let mut placed = Vec::new();
+    for (index, surface) in surfaces.iter().map(std::borrow::Borrow::borrow).enumerate() {
+        let Some(host) = rects.get(&index).copied() else {
+            continue;
+        };
+        let host = DamageRect::new(host.x, host.y, host.w, host.h);
+        let Some(mut bounds) = intersect_rects(host, viewport) else {
+            continue;
+        };
+        if let Some(clip) = surface.clip_rect {
+            let clip = DamageRect::new(
+                host.x.saturating_add(clip.x),
+                host.y.saturating_add(clip.y),
+                clip.w,
+                clip.h,
+            );
+            let Some(clipped) = intersect_rects(bounds, clip) else {
+                continue;
+            };
+            bounds = clipped;
+        }
+        for item in &surface.items {
+            let bmux_plugin::RenderLayerItem::Embed(embed) = &item.item else {
+                continue;
+            };
+            let rect = DamageRect::new(
+                host.x.saturating_add(embed.rect.x),
+                host.y.saturating_add(embed.rect.y),
+                embed.rect.w,
+                embed.rect.h,
+            );
+            let Some(rect) = intersect_rects(rect, bounds) else {
+                continue;
+            };
+            placed.push(PlacedEmbed {
+                id: embed_surface_id(surface.id.retained_id, &item.key.0),
+                content: embed.content,
+                rect,
+                layer: surface.layer,
+                z: surface.z.saturating_add(1),
+            });
+        }
+    }
+    placed
+}
+
+/// A stable id for the scene surface showing one embed (FNV-1a of the item key
+/// mixed into the embedding surface's id).
+fn embed_surface_id(host: Uuid, key: &str) -> Uuid {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in key.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Uuid::from_u128(host.as_u128() ^ (u128::from(hash) << 64 | u128::from(hash.rotate_left(29))))
+}
+
+/// Show `embeds` in `scene` as content surfaces.
+///
+/// The host then composes them as it composes panes: their grids, damage,
+/// graphics and output. Content the scene already shows is not shown again
+/// (its size belongs to the layout), nor is the same content embedded twice.
+pub fn inject_embeds(scene: &mut AttachScene, embeds: &[PlacedEmbed]) {
+    let mut shown = scene
+        .surfaces
+        .iter()
+        .filter(|surface| surface.visible)
+        .filter_map(|surface| surface.pane_id)
+        .collect::<BTreeSet<_>>();
+    for embed in embeds {
+        if !shown.insert(embed.content) {
+            continue;
+        }
+        let rect = AttachRect {
+            x: embed.rect.x,
+            y: embed.rect.y,
+            w: embed.rect.w,
+            h: embed.rect.h,
+        };
+        scene
+            .surfaces
+            .push(bmux_attach_layout_protocol::AttachSurface {
+                id: embed.id,
+                kind: bmux_attach_layout_protocol::AttachSurfaceKind::Pane,
+                layer: AttachLayer::Pane,
+                z: embed.z,
+                rect,
+                content_rect: rect,
+                interactive_regions: Vec::new(),
+                opaque: true,
+                visible: true,
+                accepts_input: false,
+                cursor_owner: false,
+                pane_id: Some(embed.content),
+            });
+    }
+}
+
 /// [`retained_surfaces_from_plugin_surfaces`] with the area left after layout
 /// splits, which anchored overlays are placed in.
 #[must_use]
@@ -447,7 +569,10 @@ pub fn lower_plugin_surface(
         .iter()
         .filter_map(|item| match &item.item {
             bmux_plugin::RenderLayerItem::Op(op) => Some((item.z, &item.key, op)),
-            bmux_plugin::RenderLayerItem::Graphic(_) => None,
+            // Embedded content is composed beside the surface, not lowered into it.
+            bmux_plugin::RenderLayerItem::Graphic(_) | bmux_plugin::RenderLayerItem::Embed(_) => {
+                None
+            }
         })
         .collect::<Vec<_>>();
     keyed.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
@@ -541,7 +666,9 @@ fn interaction_overlays(
                 },
             })
             .collect::<Vec<_>>();
-        overlays.extend(bmux_presentation_scene::restyled_within(drawn, area, &rules));
+        overlays.extend(bmux_presentation_scene::restyled_within(
+            drawn, area, &rules,
+        ));
     }
     overlays
 }
@@ -4667,6 +4794,129 @@ mod tests {
             inside[0].interactive_regions,
             vec![DamageRect::new(2, 1, 2, 1)]
         );
+    }
+
+    fn embedding(
+        target: PluginSurfaceTarget,
+        clip: Option<ExtensionRect>,
+        embeds: &[(&str, ExtensionRect, Uuid)],
+    ) -> PluginSurface {
+        let mut surface = PluginSurface::layout(
+            PluginSurfaceId::new("test.embeds", "panel", Uuid::from_u128(5)),
+            1,
+            bmux_plugin::layout::PluginLayoutId::new("test.embeds", "panel"),
+            Vec::new(),
+        );
+        surface.target = target;
+        surface.clip_rect = clip;
+        surface.layer = 3;
+        surface.z = 7;
+        surface.items = embeds
+            .iter()
+            .map(|(key, rect, content)| bmux_plugin::RenderSceneItem {
+                key: bmux_plugin::RenderSceneItemKey::new(*key),
+                z: 0,
+                item: bmux_plugin::RenderLayerItem::Embed(bmux_plugin::ContentEmbed {
+                    rect: *rect,
+                    content: *content,
+                }),
+            })
+            .collect();
+        surface
+    }
+
+    #[test]
+    fn embeds_are_placed_in_their_surface_above_it_and_clipped_to_it() {
+        let content = Uuid::from_u128(9);
+        let other = Uuid::from_u128(10);
+        let viewport = DamageRect::new(0, 0, 80, 24);
+        let surface = embedding(
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 2, 20, 10)),
+            Some(ExtensionRect::new(0, 0, 20, 8)),
+            &[
+                ("inside", ExtensionRect::new(1, 1, 10, 4), content),
+                ("overflowing", ExtensionRect::new(15, 6, 10, 10), other),
+                ("outside", ExtensionRect::new(0, 9, 4, 1), other),
+            ],
+        );
+        let rects = resolve_plugin_surface_rects(
+            std::slice::from_ref(&surface),
+            &BTreeMap::new(),
+            ExtensionRect::new(0, 0, 80, 24),
+            viewport,
+        );
+        let placed = place_embeds(std::slice::from_ref(&surface), &rects, viewport);
+        assert_eq!(placed.len(), 2, "{placed:?}");
+        assert_eq!(placed[0].rect, DamageRect::new(61, 3, 10, 4));
+        assert_eq!(placed[0].content, content);
+        assert_eq!(
+            (placed[0].layer, placed[0].z),
+            (3, 8),
+            "just above the surface"
+        );
+        // Clipped by the surface's clip rect (8 rows) and the surface's width.
+        assert_eq!(placed[1].rect, DamageRect::new(75, 8, 5, 2));
+        assert_ne!(placed[0].id, placed[1].id);
+        // Ids follow the surface and key, not the rect.
+        let mut moved = surface;
+        if let bmux_plugin::RenderLayerItem::Embed(embed) = &mut moved.items[0].item {
+            embed.rect.x = 3;
+        }
+        let again = place_embeds(&[moved], &rects, viewport);
+        assert_eq!(again[0].id, placed[0].id);
+        assert_eq!(again[0].rect.x, 63);
+    }
+
+    #[test]
+    fn injected_embeds_are_content_surfaces_once_per_content() {
+        let shown = Uuid::from_u128(1);
+        let content = Uuid::from_u128(2);
+        let rect = AttachRect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 24,
+        };
+        let mut scene = AttachScene {
+            session_id: Uuid::from_u128(3),
+            focus: AttachFocusTarget::None,
+            surfaces: vec![AttachSurface {
+                id: Uuid::from_u128(4),
+                kind: AttachSurfaceKind::Pane,
+                layer: AttachLayer::Pane,
+                z: 0,
+                rect,
+                content_rect: rect,
+                interactive_regions: Vec::new(),
+                opaque: true,
+                visible: true,
+                accepts_input: true,
+                cursor_owner: true,
+                pane_id: Some(shown),
+            }],
+        };
+        let placed = |id: u128, content: Uuid| PlacedEmbed {
+            id: Uuid::from_u128(id),
+            content,
+            rect: DamageRect::new(50, 1, 10, 5),
+            layer: 0,
+            z: 1,
+        };
+        inject_embeds(
+            &mut scene,
+            &[placed(10, shown), placed(11, content), placed(12, content)],
+        );
+        assert_eq!(
+            scene.surfaces.len(),
+            2,
+            "shown content and repeats are skipped"
+        );
+        let embedded = &scene.surfaces[1];
+        assert_eq!(embedded.id, Uuid::from_u128(11));
+        assert_eq!(embedded.pane_id, Some(content));
+        assert_eq!((embedded.rect.x, embedded.rect.w), (50, 10));
+        assert_eq!(embedded.content_rect, embedded.rect);
+        assert!(embedded.opaque && !embedded.accepts_input && !embedded.cursor_owner);
     }
 
     #[test]

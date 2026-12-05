@@ -806,6 +806,21 @@ impl RenderSceneItemKey {
 pub enum RenderLayerItem {
     Op(RenderOp),
     Graphic(TerminalGraphicOverlay),
+    /// Live terminal content the host composes in place (see [`ContentEmbed`]).
+    Embed(ContentEmbed),
+}
+
+/// Live terminal content the host shows inside a surface, at `rect`.
+///
+/// It is the grid of the content stream `content` (a pane's), with its cursor
+/// and graphics. The host composes it as it composes panes; the producer only
+/// places it. The content keeps its own size: whoever owns it sizes it to
+/// `rect` (a layout-free terminal is resized by its owner), and an embed of
+/// content the layout already shows is not drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ContentEmbed {
+    pub rect: ExtensionRect,
+    pub content: switchy_uuid::Uuid,
 }
 
 /// Retained declarative scene item for renderer-owned diffing: a keyed, z-ordered
@@ -974,6 +989,7 @@ impl RenderLayerItem {
         match self {
             Self::Op(op) => op.painted_rects(),
             Self::Graphic(graphic) => vec![graphic.cell_rect],
+            Self::Embed(embed) => vec![embed.rect],
         }
     }
 }

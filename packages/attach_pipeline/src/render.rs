@@ -279,6 +279,8 @@ fn queue_render_items_for_frame_with_cleanup(
     for item in items {
         match item {
             RenderLayerItem::Op(op) => pending_ops.push(op.clone()),
+            // Pane-attached scenes never embed content (rejected on publish).
+            RenderLayerItem::Embed(_) => {}
             RenderLayerItem::Graphic(graphic) => {
                 wrote |= flush_render_item_ops(canvas, surface_rect, damage, &mut pending_ops)?;
                 let instance_key = terminal_graphic_instance_key(pane_id, surface_id, graphic.key);
@@ -483,7 +485,9 @@ fn active_terminal_graphic_keys(
                     graphic.key,
                 ))
             }
-            RenderLayerItem::Graphic(_) | RenderLayerItem::Op(_) => None,
+            RenderLayerItem::Graphic(_) | RenderLayerItem::Op(_) | RenderLayerItem::Embed(_) => {
+                None
+            }
         })
         .collect()
 }
@@ -3241,6 +3245,8 @@ fn queue_before_content_render_items(
     for item in items {
         match item {
             RenderLayerItem::Op(op) => ops.push(op.clone()),
+            // Pane-attached scenes never embed content (rejected on publish).
+            RenderLayerItem::Embed(_) => {}
             RenderLayerItem::Graphic(graphic) => {
                 let instance_key = terminal_graphic_instance_key(pane_id, surface_id, graphic.key);
                 if shown

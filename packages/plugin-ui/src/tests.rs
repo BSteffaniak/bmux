@@ -754,3 +754,64 @@ fn a_streamed_ui_sends_a_snapshot_then_only_what_changed() {
             if text == " logs" && style.fg == Some(RenderColor::Token(ThemeToken::Accent))
     )));
 }
+
+/// A panel showing a terminal under a title.
+struct Terminal {
+    content: switchy_uuid::Uuid,
+    rows: u16,
+}
+
+impl PluginUi for Terminal {
+    type Msg = ();
+
+    fn view(&self, cx: &ViewCx) -> Element<()> {
+        Element::column(vec![
+            Element::text(" logs", RenderStyle::new()),
+            Element::embed(self.content).height(Length::Cells(self.rows)),
+        ])
+        .width(Length::Cells(cx.width))
+    }
+
+    fn update(&mut self, (): (), _fx: &mut Effects) {
+        self.rows -= 1;
+    }
+}
+
+#[test]
+fn an_embed_publishes_where_it_is_laid_out_and_moves_by_patch() {
+    let content = switchy_uuid::Uuid::from_u128(42);
+    let mut ui = UiRuntime::new(
+        Terminal { content, rows: 4 },
+        Mount::new(
+            OWNER,
+            "terminal",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 20, 6)),
+        ),
+    );
+    let registry = PluginSurfaceRegistry::new(4);
+    registry.apply(OWNER, ui.resize(20, 6)).unwrap();
+    let embeds = || {
+        registry.surface_arcs()[0]
+            .items
+            .iter()
+            .filter_map(|item| match &item.item {
+                bmux_plugin::RenderLayerItem::Embed(embed) => Some(*embed),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        embeds(),
+        [bmux_plugin::ContentEmbed {
+            rect: ExtensionRect::new(0, 1, 20, 4),
+            content,
+        }]
+    );
+    let publication = ui.send(());
+    let [PluginSurfaceChange::Patch(patch)] = &publication.changes[..] else {
+        panic!("a patch: {publication:?}");
+    };
+    assert_eq!(patch.items.len(), 1, "only the embed changed: {patch:?}");
+    registry.apply(OWNER, publication).unwrap();
+    assert_eq!(embeds()[0].rect, ExtensionRect::new(0, 1, 20, 3));
+}

@@ -5420,6 +5420,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_example_terminal_panel_plugin"
+version = "0.0.1-alpha.4"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_example_watcher_plugin"
 version = "0.0.1-alpha.4"
 dependencies = [
@@ -6016,6 +6030,7 @@ dependencies = [
  "bmux_presentation_scene",
  "bmux_tui",
  "serde_json",
+ "switchy_uuid",
 ]
 
 [[package]]
@@ -6087,6 +6102,7 @@ version = "0.0.1-alpha.4"
 dependencies = [
  "bmux_cell_geometry",
  "serde",
+ "switchy_uuid",
 ]
 
 [[package]]

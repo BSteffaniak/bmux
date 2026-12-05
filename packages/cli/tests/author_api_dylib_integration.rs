@@ -534,3 +534,51 @@ fn a_dylib_plugin_presentation_reaches_streaming_clients() {
     );
     assert_eq!(published.surfaces[0].ops.len(), 2);
 }
+
+/// A dylib plugin's command runs a terminal of its own (a program session) and
+/// publishes a presentation embedding the terminal's content, sized as the
+/// terminal is.
+#[test]
+fn a_dylib_plugin_embeds_a_terminal_it_runs() {
+    let panel = build_cdylib("terminal-panel-plugin");
+    let sandbox_plugin = [("example.terminal_panel", panel.as_path())];
+    let mut sandbox = Sandbox::new(&sandbox_plugin);
+    sandbox.start();
+    let open = sandbox.run(&[
+        "plugin",
+        "run",
+        "example.terminal_panel",
+        "open",
+        "--program",
+        "cat",
+    ]);
+    support::assert_success(&open, "open the panel");
+    let stdout = String::from_utf8_lossy(&open.stdout);
+    let pane = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("showing cat ("))
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|id| id.parse::<switchy_uuid::Uuid>().ok())
+        .unwrap_or_else(|| panic!("the terminal's pane id: {stdout}\n{}", sandbox.evidence()));
+    let published = sandbox.published_presentation("example.terminal_panel");
+    let embed = published.surfaces[0]
+        .items
+        .iter()
+        .find_map(|item| match &item.item {
+            bmux_plugin::RenderLayerItem::Embed(embed) => Some(*embed),
+            _ => None,
+        })
+        .expect("the panel embeds the terminal");
+    assert_eq!(embed.content, pane);
+    assert_eq!(embed.rect, bmux_plugin::ExtensionRect::new(0, 1, 48, 16));
+    let surfaces = bmux_plugin::surface::PluginSurfaceRegistry::new(8);
+    surfaces
+        .publish(
+            "example.terminal_panel",
+            bmux_plugin::surface::PluginSurfaceSnapshot {
+                revision: published.revision,
+                surfaces: published.surfaces,
+            },
+        )
+        .expect("a valid presentation");
+}

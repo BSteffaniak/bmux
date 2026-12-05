@@ -335,6 +335,11 @@ impl PublishedDecoration {
                                 graphic.cell_rect.y -= rect.y;
                                 RenderLayerItem::Graphic(graphic)
                             }
+                            RenderLayerItem::Embed(mut embed) => {
+                                embed.rect.x -= rect.x;
+                                embed.rect.y -= rect.y;
+                                RenderLayerItem::Embed(embed)
+                            }
                         };
                         item
                     })

@@ -3722,6 +3722,8 @@ async fn notify_extensions_of_layout(
         .scene
         .surfaces
         .iter()
+        // Embedded content belongs to the surface that embeds it: no pane chrome.
+        .filter(|surface| !view.embeds.iter().any(|embed| embed.id == surface.id))
         .map(|surface| AttachSurfaceSummary {
             surface_id: surface.id,
             pane_id: surface.pane_id,
@@ -7842,6 +7844,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             );
         }
 
+        // Content plugin surfaces embed joins the layout the server sends, so a
+        // change of it refreshes the layout.
+        if view_state.dirty.retained_surfaces_need_reconcile {
+            let geometry = terminal.geometry();
+            let embeds = placed_embeds(
+                &view_state,
+                DamageRect::new(0, 0, geometry.cols, geometry.rows),
+            );
+            if embeds != view_state.embeds {
+                view_state.embeds = embeds;
+                view_state
+                    .dirty
+                    .mark_layout_refresh(AttachDirtySource::SceneChanged);
+            }
+        }
         // A suspended attachment has no target to lay out.
         let dirty_layout_frame = !view_state.input_suspended
             && (view_state.dirty.layout_needs_refresh || view_state.cached_layout_state.is_none());
@@ -7881,12 +7898,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 frame_needs_render = true;
             }
             let previous_layout = view_state.cached_layout_state.clone();
-            let Some(layout_state) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::LayoutRefresh,
+            let Some(mut layout_state) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::LayoutRefresh,
                 client.attach_layout(view_state.attached_id).await
             ) else {
                 // The layout is fetched again on the next refresh.
                 break 'layout_refresh;
             };
+            let geometry = terminal.geometry();
+            view_state.embeds = placed_embeds(
+                &view_state,
+                DamageRect::new(0, 0, geometry.cols, geometry.rows),
+            );
+            bmux_attach_pipeline::inject_embeds(&mut layout_state.scene, &view_state.embeds);
             if view_state.cached_layout_state.as_ref() != Some(&layout_state) {
                 frame_needs_render = true;
                 match previous_layout.as_ref() {
@@ -8149,7 +8172,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let read_requested = pane_output_pending || view_state.scrollback_replay_pending;
             view_state.scrollback_replay_pending = false;
             let pane_ids = output_batch_pane_ids(&layout_state.scene, &view_state);
-            let active_pane_ids = attach_layout_pane_id_set(&layout_state);
+            // The session's panes, and content of another session the scene
+            // shows (embedded by a plugin).
+            let mut active_pane_ids = attach_layout_pane_id_set(&layout_state);
+            active_pane_ids.extend(visible_scene_pane_ids(&layout_state.scene));
             view_state
                 .pane_buffers
                 .retain(|pane_id, _| active_pane_ids.contains(pane_id));
@@ -12462,7 +12488,46 @@ fn retained_plugin_repaints_for_frame(
             }
         }
     }
-    repaints.into_values().collect()
+    // Content embedded above a surface is painted with the panes, before the
+    // plugin surfaces: a surface under it repaints only around it.
+    repaints
+        .into_values()
+        .filter_map(|(surface, mut repaint)| {
+            for embed in view_state
+                .embeds
+                .iter()
+                .filter(|embed| (embed.layer, embed.z) > (surface.layer, surface.z))
+            {
+                repaint.damage = repaint
+                    .damage
+                    .iter()
+                    .flat_map(|rect| damage_rect_difference(*rect, embed.rect))
+                    .collect();
+            }
+            (!repaint.damage.is_empty()).then_some((surface, repaint))
+        })
+        .collect()
+}
+
+/// The parts of `rect` outside `hole`.
+fn damage_rect_difference(rect: DamageRect, hole: DamageRect) -> Vec<DamageRect> {
+    let x = rect.x.max(hole.x);
+    let y = rect.y.max(hole.y);
+    let right = rect.right().min(hole.right());
+    let bottom = rect.bottom().min(hole.bottom());
+    if x >= right || y >= bottom {
+        return vec![rect];
+    }
+    let cut = DamageRect::new(x, y, right - x, bottom - y);
+    [
+        DamageRect::new(rect.x, rect.y, rect.w, cut.y - rect.y),
+        DamageRect::new(rect.x, cut.bottom(), rect.w, rect.bottom() - cut.bottom()),
+        DamageRect::new(rect.x, cut.y, cut.x - rect.x, cut.h),
+        DamageRect::new(cut.right(), cut.y, rect.right() - cut.right(), cut.h),
+    ]
+    .into_iter()
+    .filter(|part| part.w > 0 && part.h > 0)
+    .collect()
 }
 
 fn render_damage_from_retained_damage_rects(rects: &[DamageRect]) -> RenderDamage {
@@ -12714,6 +12779,42 @@ impl RetainedFramePlan {
     }
 }
 
+/// Where the content plugin surfaces embed shows in `viewport`.
+fn placed_embeds(
+    view_state: &AttachViewState,
+    viewport: DamageRect,
+) -> Vec<bmux_attach_pipeline::PlacedEmbed> {
+    let surfaces = view_state.presentation_surfaces.surface_arcs();
+    let embeds = surfaces.iter().any(|surface| {
+        surface
+            .items
+            .iter()
+            .any(|item| matches!(item.item, bmux_plugin::RenderLayerItem::Embed(_)))
+    });
+    if !embeds {
+        return Vec::new();
+    }
+    let Ok(plugin_layout) = resolve_plugin_layout(
+        ExtensionRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
+        (1, 1),
+        &view_state.presentation_layouts.requests(),
+    ) else {
+        return Vec::new();
+    };
+    let allocations = plugin_layout
+        .allocations
+        .into_iter()
+        .map(|allocation| (allocation.id, allocation.rect))
+        .collect::<BTreeMap<_, _>>();
+    let rects = bmux_attach_pipeline::resolve_plugin_surface_rects(
+        &surfaces,
+        &allocations,
+        plugin_layout.remaining,
+        viewport,
+    );
+    bmux_attach_pipeline::place_embeds(&surfaces, &rects, viewport)
+}
+
 fn retained_plugin_surfaces(
     view_state: &AttachViewState,
     viewport: DamageRect,
@@ -12889,6 +12990,28 @@ fn replace_retained_surfaces(
 }
 
 #[allow(clippy::too_many_arguments)] // Retained planning bridges frame damage, UI surfaces, and compositor state.
+/// The scene's surfaces, retained; embedded content stacks just above the
+/// surface that embeds it.
+fn retained_scene_surfaces(
+    view_state: &AttachViewState,
+    layout_state: &AttachLayoutState,
+) -> Vec<Arc<RetainedSurface>> {
+    retained_surfaces_from_attach_scene(&layout_state.scene)
+        .into_iter()
+        .map(|mut surface| {
+            if let Some(embed) = view_state
+                .embeds
+                .iter()
+                .find(|embed| embed.id == surface.id)
+            {
+                surface.layer = embed.layer;
+                surface.z = embed.z;
+            }
+            Arc::new(surface)
+        })
+        .collect()
+}
+
 fn build_retained_frame_plan(
     view_state: &mut AttachViewState,
     layout_state: &AttachLayoutState,
@@ -12918,10 +13041,7 @@ fn build_retained_frame_plan(
     }
     let explicit_ui_damage =
         retained_damage_from_absolute_rects(explicit_ui_damage_rects, viewport, damage_policy);
-    let mut retained_surfaces = retained_surfaces_from_attach_scene(&layout_state.scene)
-        .into_iter()
-        .map(Arc::new)
-        .collect::<Vec<_>>();
+    let mut retained_surfaces = retained_scene_surfaces(view_state, layout_state);
     if view_state.dirty.retained_surfaces_need_reconcile {
         let plugin_surfaces = retained_plugin_surfaces(view_state, viewport);
         view_state.retained_plugin_surface_ids =
@@ -15441,13 +15561,37 @@ async fn hydrate_attach_state_from_snapshot_mode(
     view_state: &mut AttachViewState,
     mode: SnapshotHydrationMode,
 ) -> std::result::Result<(), ClientError> {
-    let hydrated = hydrate_attach_state_from_snapshot_once(client, view_state, mode).await;
+    let hydrated = match hydrate_attach_state_from_snapshot_once(client, view_state, mode).await {
+        Ok(()) => hydrate_embedded_content(client, view_state).await,
+        failed => failed,
+    };
     if hydrated.is_ok() {
         view_state.link.note_round_trip();
     } else {
         view_state.link.request_resync();
     }
     hydrated
+}
+
+/// Show the content plugin surfaces embed in the layout a snapshot brought,
+/// hydrating content the snapshot did not hold (another session's panes).
+async fn hydrate_embedded_content(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+) -> std::result::Result<(), ClientError> {
+    if view_state.embeds.is_empty() {
+        return Ok(());
+    }
+    let Some(mut layout) = view_state.cached_layout_state.clone() else {
+        return Ok(());
+    };
+    bmux_attach_pipeline::inject_embeds(&mut layout.scene, &view_state.embeds);
+    let missing = visible_scene_pane_ids(&layout.scene)
+        .into_iter()
+        .filter(|pane_id| !view_state.pane_buffers.contains_key(pane_id))
+        .collect::<Vec<_>>();
+    view_state.cached_layout_state = Some(layout.clone());
+    hydrate_attach_revealed_panes_from_snapshot(client, view_state, &layout, &missing).await
 }
 
 #[allow(clippy::too_many_lines)] // Snapshot hydration intentionally keeps related state transitions in one ordered flow.
@@ -21971,6 +22115,146 @@ mod tests {
             .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
         render_observed_test_frame(&mut state, &layout);
         assert_eq!(*seen.lock().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_plugin_surface_shows_embedded_content_beside_its_own() {
+        use bmux_plugin::surface::{PluginSurface, PluginSurfaceSnapshot, PluginSurfaceTarget};
+        let session = Uuid::new_v4();
+        let pane = Uuid::new_v4();
+        let embedded = Uuid::new_v4();
+        let mut state = AttachViewState::with_private_presentation(AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, pane, session);
+        layout.scene.surfaces[0].rect.w = 60;
+        layout.scene.surfaces[0].content_rect.w = 60;
+        state.presentation_extensions = Arc::new(bmux_plugin::RenderExtensionRegistry::new());
+        let (publisher, observer) = super::super::observer::attach_observer_channel();
+        state.set_observer(publisher);
+        let mut panel = embedding_panel("panel", embedded);
+        panel.target = PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 0, 20, 24));
+        let surfaces = state.presentation_surfaces.clone();
+        let owner = surfaces.publisher("test.panel");
+        owner
+            .publish(PluginSurfaceSnapshot {
+                revision: 1,
+                surfaces: vec![panel.clone()],
+            })
+            .unwrap();
+        // What the attach loop does when surfaces change: place the embeds and
+        // show them in the layout, whose content is hydrated.
+        state.embeds = placed_embeds(&state, DamageRect::new(0, 0, 80, 24));
+        assert_eq!(state.embeds.len(), 1);
+        assert_eq!(state.embeds[0].rect, DamageRect::new(60, 2, 20, 5));
+        bmux_attach_pipeline::inject_embeds(&mut layout.scene, &state.embeds);
+        assert_eq!(
+            visible_scene_pane_ids(&layout.scene).len(),
+            2,
+            "the embedded content's output is fetched"
+        );
+        state
+            .pane_buffers
+            .insert(embedded, PaneRenderBuffer::default());
+        resize_attach_grids_for_scene_with_size(&mut state.pane_buffers, &layout.scene, 80, 24);
+        bmux_attach_pipeline::render::append_pane_output(
+            state.pane_buffers.get_mut(&embedded).unwrap(),
+            b"embedded-text",
+        );
+        state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+        state.dirty.mark_full_frame(AttachDirtySource::SceneChanged);
+        render_observed_test_frame(&mut state, &layout);
+        let row = |observer: &super::super::observer::AttachObserver, y: usize| {
+            let frame = observer.latest().unwrap();
+            frame.prepared.buffer().cells()[y * 80 + 60..y * 80 + 80]
+                .iter()
+                .map(|cell| cell.symbol.to_string())
+                .collect::<String>()
+        };
+        assert!(
+            row(&observer, 0).starts_with("panel"),
+            "{:?}",
+            row(&observer, 0)
+        );
+        assert!(
+            row(&observer, 2).starts_with("embedded-text"),
+            "the content shows inside the panel: {:?}",
+            row(&observer, 2)
+        );
+        // The panel repainting leaves the content it embeds alone.
+        owner
+            .publish(PluginSurfaceSnapshot {
+                revision: 2,
+                surfaces: vec![PluginSurface {
+                    revision: 2,
+                    target: panel.target.clone(),
+                    ..panel_with_label(&panel, "PANEL")
+                }],
+            })
+            .unwrap();
+        state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+        render_observed_test_frame(&mut state, &layout);
+        assert!(
+            row(&observer, 0).starts_with("PANEL"),
+            "{:?}",
+            row(&observer, 0)
+        );
+        assert!(
+            row(&observer, 2).starts_with("embedded-text"),
+            "{:?}",
+            row(&observer, 2)
+        );
+        // Content already in the layout is not embedded a second time.
+        let mut shown = layout.scene.clone();
+        let placed = bmux_attach_pipeline::PlacedEmbed {
+            content: pane,
+            ..state.embeds[0]
+        };
+        bmux_attach_pipeline::inject_embeds(&mut shown, &[placed]);
+        assert_eq!(shown.surfaces.len(), layout.scene.surfaces.len());
+    }
+
+    fn embedding_panel(label: &str, embedded: Uuid) -> bmux_plugin::surface::PluginSurface {
+        use bmux_plugin::surface::{PluginSurface, PluginSurfaceId};
+        PluginSurface {
+            items: vec![
+                bmux_plugin::RenderSceneItem::text("label", 0, 0, 0, label, RenderStyle::new()),
+                bmux_plugin::RenderSceneItem {
+                    key: bmux_plugin::RenderSceneItemKey::new("terminal"),
+                    z: 0,
+                    item: bmux_plugin::RenderLayerItem::Embed(bmux_plugin::ContentEmbed {
+                        rect: ExtensionRect::new(0, 2, 20, 5),
+                        content: embedded,
+                    }),
+                },
+            ],
+            opaque: true,
+            ..PluginSurface::layout(
+                PluginSurfaceId::new("test.panel", "panel", Uuid::from_u128(77)),
+                1,
+                bmux_plugin::layout::PluginLayoutId::new("test.panel", "panel"),
+                vec![RenderOp::ClearRect {
+                    rect: ExtensionRect::new(0, 0, 20, 24),
+                    style: RenderStyle::new(),
+                }],
+            )
+        }
+    }
+
+    fn panel_with_label(
+        surface: &bmux_plugin::surface::PluginSurface,
+        label: &str,
+    ) -> bmux_plugin::surface::PluginSurface {
+        let mut surface = surface.clone();
+        surface.items[0] =
+            bmux_plugin::RenderSceneItem::text("label", 0, 0, 0, label, RenderStyle::new());
+        surface
     }
 
     #[test]

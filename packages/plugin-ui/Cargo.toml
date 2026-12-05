@@ -15,6 +15,7 @@ bmux_plugin             = { workspace = true, features = ["tui"] }
 bmux_plugin_sdk         = { workspace = true }
 bmux_presentation_scene = { workspace = true }
 bmux_tui                = { workspace = true }
+switchy_uuid            = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

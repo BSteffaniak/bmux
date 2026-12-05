@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use bmux_plugin::surface::{PluginSurfaceCursor, PluginSurfaceRegion, PluginSurfaceRegionStates};
 use bmux_plugin::{
-    AttachPointerButton, AttachPointerPhase, ExtensionRect, RenderOp, RenderStyle, RenderTextSpan,
+    AttachPointerButton, AttachPointerPhase, ContentEmbed, ExtensionRect, RenderLayerItem,
+    RenderOp, RenderStyle, RenderTextSpan,
 };
 use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
 use bmux_presentation_scene::{StateStyle, clip_render_text_run_to_rect, render_text_width_u16};
@@ -321,6 +322,8 @@ enum Kind<Msg> {
     Column(Vec<Element<Msg>>),
     Stack(Vec<Element<Msg>>),
     Canvas(Vec<RenderOp>),
+    /// Live content the host composes in the element's cells.
+    Embed(switchy_uuid::Uuid),
     Lazy {
         deps: u64,
         build: Box<dyn FnOnce() -> Element<Msg> + Send>,
@@ -418,6 +421,19 @@ impl<Msg> Element<Msg> {
     #[must_use]
     pub fn canvas(ops: Vec<RenderOp>) -> Self {
         Self::of(Kind::Canvas(ops))
+    }
+
+    /// Live terminal content shown in the element's cells.
+    ///
+    /// It is the grid of `content` (a pane, or a terminal the plugin runs),
+    /// composed by the host as it composes panes, so it costs what a pane
+    /// costs and keeps its cursor, colors and graphics. It takes the space it
+    /// is given (give it a size); the content keeps its own size, so whoever
+    /// runs it sizes it to the element. Content the layout already shows is
+    /// not shown again.
+    #[must_use]
+    pub fn embed(content: switchy_uuid::Uuid) -> Self {
+        Self::of(Kind::Embed(content))
     }
 
     /// A subtree rebuilt only when `deps` change: while they are the same, the
@@ -738,7 +754,7 @@ pub struct Painted<Msg> {
     /// Ops in paint order, each with the key path of the element that painted
     /// it. The runtime orders their published keys the same way, since the
     /// host paints a surface's items in key order.
-    pub items: Vec<(String, RenderOp)>,
+    pub items: Vec<(String, RenderLayerItem)>,
     pub regions: Vec<PluginSurfaceRegion>,
     pub handlers: BTreeMap<String, Handlers<Msg>>,
     /// Text by selection id, with the area it is shown in.
@@ -864,6 +880,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
+            | Kind::Embed(_)
             | Kind::Live(_)
             | Kind::Virtual { .. } => {}
         }
@@ -876,7 +893,9 @@ impl<Msg: Clone> Element<Msg> {
 
     fn natural(&self, cache: &LazyCache<Msg>, path: &str) -> (u16, u16) {
         let content = match &self.kind {
-            Kind::Empty | Kind::Canvas(_) | Kind::Live(_) | Kind::Layer { .. } => (0, 0),
+            Kind::Empty | Kind::Canvas(_) | Kind::Embed(_) | Kind::Live(_) | Kind::Layer { .. } => {
+                (0, 0)
+            }
             Kind::Virtual {
                 count, row_height, ..
             } => (
@@ -956,8 +975,10 @@ impl<Msg: Clone> Element<Msg> {
             return;
         }
         if let Some(style) = self.background {
-            out.items
-                .push((format!("{path}#bg"), RenderOp::ClearRect { rect, style }));
+            out.items.push((
+                format!("{path}#bg"),
+                RenderLayerItem::Op(RenderOp::ClearRect { rect, style }),
+            ));
         }
         if let Some(interaction) = self.interaction {
             paint_interaction(interaction, rect, path, out);
@@ -978,10 +999,18 @@ impl<Msg: Clone> Element<Msg> {
         match self.kind {
             Kind::Empty => {}
             Kind::Text(spans) => paint_text(&spans, inner, path, out),
+            Kind::Embed(content) => out.items.push((
+                format!("{path}#embed"),
+                RenderLayerItem::Embed(ContentEmbed {
+                    rect: inner,
+                    content,
+                }),
+            )),
             Kind::Canvas(ops) => {
                 for (index, op) in ops.into_iter().enumerate() {
                     if let Some(op) = offset_clipped(op, inner) {
-                        out.items.push((format!("{path}#{index}"), op));
+                        out.items
+                            .push((format!("{path}#{index}"), RenderLayerItem::Op(op)));
                     }
                 }
             }
@@ -1151,6 +1180,7 @@ impl<Msg: Clone> Element<Msg> {
             Kind::Empty
             | Kind::Text(_)
             | Kind::Canvas(_)
+            | Kind::Embed(_)
             | Kind::Live(_)
             | Kind::Lazy { .. }
             | Kind::Virtual { .. } => return,
@@ -1263,7 +1293,7 @@ fn paint_text<Msg>(
             shown.push_str(&text);
             out.items.push((
                 format!("{path}#{index}"),
-                RenderOp::text_run(x, rect.y, text, span.style),
+                RenderLayerItem::Op(RenderOp::text_run(x, rect.y, text, span.style)),
             ));
         }
         column = column.saturating_add(render_text_width_u16(&span.text));

@@ -36,16 +36,17 @@ use std::collections::BTreeMap;
 use switchy_uuid::Uuid;
 
 pub use compositor::{
-    RetainedCompositor, RetainedDamage, RetainedFocusState, RetainedInputDispatch,
+    PlacedEmbed, RetainedCompositor, RetainedDamage, RetainedFocusState, RetainedInputDispatch,
     RetainedInputEvent, RetainedInputQueue, RetainedInteractiveRegion, RetainedKeyboardEvent,
     RetainedOpacity, RetainedPointerButton, RetainedPointerEvent, RetainedPointerPhase,
     RetainedPointerRouter, RetainedRepaintSurface, RetainedSurface, RetainedSurfaceBuilder,
     RetainedSurfaceHit, RetainedSurfacePayload, SurfaceInteraction,
-    frame_damage_from_retained_repaint_plan, lower_plugin_surface, merge_retained_damages,
-    resolve_plugin_surface_rects, retained_damage_from_absolute_rects,
-    retained_frame_damage_from_frame_damage, retained_layer_order,
-    retained_repaint_plan_from_frame_damage, retained_surfaces_from_attach_scene,
-    retained_surfaces_from_plugin_surfaces, retained_surfaces_from_plugin_surfaces_within,
+    frame_damage_from_retained_repaint_plan, inject_embeds, lower_plugin_surface,
+    merge_retained_damages, place_embeds, resolve_plugin_surface_rects,
+    retained_damage_from_absolute_rects, retained_frame_damage_from_frame_damage,
+    retained_layer_order, retained_repaint_plan_from_frame_damage,
+    retained_surfaces_from_attach_scene, retained_surfaces_from_plugin_surfaces,
+    retained_surfaces_from_plugin_surfaces_within,
 };
 pub use mouse::{
     Button as AttachMouseButton, Event as AttachMouseEvent, EventKind as AttachMouseEventKind,

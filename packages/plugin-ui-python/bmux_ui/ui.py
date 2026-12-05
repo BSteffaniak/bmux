@@ -87,6 +87,8 @@ class Element:
     on_click: Any = None
     key: str | None = None
     width: int | None = None
+    height: int | None = None
+    content: uuid.UUID | None = None
 
 
 def text(content: str, style: Style | None = None, *, on_click: Any = None, key: str | None = None) -> Element:
@@ -108,6 +110,14 @@ def spacer(width: int) -> Element:
     return Element("text", " " * width)
 
 
+def embed(content: uuid.UUID | str, width: int, height: int, *, key: str | None = None) -> Element:
+    """Live terminal content (a pane's, by its id) shown in `width` x
+    `height` cells: the host composes it as it composes panes. The content
+    keeps its own size, so whoever runs it sizes it to the element."""
+    content = content if isinstance(content, uuid.UUID) else uuid.UUID(content)
+    return Element("embed", key=key, width=width, height=height, content=content)
+
+
 def text_width(value: str) -> int:
     return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in value)
 
@@ -115,6 +125,8 @@ def text_width(value: str) -> int:
 def _size(element: Element) -> tuple[int, int]:
     if element.kind == "text":
         return text_width(element.content), 1
+    if element.kind == "embed":
+        return element.width or 0, element.height or 0
     sizes = [_size(child) for child in element.children]
     if element.kind == "row":
         return sum(w for w, _ in sizes), max((h for _, h in sizes), default=0)
@@ -123,9 +135,9 @@ def _size(element: Element) -> tuple[int, int]:
 
 @dataclass
 class Painted:
-    """Ops keyed by element path (in paint order) and clickable regions."""
+    """Items keyed by element path (in paint order) and clickable regions."""
 
-    ops: list[tuple[str, dict]] = field(default_factory=list)
+    items: list[tuple[str, Variant]] = field(default_factory=list)
     regions: list[tuple[str, tuple[int, int, int, int], Any]] = field(default_factory=list)
 
 
@@ -133,22 +145,24 @@ def _paint(element: Element, x: int, y: int, width: int, path: str, out: Painted
     w, h = _size(element)
     if element.on_click is not None:
         out.regions.append((path, (x, y, max(width, w), h), element.on_click))
+    if element.kind == "embed":
+        rect = {"x": U16(x), "y": U16(y), "w": U16(w), "h": U16(h)}
+        out.items.append(
+            (f"{path}#embed", Variant("Embed", {"rect": rect, "content": Uuid(element.content.bytes)}))
+        )
+        return
     if element.kind == "text":
         if element.content:
-            out.ops.append(
-                (
-                    f"{path}#0",
-                    Variant(
-                        "TextRun",
-                        fields={
-                            "x": U16(x),
-                            "y": U16(y),
-                            "text": element.content,
-                            "style": element.style.encoded(),
-                        },
-                    ),
-                )
+            run = Variant(
+                "TextRun",
+                fields={
+                    "x": U16(x),
+                    "y": U16(y),
+                    "text": element.content,
+                    "style": element.style.encoded(),
+                },
             )
+            out.items.append((f"{path}#0", Variant("Op", run)))
         return
     offset = 0
     for index, child in enumerate(element.children):
@@ -223,9 +237,9 @@ class StreamedUi:
             f"{order:06}{key}": {
                 "key": f"{order:06}{key}",
                 "z": I16(0),
-                "item": Variant("Op", op),
+                "item": item,
             }
-            for order, (key, op) in enumerate(painted.ops)
+            for order, (key, item) in enumerate(painted.items)
         }
         self.handlers = {path or "/": msg for path, _, msg in painted.regions}
         regions = [
