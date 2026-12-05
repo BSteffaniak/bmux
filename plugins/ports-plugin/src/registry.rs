@@ -136,6 +136,19 @@ impl Registry {
         Ok(inner.endpoints[name].clone())
     }
 
+    /// Every port named by hand, by name.
+    pub fn exposed(&self) -> Vec<crate::store::Entry> {
+        self.read()
+            .exposed
+            .iter()
+            .map(|(name, exposed)| crate::store::Entry {
+                name: name.clone(),
+                address: exposed.address,
+                sharing: exposed.sharing,
+            })
+            .collect()
+    }
+
     /// Forget a name given by hand.
     ///
     /// # Errors

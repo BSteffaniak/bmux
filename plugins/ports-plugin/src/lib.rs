@@ -25,7 +25,8 @@
 //! port = 1355      # its port on 127.0.0.1 and ::1
 //! ```
 //!
-//! Names given with `expose` last until `unexpose` or until the server stops.
+//! Names given with `expose` last until `unexpose`, across server restarts
+//! (see [`store`]).
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -51,6 +52,7 @@ mod cli;
 mod gateway;
 mod registry;
 mod scan;
+mod store;
 
 use bmux_connections_plugin_api::forward_targets::{
     DeviceRole as WireRole, ForwardDevice, ForwardRefusal, ForwardTarget,
@@ -117,9 +119,25 @@ pub struct PortsPlugin {
     gateway_port: RwLock<Option<u16>>,
     /// The server instance's scanner, for lookups on demand.
     scanner: RwLock<Option<Arc<scan::Scanner>>>,
+    /// Where the server instance keeps names given with `expose`.
+    store: RwLock<Option<store::Store>>,
 }
 
 impl PortsPlugin {
+    /// Save the names given by hand, when this is the server's instance.
+    fn save_exposed(&self) {
+        let store = self
+            .store
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(store) = store
+            && let Err(error) = store.save(&self.registry.exposed())
+        {
+            switchy_log::warn!(error = %error, "ports.store.save_failed");
+        }
+    }
+
     /// An endpoint as the contract describes it.
     fn wire(&self, endpoint: &Endpoint) -> ports_types::Endpoint {
         let port = self.gateway.get().address.map(|address| address.port());
@@ -193,6 +211,22 @@ impl Plugin for PortsPlugin {
                 return Ok(());
             }
             let settings = Settings::load(cx.settings())?;
+            let store = store::Store::new(std::path::Path::new(
+                &cx.lifecycle().native.connection.state_dir,
+            ));
+            for entry in store.load() {
+                if self
+                    .registry
+                    .expose(&entry.name, entry.address, entry.sharing)
+                    .is_err()
+                {
+                    switchy_log::warn!(name = %entry.name, "ports.store.duplicate_entry");
+                }
+            }
+            *self
+                .store
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(store);
             let scanner = Arc::new(scan::Scanner::new(
                 cx.service::<pane_runtime_state::v1::Client>()?,
                 Arc::clone(&self.registry),
@@ -290,12 +324,14 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
                 });
             }
             let sharing = sharing.map_or_else(Sharing::default, model_sharing);
-            self.registry
+            let endpoint = self
+                .registry
                 .expose(&name, SocketAddr::from(([127, 0, 0, 1], port)), sharing)
-                .map(|endpoint| self.wire(&endpoint))
                 .map_err(|_| ports_types::PortsError::NameTaken {
                     name: name.to_string(),
-                })
+                })?;
+            self.save_exposed();
+            Ok(self.wire(&endpoint))
         })();
         std::future::ready(Ok(result))
     }
@@ -309,6 +345,9 @@ impl ports_commands::v1::PortsCommands for PortsPlugin {
             .ok()
             .and_then(|label| self.registry.unexpose(&label).ok())
             .ok_or(ports_types::PortsError::NotFound { name });
+        if result.is_ok() {
+            self.save_exposed();
+        }
         std::future::ready(Ok(result))
     }
 }

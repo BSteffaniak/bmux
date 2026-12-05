@@ -56,3 +56,6 @@ fail-on-warnings = [
     "bmux_ports_model/fail-on-warnings",
     "bmux_ports_plugin_api/fail-on-warnings",
 ]
+
+[dev-dependencies]
+switchy_fs = { workspace = true, features = ["std"] }
