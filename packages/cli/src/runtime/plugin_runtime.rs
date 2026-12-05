@@ -1615,6 +1615,7 @@ pub(super) fn managed_companion_caller(
 }
 
 /// Host inventory visible to a plugin during lifecycle dispatch.
+#[derive(Clone)]
 struct PluginLifecycleAvailability {
     services: Vec<RegisteredService>,
     capabilities: Vec<String>,
@@ -2237,63 +2238,148 @@ pub(super) async fn deactivate_loaded_plugins(
         .map(|plugin| plugin.declaration.id.as_str().to_string())
         .collect::<Vec<_>>();
     let registered_plugins = registered_plugin_infos_from_loaded(loaded_plugins);
-    // Stop every producer while all service providers are still alive.
-    for plugin in loaded_plugins {
-        plugin.cancel_background_tasks()?;
+    let availability = PluginLifecycleAvailability {
+        services: available_services,
+        capabilities: available_capabilities,
+        enabled_plugins,
+        search_roots: plugin_search_roots,
+        registered_plugins,
+    };
+    let plugins = loaded_plugins
+        .iter()
+        .map(|plugin| LoadedPluginTeardown {
+            plugin,
+            config,
+            paths,
+            availability: &availability,
+            connection_info: &connection_info,
+        })
+        .collect::<Vec<_>>();
+    tear_down_plugins(&plugins, &|step| {
+        if let Err(error) = host_states.shutdown_progress().advance(step) {
+            switchy_log::warn!(%error, "shutdown progress publication failed");
+        }
+    })
+    .await
+}
+
+/// One plugin's part in server shutdown, as [`tear_down_plugins`] drives it.
+trait PluginTeardown: Sync {
+    fn plugin_id(&self) -> &str;
+    /// Stop the plugin's producers (background tasks, retained calls).
+    fn cancel(&self) -> bmux_plugin_sdk::Result<()>;
+    /// Wait for the plugin's background work to settle.
+    fn drain(&self) -> impl std::future::Future<Output = bmux_plugin_sdk::Result<()>> + Send;
+    /// Whether the plugin was activated, so must be deactivated.
+    fn deactivates(&self) -> bool;
+    fn deactivate(&self) -> impl std::future::Future<Output = Result<()>> + Send;
+}
+
+/// Tear every plugin down: cancel all producers while every provider is
+/// still alive, drain them together, then deactivate in reverse load order.
+///
+/// One plugin's failure is that plugin's: it is reported, and every other
+/// plugin is still drained and deactivated. A plugin whose background work
+/// did not drain is not deactivated (its activation stays retained and the
+/// runtime's bound reports it). All failures are returned together at the
+/// end.
+async fn tear_down_plugins<P: PluginTeardown>(
+    plugins: &[P],
+    progress: &(impl Fn(&str) + Sync),
+) -> Result<()> {
+    let mut failures = Vec::new();
+    for plugin in plugins {
+        if let Err(error) = plugin.cancel() {
+            failures.push(format!(
+                "'{}' background cancellation failed: {error}",
+                plugin.plugin_id()
+            ));
+        }
     }
-    let drains = loaded_plugins.iter().map(|plugin| async move {
-        switchy_log::info!(plugin_id = plugin.declaration.id.as_str(), "shutdown background drain started");
-        let result = plugin.drain_background_tasks().await;
-        if let Err(error) = host_states.shutdown_progress().advance("plugin background scope drained") { switchy_log::warn!(%error, "shutdown progress publication failed"); }
-        switchy_log::info!(plugin_id = plugin.declaration.id.as_str(), error = ?result.as_ref().err(), "shutdown background drain completed");
+    let drains = plugins.iter().map(|plugin| async move {
+        switchy_log::info!(plugin_id = plugin.plugin_id(), "shutdown background drain started");
+        let result = plugin.drain().await;
+        progress("plugin background scope drained");
+        switchy_log::info!(plugin_id = plugin.plugin_id(), error = ?result.as_ref().err(), "shutdown background drain completed");
         result
     });
-    let mut failures = Vec::new();
-    for result in switchy_async::future::join_all(drains).await {
+    let mut undrained = std::collections::BTreeSet::new();
+    for (index, result) in switchy_async::future::join_all(drains)
+        .await
+        .into_iter()
+        .enumerate()
+    {
         if let Err(error) = result {
-            failures.push(error.to_string());
+            failures.push(format!(
+                "'{}' background cleanup failed: {error}",
+                plugins[index].plugin_id()
+            ));
+            undrained.insert(index);
+        }
+    }
+    for (index, plugin) in plugins.iter().enumerate().rev() {
+        if undrained.contains(&index) || !plugin.deactivates() {
+            continue;
+        }
+        match plugin.deactivate().await {
+            Ok(()) => progress("plugin deactivated"),
+            Err(error) => failures.push(format!("{error:#}")),
         }
     }
     bmux_error::ensure!(
         failures.is_empty(),
-        "background cleanup failed: {}",
+        "plugin teardown failed: {}",
         failures.join("; ")
     );
-    for plugin in loaded_plugins.iter().rev() {
-        if !plugin.declaration.lifecycle.activate_on_startup {
-            continue;
-        }
+    Ok(())
+}
 
-        let context = plugin_lifecycle_context(
-            config,
-            paths,
-            &plugin.declaration,
-            PluginLifecycleAvailability {
-                services: available_services.clone(),
-                capabilities: available_capabilities.clone(),
-                enabled_plugins: enabled_plugins.clone(),
-                search_roots: plugin_search_roots.clone(),
-                registered_plugins: registered_plugins.clone(),
-            },
-        );
-        plugin.drain_background_tasks().await?;
-        let _host_kernel_connection_guard = enter_host_kernel_connection(connection_info.clone());
-        let deactivate_result = plugin.deactivate_async(&context).await;
-        let _ = deactivate_result.with_context(|| {
-            format!(
-                "failed deactivating plugin '{}'",
-                plugin.declaration.id.as_str()
-            )
-        })?;
-        if let Err(error) = host_states
-            .shutdown_progress()
-            .advance("plugin deactivated")
-        {
-            switchy_log::warn!(%error, "shutdown progress publication failed");
-        }
+/// A loaded plugin with what its deactivation context needs.
+struct LoadedPluginTeardown<'a> {
+    plugin: &'a ProductionPlugin,
+    config: &'a BmuxConfig,
+    paths: &'a ConfigPaths,
+    availability: &'a PluginLifecycleAvailability,
+    connection_info: &'a HostConnectionInfo,
+}
+
+impl PluginTeardown for LoadedPluginTeardown<'_> {
+    fn plugin_id(&self) -> &str {
+        self.plugin.declaration.id.as_str()
     }
 
-    Ok(())
+    fn cancel(&self) -> bmux_plugin_sdk::Result<()> {
+        self.plugin.cancel_background_tasks()
+    }
+
+    async fn drain(&self) -> bmux_plugin_sdk::Result<()> {
+        self.plugin.drain_background_tasks().await
+    }
+
+    fn deactivates(&self) -> bool {
+        self.plugin.declaration.lifecycle.activate_on_startup
+    }
+
+    async fn deactivate(&self) -> Result<()> {
+        let context = plugin_lifecycle_context(
+            self.config,
+            self.paths,
+            &self.plugin.declaration,
+            self.availability.clone(),
+        );
+        let failed = || format!("failed deactivating plugin '{}'", self.plugin_id());
+        self.plugin
+            .drain_background_tasks()
+            .await
+            .with_context(failed)?;
+        let _host_kernel_connection_guard =
+            enter_host_kernel_connection(self.connection_info.clone());
+        self.plugin
+            .deactivate_async(&context)
+            .await
+            .with_context(failed)?;
+        Ok(())
+    }
 }
 
 pub(super) fn dispatch_loaded_plugin_event(
@@ -5236,6 +5322,129 @@ allow_hyphen_values=true
                 .and_then(serde_json::Value::as_str),
             Some("bmux")
         );
+    }
+
+    /// A teardown fake: which steps ran, and which step fails.
+    struct FakeTeardown {
+        id: &'static str,
+        fail: Option<&'static str>,
+        log: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl FakeTeardown {
+        fn step(&self, step: &str) -> bool {
+            self.log.lock().unwrap().push(format!("{} {step}", self.id));
+            self.fail == Some(step)
+        }
+    }
+
+    impl PluginTeardown for FakeTeardown {
+        fn plugin_id(&self) -> &str {
+            self.id
+        }
+
+        fn cancel(&self) -> bmux_plugin_sdk::Result<()> {
+            if self.step("cancel") {
+                return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: "scope is closed or no longer retained".into(),
+                });
+            }
+            Ok(())
+        }
+
+        fn drain(&self) -> impl std::future::Future<Output = bmux_plugin_sdk::Result<()>> + Send {
+            std::future::ready(if self.step("drain") {
+                Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: "drain refused".into(),
+                })
+            } else {
+                Ok(())
+            })
+        }
+
+        fn deactivates(&self) -> bool {
+            true
+        }
+
+        fn deactivate(&self) -> impl std::future::Future<Output = Result<()>> + Send {
+            std::future::ready(if self.step("deactivate") {
+                Err(bmux_error::err!("failed deactivating plugin '{}'", self.id))
+            } else {
+                Ok(())
+            })
+        }
+    }
+
+    /// One plugin's failed cancellation (the shutdown race that closed a
+    /// finished call scope) used to stop the whole teardown: no plugin was
+    /// drained or deactivated, so every activation stayed retained until the
+    /// runtime's bound abandoned them. Now that plugin's failure is reported
+    /// with every other failure, and every other plugin still drains and
+    /// deactivates; a plugin whose drain failed is not deactivated.
+    #[switchy_async::test]
+    async fn one_plugins_teardown_failure_leaves_the_others_torn_down() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plugin = |id, fail| FakeTeardown {
+            id,
+            fail,
+            log: log.clone(),
+        };
+        let plugins = [
+            plugin("first", None),
+            plugin("cancel-fails", Some("cancel")),
+            plugin("drain-fails", Some("drain")),
+            plugin("last", None),
+        ];
+        let deactivated = std::sync::Mutex::new(0);
+        let error = tear_down_plugins(&plugins, &|step| {
+            if step == "plugin deactivated" {
+                *deactivated.lock().unwrap() += 1;
+            }
+        })
+        .await
+        .expect_err("the failures are reported");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("'cancel-fails' background cancellation failed: "),
+            "{message}"
+        );
+        assert!(message.contains("scope is closed"), "{message}");
+        assert!(
+            message.contains("'drain-fails' background cleanup failed"),
+            "{message}"
+        );
+
+        let log = log.lock().unwrap().clone();
+        for id in ["first", "cancel-fails", "drain-fails", "last"] {
+            assert!(
+                log.contains(&format!("{id} drain")),
+                "{id} drained: {log:?}"
+            );
+        }
+        for id in ["last", "cancel-fails", "first"] {
+            assert!(
+                log.contains(&format!("{id} deactivate")),
+                "{id} deactivated: {log:?}"
+            );
+        }
+        assert!(
+            !log.contains(&"drain-fails deactivate".to_string()),
+            "{log:?}"
+        );
+        // Reverse load order.
+        let order: Vec<_> = log
+            .iter()
+            .filter(|step| step.ends_with(" deactivate"))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "last deactivate",
+                "cancel-fails deactivate",
+                "first deactivate"
+            ]
+        );
+        assert_eq!(*deactivated.lock().unwrap(), 3);
     }
 
     #[test]
