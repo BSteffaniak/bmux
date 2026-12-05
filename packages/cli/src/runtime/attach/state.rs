@@ -2,6 +2,14 @@
 /// layout and surface registries.
 const PRESENTATION_OWNER_CONTRIBUTIONS: usize = 64;
 
+/// A render extension's pane layers on the push path: what publishes them and
+/// what paints them.
+pub struct DecorationLayers {
+    pub publisher: bmux_attach_pipeline::render::published_layers::LayerPublisher,
+    pub scenes:
+        std::sync::Arc<bmux_attach_pipeline::render::published_pane_scenes::PublishedPaneScenes>,
+}
+
 use crate::input::RuntimeAction;
 use bmux_appearance::RuntimeAppearance;
 use bmux_attach_layout_protocol::{
@@ -866,6 +874,11 @@ pub struct AttachViewState {
     pub(super) pane_scenes: Option<
         std::sync::Arc<bmux_attach_pipeline::render::published_pane_scenes::PublishedPaneScenes>,
     >,
+    /// The pane decoration, published each frame as pane-attached surfaces of
+    /// its own registry and painted through them.
+    pub(super) decoration_layers: Option<DecorationLayers>,
+    /// The client's own overlays (help, prompt), published as a runtime view.
+    pub(super) host_overlays: super::host_overlays::HostOverlays,
     pub presentation_layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     pub presentation_allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
     pub presentation_surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
@@ -1443,6 +1456,8 @@ impl AttachViewState {
                 bmux_plugin::RenderExtensionRegistry::new(),
             ),
             pane_scenes: None,
+            decoration_layers: None,
+            host_overlays: super::host_overlays::HostOverlays::default(),
             presentation_layouts: std::sync::Arc::new(
                 bmux_plugin::layout::PluginLayoutRegistry::new(PRESENTATION_OWNER_CONTRIBUTIONS),
             ),

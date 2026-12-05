@@ -998,6 +998,12 @@ impl AttachPromptState {
         })
     }
 
+    /// Whether extension chrome frames the prompt, which sizes it: set before
+    /// its surface is asked for, so every use of the surface sees one size.
+    pub const fn set_extension_chrome(&mut self, extension_chrome: bool) {
+        self.extension_chrome = extension_chrome;
+    }
+
     pub fn attach_prompt_overlay_render(
         &mut self,
         geometry: TerminalGeometry,

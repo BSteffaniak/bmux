@@ -4541,10 +4541,30 @@ fn install_bundled_render_extensions(view_state: &mut AttachViewState) {
     #[cfg(feature = "bundled-visual-adapters")]
     bmux_visual_adapters_plugin_renderer::register_into(&adapters);
     #[cfg(feature = "bundled-plugin-decoration")]
-    registry.register(bmux_decoration_plugin_renderer::renderer_for_bus(
-        &view_state.presentation_events,
-        adapters,
-    ));
+    {
+        // Two surfaces per pane: a registry of its own, sized for many panes.
+        const DECORATION_LAYER_SURFACES: usize = 4_096;
+        let renderers = bmux_decoration_plugin_renderer::publishing_renderers_for_bus(
+            &view_state.presentation_events,
+            adapters,
+        );
+        registry.register(renderers.chrome);
+        let surfaces = std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(
+            DECORATION_LAYER_SURFACES,
+        ));
+        view_state.decoration_layers = Some(super::state::DecorationLayers {
+            publisher: bmux_attach_pipeline::render::published_layers::LayerPublisher::new(
+                renderers.layers,
+                surfaces.clone(),
+                "bmux.decoration",
+            ),
+            scenes: std::sync::Arc::new(
+                bmux_attach_pipeline::render::published_pane_scenes::PublishedPaneScenes::new(
+                    surfaces,
+                ),
+            ),
+        });
+    }
     #[cfg(not(feature = "bundled-plugin-decoration"))]
     drop(adapters);
     view_state.presentation_extensions = registry;
@@ -12330,6 +12350,15 @@ fn paint_help_overlay(
     }
 }
 
+const fn attach_surface_extension_rect(surface: &AttachSurface) -> ExtensionRect {
+    ExtensionRect::new(
+        surface.rect.x,
+        surface.rect.y,
+        surface.rect.w,
+        surface.rect.h,
+    )
+}
+
 const fn attach_surface_damage_rect(surface: &AttachSurface) -> DamageRect {
     DamageRect::new(
         surface.rect.x,
@@ -12350,28 +12379,6 @@ fn retained_surface_from_attach_surface(
         .opacity(opacity)
         .render_ops(ops)
         .build()
-}
-
-fn retained_help_overlay_surface(
-    surface: &AttachSurface,
-    lines: &[String],
-    scroll: usize,
-    appearance: &RuntimeAppearance,
-) -> RetainedSurface {
-    retained_surface_from_attach_surface(
-        surface,
-        RetainedOpacity::Opaque,
-        help_overlay_render_ops(surface, lines, scroll, appearance),
-    )
-}
-
-/// Retained surface for the tab context menu overlay.
-fn retained_prompt_overlay_surface(render: &AttachPromptOverlayRender) -> RetainedSurface {
-    retained_surface_from_attach_surface(
-        &render.surface,
-        RetainedOpacity::Opaque,
-        render.ops.clone(),
-    )
 }
 
 fn retained_damage_overlay_surface(
@@ -12756,9 +12763,7 @@ impl RenderFramePlan {
 }
 
 struct RetainedFramePlan {
-    help_surface: Option<RetainedSurface>,
     prompt_overlay_render: Option<AttachPromptOverlayRender>,
-    prompt_surface: Option<RetainedSurface>,
     scene_repaint: bool,
     damage: RetainedDamagePlan,
     repaint_plan: Vec<RetainedRepaintSurface>,
@@ -12769,13 +12774,6 @@ struct RetainedFramePlan {
 impl RetainedFramePlan {
     const fn graph_damaged(&self) -> bool {
         self.damage.graph_damaged()
-    }
-
-    fn repaint_by_id(&self) -> BTreeMap<Uuid, &RetainedRepaintSurface> {
-        self.repaint_plan
-            .iter()
-            .map(|surface| (surface.surface_id, surface))
-            .collect()
     }
 }
 
@@ -13016,29 +13014,24 @@ fn build_retained_frame_plan(
     view_state: &mut AttachViewState,
     layout_state: &AttachLayoutState,
     frame_damage: &mut bmux_attach_pipeline::FrameDamage,
-    help_surface: Option<RetainedSurface>,
+    overlay_rects: &[DamageRect],
     prompt_overlay_render: Option<AttachPromptOverlayRender>,
     viewport: DamageRect,
     damage_policy: DamageCoalescingPolicy,
 ) -> RetainedFramePlan {
-    let prompt_surface = prompt_overlay_render
-        .as_ref()
-        .map(retained_prompt_overlay_surface);
     let frame_retained_damage = retained_frame_damage_from_frame_damage(
         &layout_state.scene,
         frame_damage,
         viewport,
         damage_policy,
     );
-    let mut explicit_ui_damage_rects = Vec::new();
-    if frame_damage.overlay_damaged() || frame_damage.extension_query_requested() {
-        if let Some(surface) = help_surface.as_ref() {
-            explicit_ui_damage_rects.push(surface.rect);
-        }
-        if let Some(surface) = prompt_surface.as_ref() {
-            explicit_ui_damage_rects.push(surface.rect);
-        }
-    }
+    // What changed in the host overlays is damaged by their publication; they
+    // repaint whole only when extension chrome over them may have changed.
+    let explicit_ui_damage_rects = if frame_damage.extension_query_requested() {
+        overlay_rects.to_vec()
+    } else {
+        Vec::new()
+    };
     let explicit_ui_damage =
         retained_damage_from_absolute_rects(explicit_ui_damage_rects, viewport, damage_policy);
     let mut retained_surfaces = retained_scene_surfaces(view_state, layout_state);
@@ -13057,8 +13050,6 @@ fn build_retained_frame_plan(
                 .cloned(),
         );
     }
-    retained_surfaces.extend(help_surface.iter().cloned().map(Arc::new));
-    retained_surfaces.extend(prompt_surface.iter().cloned().map(Arc::new));
     let rejection =
         super::pane_zoom_native::prepare_frame(view_state, layout_state, &mut retained_surfaces);
     let graph_damage =
@@ -13103,9 +13094,7 @@ fn build_retained_frame_plan(
     );
     frame_damage.merge_from(&repair);
     RetainedFramePlan {
-        help_surface,
         prompt_overlay_render,
-        prompt_surface,
         scene_repaint,
         damage: RetainedDamagePlan {
             frame: frame_retained_damage,
@@ -13193,6 +13182,48 @@ fn previewed_plugin_surfaces(
         .collect()
 }
 
+/// The host overlays as they will be published this frame, by their surface
+/// ids: preview geometry for this frame's extension sampling and occluders,
+/// so stale help or prompt surfaces never occlude a closed or resized overlay.
+fn host_overlay_surfaces(
+    view: &mut AttachViewState,
+    help: &[String],
+    geometry: TerminalGeometry,
+    capabilities: bmux_plugin::TerminalRenderCapabilities,
+) -> Vec<AttachSurface> {
+    // The prompt's size depends on whether extension chrome frames it: settle
+    // that first, so the surface sampled here is the one painted.
+    let prompt_chrome = view
+        .prompt
+        .overlay_surface(geometry)
+        .is_some_and(|surface| {
+            retained_surface_extension_chrome_owned(
+                super::host_overlays::prompt_surface_id(),
+                attach_surface_damage_rect(&surface),
+                &view.presentation_extensions.snapshot(),
+                capabilities,
+            )
+        });
+    view.prompt.set_extension_chrome(prompt_chrome);
+    [
+        help_overlay_surface(help, geometry)
+            .filter(|_| view.help_overlay_open)
+            .map(|surface| AttachSurface {
+                id: super::host_overlays::help_surface_id(),
+                ..surface
+            }),
+        view.prompt
+            .overlay_surface(geometry)
+            .map(|surface| AttachSurface {
+                id: super::host_overlays::prompt_surface_id(),
+                ..surface
+            }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 fn refresh_retained_extensions(
     view: &mut AttachViewState,
     layout: &AttachLayoutState,
@@ -13200,20 +13231,21 @@ fn refresh_retained_extensions(
     help: &[String],
 ) -> Result<()> {
     let capabilities = terminal_render_capabilities(view);
-    // Preview authoritative current geometry without advancing committed output.
-    // Stale help/prompt surfaces must not occlude a closed or resized overlay.
-    let current_overlays = [
-        help_overlay_surface(help, geometry).filter(|_| view.help_overlay_open),
-        view.prompt.overlay_surface(geometry),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
+    let current_overlays = host_overlay_surfaces(view, help, geometry, capabilities);
     let mut preview_surfaces = retained_surfaces_from_attach_scene(&layout.scene)
         .into_iter()
         .map(Arc::new)
         .collect::<Vec<_>>();
-    preview_surfaces.extend(previewed_plugin_surfaces(view, geometry));
+    // Overlays published last frame are previewed as they are now (or gone).
+    let overlay_ids = [
+        super::host_overlays::help_surface_id(),
+        super::host_overlays::prompt_surface_id(),
+    ];
+    preview_surfaces.extend(
+        previewed_plugin_surfaces(view, geometry)
+            .into_iter()
+            .filter(|surface| !overlay_ids.contains(&surface.id)),
+    );
     preview_surfaces.extend(current_overlays.iter().map(|surface| {
         Arc::new(retained_surface_from_attach_surface(
             surface,
@@ -13286,6 +13318,13 @@ fn refresh_retained_extensions(
             },
         ));
     }
+    if let Some(layers) = view.decoration_layers.as_mut()
+        && let Err(error) = layers
+            .publisher
+            .publish(&layout.scene, capabilities, &occluders)
+    {
+        switchy_log::warn!(%error, "pane decoration not published");
+    }
     let sources = extension_sources(view);
     view.prepared_extensions = Some(view.retained_extensions.refresh(&sources, &surfaces)?);
     Ok(())
@@ -13310,7 +13349,13 @@ fn extension_sources(
             ),
         ));
     }
-    let mut sources = view.presentation_extensions.snapshot();
+    // The decoration's published layers sample where its extension was: first.
+    let mut sources = view
+        .decoration_layers
+        .iter()
+        .map(|layers| layers.scenes.clone() as Arc<dyn bmux_plugin::AttachRenderExtension>)
+        .collect::<Vec<_>>();
+    sources.extend(view.presentation_extensions.snapshot());
     if let Some(scenes) = &view.pane_scenes {
         sources.push(scenes.clone());
     }
@@ -13634,9 +13679,13 @@ fn render_attach_frame_inner(
     let (top_inset, bottom_inset) = (0, 0);
     let terminal_size = (geometry.cols, geometry.rows);
     let viewport = DamageRect::new(0, 0, terminal_size.0, terminal_size.1);
-    let help_retained_surface = current_help_overlay_surface.as_ref().map(|surface| {
-        retained_help_overlay_surface(surface, help_lines, help_scroll, runtime_appearance)
-    });
+    let help_overlay =
+        current_help_overlay_surface
+            .as_ref()
+            .map(|surface| super::host_overlays::Overlay {
+                rect: attach_surface_extension_rect(surface),
+                ops: help_overlay_render_ops(surface, help_lines, help_scroll, runtime_appearance),
+            });
     let prompt_overlay_render = if view_state.prompt.is_active() {
         let extensions = view_state
             .prepared_extensions
@@ -13645,7 +13694,7 @@ fn render_attach_frame_inner(
         let prompt_surface = view_state.prompt.overlay_surface(geometry);
         let extension_chrome = prompt_surface.as_ref().is_some_and(|surface| {
             retained_surface_extension_chrome_owned(
-                surface.id,
+                super::host_overlays::prompt_surface_id(),
                 attach_surface_damage_rect(surface),
                 extensions,
                 terminal_render_capabilities(view_state),
@@ -13659,11 +13708,41 @@ fn render_attach_frame_inner(
     } else {
         None
     };
+    let prompt_overlay =
+        prompt_overlay_render
+            .as_ref()
+            .map(|render| super::host_overlays::Overlay {
+                rect: attach_surface_extension_rect(&render.surface),
+                ops: render.ops.clone(),
+            });
+    let overlay_rects = help_overlay
+        .iter()
+        .chain(prompt_overlay.iter())
+        .map(|overlay| {
+            DamageRect::new(
+                overlay.rect.x,
+                overlay.rect.y,
+                overlay.rect.w,
+                overlay.rect.h,
+            )
+        })
+        .collect::<Vec<_>>();
+    match view_state.host_overlays.show(
+        help_overlay,
+        prompt_overlay,
+        &view_state.presentation_surfaces,
+    ) {
+        Ok(true) => view_state
+            .dirty
+            .mark_retained_surfaces_dirty(AttachDirtySource::HelpOverlay),
+        Ok(false) => {}
+        Err(error) => switchy_log::warn!(%error, "host overlays not shown"),
+    }
     let retained_plan = build_retained_frame_plan(
         view_state,
         layout_state,
         &mut frame_damage,
-        help_retained_surface,
+        &overlay_rects,
         prompt_overlay_render,
         viewport,
         damage_policy,
@@ -13672,7 +13751,6 @@ fn render_attach_frame_inner(
         RenderFramePlan::from_damage(retained_plan, &frame_damage, damage_config.visualize);
     scroll_exclusions.extend(view_state.retained_compositor.content_covering_rects());
     damage_policy.scroll_passthrough = true;
-    let retained_repaint_by_id = frame_plan.retained.repaint_by_id();
 
     // Reconciliation describes encoded output, not yet-presented resources.
     // Keep the committed cache intact until the terminal accepts the frame.
@@ -13800,57 +13878,44 @@ fn render_attach_frame_inner(
         // Paint in stacking order, as hit testing and occlusion see it.
         retained_plugin_repaints.sort_by_key(|(surface, _)| (surface.layer, surface.z, surface.id));
         let plugin_surface_repaints = retained_plugin_repaints.len();
+        let help_id = super::host_overlays::help_surface_id();
+        let prompt_id = super::host_overlays::prompt_surface_id();
+        let mut prompt_painted = false;
         for (surface, repaint) in retained_plugin_repaints {
-            overlay_rendered |=
+            let painted =
                 queue_retained_render_ops(canvas, &surface, &repaint, retained_capabilities)?;
+            overlay_rendered |= painted;
+            // The host overlays: traced, and framed by extension chrome.
+            if painted && (surface.id == help_id || surface.id == prompt_id) {
+                if let Some(trace) = render_trace.as_deref_mut() {
+                    let (rows, cells) = (
+                        surface.rect.h,
+                        u64::from(surface.rect.w).saturating_mul(u64::from(surface.rect.h)),
+                    );
+                    trace.push(if surface.id == help_id {
+                        AttachRenderTraceOp::HelpOverlay { rows, cells }
+                    } else {
+                        AttachRenderTraceOp::PromptOverlay { rows, cells }
+                    });
+                }
+                prompt_painted |= surface.id == prompt_id;
+                overlay_rendered |= queue_retained_extension_scenes(
+                    canvas,
+                    &surface,
+                    &repaint,
+                    &retained_extensions,
+                    retained_capabilities,
+                    &mut pending_graphics_cache,
+                )?;
+            }
         }
         let mut overlay_cursor_state = None;
-        if let Some(help_surface) = frame_plan.retained.help_surface.as_ref()
-            && let Some(repaint) = retained_repaint_by_id.get(&help_surface.id)
-            && queue_retained_render_ops(canvas, help_surface, repaint, retained_capabilities)?
-        {
-            if let Some(trace) = render_trace.as_deref_mut() {
-                trace.push(AttachRenderTraceOp::HelpOverlay {
-                    rows: help_surface.rect.h,
-                    cells: u64::from(help_surface.rect.w)
-                        .saturating_mul(u64::from(help_surface.rect.h)),
-                });
-            }
-            overlay_rendered = true;
-            overlay_rendered |= queue_retained_extension_scenes(
-                canvas,
-                help_surface,
-                repaint,
-                &retained_extensions,
-                retained_capabilities,
-                &mut pending_graphics_cache,
-            )?;
-        }
-        if let Some(prompt_surface) = frame_plan.retained.prompt_surface.as_ref()
-            && let Some(repaint) = retained_repaint_by_id.get(&prompt_surface.id)
-            && queue_retained_render_ops(canvas, prompt_surface, repaint, retained_capabilities)?
-        {
+        if prompt_painted {
             overlay_cursor_state = frame_plan
                 .retained
                 .prompt_overlay_render
                 .as_ref()
                 .and_then(|render| render.cursor_state);
-            if let Some(trace) = render_trace.as_deref_mut() {
-                trace.push(AttachRenderTraceOp::PromptOverlay {
-                    rows: prompt_surface.rect.h,
-                    cells: u64::from(prompt_surface.rect.w)
-                        .saturating_mul(u64::from(prompt_surface.rect.h)),
-                });
-            }
-            overlay_rendered = true;
-            overlay_rendered |= queue_retained_extension_scenes(
-                canvas,
-                prompt_surface,
-                repaint,
-                &retained_extensions,
-                retained_capabilities,
-                &mut pending_graphics_cache,
-            )?;
         } else if view_state.prompt.is_active() {
             overlay_cursor_state = previous_cursor_state.map(|mut cursor| {
                 cursor.visible = true;
@@ -25441,6 +25506,39 @@ mod tests {
         }
     }
 
+    /// The retained plan of a frame showing `prompt`, published as the host
+    /// overlays publish it.
+    fn plan_with_prompt(
+        view_state: &mut AttachViewState,
+        layout_state: &AttachLayoutState,
+        frame_damage: &mut bmux_attach_pipeline::FrameDamage,
+        prompt: AttachPromptOverlayRender,
+    ) -> RetainedFramePlan {
+        let overlay = super::super::host_overlays::Overlay {
+            rect: attach_surface_extension_rect(&prompt.surface),
+            ops: prompt.ops.clone(),
+        };
+        let rects = [attach_surface_damage_rect(&prompt.surface)];
+        if view_state
+            .host_overlays
+            .show(None, Some(overlay), &view_state.presentation_surfaces)
+            .expect("the prompt publishes")
+        {
+            view_state
+                .dirty
+                .mark_retained_surfaces_dirty(AttachDirtySource::PromptOverlay);
+        }
+        build_retained_frame_plan(
+            view_state,
+            layout_state,
+            frame_damage,
+            &rects,
+            Some(prompt),
+            DamageRect::new(0, 0, 80, 24),
+            DamageCoalescingPolicy::default(),
+        )
+    }
+
     fn test_prompt_overlay_render(rect: AttachRect, text: &str) -> AttachPromptOverlayRender {
         AttachPromptOverlayRender {
             surface: AttachSurface {
@@ -25648,7 +25746,7 @@ mod tests {
                 &mut view_state,
                 &layout_state,
                 frame_damage,
-                None,
+                &[],
                 None,
                 viewport,
                 DamageCoalescingPolicy::default(),
@@ -25712,22 +25810,14 @@ mod tests {
             },
             "opaque prompt",
         );
-        let prompt_surface = retained_prompt_overlay_surface(&prompt_render);
-        let prompt_rect = ExtensionRect::new(
-            prompt_surface.rect.x,
-            prompt_surface.rect.y,
-            prompt_surface.rect.w,
-            prompt_surface.rect.h,
-        );
+        let prompt_rect = ExtensionRect::new(20, 8, 40, 8);
         let mut view_state = AttachViewState::new(AttachOpenInfo {
             context_id: None,
             session_id,
             can_write: true,
         });
         let _ = view_state.retained_compositor.replace_surfaces(
-            retained_surfaces_from_attach_scene(&layout_state.scene)
-                .into_iter()
-                .chain(std::iter::once(prompt_surface)),
+            retained_surfaces_from_attach_scene(&layout_state.scene),
             DamageRect::new(0, 0, 80, 24),
             DamageCoalescingPolicy::default(),
         );
@@ -25740,14 +25830,11 @@ mod tests {
             DamageCoalescingPolicy::default(),
         );
 
-        let plan = build_retained_frame_plan(
+        let plan = plan_with_prompt(
             &mut view_state,
             &layout_state,
             &mut frame_damage,
-            None,
-            Some(prompt_render),
-            DamageRect::new(0, 0, 80, 24),
-            DamageCoalescingPolicy::default(),
+            prompt_render,
         );
 
         assert!(!frame_damage.extension_query_requested());
@@ -25848,7 +25935,7 @@ mod tests {
             &mut view_state,
             &layout_state,
             &mut frame_damage,
-            None,
+            &[],
             None,
             DamageRect::new(0, 0, 80, 24),
             DamageCoalescingPolicy::default(),
@@ -26330,14 +26417,11 @@ mod tests {
         view_state.dirty.clear_frame_damage();
         let mut frame_damage = bmux_attach_pipeline::FrameDamage::default();
 
-        let _ = build_retained_frame_plan(
+        let _ = plan_with_prompt(
             &mut view_state,
             &layout_state,
             &mut frame_damage,
-            None,
-            Some(prompt_render.clone()),
-            DamageRect::new(0, 0, 80, 24),
-            DamageCoalescingPolicy::default(),
+            prompt_render.clone(),
         );
 
         assert!(frame_damage.extension_query_requested());
@@ -26348,14 +26432,11 @@ mod tests {
 
         let mut unchanged_damage = bmux_attach_pipeline::FrameDamage::default();
         unchanged_damage.mark_overlay();
-        let _ = build_retained_frame_plan(
+        let _ = plan_with_prompt(
             &mut view_state,
             &layout_state,
             &mut unchanged_damage,
-            None,
-            Some(prompt_render),
-            DamageRect::new(0, 0, 80, 24),
-            DamageCoalescingPolicy::default(),
+            prompt_render,
         );
 
         assert!(!unchanged_damage.extension_query_requested());
@@ -31012,7 +31093,7 @@ mod tests {
     }
 
     #[test]
-    fn retained_help_overlay_surface_uses_render_ops_payload() {
+    fn the_help_overlay_is_a_modal_runtime_view_at_its_rect() {
         let surface = AttachSurface {
             id: HELP_OVERLAY_SURFACE_ID,
             kind: AttachSurfaceKind::Overlay,
@@ -31038,23 +31119,59 @@ mod tests {
             pane_id: None,
         };
 
-        let retained = retained_help_overlay_surface(
-            &surface,
-            &["line".to_owned()],
-            0,
-            &RuntimeAppearance::default(),
+        let registry = bmux_plugin::surface::PluginSurfaceRegistry::new(8);
+        let mut overlays = super::super::host_overlays::HostOverlays::default();
+        let help = super::super::host_overlays::Overlay {
+            rect: attach_surface_extension_rect(&surface),
+            ops: help_overlay_render_ops(
+                &surface,
+                &["line".to_owned()],
+                0,
+                &RuntimeAppearance::default(),
+            ),
+        };
+        assert!(overlays.show(Some(help.clone()), None, &registry).unwrap());
+        assert!(
+            !overlays.show(Some(help), None, &registry).unwrap(),
+            "an unchanged overlay publishes nothing"
         );
-
-        assert_eq!(retained.id, HELP_OVERLAY_SURFACE_ID);
-        assert_eq!(retained.rect, DamageRect::new(2, 3, 20, 6));
-        assert_eq!(retained.layer, retained_layer_order(SurfaceLayer::Overlay));
-        let RetainedSurfacePayload::RenderOps(ops) = retained.payload else {
+        let surfaces = registry.surface_arcs();
+        let index = surfaces
+            .iter()
+            .position(|published| {
+                published.id.retained_id == super::super::host_overlays::help_surface_id()
+            })
+            .expect("help is published");
+        assert!(surfaces[index].modal && surfaces[index].opaque);
+        assert_eq!(surfaces[index].layer, i16::MAX, "above every plugin layer");
+        let viewport = DamageRect::new(0, 0, 80, 24);
+        let rects = bmux_attach_pipeline::resolve_plugin_surface_rects(
+            &surfaces,
+            &BTreeMap::new(),
+            ExtensionRect::new(0, 0, 80, 24),
+            viewport,
+        );
+        assert_eq!(rects[&index], ExtensionRect::new(2, 3, 20, 6));
+        let lowered = bmux_attach_pipeline::lower_plugin_surface(
+            &surfaces[index],
+            rects[&index],
+            viewport,
+            bmux_attach_pipeline::SurfaceInteraction::default(),
+            &bmux_presentation_scene::ThemeColors::default(),
+        )
+        .expect("lowered");
+        let RetainedSurfacePayload::RenderOps(ops) = lowered.payload else {
             panic!("help overlay should lower to render ops");
         };
         assert!(ops.iter().any(|op| {
-            matches!(op, RenderOp::TextRun { text, .. } if text.contains('╭') || text.contains('│'))
+            matches!(op, RenderOp::TextRun { text, x: 2, y: 3, .. } if text.contains('╭'))
         }));
         assert!(!ops.iter().any(|op| matches!(op, RenderOp::Border { .. })));
+        // Closing it withdraws its surface.
+        assert!(overlays.show(None, None, &registry).unwrap());
+        assert!(registry.surface_arcs().iter().all(|published| {
+            published.id.retained_id != super::super::host_overlays::help_surface_id()
+        }));
     }
 
     #[test]

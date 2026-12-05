@@ -4785,6 +4785,7 @@ dependencies = [
  "bmux_plugin_runtime",
  "bmux_plugin_schema",
  "bmux_plugin_sdk",
+ "bmux_plugin_ui",
  "bmux_ports_plugin",
  "bmux_presentation_scene",
  "bmux_presenter_plugin",

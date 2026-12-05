@@ -6,6 +6,7 @@ mod display_capture;
 pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
+mod host_overlays;
 pub mod input;
 pub mod ipc_policy;
 pub mod layout;
