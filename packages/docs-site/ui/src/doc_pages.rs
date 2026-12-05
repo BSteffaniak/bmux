@@ -414,6 +414,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Plugin Author API",
     },
     docs_markdown_page! {
+        source: "docs/plugin-ui.md",
+        route: "/docs/plugin-ui",
+        title: "Writing Plugin UIs",
+        section: PLUGINS,
+        nav_label: "Plugin UIs",
+    },
+    docs_markdown_page! {
         source: "docs/prompts.md",
         route: "/docs/prompts",
         title: "Prompts and Forms",
