@@ -22,7 +22,7 @@ use std::{
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 /// How one standard stream of a child is connected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stdio(StdioMode);
 impl Stdio {
     #[must_use]
@@ -37,14 +37,12 @@ impl Stdio {
     pub const fn null() -> Self {
         Self(StdioMode::Null)
     }
-}
-
-#[cfg(not(bmux_plugin_dylib))]
-fn std_stdio(mode: StdioMode) -> std::process::Stdio {
-    match mode {
-        StdioMode::Inherit => std::process::Stdio::inherit(),
-        StdioMode::Piped => std::process::Stdio::piped(),
-        StdioMode::Null => std::process::Stdio::null(),
+    /// The file at `path`, created (or truncated) when the child is spawned,
+    /// by the host in a dynamic plugin. A file that cannot be created fails
+    /// the spawn.
+    #[must_use]
+    pub fn file(path: impl AsRef<Path>) -> Self {
+        Self(StdioMode::File(path.as_ref().as_os_str().to_owned()))
     }
 }
 
@@ -108,17 +106,34 @@ impl Command {
         self.request.cwd = Some(dir.as_ref().as_os_str().to_owned());
         self
     }
-    pub const fn stdin(&mut self, stdio: Stdio) -> &mut Self {
+    pub fn stdin(&mut self, stdio: Stdio) -> &mut Self {
         self.request.stdin = Some(stdio.0);
         self
     }
-    pub const fn stdout(&mut self, stdio: Stdio) -> &mut Self {
+    pub fn stdout(&mut self, stdio: Stdio) -> &mut Self {
         self.request.stdout = Some(stdio.0);
         self
     }
-    pub const fn stderr(&mut self, stdio: Stdio) -> &mut Self {
+    pub fn stderr(&mut self, stdio: Stdio) -> &mut Self {
         self.request.stderr = Some(stdio.0);
         self
+    }
+    /// The program this command runs.
+    #[must_use]
+    pub fn get_program(&self) -> &OsStr {
+        &self.request.program
+    }
+    /// The arguments, in order.
+    pub fn get_args(&self) -> impl Iterator<Item = &OsStr> {
+        self.request.args.iter().map(std::ffi::OsString::as_os_str)
+    }
+    /// Explicitly set (`Some`) or removed (`None`) variables, in the order
+    /// set; a later entry for the same key wins.
+    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        self.request
+            .env
+            .iter()
+            .map(|(key, value)| (key.as_os_str(), value.as_deref()))
     }
     /// Kill the child when its [`Child`] handle is dropped (or its plugin
     /// scope is torn down).
@@ -197,14 +212,14 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
     if let Some(dir) = &request.cwd {
         command.current_dir(dir);
     }
-    if let Some(mode) = request.stdin {
-        command.stdin(std_stdio(mode));
+    if let Some(mode) = &request.stdin {
+        command.stdin(mode.to_std()?);
     }
-    if let Some(mode) = request.stdout {
-        command.stdout(std_stdio(mode));
+    if let Some(mode) = &request.stdout {
+        command.stdout(mode.to_std()?);
     }
-    if let Some(mode) = request.stderr {
-        command.stderr(std_stdio(mode));
+    if let Some(mode) = &request.stderr {
+        command.stderr(mode.to_std()?);
     }
     command.kill_on_drop(request.kill_on_drop);
     let mut child = command.spawn()?;

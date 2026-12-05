@@ -29,6 +29,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_uuid = { workspace = true }
 
 [features]
 default = []

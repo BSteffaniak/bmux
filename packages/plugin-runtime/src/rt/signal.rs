@@ -9,6 +9,7 @@
 //!
 //! Deliveries arriving while no one polls coalesce, as with Tokio: a
 //! listener observes that at least one signal arrived, not how many.
+//! [`ctrl_c`] waits for one interrupt.
 use super::net::Route;
 use super::remote_io::RemoteObject;
 use serde::{Deserialize, Serialize};
@@ -179,4 +180,17 @@ impl Signal {
     pub async fn recv(&mut self) -> Option<()> {
         std::future::poll_fn(|cx| self.poll_recv(cx)).await
     }
+}
+
+/// Wait for the next interrupt (`SIGINT`; Ctrl-C on Windows). Needs
+/// [`super::io::HostIo::Signal`].
+///
+/// # Errors
+/// As [`Signal::new`], or the listener closed (its scope ended) before a
+/// delivery.
+pub async fn ctrl_c() -> io::Result<()> {
+    Signal::new(SignalKind::Interrupt)?
+        .recv()
+        .await
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "signal listener closed"))
 }

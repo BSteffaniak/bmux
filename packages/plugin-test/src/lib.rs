@@ -382,6 +382,29 @@ impl TestHost {
         })
     }
 
+    /// Host services for calls the test makes on behalf of the connected
+    /// client `client`: as [`Self::services`], with the calls attributed to
+    /// that client, as the server attributes calls arriving on a client's
+    /// connection (providers read it as `Call::caller_client_id`).
+    #[must_use]
+    pub fn services_as_client(&self, client: switchy_uuid::Uuid) -> PluginHostServices {
+        let routes = Arc::clone(&self.routes);
+        PluginHostServices::new(|request| {
+            Err(routes::failure(format!(
+                "the test host serves '{}' asynchronously only",
+                request.interface
+            )))
+        })
+        .with_async(move |request| routes.call_from(TEST_CALLER, Some(client), None, request))
+    }
+
+    /// A typed client through the host whose calls are attributed to the
+    /// connected client `client` ([`Self::services_as_client`]).
+    #[must_use]
+    pub fn remote_as_client<C: ServiceClient>(&self, client: switchy_uuid::Uuid) -> C {
+        C::connect(self.services_as_client(client))
+    }
+
     /// A typed client for a provided interface. Bundled: the provider's
     /// registered handle, called directly with no serialization. Dylib:
     /// checked frames through the host, as any consumer.

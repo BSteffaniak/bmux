@@ -32,7 +32,7 @@ pub enum HostIo {
     /// the runtime's `quic` feature).
     Quic,
     /// Process signals and console control events delivered to the host
-    /// process ([`super::signal::Signal`]).
+    /// process ([`super::signal::Signal`], [`super::signal::ctrl_c`]).
     Signal,
 }
 impl HostIo {
@@ -269,13 +269,26 @@ impl OpenRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum StdioMode {
     #[default]
     Inherit,
     Piped,
     Null,
+    /// The file at this path, created or truncated by the side that spawns.
+    File(OsString),
+}
+impl StdioMode {
+    /// The standard stream this mode connects, opened by the spawning side.
+    pub(crate) fn to_std(&self) -> io::Result<std::process::Stdio> {
+        Ok(match self {
+            Self::Inherit => std::process::Stdio::inherit(),
+            Self::Piped => std::process::Stdio::piped(),
+            Self::Null => std::process::Stdio::null(),
+            Self::File(path) => std::fs::File::create(path)?.into(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

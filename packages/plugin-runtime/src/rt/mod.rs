@@ -14,10 +14,10 @@
 //!   real wakers flow both ways ([`abi::RtCx`]).
 //!
 //! `switchy_async::sync`, `select!`, `join!` and other runtime-agnostic primitives are
-//! used directly in both modes. Sockets ([`net`]) and child processes
-//! ([`process`]) are host IO: the same API in both modes, driven by the host
-//! with real wakers, and refused unless the plugin declared the kind it uses
-//! ([`io::HostIo`]). Building a runtime, `block_in_place` and nested
+//! used directly in both modes. Sockets ([`net`]), child processes
+//! ([`process`]) and signal listeners ([`signal`]) are host IO: the same API
+//! in both modes, driven by the host with real wakers, and refused unless the
+//! plugin declared the kind it uses ([`io::HostIo`]). Building a runtime, `block_in_place` and nested
 //! `block_on` are forbidden in plugin code.
 
 pub mod abi;

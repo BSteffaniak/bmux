@@ -285,6 +285,35 @@ async fn process_contract(route: Option<HostIoRoute>) {
     cwd.current_dir("/").stdout(Stdio::piped());
     let child = spawn(&mut cwd).unwrap();
     assert_eq!(child.wait_with_output().await.unwrap().stdout, b"/\n");
+
+    // A stream connected to a file is created by the spawning side.
+    static LOGS: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::var_os("BMUX_TEST_TMP_ROOT")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    std::fs::create_dir_all(&root).unwrap();
+    let log = root.join(format!(
+        "prt-{}-{}.log",
+        std::process::id(),
+        LOGS.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&log, "stale contents").unwrap();
+    let mut logged = Command::new("sh");
+    logged
+        .args(["-c", "echo logged >&2"])
+        .stderr(Stdio::file(&log));
+    assert_eq!(
+        logged.get_args().collect::<Vec<_>>(),
+        ["-c", "echo logged >&2"]
+    );
+    assert!(spawn(&mut logged).unwrap().wait().await.unwrap().success());
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "logged\n");
+    std::fs::remove_file(&log).unwrap();
+    let mut unwritable = Command::new("true");
+    unwritable.stdout(Stdio::file(root.join("missing-directory/out.log")));
+    assert_eq!(
+        spawn(&mut unwritable).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 }
 
 #[cfg(unix)]
@@ -347,11 +376,12 @@ async fn unix_peer_credentials_are_reported_bundled_and_through_the_boundary() {
     std::fs::remove_file(&path).unwrap();
 }
 
-/// Send `SIGHUP` to this process.
+/// Deliver `signal` (a `kill` name such as `HUP` or `TERM`) to this
+/// process; its listeners were installed first, so it is not stopped.
 #[cfg(unix)]
-fn hang_up_self() {
+fn signal_self(signal: &str) {
     let status = std::process::Command::new("kill")
-        .args(["-HUP", &std::process::id().to_string()])
+        .args([&format!("-{signal}"), &std::process::id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());
@@ -375,7 +405,7 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
         );
         Signal::new(SignalKind::Hangup).unwrap()
     };
-    hang_up_self();
+    signal_self("HUP");
     switchy_async::time::timeout(Duration::from_secs(5), bundled.recv())
         .await
         .expect("bundled listener observes the signal")
@@ -399,7 +429,7 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
         host.bind_scope(53, BackgroundTasks::new().with_host_io(all()));
         let mut remote = client.host_io(53).signal(SignalKind::Hangup).unwrap();
         assert_eq!(host.io_object_count(), 1);
-        hang_up_self();
+        signal_self("HUP");
         switchy_async::time::timeout(Duration::from_secs(5), remote.recv())
             .await
             .expect("dynamic listener observes the signal")
@@ -409,4 +439,78 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
         assert_eq!(host.io_object_count(), 0);
         assert_eq!(remote.recv().await, None);
     }
+}
+
+#[cfg(unix)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signal_listeners_are_declared_host_io_and_woken_not_repolled() {
+    use super::signal::{Signal, SignalKind};
+
+    // Bundled: a grant without `signal` installs no listener; with it, a
+    // delivery is observed.
+    let narrow = BackgroundTasks::new().with_host_io([HostIo::Process].iter().collect());
+    {
+        let _scope = narrow.enter();
+        let denied = Signal::new(SignalKind::Interrupt).unwrap_err();
+        assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+        assert!(denied.to_string().contains("signal"), "{denied}");
+    }
+    let tasks = BackgroundTasks::new().with_host_io([HostIo::Signal].iter().collect());
+    let mut bundled = {
+        let _scope = tasks.enter();
+        Signal::new(SignalKind::Terminate).unwrap()
+    };
+
+    // Dynamic: the host owns the listener in the plugin's scope.
+    let (host, client) = dynamic(false);
+    host.bind_scope(
+        49,
+        BackgroundTasks::new().with_host_io([HostIo::TcpConnect].iter().collect()),
+    );
+    assert_eq!(
+        client
+            .host_io(49)
+            .signal(SignalKind::Terminate)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    host.unbind_scope(49);
+    host.bind_scope(
+        51,
+        BackgroundTasks::new().with_host_io([HostIo::Signal].iter().collect()),
+    );
+    let mut remote = client.host_io(51).signal(SignalKind::Terminate).unwrap();
+    assert_eq!(host.io_object_count(), 1);
+
+    // A pending listener is woken by the delivery, not repolled.
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&polls);
+    let waiter = switchy_async::task::spawn(async move {
+        std::future::poll_fn(|cx| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            remote.poll_recv(cx)
+        })
+        .await;
+        remote
+    });
+    switchy_async::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        polls.load(Ordering::SeqCst) <= 1,
+        "pending listener is not repolled"
+    );
+    signal_self("TERM");
+    let mut remote = switchy_async::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .expect("the remote listener observes the delivery")
+        .unwrap();
+    switchy_async::time::timeout(Duration::from_secs(5), bundled.recv())
+        .await
+        .expect("the bundled listener observes the delivery")
+        .unwrap();
+
+    // Teardown closes the listener: it reports no further deliveries.
+    host.unbind_scope(51);
+    assert_eq!(host.io_object_count(), 0);
+    assert_eq!(remote.recv().await, None);
 }

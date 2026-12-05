@@ -228,6 +228,18 @@ impl Routes {
         granted: Option<&BTreeSet<String>>,
         request: HostServiceOwnedRequest,
     ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
+        self.call_from(caller, None, granted, request)
+    }
+
+    /// [`Self::call`] on behalf of the connected client `client`, as the
+    /// server attributes a call that arrives on a client's connection.
+    pub fn call_from(
+        self: &Arc<Self>,
+        caller: &str,
+        client: Option<switchy_uuid::Uuid>,
+        granted: Option<&BTreeSet<String>>,
+        request: HostServiceOwnedRequest,
+    ) -> PluginFuture<'static, bmux_plugin_sdk::Result<Vec<u8>>> {
         let routes = Arc::clone(self);
         let caller = caller.to_owned();
         let denied = granted.is_some_and(|granted| !granted.contains(&request.capability));
@@ -275,7 +287,7 @@ impl Routes {
                     invoke(
                         &execution,
                         &id,
-                        &caller,
+                        (&caller, client),
                         &capability,
                         kind,
                         request,
@@ -335,7 +347,7 @@ impl Routes {
                     let context = NativeStreamingServiceContext {
                         service: service_context(
                             &id,
-                            &caller,
+                            (&caller, None),
                             &capability,
                             kind,
                             request,
@@ -377,7 +389,7 @@ fn response(outcome: NativeOutcome) -> bmux_plugin_sdk::Result<Vec<u8>> {
 
 fn service_context(
     provider: &str,
-    caller: &str,
+    (caller, client): (&str, Option<switchy_uuid::Uuid>),
     capability: &str,
     kind: ServiceKind,
     request: HostServiceOwnedRequest,
@@ -406,7 +418,7 @@ fn service_context(
         connection,
         settings: None,
         plugin_settings_map: BTreeMap::new(),
-        caller_client_id: None,
+        caller_client_id: client,
         cancellation: CancellationToken::new(),
         host_kernel_bridge: None,
         host_service_port: None,
@@ -416,7 +428,7 @@ fn service_context(
 async fn invoke(
     execution: &LoadedExecution,
     provider: &str,
-    caller: &str,
+    caller: (&str, Option<switchy_uuid::Uuid>),
     capability: &str,
     kind: ServiceKind,
     request: HostServiceOwnedRequest,

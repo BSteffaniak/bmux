@@ -1,5 +1,5 @@
-//! Host side of plug-rt IO: sockets and child processes owned by the host's
-//! runtime on behalf of a dynamic plugin's scope.
+//! Host side of plug-rt IO: sockets, child processes and signal listeners
+//! owned by the host's runtime on behalf of a dynamic plugin's scope.
 //!
 //! Each object is polled only when the plugin polls it, with the plugin
 //! task's waker, so readiness wakes the plugin directly and nothing runs in
@@ -12,7 +12,7 @@ use super::abi::{
     RtCx, RtIoError, RtStatus,
 };
 use super::host::{PlugRtHost, host_ref, lock};
-use super::io::{ObjectInfo, OpenRequest, SpawnRequest, StdioMode, denied, write_error};
+use super::io::{ObjectInfo, OpenRequest, SpawnRequest, denied, write_error};
 use super::signal::NativeSignal;
 use super::waker;
 use std::{
@@ -213,14 +213,6 @@ impl Object {
     }
 }
 
-fn std_stdio(mode: StdioMode) -> std::process::Stdio {
-    match mode {
-        StdioMode::Inherit => std::process::Stdio::inherit(),
-        StdioMode::Piped => std::process::Stdio::piped(),
-        StdioMode::Null => std::process::Stdio::null(),
-    }
-}
-
 impl PlugRtHost {
     /// Host IO objects still owned by plugin scopes (diagnostics and
     /// teardown checks).
@@ -406,14 +398,14 @@ impl PlugRtHost {
         if let Some(dir) = &request.cwd {
             command.current_dir(dir);
         }
-        if let Some(mode) = request.stdin {
-            command.stdin(std_stdio(mode));
+        if let Some(mode) = &request.stdin {
+            command.stdin(mode.to_std()?);
         }
-        if let Some(mode) = request.stdout {
-            command.stdout(std_stdio(mode));
+        if let Some(mode) = &request.stdout {
+            command.stdout(mode.to_std()?);
         }
-        if let Some(mode) = request.stderr {
-            command.stderr(std_stdio(mode));
+        if let Some(mode) = &request.stderr {
+            command.stderr(mode.to_std()?);
         }
         command.kill_on_drop(request.kill_on_drop);
         let mut child = command.spawn()?;
