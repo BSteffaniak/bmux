@@ -9,7 +9,9 @@
 //! ports in that pane's process tree ([`scan`]), names each after what it
 //! serves, and serves a
 //! gateway on loopback that routes by host name ([`gateway`]). `bmux ports
-//! expose 3000 --name api` names a port by hand; `bmux ports list` lists them.
+//! expose 3000 --name api` names a port by hand; `bmux ports list` lists them;
+//! `bmux ports run --name api -- npm run dev` runs a command with a free
+//! port in `PORT`, reachable as `api` while it runs.
 //!
 //! Paired devices reach the same apps through the connections plugin: this
 //! plugin provides its `forward-targets` contract, answering a target name
@@ -399,6 +401,14 @@ impl declaration::Commands for PortsPlugin {
 
     async fn unexpose(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
         cli::unexpose(cx, &context).await
+    }
+
+    fn run(
+        &self,
+        _cx: &Call,
+        context: NativeCommandContext,
+    ) -> impl Future<Output = author::Result<i32>> + Send {
+        std::future::ready(cli::run(&context))
     }
 }
 

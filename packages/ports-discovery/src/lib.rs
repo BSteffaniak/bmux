@@ -40,12 +40,17 @@ pub struct Listening {
     pub address: SocketAddr,
 }
 
+/// The environment variable naming the app a process serves (`bmux ports
+/// run --name` sets it). Inherited, so a server's helpers carry it too.
+pub const NAME_VARIABLE: &str = "BMUX_PORT_NAME";
+
 /// A process's place in the tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Process {
     parent: Option<u32>,
     command: Option<String>,
     directory: Option<PathBuf>,
+    name: Option<String>,
 }
 
 /// A port found in the tree of one root.
@@ -61,6 +66,9 @@ pub struct Found {
     /// The listening process's working directory, when the system shows it:
     /// usually the project the app serves.
     pub directory: Option<PathBuf>,
+    /// The name the listening process asks for in [`NAME_VARIABLE`], when
+    /// the system shows its environment.
+    pub name: Option<String>,
 }
 
 /// Every listening TCP socket and the process tree, read at one moment.
@@ -108,7 +116,8 @@ impl Snapshot {
             true,
             sysinfo::ProcessRefreshKind::nothing()
                 .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-                .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+                .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet)
+                .with_environ(sysinfo::UpdateKind::OnlyIfNotSet),
         );
         let processes = system
             .processes()
@@ -120,6 +129,7 @@ impl Snapshot {
                         parent: process.parent().map(sysinfo::Pid::as_u32),
                         command: command_line(process),
                         directory: process.cwd().map(std::path::Path::to_path_buf),
+                        name: asked_name(process),
                     },
                 )
             })
@@ -183,7 +193,8 @@ impl Snapshot {
                 true,
                 sysinfo::ProcessRefreshKind::nothing()
                     .with_cmd(sysinfo::UpdateKind::OnlyIfNotSet)
-                    .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet),
+                    .with_cwd(sysinfo::UpdateKind::OnlyIfNotSet)
+                    .with_environ(sysinfo::UpdateKind::OnlyIfNotSet),
             );
             let processes = parents
                 .into_iter()
@@ -197,6 +208,7 @@ impl Snapshot {
                             directory: process
                                 .and_then(sysinfo::Process::cwd)
                                 .map(std::path::Path::to_path_buf),
+                            name: process.and_then(asked_name),
                         },
                     )
                 })
@@ -231,6 +243,7 @@ impl Snapshot {
                             parent,
                             command,
                             directory: None,
+                            name: None,
                         },
                     )
                 })
@@ -258,6 +271,7 @@ impl Snapshot {
                 address: listening.address,
                 command: process.and_then(|process| process.command.clone()),
                 directory: process.and_then(|process| process.directory.clone()),
+                name: process.and_then(|process| process.name.clone()),
             };
             found
                 .entry((root, listening.address.port()))
@@ -294,6 +308,18 @@ pub fn host_name() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// The value of [`NAME_VARIABLE`] in a process's environment.
+fn asked_name(process: &sysinfo::Process) -> Option<String> {
+    let prefix = format!("{NAME_VARIABLE}=");
+    process.environ().iter().find_map(|entry| {
+        entry
+            .to_str()?
+            .strip_prefix(&prefix)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    })
+}
+
 /// A process's command line, its arguments joined by spaces.
 fn command_line(process: &sysinfo::Process) -> Option<String> {
     let command = process
@@ -318,6 +344,39 @@ const fn prefer(candidate: &SocketAddr, kept: &SocketAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listening child's asked-for name is read from its environment.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_listener_asks_for_its_name_through_the_environment() {
+        let Ok(mut child) = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import socket, time\ns = socket.socket()\ns.bind(('127.0.0.1', 0))\ns.listen()\nprint('ready', flush=True)\ntime.sleep(30)",
+            ])
+            .env(NAME_VARIABLE, "named-app")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            // No python3 here: nothing to listen with.
+            return;
+        };
+        let mut ready = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut ready,
+        )
+        .unwrap();
+        let own = std::process::id();
+        let found = Snapshot::read_trees(&[own]).unwrap().under(&[own]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let app = found
+            .iter()
+            .find(|found| found.pid == child.id())
+            .unwrap_or_else(|| panic!("the child's port wasn't found: {found:?}"));
+        assert_eq!(app.name.as_deref(), Some("named-app"));
+    }
 
     fn listening(pid: u32, address: &str) -> Listening {
         Listening {

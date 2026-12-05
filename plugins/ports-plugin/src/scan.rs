@@ -354,12 +354,20 @@ async fn find(
                 session,
                 pane,
                 address: found.address,
-                wish: wish(
-                    found.directory.as_deref().and_then(std::path::Path::to_str),
-                    directory.as_deref(),
-                    title.as_deref(),
-                    found.command.as_deref(),
-                ),
+                // A name the process asks for (`bmux ports run --name`)
+                // comes first.
+                wish: found
+                    .name
+                    .as_deref()
+                    .and_then(Label::derive)
+                    .unwrap_or_else(|| {
+                        wish(
+                            found.directory.as_deref().and_then(std::path::Path::to_str),
+                            directory.as_deref(),
+                            title.as_deref(),
+                            found.command.as_deref(),
+                        )
+                    }),
                 command: found.command,
             })
         })

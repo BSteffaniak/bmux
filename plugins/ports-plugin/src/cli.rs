@@ -1,5 +1,6 @@
 //! `bmux ports list`, `bmux ports expose` and `bmux ports unexpose`, run in the
-//! invoking CLI process against the server's ports plugin.
+//! invoking CLI process against the server's ports plugin, and `bmux ports
+//! run`, which needs no server at all.
 use crate::declaration::provides::{ports_commands, ports_state};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
@@ -163,9 +164,103 @@ fn describe(error: &PortsError) -> String {
     }
 }
 
+/// `bmux ports run [--name NAME] [--] COMMAND...`: the name and the command.
+fn run_arguments(arguments: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    let mut name = None;
+    let mut iter = arguments.iter();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--" => break,
+            "--name" | "-n" => {
+                name = Some(iter.next().ok_or("--name needs a value")?.clone());
+            }
+            flag if flag.starts_with("--name=") => {
+                name = Some(flag["--name=".len()..].to_owned());
+            }
+            _ => {
+                let command: Vec<String> = std::iter::once(argument.clone())
+                    .chain(iter.cloned())
+                    .collect();
+                return Ok((name, command));
+            }
+        }
+    }
+    let command: Vec<String> = iter.cloned().collect();
+    if command.is_empty() {
+        return Err("give a command to run, as in `bmux ports run -- npm run dev`".to_owned());
+    }
+    Ok((name, command))
+}
+
+/// A port nothing listens on right now. Another program could take it before
+/// the command binds it; the command then fails to bind, as it would have
+/// on any fixed port.
+fn free_port() -> std::io::Result<u16> {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()
+        .map(|address| address.port())
+}
+
+/// Run a command with a free port in `PORT` and, with `--name`, the name in
+/// [`bmux_ports_discovery::NAME_VARIABLE`]. In a bmux pane the server finds
+/// the port as soon as the command listens, under that name (or its
+/// directory's), and forgets it when the command ends. On Unix the command
+/// replaces this process, so signals and the exit status are the command's
+/// own.
+pub fn run(context: &NativeCommandContext) -> author::Result<i32> {
+    let (name, command) =
+        run_arguments(&context.arguments).map_err(|error| failed("ports run", error))?;
+    if let Some(name) = &name {
+        bmux_ports_model::Label::new(name).map_err(|error| failed("--name", error))?;
+    }
+    let port = free_port().map_err(|error| failed("find a free port", error))?;
+    let mut child = std::process::Command::new(&command[0]);
+    child.args(&command[1..]).env("PORT", port.to_string());
+    if let Some(name) = &name {
+        child.env(bmux_ports_discovery::NAME_VARIABLE, name);
+    }
+    eprintln!("PORT={port}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let error = child.exec();
+        Err(failed(&format!("run {}", command[0]), error))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = child
+            .status()
+            .map_err(|error| failed(&format!("run {}", command[0]), error))?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|&word| word.to_owned()).collect()
+    }
+
+    #[test]
+    fn run_takes_a_name_then_the_command_verbatim() {
+        assert_eq!(
+            run_arguments(&strings(&["--name", "api", "--", "npm", "run", "dev"])),
+            Ok((Some("api".to_owned()), strings(&["npm", "run", "dev"])))
+        );
+        // The command's own flags are its own, even ones that look like ours.
+        assert_eq!(
+            run_arguments(&strings(&["-n=x", "vite", "--name", "y"])),
+            Ok((None, strings(&["-n=x", "vite", "--name", "y"])))
+        );
+        assert_eq!(
+            run_arguments(&strings(&["--name=web", "vite", "--port", "1"])),
+            Ok((Some("web".to_owned()), strings(&["vite", "--port", "1"])))
+        );
+        assert!(run_arguments(&strings(&["--name", "api"])).is_err());
+        assert!(run_arguments(&strings(&["--"])).is_err());
+    }
 
     fn args(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
