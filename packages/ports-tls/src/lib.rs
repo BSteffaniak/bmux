@@ -26,6 +26,8 @@
 
 pub use rustls;
 
+pub mod trust;
+
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
     GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints,
@@ -62,6 +64,12 @@ const DAY: Duration = Duration::from_hours(24);
 
 fn other(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
+}
+
+/// Where an owner keeps its CA under its state directory: `ports/ca`.
+#[must_use]
+pub fn authority_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("ports").join("ca")
 }
 
 /// A local certificate authority for `*.localhost`.

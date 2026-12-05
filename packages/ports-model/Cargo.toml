@@ -12,10 +12,11 @@ version     = { workspace = true }
 
 [dependencies]
 serde        = { workspace = true, features = ["derive", "std"] }
+serde_json   = { workspace = true }
 switchy_uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default          = []

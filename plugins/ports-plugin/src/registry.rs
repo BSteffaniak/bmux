@@ -165,11 +165,11 @@ impl Registry {
     }
 
     /// Every port named by hand, by name.
-    pub fn exposed(&self) -> Vec<crate::store::Entry> {
+    pub fn exposed(&self) -> Vec<bmux_ports_model::exposed::Entry> {
         self.read()
             .exposed
             .iter()
-            .map(|(name, exposed)| crate::store::Entry {
+            .map(|(name, exposed)| bmux_ports_model::exposed::Entry {
                 name: name.clone(),
                 address: exposed.address,
                 sharing: exposed.sharing,

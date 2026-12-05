@@ -23,6 +23,7 @@
 //! all share these rules, so a name means the same thing wherever it is used.
 
 pub mod endpoint;
+pub mod exposed;
 pub mod label;
 pub mod names;
 pub mod route;

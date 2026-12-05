@@ -1,11 +1,11 @@
 //! Names given with `expose`, kept across server restarts.
 //!
 //! One JSON record, `<state_dir>/ports/exposed.json`, rewritten whole (to a
-//! temporary file, then renamed over the old one) after every `expose` and
-//! `unexpose`, and read once when the server's instance activates. An entry
-//! that no longer reads as a name, address and sharing is skipped and
-//! logged, so one bad entry costs only itself.
-use bmux_ports_model::{Label, Sharing};
+//! temporary file, then renamed over the old one) after every change, and
+//! read when its owner starts (the bmux ports plugin, or `bmux-ports`). An
+//! entry that no longer reads as a name, address and sharing is skipped and
+//! reported, so one bad entry costs only itself.
+use crate::{Label, Sharing};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -40,37 +40,46 @@ pub struct Store {
 }
 
 impl Store {
+    /// The record under `state_dir`.
+    #[must_use]
     pub fn new(state_dir: &Path) -> Self {
         Self {
             path: state_dir.join("ports").join("exposed.json"),
         }
     }
 
-    /// The saved entries; none when nothing was saved or the record can't
-    /// be read.
-    pub fn load(&self) -> Vec<Entry> {
+    /// The saved entries, and what was wrong with the record or any entry
+    /// skipped. None when nothing was saved.
+    #[must_use]
+    pub fn load(&self) -> (Vec<Entry>, Vec<String>) {
+        let path = self.path.display();
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-            Err(error) => {
-                switchy_log::warn!(path = %self.path.display(), error = %error, "ports.store.unreadable");
-                return Vec::new();
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return (Vec::new(), Vec::new());
             }
+            Err(error) => return (Vec::new(), vec![format!("{path}: {error}")]),
         };
         let record: Record = match serde_json::from_str(&text) {
             Ok(record) if record_version_ok(&record) => record,
             Ok(_) | Err(_) => {
-                switchy_log::warn!(path = %self.path.display(), "ports.store.invalid_record");
-                return Vec::new();
+                return (
+                    Vec::new(),
+                    vec![format!("{path}: not an exposed-names record")],
+                );
             }
         };
-        record
+        let mut problems = Vec::new();
+        let entries = record
             .exposed
             .into_iter()
             .filter_map(|entry| {
                 let parsed = Label::new(&entry.name).ok().zip(entry.address.parse().ok());
                 if parsed.is_none() {
-                    switchy_log::warn!(name = %entry.name, "ports.store.invalid_entry");
+                    problems.push(format!(
+                        "{path}: skipped {:?} at {:?}",
+                        entry.name, entry.address
+                    ));
                 }
                 parsed.map(|(name, address)| Entry {
                     name,
@@ -78,10 +87,15 @@ impl Store {
                     sharing: entry.sharing,
                 })
             })
-            .collect()
+            .collect();
+        (entries, problems)
     }
 
     /// Replace the saved entries with `entries`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory or file can't be written.
     pub fn save(&self, entries: &[Entry]) -> std::io::Result<()> {
         let record = Record {
             version: VERSION,
@@ -126,15 +140,15 @@ mod tests {
     fn entries_survive_a_save_and_load() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let store = Store::new(root.path());
-        assert_eq!(store.load(), [] as [Entry; 0]);
+        assert_eq!(store.load().0, [] as [Entry; 0]);
         let entries = vec![
             entry("api", 3000, Sharing::FullDevices),
             entry("docs", 4000, Sharing::Local),
         ];
         store.save(&entries).unwrap();
-        assert_eq!(store.load(), entries);
+        assert_eq!(store.load().0, entries);
         store.save(&entries[1..]).unwrap();
-        assert_eq!(store.load(), entries[1..]);
+        assert_eq!(store.load().0, entries[1..]);
     }
 
     #[test]
@@ -150,8 +164,10 @@ mod tests {
                 {"name":"ok","address":"127.0.0.1:3000","sharing":"local"}]}"#,
         )
         .unwrap();
-        assert_eq!(store.load(), [entry("ok", 3000, Sharing::Local)]);
+        let (entries, problems) = store.load();
+        assert_eq!(entries, [entry("ok", 3000, Sharing::Local)]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
         std::fs::write(root.path().join("ports").join("exposed.json"), "{}").unwrap();
-        assert_eq!(store.load(), [] as [Entry; 0]);
+        assert_eq!(store.load().0, [] as [Entry; 0]);
     }
 }

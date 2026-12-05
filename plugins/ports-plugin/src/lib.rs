@@ -34,7 +34,7 @@
 //! trust it.
 //!
 //! Names given with `expose` last until `unexpose`, across server restarts
-//! (see [`store`]).
+//! (see [`bmux_ports_model::exposed`]).
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -61,7 +61,6 @@ mod cli;
 mod gateway;
 mod registry;
 mod scan;
-mod store;
 mod trust;
 
 use bmux_connections_plugin_api::forward_targets::{
@@ -71,6 +70,7 @@ use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt::io::HostIo;
+use bmux_ports_model::exposed::Store;
 use bmux_ports_model::{DeviceRole, Endpoint, Label, Origin, Sharing};
 use declaration::provides::{forward_targets, ports_commands, ports_state};
 use declaration::requires::{
@@ -137,7 +137,7 @@ pub struct PortsPlugin {
     /// The server instance's scanner, for lookups on demand.
     scanner: RwLock<Option<Arc<scan::Scanner>>>,
     /// Where the server instance keeps names given with `expose`.
-    store: RwLock<Option<store::Store>>,
+    store: RwLock<Option<Store>>,
     /// The server instance's `ports-apps` publisher, kept alive with it.
     apps: RwLock<Option<Arc<apps::Publisher>>>,
 }
@@ -224,10 +224,14 @@ impl Plugin for PortsPlugin {
                 return Ok(());
             }
             let settings = Settings::load(cx.settings())?;
-            let store = store::Store::new(std::path::Path::new(
+            let store = Store::new(std::path::Path::new(
                 &cx.lifecycle().native.connection.state_dir,
             ));
-            for entry in store.load() {
+            let (entries, problems) = store.load();
+            for problem in problems {
+                switchy_log::warn!(problem = %problem, "ports.store.skipped");
+            }
+            for entry in entries {
                 if self
                     .registry
                     .expose(&entry.name, entry.address, entry.sharing)
@@ -285,7 +289,7 @@ impl Plugin for PortsPlugin {
                     .gateway
                     .https
                     .then(|| {
-                        let directory = trust::authority_dir(std::path::Path::new(
+                        let directory = bmux_ports_tls::authority_dir(std::path::Path::new(
                             &cx.lifecycle().native.connection.state_dir,
                         ));
                         bmux_ports_tls::Authority::load_or_create(&directory)

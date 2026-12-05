@@ -249,47 +249,19 @@ fn run_arguments(arguments: &[String]) -> Result<(Option<String>, Vec<String>), 
     Ok((name, command))
 }
 
-/// A port nothing listens on right now. Another program could take it before
-/// the command binds it; the command then fails to bind, as it would have
-/// on any fixed port.
-fn free_port() -> std::io::Result<u16> {
-    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()
-        .map(|address| address.port())
-}
-
 /// Run a command with a free port in `PORT` and, with `--name`, the name in
-/// [`bmux_ports_discovery::NAME_VARIABLE`]. In a bmux pane the server finds
-/// the port as soon as the command listens, under that name (or its
-/// directory's), and forgets it when the command ends. On Unix the command
-/// replaces this process, so signals and the exit status are the command's
-/// own.
+/// [`bmux_ports_discovery::NAME_VARIABLE`] (see
+/// [`bmux_ports_discovery::launch`]). In a bmux pane the server finds the
+/// port as soon as the command listens, under that name (or its
+/// directory's), and forgets it when the command ends.
 pub fn run(context: &NativeCommandContext) -> author::Result<i32> {
     let (name, command) =
         run_arguments(&context.arguments).map_err(|error| failed("ports run", error))?;
     if let Some(name) = &name {
         bmux_ports_model::Label::new(name).map_err(|error| failed("--name", error))?;
     }
-    let port = free_port().map_err(|error| failed("find a free port", error))?;
-    let mut child = std::process::Command::new(&command[0]);
-    child.args(&command[1..]).env("PORT", port.to_string());
-    if let Some(name) = &name {
-        child.env(bmux_ports_discovery::NAME_VARIABLE, name);
-    }
-    eprintln!("PORT={port}");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let error = child.exec();
-        Err(failed(&format!("run {}", command[0]), error))
-    }
-    #[cfg(not(unix))]
-    {
-        let status = child
-            .status()
-            .map_err(|error| failed(&format!("run {}", command[0]), error))?;
-        Ok(status.code().unwrap_or(1))
-    }
+    bmux_ports_discovery::launch::exec(name.as_deref(), &command)
+        .map_err(|error| failed(&format!("run {}", command[0]), error))
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+pub mod launch;
 #[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -285,6 +286,40 @@ impl Snapshot {
         found.into_values().collect()
     }
 
+    /// Every port listened on by a process that asks for a name in
+    /// [`NAME_VARIABLE`], one per process and port, sorted by name then
+    /// port: what a machine without panes to watch can name (each is its
+    /// own root).
+    #[must_use]
+    pub fn named(&self) -> Vec<Found> {
+        let mut found: BTreeMap<(String, u32, u16), Found> = BTreeMap::new();
+        for listening in &self.listening {
+            let Some(process) = self.processes.get(&listening.pid) else {
+                continue;
+            };
+            let Some(name) = process.name.clone() else {
+                continue;
+            };
+            let candidate = Found {
+                root: listening.pid,
+                pid: listening.pid,
+                address: listening.address,
+                command: process.command.clone(),
+                directory: process.directory.clone(),
+                name: Some(name.clone()),
+            };
+            found
+                .entry((name, listening.pid, listening.address.port()))
+                .and_modify(|kept| {
+                    if prefer(&candidate.address, &kept.address) {
+                        *kept = candidate.clone();
+                    }
+                })
+                .or_insert(candidate);
+        }
+        found.into_values().collect()
+    }
+
     /// The closest of `roots` at or above `pid` in the tree.
     fn nearest_root(&self, pid: u32, roots: &HashSet<u32>) -> Option<u32> {
         let mut current = pid;
@@ -369,6 +404,7 @@ mod tests {
         .unwrap();
         let own = std::process::id();
         let found = Snapshot::read_trees(&[own]).unwrap().under(&[own]);
+        let named = Snapshot::read().unwrap().named();
         child.kill().unwrap();
         child.wait().unwrap();
         let app = found
@@ -376,6 +412,13 @@ mod tests {
             .find(|found| found.pid == child.id())
             .unwrap_or_else(|| panic!("the child's port wasn't found: {found:?}"));
         assert_eq!(app.name.as_deref(), Some("named-app"));
+        // A machine-wide read finds it by its name alone.
+        assert!(
+            named
+                .iter()
+                .any(|found| found.pid == child.id() && found.name.as_deref() == Some("named-app")),
+            "{named:?}"
+        );
     }
 
     fn listening(pid: u32, address: &str) -> Listening {
