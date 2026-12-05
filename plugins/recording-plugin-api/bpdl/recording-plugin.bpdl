@@ -384,7 +384,6 @@ component {
     name "bmux Recording";
     roles backend frontend;
     execution native-fast;
-    bundled-only "uses a private executor, block_in_place, Tokio tasks and timers directly instead of plug-rt";
 }
 
 cli-shared-namespace playbook;

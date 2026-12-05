@@ -1,9 +1,6 @@
 //! Explicit recording activation composition; recording behavior stays plugin-owned.
 use bmux_config::{BmuxConfig, ConfigPaths};
-use bmux_plugin_sdk::{
-    PluginCommandError,
-    definition::{PluginHostServices, PluginLifecycleContext, PluginResult},
-};
+use bmux_plugin_sdk::PluginCommandError;
 use bmux_recording_plugin_api::{RecordingPluginConfig, recording_events};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -112,65 +109,29 @@ pub(in crate::runtime) fn definition(
     state: Arc<bmux_plugin::PluginStateRegistry>,
     events: Arc<bmux_plugin::EventBus>,
 ) -> bmux_plugin_sdk::definition::PluginDefinition {
-    bmux_recording_plugin::plugin_definition_with_activation_configuration(
-        move |context, services| {
-            bind_configuration(
-                context,
-                services,
-                config.clone(),
-                state.clone(),
-                events.clone(),
-            )
-        },
-    )
+    bmux_recording_plugin::plugin_definition_with_activation_configuration(move |_, _| {
+        Ok(bind_configuration(
+            config.clone(),
+            state.clone(),
+            events.clone(),
+        ))
+    })
 }
 fn bind_configuration(
-    context: &PluginLifecycleContext,
-    services: &PluginHostServices,
     config: RecordingPluginConfig,
     state: Arc<bmux_plugin::PluginStateRegistry>,
     events: Arc<bmux_plugin::EventBus>,
-) -> PluginResult<bmux_recording_plugin::RecordingActivationConfiguration> {
-    let native = &context.native;
-    let service_context = bmux_plugin_sdk::NativeServiceContext {
-        plugin_id: native.plugin_id.clone(),
-        request: bmux_plugin_sdk::ServiceRequest {
-            caller_plugin_id: native.plugin_id.clone(),
-            service: bmux_plugin_sdk::RegisteredService {
-                capability: bmux_plugin_sdk::HostScope::new("bmux.recording")
-                    .map_err(|error| PluginCommandError::failed(error.to_string()))?,
-                kind: bmux_plugin_sdk::ServiceKind::Command,
-                interface_id: "recording-commands/v3".into(),
-                provider: bmux_plugin_sdk::ProviderId::Plugin(native.plugin_id.clone()),
-            },
-            operation: "activation".into(),
-            payload: Vec::new(),
-        },
-        required_capabilities: native.required_capabilities.clone(),
-        provided_capabilities: native.provided_capabilities.clone(),
-        services: native.services.clone(),
-        available_capabilities: native.available_capabilities.clone(),
-        enabled_plugins: native.enabled_plugins.clone(),
-        plugin_search_roots: native.plugin_search_roots.clone(),
-        host: native.host.clone(),
-        connection: native.connection.clone(),
-        settings: native.settings.clone(),
-        plugin_settings_map: native.plugin_settings_map.clone(),
-        caller_client_id: None,
-        cancellation: bmux_plugin_sdk::CancellationToken::none(),
-        host_kernel_bridge: None,
-        host_service_port: Some(services.clone()),
-    };
-    let caller = bmux_plugin::TypedServiceCaller::from_service_context(&service_context);
-    Ok(bmux_recording_plugin::RecordingActivationConfiguration {
+) -> bmux_recording_plugin::RecordingActivationConfiguration {
+    // Process orchestration dispatches through each call's own host
+    // services; activation binds only configuration and the host ports.
+    bmux_recording_plugin::RecordingActivationConfiguration {
         config,
         host: Arc::new(RecordingPorts {
             state,
             events,
             sink: Arc::new(OwnedSink(Mutex::new(None))),
         }),
-        process_caller: Some(Arc::new(caller)),
-    })
+    }
 }
 
 #[cfg(test)]

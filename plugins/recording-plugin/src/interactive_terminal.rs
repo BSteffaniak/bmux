@@ -1,11 +1,12 @@
 //! Undecorated recorded-execution frontend. The server owns parsing and query replies.
+use bmux_plugin_sdk::rt;
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use bmux_error::{Context, Result, ensure};
 use bmux_attach_pipeline::scene_pipeline::UndecoratedGridPresenter;
 use bmux_attach_pipeline::terminal::{TerminalIo, TerminalOptions};
 use bmux_client::BmuxClient;
+use bmux_error::{Context, Result, ensure};
 use bmux_keyboard::encode::{KeyEncodingModes, encode_key_with_modes};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as pane;
 use bmux_recording_plugin_api::{
@@ -449,7 +450,7 @@ async fn drive_controls(
         capabilities.protocol_version == 1 && capabilities.max_payload_bytes >= 16_384,
         "unsupported human-input contract; refusing durable fallback"
     );
-    let stream = switchy_async::time::timeout(Duration::from_secs(2), human::open(client, run_id))
+    let stream = rt::time::timeout(Duration::from_secs(2), human::open(client, run_id))
         .await
         .context("human stream open timed out; outcome unknown; no automatic reopen")?
         .context("human stream open outcome unknown; no automatic reopen")?
@@ -481,7 +482,7 @@ async fn drive_controls(
             let resized = match command {
                 ControlCommand::Input(data) => {
                     let expected_bytes = u64::try_from(data.len())?;
-                    let ack = switchy_async::time::timeout(
+                    let ack = rt::time::timeout(
                         Duration::from_secs(6),
                         human::push(client, run_id, stream.clone(), sequence, data),
                     )
@@ -496,7 +497,7 @@ async fn drive_controls(
                     None
                 }
                 ControlCommand::Resize(dimensions) => {
-                    switchy_async::time::timeout(
+                    rt::time::timeout(
                         Duration::from_secs(6),
                         recorded_resize(client, run_id, dimensions),
                     )
@@ -518,7 +519,7 @@ async fn drive_controls(
         Ok(())
     }
     .await;
-    let close = switchy_async::time::timeout(Duration::from_secs(2), human::close(client, run_id, stream))
+    let close = rt::time::timeout(Duration::from_secs(2), human::close(client, run_id, stream))
         .await
         .context("human stream close timed out; epoch may remain until idle expiry")
         .and_then(|value| value.map_err(bmux_error::Error::from))
@@ -545,7 +546,7 @@ fn validate_human_ack(
     Ok(())
 }
 
-struct ReceivingTasks(Vec<switchy_async::task::JoinHandle<()>>);
+struct ReceivingTasks(Vec<rt::JoinHandle<()>>);
 impl Drop for ReceivingTasks {
     fn drop(&mut self) {
         for task in &self.0 {
@@ -608,9 +609,9 @@ fn validate_status(
     Ok(())
 }
 
-async fn wait_for_exit_grace(deadline: Option<switchy_async::time::Instant>) {
+async fn wait_for_exit_grace(deadline: Option<rt::time::Instant>) {
     match deadline {
-        Some(deadline) => switchy_async::time::sleep_until(deadline).await,
+        Some(deadline) => rt::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }
@@ -633,7 +634,7 @@ fn spawn_receiving(
     // One pending complete frame and one status are the entire retained queue.
     let (frames_tx, frames) = switchy_async::sync::mpsc::channel(1);
     let (status_tx, statuses) = switchy_async::sync::mpsc::channel(1);
-    let frame_task = switchy_async::task::spawn(async move {
+    let frame_task = rt::spawn(async move {
         let mut after = None;
         loop {
             let result = live::client::wait_present(
@@ -663,7 +664,7 @@ fn spawn_receiving(
             }
         }
     });
-    let status_task = switchy_async::task::spawn(async move {
+    let status_task = rt::spawn(async move {
         loop {
             let result = process::client::status(&mut observing, run_id)
                 .await
@@ -677,7 +678,7 @@ fn spawn_receiving(
             if status_tx.send(result).await.is_err() || failed {
                 break;
             }
-            switchy_async::time::sleep(Duration::from_millis(250)).await;
+            rt::time::sleep(Duration::from_millis(250)).await;
         }
     });
     ReceivingChannels {
@@ -914,7 +915,7 @@ async fn interact_loop(
                 let status = status.context("status receiver ended")??;
                 validate_status(&status, run_id, &reference)?;
                 if status.target_exited && target_exit_deadline.is_none() {
-                    target_exit_deadline = Some(switchy_async::time::Instant::now() + POST_EXIT_DRAIN_GRACE);
+                    target_exit_deadline = Some(rt::time::Instant::now() + POST_EXIT_DRAIN_GRACE);
                 }
                 observed = Some(status);
             }
@@ -944,7 +945,7 @@ async fn interact_loop(
     completed.close();
     wake.notify_one();
     if !controls_finished {
-        let cleanup = switchy_async::time::timeout(Duration::from_secs(10), &mut controls)
+        let cleanup = rt::time::timeout(Duration::from_secs(10), &mut controls)
             .await
             .context("control shutdown timed out; outstanding effects uncertain; no retry")
             .and_then(|value| value);

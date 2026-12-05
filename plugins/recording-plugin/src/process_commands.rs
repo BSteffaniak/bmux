@@ -1,6 +1,7 @@
 //! Native recording-process commands. Programs are always direct argv, never shell text.
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::{
     recording_process_v4 as process, recording_types::RecordingProfile,
 };
@@ -8,7 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use switchy_uuid::Uuid;
 
-pub(crate) fn run(context: &NativeCommandContext) -> i32 {
+pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
     let operation = context.command.trim_start_matches("recording-process-");
     if context
         .arguments
@@ -19,18 +20,7 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
         help(operation);
         return 0;
     }
-    let owned = context.clone();
-    let operation_owned = operation.to_owned();
-    let result = std::thread::spawn(move || -> Result<(serde_json::Value, i32)> {
-        let runtime = switchy_async::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        runtime.block_on(execute(&owned, &operation_owned))
-    })
-    .join()
-    .map_err(|_| bmux_error::err!("recording command worker panicked"))
-    .and_then(|result| result);
-    match result {
+    match execute(context, operation).await {
         Ok((value, code)) => {
             println!("{value}");
             code
@@ -520,7 +510,7 @@ async fn command_wait(
                         124,
                     ));
                 }
-                switchy_async::time::sleep(std::time::Duration::from_millis(50)).await;
+                rt::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
         let status = process::client::wait(&mut *client, args.id()?, timeout)

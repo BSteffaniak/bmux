@@ -1,8 +1,9 @@
 //! Retained, bounded acknowledgments from the original recording writer.
 //! These are live synchronization only; recovery validates canonical disk evidence.
 use bmux_error::{Result, bail, ensure};
+use bmux_plugin_sdk::rt;
+use rt::time::Instant;
 use switchy_async::sync::watch;
-use switchy_async::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WriterProgress {
@@ -53,7 +54,7 @@ pub(crate) async fn wait_for_watermark(
             Instant::now() < deadline,
             "capture writer has not reached drained output watermark"
         );
-        switchy_async::time::timeout_at(deadline, acknowledgment.changed())
+        rt::time::timeout_at(deadline, acknowledgment.changed())
             .await
             .map_err(|_| {
                 bmux_error::err!("capture writer has not reached drained output watermark")

@@ -141,7 +141,7 @@ fn launch_options(options: &Options) -> Result<process::ProgramOptions> {
     })
 }
 
-pub(crate) fn run(context: &NativeCommandContext) -> i32 {
+pub(crate) async fn run(context: &NativeCommandContext) -> i32 {
     if context
         .arguments
         .iter()
@@ -158,16 +158,15 @@ pub(crate) fn run(context: &NativeCommandContext) -> i32 {
         .iter()
         .take_while(|arg| arg.as_str() != "--")
         .any(|arg| arg == "--json");
-    let owned = context.clone();
-    let result = std::thread::spawn(move || -> Result<(serde_json::Value, i32)> {
-        let options = Options::parse(&owned.arguments)?;
+    let result = async {
+        let options = Options::parse(&context.arguments)?;
         ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             "bmux record requires an interactive terminal on stdin and stdout; use bmux recording process run for headless execution");
         let launch = launch_options(&options)?;
         let environment = crate::platform::caller_environment();
-        let runtime = switchy_async::runtime::Builder::new_current_thread().enable_all().build()?;
-        runtime.block_on(execute(&owned, options, launch, environment))
-    }).join().map_err(|_| bmux_error::err!("record command worker panicked")).and_then(|result| result);
+        execute(context, options, launch, environment).await
+    }
+    .await;
     let (value, code) = match result {
         Ok(result) => result,
         Err(error) => (

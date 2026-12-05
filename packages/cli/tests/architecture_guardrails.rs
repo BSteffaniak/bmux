@@ -1297,7 +1297,7 @@ fn recording_plugin_exists() {
         "self.host.install_sink(",
         "auto_start_manual(",
         "auto_start_rolling(",
-        ".spawn(",
+        "rt::spawn_named(",
     ] {
         assert!(
             claim
@@ -1311,7 +1311,7 @@ fn recording_plugin_exists() {
         .split_once("fn deactivate_owner(")
         .unwrap()
         .1
-        .split_once("fn dispatch_process<")
+        .split_once("fn dispatch_process(")
         .expect("recording owner cleanup must precede dispatch helpers")
         .0;
     let cleanup: String = cleanup.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -4129,16 +4129,16 @@ fn presentations_take_tab_order_from_the_personal_projection() {
 // counts in the same change. Never raise a ceiling: new code uses generated
 // providers, generated command handlers and async generated clients.
 const LEGACY_PLUGIN_FORM_CEILINGS: &[(&str, usize)] = &[
-    ("route_service!", 13),
-    ("blocking_command", 43),
-    ("blocking_services", 7),
-    ("blocking_activate", 6),
-    ("blocking_deactivate", 6),
+    ("route_service!", 12),
+    ("blocking_command", 17),
+    ("blocking_services", 6),
+    ("blocking_activate", 5),
+    ("blocking_deactivate", 5),
     ("blocking_events", 0),
-    ("block_on_typed_dispatch", 56),
-    ("typed_services", 4),
+    ("block_on_typed_dispatch", 43),
+    ("typed_services", 3),
     ("native_services", 0),
-    ("bundled_only", 7),
+    ("bundled_only", 6),
 ];
 
 /// Occurrences of `token` as a whole identifier (a trailing `!` is part of

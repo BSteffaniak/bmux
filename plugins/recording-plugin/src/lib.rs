@@ -51,9 +51,9 @@ pub use recording_runtime::{
 };
 
 use bmux_plugin::PluginStateRegistry;
-use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use bmux_plugin_sdk::{TypedServiceRegistrationContext, TypedServiceRegistry};
+use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::{
     ManualRecordingStartOptions, RecordingPluginConfig, recording_events, recording_types,
 };
@@ -81,7 +81,6 @@ pub struct ManualRecordingRuntimeHandle(pub Arc<Mutex<RecordingRuntime>>);
 /// is `None` when rolling recording is disabled in config.
 pub struct RollingRecordingRuntimeHandle(pub Arc<Mutex<Option<RecordingRuntime>>>);
 
-#[derive(Debug, Clone, serde::Deserialize)]
 struct StartRequest {
     session_id: Option<switchy_uuid::Uuid>,
     capture_input: bool,
@@ -90,48 +89,28 @@ struct StartRequest {
     event_kinds: Option<Vec<recording_types::RecordingEventKind>>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-struct StopRequest {
-    recording_id: Option<switchy_uuid::Uuid>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
 struct WriteCustomEventRequest {
     session_id: Option<switchy_uuid::Uuid>,
     pane_id: Option<switchy_uuid::Uuid>,
     source: String,
     name: String,
-    #[serde(with = "bmux_codec::serde_bytes_vec")]
     payload: Vec<u8>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeleteRequest {
-    recording_id: switchy_uuid::Uuid,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
 struct CutRequest {
     last_seconds: Option<u64>,
     name: Option<String>,
-    #[serde(default)]
     start_epoch_ms: Option<u64>,
-    #[serde(default)]
     end_epoch_ms: Option<u64>,
-    #[serde(default)]
     without_input: Option<bool>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
 struct QueueCutRequest {
     last_seconds: Option<u64>,
     name: Option<String>,
     export_fps: Option<u32>,
-    #[serde(default)]
     start_epoch_ms: Option<u64>,
-    #[serde(default)]
     end_epoch_ms: Option<u64>,
-    #[serde(default)]
     without_input: Option<bool>,
 }
 
@@ -154,26 +133,6 @@ fn cut_window(
         }
         (None, None, Some(_)) => bmux_error::bail!("recording cut end requires a start"),
     }
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct JobStatusRequest {
-    job_id: switchy_uuid::Uuid,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RollingStartRequest {
-    options: recording_types::RecordingRollingStartOptions,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RollingClearRequest {
-    restart_if_active: bool,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct PruneRequest {
-    older_than_days: Option<u64>,
 }
 
 /// `RecordingSink` impl that fans out each record to both the manual
@@ -298,9 +257,6 @@ pub struct RecordingActivationConfiguration {
     pub config: RecordingPluginConfig,
     /// Actual sink registration and recording event authority for this activation.
     pub host: Arc<dyn RecordingHost>,
-    /// Required on scoped definitions. None is reserved for legacy registration.
-    /// The host must supply a caller backed by a real bound service port.
-    pub process_caller: Option<Arc<bmux_plugin::TypedServiceCaller>>,
 }
 
 impl RecordingPlugin {
@@ -315,6 +271,7 @@ impl RecordingPlugin {
     /// on the bus the activation received.
     fn configuration(
         &self,
+        native: &bmux_plugin_sdk::NativeLifecycleContext,
         events: impl FnOnce() -> Option<Arc<bmux_plugin::EventBus>>,
     ) -> Result<RecordingActivationConfiguration, PluginCommandError> {
         if let Some(binding) = &self.binding {
@@ -326,141 +283,112 @@ impl RecordingPlugin {
                     PluginCommandError::unavailable("recording activation configuration not bound")
                 });
         }
-        let config = self
-            .states()
-            .get::<RecordingPluginConfig>()
-            .ok_or_else(|| PluginCommandError::unavailable("recording configuration missing"))?;
-        let config = config
-            .read()
-            .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
-            .clone();
+        let config = match self.states().get::<RecordingPluginConfig>() {
+            Some(config) => config
+                .read()
+                .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
+                .clone(),
+            // A host that registered no configuration (a dynamic library's
+            // activation reaches no in-process registry) records under the
+            // host's own directories, with rolling capture dormant.
+            None => host_directory_configuration(&native.connection)?,
+        };
         Ok(RecordingActivationConfiguration {
             config,
             host: Arc::new(ActivationRecordingHost {
                 events: events(),
                 states: self.states(),
             }),
-            process_caller: None,
         })
     }
+}
+
+/// Recording configuration rooted in the host's state directory, as the
+/// host's default paths place recordings, with rolling capture dormant and no
+/// automatic export or startup recording.
+fn host_directory_configuration(
+    connection: &bmux_plugin_sdk::HostConnectionInfo,
+) -> Result<RecordingPluginConfig, PluginCommandError> {
+    let directory = |value: &str| {
+        let path = PathBuf::from(value);
+        path.is_absolute().then_some(path)
+    };
+    let (Some(config_dir), Some(runtime_dir), Some(data_dir), Some(state_dir)) = (
+        directory(&connection.config_dir),
+        directory(&connection.runtime_dir),
+        directory(&connection.data_dir),
+        directory(&connection.state_dir),
+    ) else {
+        return Err(PluginCommandError::unavailable(
+            "recording configuration missing and the host directories are not absolute",
+        ));
+    };
+    let paths = bmux_config::ConfigPaths::new(config_dir, runtime_dir, data_dir, state_dir);
+    let defaults = bmux_config::BmuxConfig::default().recording;
+    Ok(RecordingPluginConfig {
+        recordings_dir: paths.recordings_dir(),
+        rolling_recordings_dir: paths.rolling_recordings_dir(),
+        rolling_segment_mb: defaults.segment_mb,
+        retention_days: defaults.retention_days,
+        rolling_defaults: RollingRecordingSettings {
+            window_secs: 0,
+            event_kinds: Vec::new(),
+        },
+        rolling_auto_start: false,
+        auto_export: false,
+        auto_export_dir: None,
+        auto_export_fps: defaults.export.fps.max(1),
+        startup_recording: None,
+    })
 }
 
 impl Plugin for RecordingPlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.blocking_activate(Self::activate)
-            .blocking_deactivate(Self::deactivate)
-            .blocking_command("record", Self::run_command)
-            .blocking_command("server-recording", Self::run_command)
-            .blocking_command("playbook-from-recording", Self::run_command)
-            .blocking_command("recording-start", Self::run_command)
-            .blocking_command("recording-stop", Self::run_command)
-            .blocking_command("recording-status", Self::run_command)
-            .blocking_command("recording-path", Self::run_command)
-            .blocking_command("recording-list", Self::run_command)
-            .blocking_command("recording-delete", Self::run_command)
-            .blocking_command("recording-delete-all", Self::run_command)
-            .blocking_command("recording-cut", Self::run_command)
-            .blocking_command("recording-inspect", Self::run_command)
-            .blocking_command("recording-analyze", Self::run_command)
-            .blocking_command("recording-replay", Self::run_command)
-            .blocking_command("recording-verify-smoke", Self::run_command)
-            .blocking_command("recording-export", Self::run_command)
-            .blocking_command("recording-prune", Self::run_command)
-            .blocking_command("recording-process-start", Self::run_command)
-            .blocking_command("recording-process-run", Self::run_command)
-            .blocking_command("recording-process-status", Self::run_command)
-            .blocking_command("recording-process-read", Self::run_command)
-            .blocking_command("recording-process-screen", Self::run_command)
-            .blocking_command("recording-process-send", Self::run_command)
-            .blocking_command("recording-process-wait", Self::run_command)
-            .blocking_command("recording-process-terminate", Self::run_command)
-            .blocking_command("recording-process-finish", Self::run_command)
-            .blocking_services(Self::invoke_service, None)
-            .typed_services(|plugin, context, registry| {
-                if let (Some(_), Some(configuration)) = (&plugin.scoped, &plugin.binding) {
-                    activation_binding::require_configuration(configuration)?;
-                }
-                plugin.register_typed_services(&context, registry);
-                Ok(())
-            });
+        use declaration::provides;
+        d.provide::<dyn provides::recording_state::v1::RecordingState>()
+            .provide::<dyn provides::recording_commands::v3::RecordingCommands>()
+            .provide::<dyn provides::recording_process_v4::v1::RecordingProcessV4>()
+            .provide::<dyn provides::recording_process_presentation_v1::v1::RecordingProcessPresentationV1>()
+            .provide::<dyn provides::recording_process_live_presentation_v1::v1::RecordingProcessLivePresentationV1>()
+            .provide::<dyn provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV1>()
+            .provide::<dyn provides::recording_process_presentation_wait_v1::v1::RecordingProcessPresentationWaitV1>()
+            .provide::<dyn provides::recording_process_environment_v1::v1::RecordingProcessEnvironmentV1>()
+            .commands::<dyn declaration::Commands>()
+            // `record` and `recording process` reach their dedicated runtime's
+            // socket and stop on the caller's terminal signals.
+            .host_io(rt::io::HostIo::UnixConnect)
+            .host_io(rt::io::HostIo::Signal);
     }
 
-    fn activate(
-        &self,
-        cx: &mut Activation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        std::future::ready(match (&self.scoped, &self.binding) {
-            (Some(scoped), Some(configuration)) => scoped.bind(cx.lifecycle(), configuration),
-            _ => Ok(()),
-        })
-    }
-
-    fn deactivate(
-        &self,
-        cx: &mut Deactivation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        std::future::ready(match &self.scoped {
-            Some(scoped) => scoped.begin_cleanup(cx.lifecycle()),
-            None => Ok(()),
-        })
-    }
-}
-
-impl RecordingPlugin {
-    fn activate(
-        &self,
-        context: &bmux_plugin_sdk::NativeLifecycleContext,
-        _tasks: Option<bmux_plugin_sdk::HostAsyncHandle>,
-    ) -> std::result::Result<(), PluginCommandError> {
-        if self.binding.is_none() {
-            *slot_mut(&self.states)? = bmux_plugin::activation_state_registry(context);
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        if let (Some(scoped), Some(configuration)) = (&self.scoped, &self.binding) {
+            scoped.bind(cx.lifecycle(), configuration)?;
         }
-        let binding = self.configuration(|| bmux_plugin::activation_event_bus(context))?;
-        let config = binding.config;
-        let mut selected = self
-            .owner
-            .write()
-            .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?;
-        let owner = selected.get_or_insert_with(|| RecordingOwner::new(binding.host, config));
-        owner.activate_owner()?;
-        drop(selected);
+        let native = cx.native_with_capabilities();
+        if self.binding.is_none() {
+            *slot_mut(&self.states)? = bmux_plugin::activation_state_registry(&native);
+        }
+        let binding = self.configuration(&native, || bmux_plugin::activation_event_bus(&native))?;
+        let owner = {
+            let mut selected = self
+                .owner
+                .write()
+                .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?;
+            selected
+                .get_or_insert_with(|| RecordingOwner::new(binding.host, binding.config))
+                .clone()
+        };
+        owner.bind_process(&native)?;
+        owner.activate_owner().await?;
         if let Some(scoped) = &self.scoped {
             scoped.mark_active();
         }
         Ok(())
     }
-    fn deactivate(
-        &self,
-        _context: &bmux_plugin_sdk::NativeLifecycleContext,
-    ) -> std::result::Result<(), PluginCommandError> {
-        let mut owner = self
-            .owner
-            .write()
-            .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?;
-        owner
-            .as_ref()
-            .ok_or_else(|| PluginCommandError::unavailable("recording inactive"))?
-            .deactivate_owner()?;
-        *owner = None;
-        drop(owner);
-        if let (Some(scoped), Some(configuration)) = (&self.scoped, &self.binding) {
-            scoped.finish_cleanup(configuration)?;
-        }
-        Ok(())
-    }
 
-    fn run_command(
-        &self,
-        context: &NativeCommandContext,
-    ) -> std::result::Result<i32, PluginCommandError> {
+    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
         if let Some(scoped) = &self.scoped {
-            scoped.ready()?;
-        }
-        if context.command == "record" {
-            return Ok(interactive_command::run(context));
-        }
-        if context.command.starts_with("recording-process-") {
-            return Ok(process_commands::run(context));
+            scoped.begin_cleanup(cx.lifecycle())?;
         }
         let owner = self
             .owner
@@ -468,98 +396,268 @@ impl RecordingPlugin {
             .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?
             .clone()
             .ok_or_else(|| PluginCommandError::unavailable("recording inactive"))?;
-        if should_queue_recording_cut_for_non_cli(context) {
-            return owner.run_recording_cut_command_queued(context);
+        owner.deactivate_owner().await?;
+        slot_mut(&self.owner)?.take();
+        if let (Some(scoped), Some(configuration)) = (&self.scoped, &self.binding) {
+            scoped.finish_cleanup(configuration)?;
+        }
+        Ok(())
+    }
+}
+
+// Every BPDL `cli-command` takes its raw argv and runs on this instance.
+impl declaration::Commands for RecordingPlugin {
+    async fn record(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn server_recording(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn playbook_from_recording(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_start(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_stop(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_status(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_path(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_list(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_delete(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_delete_all(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_cut(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_inspect(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_analyze(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_replay(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_verify_smoke(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_export(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_prune(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_start(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_run(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_status(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_read(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_screen(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_send(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_wait(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_terminate(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+
+    async fn recording_process_finish(
+        &self,
+        cx: &Call,
+        context: NativeCommandContext,
+    ) -> author::Result<i32> {
+        self.run_command(cx, context).await
+    }
+}
+
+impl RecordingPlugin {
+    /// The activated owner, admitting work only once a scoped activation
+    /// completed.
+    fn active_owner(&self) -> author::Result<RecordingOwner> {
+        if let Some(scoped) = &self.scoped {
+            scoped.ready()?;
+        }
+        self.owner
+            .read()
+            .map_err(|_| PluginCommandError::failed("recording owner poisoned"))?
+            .clone()
+            .ok_or_else(|| PluginCommandError::unavailable("recording inactive"))
+    }
+
+    /// Run synchronous owner work (locks, file IO, writer joins) on the
+    /// host's blocking pool, as the legacy synchronous service bodies ran.
+    async fn with_owner<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce(&RecordingOwner) -> T + Send + 'static,
+    ) -> author::Result<T> {
+        let owner = self.active_owner()?;
+        author::blocking(name, move || work(&owner)).await
+    }
+
+    /// The process service bound to this call's host authority.
+    fn process(&self, cx: &Call) -> author::Result<process_runtime::ProcessService> {
+        self.active_owner()?
+            .dispatch_process(cx)
+            .map_err(|error| author::Error::unavailable(error.to_string()))
+    }
+
+    async fn run_command(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        if let Some(scoped) = &self.scoped {
+            scoped.ready()?;
+        }
+        if context.command == "record" {
+            return Ok(interactive_command::run(&context).await);
+        }
+        if context.command.starts_with("recording-process-") {
+            return Ok(process_commands::run(&context).await);
+        }
+        let owner = self.active_owner()?;
+        if should_queue_recording_cut_for_non_cli(&context) {
+            return owner.run_recording_cut_command_queued(cx, &context);
         }
         if context.command == "recording-export" {
-            return owner.run_recording_export_command(context);
+            return owner.run_recording_export_command(cx, context).await;
         }
-        commands::run_recording_command(&owner, context)
-    }
-
-    // Keep generated interface routing together so each operation retains one
-    // auditable typed dispatch boundary; splitting the route obscures fallback.
-    #[allow(clippy::too_many_lines)]
-    fn invoke_service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        if let Some(Err(error)) = self.scoped.as_ref().map(activation_binding::Scoped::ready) {
-            return ServiceResponse::error("recording_unavailable", error.message);
-        }
-        match self.owner.read() {
-            Ok(owner) => match owner.as_ref() {
-                Some(owner) => owner.service(context),
-                None => ServiceResponse::error("recording_unavailable", "recording inactive"),
-            },
-            Err(_) => ServiceResponse::error("recording_unavailable", "recording owner poisoned"),
-        }
-    }
-
-    fn register_typed_services(
-        &self,
-        context: &TypedServiceRegistrationContext<'_>,
-        registry: &mut TypedServiceRegistry,
-    ) {
-        // Activation already created the owner with its bus; a registration
-        // without a prior activation has no bus to publish on.
-        let Ok(binding) = self.configuration(|| None) else {
-            return;
-        };
-        let config = binding.config;
-        let owner = {
-            let Ok(mut selected) = self.owner.write() else {
-                return;
-            };
-            selected
-                .get_or_insert_with(|| {
-                    RecordingOwner::new(Arc::clone(&binding.host), config.clone())
-                })
-                .clone()
-        };
-        bmux_recording_plugin_api::recording_state::register_provider(
-            registry,
-            Arc::new(owner.clone()),
-        )
-        .expect("recording state schema capability must be valid");
-        // Explicit plugin configuration establishes opt-in. Never infer isolation
-        // from an arbitrary caller-supplied path or mutate a normal user runtime.
-        let configured = context
-            .plugin_settings_map
-            .get("bmux.recording")
-            .and_then(|settings| settings.get("process-runtime-root"))
-            .and_then(|value| value.as_str());
-        let isolated = configured.is_some_and(|root| root == context.connection.runtime_dir);
-        let service = Arc::new(process_runtime::ProcessService::new(
-            match binding.process_caller {
-                Some(caller) => caller,
-                None if self.binding.is_none() => Arc::new(
-                    bmux_plugin::TypedServiceCaller::from_registration_context(context),
-                ),
-                None => return,
-            },
-            config.recordings_dir.clone(),
-            std::path::Path::new(&context.connection.runtime_dir)
-                .parent()
-                .map_or_else(
-                    || context.connection.runtime_dir.clone(),
-                    |path| path.to_string_lossy().into_owned(),
-                ),
-            isolated,
-            Arc::clone(&owner.manual),
-        ));
-        if let Ok(mut process) = owner.process.write() {
-            *process = Some(Arc::clone(&service));
-        }
-        let presentation: Arc<dyn bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProcessPresentationV1Service + Send + Sync> = service.clone();
-        let _ = bmux_recording_plugin_api::recording_process_presentation_v1::register_provider(
-            registry,
-            presentation,
-        );
-        let provider: Arc<
-            dyn bmux_recording_plugin_api::recording_process_v4::RecordingProcessV4Service
-                + Send
-                + Sync,
-        > = service;
-        let _ =
-            bmux_recording_plugin_api::recording_process_v4::register_provider(registry, provider);
+        commands::run_recording_command(&owner, cx, &context).await
     }
 }
 
@@ -576,10 +674,17 @@ pub trait RecordingHost: Send + Sync {
     /// Reports rejected or unavailable event publication.
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String>;
 }
-type PruneWorker = (
-    Arc<std::sync::atomic::AtomicBool>,
-    std::thread::JoinHandle<()>,
-);
+/// The hourly prune task and its stop signal.
+struct PruneWorker {
+    stop: Arc<switchy_async::sync::Notify>,
+    task: rt::JoinHandle<()>,
+}
+
+/// How often completed recordings past retention are pruned.
+const PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Queued cut and export jobs admitted at once.
+const MAX_RECORDING_TASKS: usize = 16;
 
 #[derive(Clone)]
 pub struct RecordingOwner {
@@ -589,11 +694,13 @@ pub struct RecordingOwner {
     rolling: Arc<RwLock<RollingRecordingRuntimeHandle>>,
     jobs: Arc<Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>>>,
     cut_lock: Arc<Mutex<()>>,
-    tasks: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    tasks: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
     prune: Arc<Mutex<Option<PruneWorker>>>,
-    process: Arc<RwLock<Option<Arc<process_runtime::ProcessService>>>>,
+    process: Arc<RwLock<Option<process_runtime::ProcessBinding>>>,
     cleanup_failed: Arc<std::sync::atomic::AtomicBool>,
-    lifecycle: Arc<Mutex<()>>,
+    /// A queued cut or export job panicked.
+    task_panicked: Arc<std::sync::atomic::AtomicBool>,
+    lifecycle: Arc<switchy_async::sync::Mutex<()>>,
     activation_claimed: Arc<std::sync::atomic::AtomicBool>,
 }
 impl RecordingOwner {
@@ -623,15 +730,50 @@ impl RecordingOwner {
             prune: Arc::new(Mutex::new(None)),
             process: Arc::new(RwLock::new(None)),
             cleanup_failed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            lifecycle: Arc::new(Mutex::new(())),
+            task_panicked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            lifecycle: Arc::new(switchy_async::sync::Mutex::new(())),
             activation_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
-    fn activate_owner(&self) -> Result<(), PluginCommandError> {
-        let _lifecycle = self
-            .lifecycle
-            .lock()
-            .map_err(|_| PluginCommandError::failed("recording lifecycle poisoned"))?;
+    /// Bind process orchestration to this activation's host directories.
+    /// Explicit plugin configuration establishes isolation opt-in; it is never
+    /// inferred from an arbitrary caller-supplied path, and a normal user
+    /// runtime is never mutated.
+    fn bind_process(
+        &self,
+        native: &bmux_plugin_sdk::NativeLifecycleContext,
+    ) -> Result<(), PluginCommandError> {
+        let configured = native
+            .plugin_settings_map
+            .get("bmux.recording")
+            .and_then(|settings| settings.get("process-runtime-root"))
+            .and_then(|value| value.as_str());
+        let runtime_dir = &native.connection.runtime_dir;
+        let isolated = configured.is_some_and(|root| root == runtime_dir);
+        let runtime_root = Path::new(runtime_dir).parent().map_or_else(
+            || runtime_dir.clone(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        let root = self
+            .config
+            .read()
+            .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
+            .recordings_dir
+            .clone();
+        *self
+            .process
+            .write()
+            .map_err(|_| PluginCommandError::failed("process owner poisoned"))? =
+            Some(process_runtime::ProcessBinding::new(
+                root,
+                runtime_root,
+                isolated,
+                Arc::clone(&self.manual),
+            ));
+        Ok(())
+    }
+    async fn activate_owner(&self) -> Result<(), PluginCommandError> {
+        let _lifecycle = self.lifecycle.lock().await;
         // Claim before installing the sink or starting writers. Failed partial
         // activation remains owned until explicit successful cleanup.
         if self
@@ -686,29 +828,82 @@ impl RecordingOwner {
         if config.rolling_auto_start && config.rolling_defaults.is_available() {
             auto_start_rolling(&rolling, &config.rolling_defaults)?;
         }
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        drop(config);
+        let stop = Arc::new(switchy_async::sync::Notify::new());
         let stopped = Arc::clone(&stop);
-        let task = std::thread::Builder::new()
-            .name("recording-prune".into())
-            .spawn(move || {
-                while !stopped.load(std::sync::atomic::Ordering::Acquire) {
-                    if let Ok(runtime) = manual.lock()
-                        && let Err(error) = runtime.prune(None)
-                    {
+        let task = rt::spawn_named("recording-prune", async move {
+            loop {
+                let manual = Arc::clone(&manual);
+                let pruned = rt::spawn_blocking_named("recording-prune-pass", move || {
+                    manual
+                        .lock()
+                        .map(|runtime| runtime.prune(None).map(|_| ()))
+                        .map_err(|_| ())
+                })
+                .await;
+                match pruned {
+                    Ok(Ok(Err(error))) => {
                         switchy_log::warn!(%error, "recording prune failed");
                     }
-                    std::thread::park_timeout(std::time::Duration::from_secs(3600));
+                    Ok(Err(())) => {
+                        switchy_log::warn!("recording prune skipped: manual runtime poisoned");
+                    }
+                    Err(error) => {
+                        switchy_log::warn!(%error, "recording prune pass did not run");
+                    }
+                    Ok(Ok(Ok(()))) => {}
                 }
-            })
-            .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        *prune = Some((stop, task));
+                switchy_async::select! {
+                    () = stopped.notified() => return,
+                    () = rt::time::sleep(PRUNE_INTERVAL) => {}
+                }
+            }
+        });
+        *prune = Some(PruneWorker { stop, task });
         Ok(())
     }
-    fn deactivate_owner(&self) -> Result<(), PluginCommandError> {
-        let _lifecycle = self
-            .lifecycle
+    /// Stop the prune task and complete admitted cut and export jobs; a
+    /// panicked one marks cleanup failed and retains owner state.
+    async fn drain_tasks(&self) -> Result<(), PluginCommandError> {
+        let prune = self
+            .prune
             .lock()
-            .map_err(|_| PluginCommandError::failed("recording lifecycle poisoned"))?;
+            .map_err(|_| PluginCommandError::failed("recording prune lock poisoned"))?
+            .take();
+        if let Some(PruneWorker { stop, task }) = prune {
+            stop.notify_one();
+            // Teardown may already have cancelled it; only a panic fails.
+            if task.await.is_err_and(|error| error.is_panic()) {
+                self.cleanup_failed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                return Err(PluginCommandError::failed("recording prune task panicked"));
+            }
+        }
+        // The lifecycle host has already closed invocation admission. Complete
+        // admitted exports before stopping writers; failures retain owner state.
+        let tasks = std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .map_err(|_| PluginCommandError::failed("recording task lock poisoned"))?,
+        );
+        let mut task_failed = self
+            .task_panicked
+            .load(std::sync::atomic::Ordering::Acquire);
+        for task in tasks {
+            task_failed |= task.await.is_err_and(|error| error.is_panic());
+        }
+        if task_failed {
+            self.cleanup_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err(PluginCommandError::failed(
+                "recording export task panicked; cleanup required",
+            ));
+        }
+        Ok(())
+    }
+    async fn deactivate_owner(&self) -> Result<(), PluginCommandError> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self
             .cleanup_failed
             .load(std::sync::atomic::Ordering::Acquire)
@@ -736,61 +931,34 @@ impl RecordingOwner {
                 ));
             }
         }
-        if let Some((stop, task)) = self
-            .prune
-            .lock()
-            .map_err(|_| PluginCommandError::failed("recording prune lock poisoned"))?
-            .take()
-        {
-            stop.store(true, std::sync::atomic::Ordering::Release);
-            task.thread().unpark();
-            if task.join().is_err() {
-                self.cleanup_failed
-                    .store(true, std::sync::atomic::Ordering::Release);
-                return Err(PluginCommandError::failed("recording prune task panicked"));
-            }
-        }
-        // The lifecycle host has already closed invocation admission. Complete
-        // admitted exports before stopping writers; failures retain owner state.
-        let tasks = std::mem::take(
-            &mut *self
-                .tasks
-                .lock()
-                .map_err(|_| PluginCommandError::failed("recording task lock poisoned"))?,
-        );
-        let mut task_failed = false;
-        for task in tasks {
-            task_failed |= task.join().is_err();
-        }
-        if task_failed {
-            self.cleanup_failed
-                .store(true, std::sync::atomic::Ordering::Release);
-            return Err(PluginCommandError::failed(
-                "recording export task panicked; cleanup required",
-            ));
-        }
-        {
-            let manual = self
+        self.drain_tasks().await?;
+        // Stopping joins each writer and durably publishes its manifest.
+        let manual = Arc::clone(
+            &self
                 .manual
                 .read()
-                .map_err(|_| PluginCommandError::failed("manual handle poisoned"))?;
-            let mut runtime = manual
-                .0
-                .lock()
-                .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?;
-            if runtime.status().active.is_some() {
-                runtime
-                    .stop(None)
-                    .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-            }
-        }
-        {
-            let rolling = self
+                .map_err(|_| PluginCommandError::failed("manual handle poisoned"))?
+                .0,
+        );
+        let rolling = Arc::clone(
+            &self
                 .rolling
                 .read()
-                .map_err(|_| PluginCommandError::failed("rolling handle poisoned"))?;
+                .map_err(|_| PluginCommandError::failed("rolling handle poisoned"))?
+                .0,
+        );
+        author::blocking("recording-stop-writers", move || {
+            {
+                let mut runtime = manual
+                    .lock()
+                    .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?;
+                if runtime.status().active.is_some() {
+                    runtime
+                        .stop(None)
+                        .map_err(|error| PluginCommandError::failed(error.to_string()))?;
+                }
+            }
             let mut runtime = rolling
-                .0
                 .lock()
                 .map_err(|_| PluginCommandError::failed("rolling runtime poisoned"))?;
             if let Some(runtime) = runtime.as_mut()
@@ -800,7 +968,9 @@ impl RecordingOwner {
                     .stop(None)
                     .map_err(|error| PluginCommandError::failed(error.to_string()))?;
             }
-        }
+            Ok::<(), PluginCommandError>(())
+        })
+        .await??;
         self.host
             .remove_sink()
             .map_err(PluginCommandError::failed)?;
@@ -808,176 +978,19 @@ impl RecordingOwner {
             .store(false, std::sync::atomic::Ordering::Release);
         Ok(())
     }
-    fn dispatch_process<T: Send + 'static>(
-        &self,
-        context: &NativeServiceContext,
-        operation: impl FnOnce(
-            Arc<process_runtime::ProcessService>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>
-        + Send
-        + 'static,
-    ) -> bmux_error::Result<T> {
-        let process = self
+    /// The process service for one call, under that call's host authority.
+    fn dispatch_process(&self, cx: &Call) -> bmux_error::Result<process_runtime::ProcessService> {
+        let binding = self
             .process
             .read()
             .map_err(|_| bmux_error::err!("process owner poisoned"))?
             .clone()
             .ok_or_else(|| bmux_error::err!("process service not bound"))?;
-        process_runtime::dispatch_on(&process, context, operation)
-    }
-    // Keep the explicit operation table together; splitting it obscures the
-    // checked interface/operation routing and shared owner delegation.
-    #[allow(clippy::too_many_lines)]
-    fn service(&self, context: &NativeServiceContext) -> ServiceResponse {
-        use bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProcessPresentationV1Service;
-        use bmux_recording_plugin_api::recording_process_v4::{
-            self as process, RecordingProcessV4Service,
-        };
-        bmux_plugin_sdk::route_service!(context, {
-            "recording-process-live-presentation-v1", "capabilities" => |_req: (), ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.live_capabilities().await })).and_then(|value| value).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-live-presentation-v1", "read" => |req: bmux_recording_plugin_api::recording_process_live_presentation_v1::client::ReadRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.live_read(req.run_id, req.after, req.max_bytes).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-live-presentation-v1", "wait-present" => |req: bmux_recording_plugin_api::recording_process_live_presentation_v1::client::WaitPresentRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.live_wait_present(req.run_id, req.after, req.timeout_ms, req.max_bytes).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-human-input-v1", "capabilities" => |_req: (), ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.human_capabilities().await })).and_then(|value| value).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-human-input-v1", "open" => |req: bmux_recording_plugin_api::recording_process_human_input_v1::client::OpenRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.human_open(req.run_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-human-input-v1", "push" => |req: bmux_recording_plugin_api::recording_process_human_input_v1::client::PushRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.human_push(req.run_id, req.stream, req.sequence, req.data).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-human-input-v1", "close" => |req: bmux_recording_plugin_api::recording_process_human_input_v1::client::CloseRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.human_close(req.run_id, req.stream).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-presentation-wait-v1", "capabilities" => |_req: (), ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.wait_capabilities().await })).and_then(|value| value).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-presentation-wait-v1", "wait-present" => |req: bmux_recording_plugin_api::recording_process_presentation_wait_v1::client::WaitPresentRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.wait_present(req.run_id, req.after, req.timeout_ms, req.max_bytes).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-presentation-v1", "capabilities" => |_req: (), ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.capabilities().await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-presentation-v1", "resize" => |req: bmux_recording_plugin_api::recording_process_presentation_v1::client::ResizeRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.resize(req.run_id, req.format, req.cols, req.rows).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-presentation-v1", "present" => |req: bmux_recording_plugin_api::recording_process_presentation_v1::client::PresentRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.present(req.run_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-environment-v1", "capabilities" => |_req: (), ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.environment_capabilities().await })).and_then(|value| value).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-environment-v1", "start" => |req: bmux_recording_plugin_api::recording_process_environment_v1::client::StartRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.start_environment(req.launch_mutation_id, req.options, req.environment).await.map_err(|error| process::ProcessError::OperationFailed { reason: error.to_string() }) })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "start" => |req: process::client::StartRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.start(req.run_id, req.launch_mutation_id, req.options, req.runtime_root).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "reconcile" => |req: process::client::ReconcileRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.reconcile(req.run_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "status" => |req: process::client::StatusRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.status(req.run_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "read" => |req: process::client::ReadRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.read(req.run_id, req.since, req.max_bytes).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "screen" => |req: process::client::ScreenRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.screen(req.run_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "send" => |req: process::client::SendRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.send(req.run_id, req.data, req.mutation_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "input_receipt" => |req: process::client::InputReceiptRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.input_receipt(req.run_id, req.mutation_id).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "resolve" => |req: process::client::ResolveRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.resolve(req.run_id, req.mutation_id, req.expected_revision, req.action, req.input_mutation_id, req.grace_ms).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "wait" => |req: process::client::WaitRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.wait(req.run_id, req.timeout_ms).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "terminate" => |req: process::client::TerminateRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.terminate(req.run_id, req.grace_ms).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-process-v4", "finish" => |req: process::client::FinishRequest, ctx| {
-                self.dispatch_process(ctx, move |service| Box::pin(async move { service.finish(req.run_id, req.expected_revision, req.terminate_running).await })).map_err(|error| ServiceResponse::error("process_dispatch", error.to_string()))
-            },
-            "recording-state", "status" => |_req: (), _ctx| {
-                Ok::<recording_types::RecordingStatus, ServiceResponse>(self.recording_status_generated())
-            },
-            "recording-state", "list-recordings" => |_req: (), _ctx| {
-                Ok::<Vec<recording_types::RecordingSummary>, ServiceResponse>(self.recording_list_generated())
-            },
-            "recording-state", "rolling-status" => |_req: (), _ctx| {
-                Ok::<recording_types::RecordingRollingStatus, ServiceResponse>(self.recording_rolling_status_generated())
-            },
-            "recording-state", "capture-targets" => |_req: (), _ctx| {
-                Ok::<Vec<recording_types::RecordingCaptureTarget>, ServiceResponse>(self.recording_capture_targets_generated())
-            },
-            "recording-state", "job-status" => |req: JobStatusRequest, _ctx| {
-                Ok::<Option<recording_types::RecordingJob>, ServiceResponse>(self.recording_job_status_generated(req.job_id))
-            },
-            "recording-state", "list-jobs" => |_req: (), _ctx| {
-                Ok::<Vec<recording_types::RecordingJob>, ServiceResponse>(self.recording_list_jobs_generated())
-            },
-            "recording-commands/v3", "start" => |req: StartRequest, _ctx| {
-                Ok::<Result<recording_types::RecordingSummary, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_start_generated(req),
-                )
-            },
-            "recording-commands/v3", "stop" => |req: StopRequest, _ctx| {
-                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_stop_generated(req.recording_id),
-                )
-            },
-            "recording-commands/v3", "write-custom-event" => |req: WriteCustomEventRequest, _ctx| {
-                Ok::<Result<(), recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_write_custom_event_generated(req),
-                )
-            },
-            "recording-commands/v3", "delete" => |req: DeleteRequest, _ctx| {
-                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_delete_generated(req.recording_id),
-                )
-            },
-            "recording-commands/v3", "delete-all" => |_req: (), _ctx| {
-                Ok::<u64, ServiceResponse>(self.recording_delete_all_generated())
-            },
-            "recording-commands/v3", "cut" => |req: CutRequest, _ctx| {
-                Ok::<Result<recording_types::RecordingSummary, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_cut_generated(req),
-                )
-            },
-            "recording-commands/v3", "queue-cut" => |req: QueueCutRequest, _ctx| {
-                self.recording_queue_cut_generated(req).map_err(|error| recording_error_response(&error))
-            },
-            "recording-commands/v3", "rolling-start" => |req: RollingStartRequest, _ctx| {
-                Ok::<Result<recording_types::RecordingSummary, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_rolling_start_generated(req.options),
-                )
-            },
-            "recording-commands/v3", "rolling-stop" => |_req: (), _ctx| {
-                Ok::<Result<switchy_uuid::Uuid, recording_types::RecordingError>, ServiceResponse>(
-                    self.recording_rolling_stop_generated(),
-                )
-            },
-            "recording-commands/v3", "rolling-clear" => |req: RollingClearRequest, _ctx| {
-                Ok::<recording_types::RecordingRollingClearReport, ServiceResponse>(
-                    self.recording_rolling_clear_generated(req.restart_if_active),
-                )
-            },
-            "recording-commands/v3", "prune" => |req: PruneRequest, _ctx| {
-                Ok::<u64, ServiceResponse>(self.recording_prune_generated(req.older_than_days))
-            },
-        })
+        let host = cx
+            .host()
+            .cloned()
+            .ok_or_else(|| bmux_error::err!("process service call carries no host services"))?;
+        Ok(binding.service(host))
     }
 
     fn config_handle(&self) -> Arc<RwLock<RecordingPluginConfig>> {
@@ -1613,22 +1626,18 @@ impl RecordingOwner {
             ));
         }
 
+        if self
+            .task_panicked
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(generated_failed("prior recording task panicked"));
+        }
         let mut tasks = self
             .tasks
             .lock()
             .map_err(|_| generated_failed("recording tasks poisoned"))?;
-        let mut index = 0;
-        while index < tasks.len() {
-            if tasks[index].is_finished() {
-                tasks
-                    .remove(index)
-                    .join()
-                    .map_err(|_| generated_failed("prior recording task panicked"))?;
-            } else {
-                index += 1;
-            }
-        }
-        if tasks.len() >= 16 {
+        tasks.retain(|task| !task.is_finished());
+        if tasks.len() >= MAX_RECORDING_TASKS {
             return Err(generated_failed("recording task limit reached"));
         }
         if self
@@ -1647,22 +1656,16 @@ impl RecordingOwner {
         self.publish_recording_job_updated(&job);
         let job_id = job.id;
         let owner = self.clone();
-        match std::thread::Builder::new()
-            .name("bmux-recording-cut-worker".to_string())
-            .spawn(move || owner.run_queued_cut_job(job_id, req))
-        {
-            Ok(task) => tasks.push(task),
-            Err(error) => {
-                let reason = format!("failed spawning cut worker thread: {error}");
-                let failed = self.update_recording_job(job_id, |job| {
-                    job.status = recording_types::RecordingJobStatus::Failed;
-                    job.error = Some(reason.clone());
-                });
-                self.publish_recording_job_updated(&failed);
-                self.publish_recording_cut_failed(reason.clone());
-                return Err(generated_failed(reason));
+        // Cutting and exporting are file and CPU work: the host's blocking
+        // pool runs them, owned by this activation.
+        tasks.push(rt::spawn_blocking_named("recording-cut-job", move || {
+            let run = std::panic::AssertUnwindSafe(|| owner.run_queued_cut_job(job_id, req));
+            if std::panic::catch_unwind(run).is_err() {
+                owner
+                    .task_panicked
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
-        }
+        }));
 
         Ok(job)
     }
@@ -1877,6 +1880,7 @@ impl RecordingOwner {
     }
     fn run_recording_cut_command_queued(
         &self,
+        cx: &Call,
         context: &NativeCommandContext,
     ) -> std::result::Result<i32, PluginCommandError> {
         let last_seconds = parse_u64_option(&context.arguments, "last-seconds");
@@ -1907,15 +1911,13 @@ impl RecordingOwner {
             })?;
 
         switchy_log::info!(job_id = %job.id, status = ?job.status, "recording cut queued");
-        bmux_plugin_sdk::record_command_outcome_metadata(
-            bmux_plugin_sdk::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-            serde_json::json!(format!("recording cut queued: {}", job.id)),
-        );
+        cx.set_status_message(format!("recording cut queued: {}", job.id));
         Ok(0)
     }
-    fn run_recording_export_command(
+    async fn run_recording_export_command(
         &self,
-        context: &NativeCommandContext,
+        cx: &Call,
+        context: NativeCommandContext,
     ) -> std::result::Result<i32, PluginCommandError> {
         reject_unsupported_recording_export_args(&context.arguments)?;
         let recording_id = first_positional_argument(&context.arguments).ok_or_else(|| {
@@ -1934,16 +1936,19 @@ impl RecordingOwner {
         let fps = parse_u32_option(&context.arguments, "fps")
             .unwrap_or(24)
             .max(1);
-        let recordings_root = self.recordings_root_for_command(context)?;
-
-        export::export_recording_gif_from_root(&recordings_root, &recording_id, &output, fps)
-            .map_err(|error| {
-                PluginCommandError::failed(format!("recording export failed: {error}"))
-            })?;
-        bmux_plugin_sdk::record_command_outcome_metadata(
-            bmux_plugin_sdk::COMMAND_OUTCOME_STATUS_MESSAGE_KEY,
-            serde_json::json!(format!("recording export complete: {output}")),
-        );
+        let recordings_root = self.recordings_root_for_command(&context)?;
+        let destination = output.clone();
+        author::blocking("recording-export", move || {
+            export::export_recording_gif_from_root(
+                &recordings_root,
+                &recording_id,
+                &destination,
+                fps,
+            )
+        })
+        .await?
+        .map_err(|error| PluginCommandError::failed(format!("recording export failed: {error}")))?;
+        cx.set_status_message(format!("recording export complete: {output}"));
         Ok(0)
     }
     fn try_restart_rolling(
@@ -2128,11 +2133,7 @@ fn generated_failed(reason: impl Into<String>) -> recording_types::RecordingErro
     }
 }
 
-fn recording_error_response(error: &recording_types::RecordingError) -> ServiceResponse {
-    ServiceResponse::error("recording_error", recording_error_message(error))
-}
-
-fn recording_error_message(error: &recording_types::RecordingError) -> String {
+pub(crate) fn recording_error_message(error: &recording_types::RecordingError) -> String {
     match error {
         recording_types::RecordingError::NoActive => "no active recording".to_string(),
         recording_types::RecordingError::Unavailable => "recording unavailable".to_string(),
@@ -2435,8 +2436,8 @@ mod tests {
         );
         assert!(second.jobs.lock().unwrap().is_empty());
     }
-    #[test]
-    fn standalone_activation_preserves_enabled_preference_without_capture_runtime() {
+    #[switchy_async::test]
+    async fn standalone_activation_preserves_enabled_preference_without_capture_runtime() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let owner = owner(root.path());
         {
@@ -2444,7 +2445,7 @@ mod tests {
             config.rolling_auto_start = true;
             assert!(!config.rolling_defaults.is_available());
         }
-        owner.activate_owner().unwrap();
+        owner.activate_owner().await.unwrap();
         assert!(owner.config.read().unwrap().rolling_auto_start);
         assert!(owner.rolling.read().unwrap().0.lock().unwrap().is_none());
         assert!(owner.prune.lock().unwrap().is_some());
@@ -2453,74 +2454,18 @@ mod tests {
         let rolling = owner.rolling.read().unwrap().0.clone();
         let settings = owner.config.read().unwrap().rolling_defaults.clone();
         assert!(super::auto_start_rolling(&rolling, &settings).is_err());
-        owner.deactivate_owner().unwrap();
+        owner.deactivate_owner().await.unwrap();
     }
 
-    #[test]
-    fn prune_producer_is_retained_until_deactivation() {
+    #[switchy_async::test]
+    async fn prune_producer_is_retained_until_deactivation() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let owner = owner(root.path());
-        owner.activate_owner().unwrap();
-        assert!(owner.activate_owner().is_err());
-        owner.deactivate_owner().unwrap();
+        owner.activate_owner().await.unwrap();
+        assert!(owner.activate_owner().await.is_err());
+        owner.deactivate_owner().await.unwrap();
         assert!(owner.prune.lock().unwrap().is_none());
     }
-    #[test]
-    fn retired_process_interfaces_are_rejected_by_actual_plugin_dispatch() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let plugin = RecordingPlugin {
-            owner: std::sync::RwLock::new(Some(owner(root.path()))),
-            ..RecordingPlugin::default()
-        };
-        let command = command_context(
-            "recording-process-status",
-            &[],
-            NativeCommandInvocationSource::AttachKeybinding,
-        );
-        for interface in [
-            "recording-process-v1",
-            "recording-process-recovery-v2",
-            "recording-process-terminal-v3",
-        ] {
-            let mut context = queue_cut_service_context_from_command(&command);
-            context.request.service.interface_id = interface.into();
-            context.request.operation = "start".into();
-            // Invalid bytes must never be decoded as v4 or routed to an alias.
-            context.request.payload = vec![255];
-            let response = plugin.invoke_service(&context);
-            assert_eq!(response.payload, [] as [u8; 0]);
-            let error = response
-                .error
-                .expect("retired interface must explicitly reject");
-            assert_eq!(error.code, "unsupported_service_operation");
-            assert!(error.message.contains(interface));
-        }
-    }
-
-    #[test]
-    fn cohesive_process_dispatch_uses_generated_v4_request_decoder() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let plugin = RecordingPlugin {
-            owner: std::sync::RwLock::new(Some(owner(root.path()))),
-            ..RecordingPlugin::default()
-        };
-        let command = command_context(
-            "recording-process-status",
-            &[],
-            NativeCommandInvocationSource::AttachKeybinding,
-        );
-        let mut context = queue_cut_service_context_from_command(&command);
-        context.request.service.interface_id =
-            bmux_recording_plugin_api::recording_process_v4::INTERFACE_ID.into();
-        context.request.operation = "start".into();
-        context.request.payload = vec![255];
-        let response = plugin.invoke_service(&context);
-        let error = response
-            .error
-            .expect("malformed v4 request must reject before effect");
-        assert_ne!(error.code, "unsupported_service_operation");
-    }
-
     #[test]
     fn auto_export_output_path_uses_configured_directory() {
         let recording_id = switchy_uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111")
@@ -2575,54 +2520,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn non_cli_recording_cut_reports_queue_precondition_without_self_dispatch_deadlock() {
+    #[switchy_async::test]
+    async fn non_cli_recording_cut_reports_queue_precondition_without_self_dispatch_deadlock() {
         let plugin = RecordingPlugin::default();
         let error = plugin
-            .run_command(&command_context(
-                "recording-cut",
-                &["--last-seconds", "30", "--export-fps", "12"],
-                NativeCommandInvocationSource::AttachKeybinding,
-            ))
+            .run_command(
+                &bmux_plugin_sdk::author::Call::detached(),
+                command_context(
+                    "recording-cut",
+                    &["--last-seconds", "30", "--export-fps", "12"],
+                    NativeCommandInvocationSource::AttachKeybinding,
+                ),
+            )
+            .await
             .expect_err("recording cut should report missing queue precondition");
 
         assert!(
             error.to_string().contains("recording inactive"),
             "unexpected error: {error}"
         );
-    }
-
-    fn queue_cut_service_context_from_command(
-        context: &NativeCommandContext,
-    ) -> bmux_plugin_sdk::NativeServiceContext {
-        bmux_plugin_sdk::NativeServiceContext {
-            plugin_id: context.plugin_id.clone(),
-            request: bmux_plugin_sdk::ServiceRequest {
-                caller_plugin_id: context.plugin_id.clone(),
-                service: bmux_plugin_sdk::RegisteredService {
-                    capability: bmux_plugin_sdk::HostScope::new("bmux.recording.write").unwrap(),
-                    kind: bmux_plugin_sdk::ServiceKind::Command,
-                    interface_id: "recording-commands/v3".into(),
-                    provider: bmux_plugin_sdk::ProviderId::Plugin(context.plugin_id.clone()),
-                },
-                operation: "queue-cut".into(),
-                payload: Vec::new(),
-            },
-            required_capabilities: context.required_capabilities.clone(),
-            provided_capabilities: context.provided_capabilities.clone(),
-            services: context.services.clone(),
-            available_capabilities: context.available_capabilities.clone(),
-            enabled_plugins: context.enabled_plugins.clone(),
-            plugin_search_roots: context.plugin_search_roots.clone(),
-            host: context.host.clone(),
-            connection: context.connection.clone(),
-            settings: context.settings.clone(),
-            plugin_settings_map: context.plugin_settings_map.clone(),
-            caller_client_id: context.caller_client_id,
-            cancellation: bmux_plugin_sdk::CancellationToken::default(),
-            host_kernel_bridge: context.host_kernel_bridge.clone(),
-            host_service_port: None,
-        }
     }
 
     pub(crate) fn command_context(

@@ -2,29 +2,26 @@ use std::os::windows::ffi::OsStrExt;
 
 use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
-use switchy_async::signal::windows::{
-    CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close,
-    ctrl_logoff, ctrl_shutdown,
-};
+use bmux_plugin_sdk::rt::signal::{Signal, SignalKind};
 
 use super::StopEvent;
 
 pub(crate) struct StopEvents {
-    interrupt: CtrlC,
-    terminate: CtrlBreak,
-    close: CtrlClose,
-    logoff: CtrlLogoff,
-    shutdown: CtrlShutdown,
+    interrupt: Signal,
+    terminate: Signal,
+    close: Signal,
+    logoff: Signal,
+    shutdown: Signal,
 }
 
 impl StopEvents {
     pub(crate) fn new() -> Result<Self> {
         Ok(Self {
-            interrupt: ctrl_c()?,
-            terminate: ctrl_break()?,
-            close: ctrl_close()?,
-            logoff: ctrl_logoff()?,
-            shutdown: ctrl_shutdown()?,
+            interrupt: Signal::new(SignalKind::Interrupt)?,
+            terminate: Signal::new(SignalKind::Terminate)?,
+            close: Signal::new(SignalKind::Hangup)?,
+            logoff: Signal::new(SignalKind::Logoff)?,
+            shutdown: Signal::new(SignalKind::Shutdown)?,
         })
     }
 

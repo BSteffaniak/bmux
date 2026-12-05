@@ -2,9 +2,8 @@
 use crate::process_dispatch::ProcessDispatchClient;
 use bmux_error::{Context, Result, ensure};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as pane;
-use bmux_plugin::TypedServiceCaller;
+use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::recording_process_v4 as process;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -68,54 +67,46 @@ fn launch_intent(
     }
 }
 
-type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, process::ProcessError>> + Send + 'a>>;
+type Reply<'a, T> =
+    Pin<Box<dyn std::future::Future<Output = Result<T, process::ProcessError>> + Send + 'a>>;
 
-pub(crate) fn dispatch_on<T: Send + 'static>(
-    service: &Arc<ProcessService>,
-    context: &bmux_plugin_sdk::NativeServiceContext,
-    operation: impl FnOnce(Arc<ProcessService>) -> Pin<Box<dyn Future<Output = T> + Send>>
-    + Send
-    + 'static,
-) -> Result<T> {
-    let service = Arc::new(ProcessService {
-        caller: ProcessCaller::Invocation(Box::new(context.clone())),
-        root: service.root.clone(),
-        runtime_root: service.runtime_root.clone(),
-        isolated: service.isolated,
-        mutation: Arc::clone(&service.mutation),
-        manual: Arc::clone(&service.manual),
-    });
-    drive_process_operation(move || operation(service))
+/// Process orchestration bound to one activation's directories. Each call
+/// gets a [`ProcessService`] under that call's own host authority.
+#[derive(Clone)]
+pub(crate) struct ProcessBinding {
+    root: PathBuf,
+    runtime_root: String,
+    isolated: bool,
+    mutation: Arc<Mutex<()>>,
+    manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
 }
 
-/// Native dispatch is synchronous, but may be entered on the server's async
-/// worker. Hand its scheduler core off before joining the private driver thread
-/// so timers and I/O on the original runtime can still wake nested service waits.
-fn drive_process_operation<T, F, Fut>(operation: F) -> Result<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = T> + Send + 'static,
-{
-    let drive = move || {
-        std::thread::spawn(move || {
-            let runtime = switchy_async::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            Ok::<T, bmux_error::Error>(runtime.block_on(operation()))
-        })
-        .join()
-        .map_err(|_| bmux_error::err!("process service dispatch panicked"))?
-    };
-    if switchy_async::runtime::Handle::try_current()
-        .is_ok_and(|runtime| runtime.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread)
-    {
-        switchy_async::task::block_in_place(drive)
-    } else {
-        // No-runtime and current-thread callers cannot use block_in_place.
-        // The owned driver still has its own timer/I/O context; it never relies
-        // on the blocked current-thread caller to drive its operation.
-        drive()
+impl ProcessBinding {
+    pub(crate) fn new(
+        root: PathBuf,
+        runtime_root: String,
+        isolated: bool,
+        manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
+    ) -> Self {
+        Self {
+            root,
+            runtime_root,
+            isolated,
+            mutation: Arc::new(Mutex::new(())),
+            manual,
+        }
+    }
+
+    /// The service for one call, dispatching through that call's host port.
+    pub(crate) fn service(&self, host: bmux_plugin_sdk::PluginHostServices) -> ProcessService {
+        ProcessService {
+            caller: ProcessCaller(host),
+            root: self.root.clone(),
+            runtime_root: self.runtime_root.clone(),
+            isolated: self.isolated,
+            mutation: Arc::clone(&self.mutation),
+            manual: Arc::clone(&self.manual),
+        }
     }
 }
 
@@ -290,83 +281,20 @@ pub(crate) fn verified_launch_root(request: &str, owner: &str) -> Result<String>
     Ok(owner.to_owned())
 }
 
+/// The host authority one process call dispatches through.
 #[derive(Clone)]
-pub(super) enum ProcessCaller {
-    Selected(Arc<TypedServiceCaller>),
-    Invocation(Box<bmux_plugin_sdk::NativeServiceContext>),
-}
-impl bmux_plugin::ServiceCaller for ProcessCaller {
-    fn call_service_async(
+pub(super) struct ProcessCaller(pub(super) bmux_plugin_sdk::PluginHostServices);
+
+impl ProcessCaller {
+    pub(super) async fn call_service_async(
         &self,
         request: bmux_plugin_sdk::HostServiceOwnedRequest,
-    ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
-        match self {
-            Self::Selected(caller) => caller.call_service_async(request),
-            Self::Invocation(context) => Box::pin(async move {
-                context
-                    .host_service_port
-                    .as_ref()
-                    .ok_or(bmux_plugin_sdk::PluginError::UnsupportedHostOperation {
-                        operation: "call_service_async",
-                    })?
-                    .call_service_async(request)
-                    .await
-            }),
-        }
-    }
-
-    fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
-        match self {
-            Self::Selected(caller) => caller.host_connection(),
-            Self::Invocation(context) => Some(&context.connection),
-        }
-    }
-    fn call_service_raw(
-        &self,
-        capability: &str,
-        kind: bmux_plugin_sdk::ServiceKind,
-        interface_id: &str,
-        operation: &str,
-        payload: Vec<u8>,
     ) -> bmux_plugin_sdk::Result<Vec<u8>> {
-        match self {
-            Self::Selected(caller) => {
-                caller.call_service_raw(capability, kind, interface_id, operation, payload)
-            }
-            Self::Invocation(context) => {
-                context.call_service_raw(capability, kind, interface_id, operation, payload)
-            }
-        }
-    }
-    fn execute_kernel_request(
-        &self,
-        request: bmux_ipc::Request,
-    ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
-        match self {
-            Self::Selected(caller) => caller.execute_kernel_request(request),
-            Self::Invocation(context) => context.execute_kernel_request(request),
-        }
+        self.0.call_service_async(request).await
     }
 }
 
 impl ProcessService {
-    pub(crate) fn new(
-        caller: Arc<TypedServiceCaller>,
-        root: PathBuf,
-        runtime_root: String,
-        isolated: bool,
-        manual: Arc<std::sync::RwLock<crate::ManualRecordingRuntimeHandle>>,
-    ) -> Self {
-        Self {
-            caller: ProcessCaller::Selected(caller),
-            root,
-            runtime_root,
-            isolated,
-            mutation: Arc::new(Mutex::new(())),
-            manual,
-        }
-    }
-
     async fn execution_status(
         &self,
         client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
@@ -1426,7 +1354,7 @@ impl process::RecordingProcessV4Service for ProcessService {
                 crate::recording_runtime::writer_ack::wait_for_watermark(
                     ack,
                     0,
-                    switchy_async::time::Instant::now() + std::time::Duration::from_secs(1),
+                    rt::time::Instant::now() + std::time::Duration::from_secs(1),
                 )
                 .await
                 .map_err(failure)?;
@@ -1453,11 +1381,9 @@ impl process::RecordingProcessV4Service for ProcessService {
                     validate_raw_batch(&cursor, &batch).map_err(failure)?;
                     let mut data = batch.data;
                     data.truncate(
-                        usize::try_from(value.output_watermark - since)
-                            .map_err(failure)?,
+                        usize::try_from(value.output_watermark - since).map_err(failure)?,
                     );
-                    let next_cursor =
-                        since + u64::try_from(data.len()).map_err(failure)?;
+                    let next_cursor = since + u64::try_from(data.len()).map_err(failure)?;
                     Ok(process::OutputRead {
                         run_id,
                         since,
@@ -1781,7 +1707,7 @@ async fn collect_raw_source(
                 );
                 bytes.extend_from_slice(&batch.data);
                 cursor = batch.continuation;
-                switchy_async::task::yield_now().await;
+                rt::yield_now().await;
             }
             pane::TerminalCaptureResponse::Gap { value: gap } => bmux_error::bail!(
                 "canonical source verification GAP: {}; cannot finalize incomplete recording",

@@ -11,13 +11,12 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 ab_glyph = { workspace = true }
-bmux_error = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
 bmux_client = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_config = { workspace = true }
+bmux_error = { workspace = true }
 bmux_fonts = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_keyboard = { workspace = true }
@@ -37,14 +36,27 @@ libc = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_digest = { workspace = true }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
-ttf-parser = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
+ttf-parser = { workspace = true }
 
 [dev-dependencies]
-switchy_fs = { workspace = true, features = ["std"] }
+bmux_plugin_test = { workspace = true }
+switchy_fs       = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the
@@ -87,4 +99,3 @@ switchy_fs = { workspace = true, features = ["std"] }
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dependencies]
 switchy_async = { workspace = true, features = ["native"] }
-

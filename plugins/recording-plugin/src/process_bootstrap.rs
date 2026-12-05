@@ -3,6 +3,7 @@ use bmux_client::BmuxClient;
 use bmux_config::ConfigPaths;
 use bmux_error::{Context, Result, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
+use bmux_plugin_sdk::rt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -324,7 +325,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     let executable = std::fs::canonicalize(std::env::current_exe()?)?;
     let identity_executable = executable.clone();
     let identity_config = config_file.clone();
-    let (executable_sha256, config_sha256) = switchy_async::task::spawn_blocking(move || {
+    let (executable_sha256, config_sha256) = rt::spawn_blocking(move || {
         Ok::<_, bmux_error::Error>((
             executable_hash(&identity_executable)?,
             file_hash(&identity_config)?,
@@ -345,10 +346,9 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
     switchy_log::info!("recording.bootstrap.server_start");
     let start_root = root.clone();
     let start_executable = executable.clone();
-    let output =
-        switchy_async::task::spawn_blocking(move || start_owned(&start_root, &start_executable))
-            .await
-            .context("server bootstrap worker failed")??;
+    let output = rt::spawn_blocking(move || start_owned(&start_root, &start_executable))
+        .await
+        .context("server bootstrap worker failed")??;
     switchy_log::info!("recording.bootstrap.server_start_complete");
     if !output.status.success() {
         let cleanup = stop_owned(&root);
@@ -377,7 +377,7 @@ pub(crate) async fn bootstrap(context: &NativeCommandContext) -> Result<Dedicate
                 stop_owned(&root)?;
                 return Err(error.into());
             }
-            Err(_) => switchy_async::time::sleep(Duration::from_millis(50)).await,
+            Err(_) => rt::time::sleep(Duration::from_millis(50)).await,
         }
     }
 }
@@ -503,7 +503,7 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
                 serde_json::from_slice(&std::fs::read(root.join("runtime-identity.json"))?)?;
             let identity_executable = identity.executable.clone();
             let identity_config = root.join("config/bmux.toml");
-            let (executable_hash, config_hash) = switchy_async::task::spawn_blocking(move || {
+            let (executable_hash, config_hash) = rt::spawn_blocking(move || {
                 Ok::<_, bmux_error::Error>((
                     executable_hash(&identity_executable)?,
                     file_hash(&identity_config)?,
@@ -519,11 +519,9 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
                 "owned runtime executable/config identity changed; refusing restart"
             );
             let start_root = root.clone();
-            let output = switchy_async::task::spawn_blocking(move || {
-                start_owned(&start_root, &identity.executable)
-            })
-            .await
-            .context("owned restart worker failed")??;
+            let output = rt::spawn_blocking(move || start_owned(&start_root, &identity.executable))
+                .await
+                .context("owned restart worker failed")??;
             ensure!(
                 output.status.success(),
                 "owned daemon restart failed after {connect_error}: {}; retained root {}",
@@ -546,7 +544,7 @@ pub(crate) async fn resolve(context: &NativeCommandContext, id: Uuid) -> Result<
                             root.display()
                         ));
                     }
-                    Err(_) => switchy_async::time::sleep(Duration::from_millis(50)).await,
+                    Err(_) => rt::time::sleep(Duration::from_millis(50)).await,
                 }
             }
         }

@@ -62,7 +62,6 @@ impl Scoped {
         let selected = (self.bind)(context, services)?;
         if !selected.config.recordings_dir.is_absolute()
             || !selected.config.rolling_recordings_dir.is_absolute()
-            || selected.process_caller.is_none()
         {
             return Err(PluginCommandError::failed(
                 "recording roots must be explicitly selected absolute paths",
@@ -131,20 +130,6 @@ impl Scoped {
             .take();
         Ok(())
     }
-}
-
-/// Typed services need the activation's configuration.
-pub(super) fn require_configuration(configuration: &Configuration) -> PluginResult<()> {
-    if configuration
-        .read()
-        .map_err(|_| PluginCommandError::failed("recording configuration poisoned"))?
-        .is_none()
-    {
-        return Err(PluginCommandError::unavailable(
-            "recording service registration requires activation configuration",
-        ));
-    }
-    Ok(())
 }
 
 /// Create an inert recording definition, binding product configuration only when
@@ -246,6 +231,5 @@ mod tests {
             activation: Mutex::new(None),
         };
         assert!(scoped.ready().unwrap_err().message.contains("not ready"));
-        assert!(require_configuration(&RwLock::new(None)).is_err());
     }
 }

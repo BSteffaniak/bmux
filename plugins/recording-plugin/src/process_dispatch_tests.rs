@@ -1,16 +1,10 @@
 use super::*;
-use bmux_plugin_sdk::{NativeCommandInvocationSource, NativeServiceContext, ServiceRequest};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
 fn caller(calls: Arc<AtomicUsize>, worker: std::thread::ThreadId, fail: bool) -> ProcessCaller {
-    let command = crate::tests::command_context(
-        "recording-process-start",
-        &[],
-        NativeCommandInvocationSource::Cli,
-    );
     let services =
         bmux_plugin_sdk::PluginHostServices::new(|_| panic!("synchronous fallback forbidden"))
             .with_async(move |request| {
@@ -35,44 +29,13 @@ fn caller(calls: Arc<AtomicUsize>, worker: std::thread::ThreadId, fail: bool) ->
                     .expect("test host worker")
                 })
             });
-    ProcessCaller::Invocation(Box::new(NativeServiceContext {
-        plugin_id: command.plugin_id,
-        request: ServiceRequest {
-            caller_plugin_id: "test".into(),
-            service: bmux_plugin_sdk::RegisteredService {
-                capability: bmux_plugin_sdk::HostScope::new("test.selected").unwrap(),
-                kind: ServiceKind::Command,
-                interface_id: "test-interface".into(),
-                provider: bmux_plugin_sdk::ProviderId::Host,
-            },
-            operation: "effect".into(),
-            payload: Vec::new(),
-        },
-        required_capabilities: command.required_capabilities,
-        provided_capabilities: command.provided_capabilities,
-        services: command.services,
-        available_capabilities: command.available_capabilities,
-        enabled_plugins: command.enabled_plugins,
-        plugin_search_roots: command.plugin_search_roots,
-        host: command.host,
-        connection: command.connection,
-        settings: command.settings,
-        plugin_settings_map: command.plugin_settings_map,
-        caller_client_id: command.caller_client_id,
-        cancellation: bmux_plugin_sdk::CancellationToken::default(),
-        host_kernel_bridge: None,
-        host_service_port: Some(services),
-    }))
+    ProcessCaller(services)
 }
 
 #[switchy_async::test(flavor = "current_thread")]
 async fn missing_async_capability_never_uses_synchronous_callback() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut selected = caller(calls.clone(), std::thread::current().id(), false);
-    let ProcessCaller::Invocation(context) = &mut selected else {
-        panic!("test invocation");
-    };
-    context.host_service_port = Some(bmux_plugin_sdk::PluginHostServices::new(|_| {
+    let selected = ProcessCaller(bmux_plugin_sdk::PluginHostServices::new(|_| {
         panic!("no sync fallback")
     }));
     let mut client = ProcessDispatchClient::new(&selected);

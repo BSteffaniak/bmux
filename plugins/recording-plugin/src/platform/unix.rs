@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use bmux_error::Result;
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::EnvironmentEntry;
-use switchy_async::signal::unix::{Signal, SignalKind, signal};
+use bmux_plugin_sdk::rt::signal::{Signal, SignalKind};
 
 use super::StopEvent;
 
@@ -17,10 +17,10 @@ pub(crate) struct StopEvents {
 impl StopEvents {
     pub(crate) fn new() -> Result<Self> {
         Ok(Self {
-            interrupt: signal(SignalKind::interrupt())?,
-            terminate: signal(SignalKind::terminate())?,
-            suspend: signal(SignalKind::from_raw(libc::SIGTSTP))?,
-            hangup: signal(SignalKind::hangup())?,
+            interrupt: Signal::new(SignalKind::Interrupt)?,
+            terminate: Signal::new(SignalKind::Terminate)?,
+            suspend: Signal::new(SignalKind::Suspend)?,
+            hangup: Signal::new(SignalKind::Hangup)?,
         })
     }
 

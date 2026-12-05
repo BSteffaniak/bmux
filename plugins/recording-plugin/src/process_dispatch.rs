@@ -2,7 +2,6 @@
 //! Worker admission and scheduling belong to the host; no synchronous fallback
 //! or retry is authorized by moving a callback onto a different thread.
 use super::process_runtime::ProcessCaller;
-use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::{
     HostServiceOwnedRequest, ServiceKind, TypedDispatchClient, TypedDispatchClientError,
 };

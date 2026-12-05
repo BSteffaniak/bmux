@@ -1,6 +1,7 @@
 use crate::{RecordingOwner, auto_export_output_path, export};
 use bmux_error::{Context, Result};
-use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError};
+use bmux_plugin_sdk::author::{self, Call};
+use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError, PluginHostServices, rt};
 use bmux_recording_plugin_api::{recording_commands, recording_state, recording_types};
 use bmux_recording_protocol::{
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
@@ -190,35 +191,39 @@ fn flag_takes_value(name: &str) -> bool {
     )
 }
 
-pub(crate) fn run_recording_command(
+pub(crate) async fn run_recording_command(
     owner: &RecordingOwner,
+    cx: &Call,
     context: &NativeCommandContext,
 ) -> std::result::Result<i32, PluginCommandError> {
-    run_recording_command_inner(owner, context)
+    let host = cx.require_host(&context.command)?;
+    run_recording_command_inner(owner, host, context)
+        .await
         .map_err(|error| PluginCommandError::failed(error.to_string()))
 }
 
-fn run_recording_command_inner(
+async fn run_recording_command_inner(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
 ) -> Result<i32> {
     let args = ArgCursor::new(&context.arguments);
     match context.command.as_str() {
-        "recording-start" => run_start(context, &args),
-        "recording-stop" => run_stop(owner, context, &args),
-        "recording-status" => run_status(owner, context, &args),
+        "recording-start" => run_start(host, &args).await,
+        "recording-stop" => run_stop(owner, host, context, &args).await,
+        "recording-status" => run_status(owner, host, context, &args).await,
         "recording-path" => run_path(owner, context, &args),
-        "recording-list" => run_list(owner, context, &args),
-        "recording-delete" => run_delete(owner, context, &args),
-        "recording-delete-all" => run_delete_all(owner, context, &args),
-        "recording-cut" => run_cut(context, &args),
-        "recording-inspect" => run_inspect(owner, context, &args),
-        "recording-analyze" => run_analyze(owner, context, &args),
-        "recording-replay" => run_replay(owner, context, &args),
-        "recording-verify-smoke" => run_verify_smoke(owner, context, &args),
-        "recording-prune" => run_prune(owner, context, &args),
-        "server-recording" => run_server_recording(context),
-        "playbook-from-recording" => run_playbook_from_recording(owner, context, &args),
+        "recording-list" => run_list(owner, host, context, &args).await,
+        "recording-delete" => run_delete(owner, host, context, &args).await,
+        "recording-delete-all" => run_delete_all(owner, host, context, &args).await,
+        "recording-cut" => run_cut(host, &args).await,
+        "recording-inspect" => run_inspect(owner, host, context, &args).await,
+        "recording-analyze" => run_analyze(owner, host, context, &args).await,
+        "recording-replay" => run_replay(owner, host, context, &args).await,
+        "recording-verify-smoke" => run_verify_smoke(owner, host, context, &args).await,
+        "recording-prune" => run_prune(owner, host, context, &args).await,
+        "server-recording" => run_server_recording(host, context).await,
+        "playbook-from-recording" => run_playbook_from_recording(owner, host, context, &args).await,
         _ => Err(bmux_error::err!(
             "unknown recording command '{}'",
             context.command
@@ -226,7 +231,19 @@ fn run_recording_command_inner(
     }
 }
 
-fn run_start(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> {
+fn commands_client(host: &PluginHostServices) -> recording_commands::v3::Client {
+    recording_commands::v3::Client::remote(host.clone())
+}
+
+fn state_client(host: &PluginHostServices) -> recording_state::v1::Client {
+    recording_state::v1::Client::remote(host.clone())
+}
+
+fn dispatch_failed(error: &author::Error) -> bmux_error::Error {
+    bmux_error::err!("{}", error.message)
+}
+
+async fn run_start(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32> {
     let session_id = args
         .option("session-id")
         .map(|value| Uuid::parse_str(&value).context("invalid --session-id UUID"))
@@ -251,15 +268,10 @@ fn run_start(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32
                 .collect::<Result<Vec<_>>>()?,
         )
     };
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let response = bmux_plugin::block_on_typed_dispatch(recording_commands::client::start(
-        &mut client,
-        session_id,
-        capture_input,
-        name,
-        profile,
-        event_kinds,
-    ))?;
+    let response = commands_client(host)
+        .start(session_id, capture_input, name, profile, event_kinds)
+        .await
+        .map_err(|error| dispatch_failed(&error))?;
     let summary: RecordingSummary = response.map_err(recording_plugin_error)?.into();
     println!(
         "recording started: {} name={} (capture_input={} profile={:?} kinds={})",
@@ -277,8 +289,9 @@ fn run_start(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32
     Ok(0)
 }
 
-fn run_stop(
+async fn run_stop(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -287,14 +300,18 @@ fn run_stop(
         .first()
         .map(|value| Uuid::parse_str(value).context("invalid recording id"))
         .transpose()?;
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let response = bmux_plugin::block_on_typed_dispatch(recording_commands::client::stop(
-        &mut client,
-        recording_id,
-    ))?;
+    let response = commands_client(host)
+        .stop(recording_id)
+        .await
+        .map_err(|error| dispatch_failed(&error))?;
     let stopped_id = response.map_err(recording_plugin_error)?;
     println!("recording stopped: {stopped_id}");
-    maybe_auto_export_stopped_recording(owner, context, stopped_id);
+    let owner = owner.clone();
+    let context = context.clone();
+    author::blocking("recording-stop-export", move || {
+        maybe_auto_export_stopped_recording(&owner, &context, stopped_id);
+    })
+    .await?;
     Ok(0)
 }
 
@@ -333,21 +350,20 @@ fn maybe_auto_export_stopped_recording(
     }
 }
 
-fn run_status(
+async fn run_status(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let json = args.has_flag("json");
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let runtime_status: RecordingStatus =
-        match bmux_plugin::block_on_typed_dispatch(recording_state::client::status(&mut client)) {
-            Ok(status) => status.into(),
-            Err(_) => RecordingStatus {
-                active: None,
-                queue_len: 0,
-            },
-        };
+    let runtime_status: RecordingStatus = match state_client(host).status().await {
+        Ok(status) => status.into(),
+        Err(_) => RecordingStatus {
+            active: None,
+            queue_len: 0,
+        },
+    };
     let root = owner.recordings_root_for_command(context)?;
     let usage = collect_recording_storage_usage(&root)?;
     if json {
@@ -410,8 +426,9 @@ fn run_path(
     Ok(0)
 }
 
-fn run_playbook_from_recording(
+async fn run_playbook_from_recording(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -419,7 +436,7 @@ fn run_playbook_from_recording(
     let Some(recording_id) = positional.first() else {
         bmux_error::bail!("playbook from-recording requires a recording id/name or unique prefix");
     };
-    let events = load_recording_events(owner, context, recording_id)?;
+    let events = load_recording_events(owner, host, context, recording_id).await?;
     let playbook_dsl = crate::from_recording::events_to_playbook(&events);
     if let Some(output) = args.option("output").or_else(|| args.short_option("o")) {
         std::fs::write(&output, playbook_dsl)
@@ -431,7 +448,10 @@ fn run_playbook_from_recording(
     Ok(0)
 }
 
-fn run_server_recording(context: &NativeCommandContext) -> Result<i32> {
+async fn run_server_recording(
+    host: &PluginHostServices,
+    context: &NativeCommandContext,
+) -> Result<i32> {
     let Some(subcommand) = context.arguments.first().map(String::as_str) else {
         bmux_error::bail!(
             "server recording requires a subcommand: start, stop, status, path, clear"
@@ -439,16 +459,19 @@ fn run_server_recording(context: &NativeCommandContext) -> Result<i32> {
     };
     let args = ArgCursor::new(&context.arguments[1..]);
     match subcommand {
-        "start" => run_server_recording_start(context, &args),
-        "stop" => run_server_recording_stop(context),
-        "status" => run_server_recording_status(context, &args),
-        "path" => run_server_recording_path(context, &args),
-        "clear" => run_server_recording_clear(context, &args),
+        "start" => run_server_recording_start(host, &args).await,
+        "stop" => run_server_recording_stop(host).await,
+        "status" => run_server_recording_status(host, &args).await,
+        "path" => run_server_recording_path(host, &args).await,
+        "clear" => run_server_recording_clear(host, &args).await,
         other => bmux_error::bail!("unknown server recording subcommand '{other}'"),
     }
 }
 
-fn run_server_recording_start(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> {
+async fn run_server_recording_start(
+    host: &PluginHostServices,
+    args: &ArgCursor<'_>,
+) -> Result<i32> {
     let event_kinds_raw = args.multi_options("rolling-event-kind");
     let event_kinds = if args.has_flag("rolling-event-kind-all") {
         Some(
@@ -500,10 +523,10 @@ fn run_server_recording_start(context: &NativeCommandContext, args: &ArgCursor<'
     let response: std::result::Result<
         recording_types::RecordingSummary,
         recording_types::RecordingError,
-    > = bmux_plugin::block_on_typed_dispatch(recording_commands::client::rolling_start(
-        &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-        options,
-    ))?;
+    > = commands_client(host)
+        .rolling_start(options)
+        .await
+        .map_err(|error| dispatch_failed(&error))?;
     let recording: RecordingSummary = response.map_err(recording_plugin_error)?.into();
     println!(
         "server rolling recording started: {} name={} path={}",
@@ -514,29 +537,32 @@ fn run_server_recording_start(context: &NativeCommandContext, args: &ArgCursor<'
     Ok(0)
 }
 
-fn run_server_recording_stop(context: &NativeCommandContext) -> Result<i32> {
+async fn run_server_recording_stop(host: &PluginHostServices) -> Result<i32> {
     let response: std::result::Result<Uuid, recording_types::RecordingError> =
-        bmux_plugin::block_on_typed_dispatch(recording_commands::client::rolling_stop(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-        ))?;
+        commands_client(host)
+            .rolling_stop()
+            .await
+            .map_err(|error| dispatch_failed(&error))?;
     let recording_id = response.map_err(recording_plugin_error)?;
     println!("server rolling recording stopped: {recording_id}");
     Ok(0)
 }
 
-fn fetch_server_recording_status(context: &NativeCommandContext) -> Result<RecordingRollingStatus> {
-    let status: recording_types::RecordingRollingStatus =
-        bmux_plugin::block_on_typed_dispatch(recording_state::client::rolling_status(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-        ))?;
+async fn fetch_server_recording_status(
+    host: &PluginHostServices,
+) -> Result<RecordingRollingStatus> {
+    let status: recording_types::RecordingRollingStatus = state_client(host)
+        .rolling_status()
+        .await
+        .map_err(|error| dispatch_failed(&error))?;
     Ok(status.into())
 }
 
-fn run_server_recording_status(
-    context: &NativeCommandContext,
+async fn run_server_recording_status(
+    host: &PluginHostServices,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
-    let status = fetch_server_recording_status(context)?;
+    let status = fetch_server_recording_status(host).await?;
     if args.has_flag("json") {
         println!("{}", serde_json::to_string_pretty(&status)?);
         return Ok(0);
@@ -596,8 +622,8 @@ fn run_server_recording_status(
     Ok(0)
 }
 
-fn run_server_recording_path(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> {
-    let status = fetch_server_recording_status(context)?;
+async fn run_server_recording_path(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32> {
+    let status = fetch_server_recording_status(host).await?;
     if args.has_flag("json") {
         println!(
             "{}",
@@ -609,13 +635,15 @@ fn run_server_recording_path(context: &NativeCommandContext, args: &ArgCursor<'_
     Ok(0)
 }
 
-fn run_server_recording_clear(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> {
+async fn run_server_recording_clear(
+    host: &PluginHostServices,
+    args: &ArgCursor<'_>,
+) -> Result<i32> {
     let restart_if_active = !args.has_flag("no-restart");
-    let report: RecordingRollingClearReport =
-        bmux_plugin::block_on_typed_dispatch(recording_commands::client::rolling_clear(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-            restart_if_active,
-        ))?
+    let report: RecordingRollingClearReport = commands_client(host)
+        .rolling_clear(restart_if_active)
+        .await
+        .map_err(|error| dispatch_failed(&error))?
         .into();
 
     if args.has_flag("json") {
@@ -678,8 +706,9 @@ fn bool_flag_override(enabled: bool, disabled: bool, name: &str) -> Result<Optio
     })
 }
 
-fn run_list(
+async fn run_list(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -705,7 +734,7 @@ fn run_list(
     let limit = args.usize_option("limit")?;
     let all = args.has_flag("all");
     let query = args.option("query");
-    let mut recordings = list_or_query_recordings(owner, context)?;
+    let mut recordings = list_or_query_recordings(owner, host, context).await?;
     recordings = filter_recordings(recordings, status, query.as_deref());
     sort_recordings(&mut recordings, sort, order);
     let total_count = recordings.len();
@@ -744,20 +773,18 @@ fn run_list(
     Ok(0)
 }
 
-fn run_delete(
+async fn run_delete(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(raw) = args.positional().first().copied() else {
         bmux_error::bail!("recording delete requires a recording id/name");
     };
-    let recordings = list_or_query_recordings(owner, context)?;
+    let recordings = list_or_query_recordings(owner, host, context).await?;
     let resolved = resolve_recording_id_prefix(raw, &recordings)?;
-    if let Ok(response) = bmux_plugin::block_on_typed_dispatch(recording_commands::client::delete(
-        &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-        resolved,
-    )) {
+    if let Ok(response) = commands_client(host).delete(resolved).await {
         let deleted = response.map_err(recording_plugin_error)?;
         println!("deleted recording {deleted}");
     } else {
@@ -767,27 +794,31 @@ fn run_delete(
     Ok(0)
 }
 
-fn run_delete_all(
+async fn run_delete_all(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
-    if !args.has_flag("yes") && !confirm_delete_all_recordings()? {
+    if !args.has_flag("yes")
+        && !author::blocking(
+            "recording-confirm-delete-all",
+            confirm_delete_all_recordings,
+        )
+        .await??
+    {
         println!("skipped recording delete-all");
         return Ok(0);
     }
-    let deleted_count =
-        match bmux_plugin::block_on_typed_dispatch(recording_commands::client::delete_all(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-        )) {
-            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
-            Err(_) => delete_all_recordings_from_dir(&owner.recordings_root_for_command(context)?)?,
-        };
+    let deleted_count = match commands_client(host).delete_all().await {
+        Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
+        Err(_) => delete_all_recordings_from_dir(&owner.recordings_root_for_command(context)?)?,
+    };
     println!("deleted {deleted_count} recordings");
     Ok(0)
 }
 
-fn run_cut(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> {
+async fn run_cut(host: &PluginHostServices, args: &ArgCursor<'_>) -> Result<i32> {
     let window = CutArgs {
         last_seconds: args.u64_option("last-seconds")?,
         start_epoch_ms: args.u64_option("start-epoch-ms")?,
@@ -797,7 +828,7 @@ fn run_cut(context: &NativeCommandContext, args: &ArgCursor<'_>) -> Result<i32> 
     let export_fps = args.u32_option("export-fps")?;
     let name = normalize_recording_name(args.option("name").as_deref())?;
     let without_input = args.has_flag("without-input");
-    let job = queue_cut_generated_and_wait(context, window, name, export_fps, without_input)?;
+    let job = queue_cut_generated_and_wait(host, window, name, export_fps, without_input).await?;
     let recording_path = job.recording_path.as_deref().unwrap_or("-");
     let export_path = job.export_output_path.as_deref();
     match job.status {
@@ -856,32 +887,37 @@ impl CutArgs {
     }
 }
 
-fn queue_cut_generated_and_wait(
-    context: &NativeCommandContext,
+async fn queue_cut_generated_and_wait(
+    host: &PluginHostServices,
     window: CutArgs,
     name: Option<String>,
     export_fps: Option<u32>,
     without_input: bool,
 ) -> Result<recording_types::RecordingJob> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    let job = bmux_plugin::block_on_typed_dispatch(recording_commands::client::queue_cut(
-        &mut client,
-        window.last_seconds,
-        name,
-        export_fps,
-        window.start_epoch_ms,
-        window.end_epoch_ms,
-        Some(without_input),
-    ))
-    .map_err(|error| bmux_error::err!("recording queue-cut dispatch failed: {error}"))?;
+    let job = commands_client(host)
+        .queue_cut(
+            window.last_seconds,
+            name,
+            export_fps,
+            window.start_epoch_ms,
+            window.end_epoch_ms,
+            Some(without_input),
+        )
+        .await
+        .map_err(|error| {
+            bmux_error::err!("recording queue-cut dispatch failed: {}", error.message)
+        })?;
     println!("recording cut queued: {}", job.id);
+    let state = state_client(host);
     wait_for_cut_job(job, CUT_POLL_INTERVAL, CUT_WAIT_TIMEOUT, |job_id| {
-        bmux_plugin::block_on_typed_dispatch(recording_state::client::job_status(
-            &mut client,
-            job_id,
-        ))
-        .map_err(|error| bmux_error::err!("recording job-status dispatch failed: {error}"))
+        let state = &state;
+        async move {
+            state.job_status(job_id).await.map_err(|error| {
+                bmux_error::err!("recording job-status dispatch failed: {}", error.message)
+            })
+        }
     })
+    .await
 }
 
 /// Interval between `recording cut` job-status polls.
@@ -909,12 +945,15 @@ const fn cut_job_settled(job: &recording_types::RecordingJob) -> bool {
 
 /// Poll `fetch` until the cut job settles, failing explicitly if the job disappears
 /// or `timeout` elapses first.
-fn wait_for_cut_job(
+async fn wait_for_cut_job<F>(
     mut job: recording_types::RecordingJob,
     poll_interval: Duration,
     timeout: Duration,
-    mut fetch: impl FnMut(Uuid) -> Result<Option<recording_types::RecordingJob>>,
-) -> Result<recording_types::RecordingJob> {
+    mut fetch: impl FnMut(Uuid) -> F,
+) -> Result<recording_types::RecordingJob>
+where
+    F: std::future::Future<Output = Result<Option<recording_types::RecordingJob>>>,
+{
     let started = std::time::Instant::now();
     while !cut_job_settled(&job) {
         let elapsed = started.elapsed();
@@ -927,16 +966,18 @@ fn wait_for_cut_job(
                 job.status
             );
         }
-        std::thread::sleep(poll_interval.min(timeout.saturating_sub(elapsed)));
+        rt::time::sleep(poll_interval.min(timeout.saturating_sub(elapsed))).await;
         let job_id = job.id;
-        job = fetch(job_id)?
+        job = fetch(job_id)
+            .await?
             .ok_or_else(|| bmux_error::err!("recording job disappeared: {job_id}"))?;
     }
     Ok(job)
 }
 
-fn run_prune(
+async fn run_prune(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -944,17 +985,13 @@ fn run_prune(
         .u64_option("older-than")?
         .or(args.u64_option("older-than-days")?);
     let json = args.has_flag("json");
-    let deleted_count =
-        match bmux_plugin::block_on_typed_dispatch(recording_commands::client::prune(
-            &mut bmux_plugin::ServiceCallerDispatchClient::new(context),
-            older_than,
-        )) {
-            Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
-            Err(_) => crate::prune_old_recordings(
-                &owner.recordings_root_for_command(context)?,
-                older_than.unwrap_or(30),
-            )?,
-        };
+    let deleted_count = match commands_client(host).prune(older_than).await {
+        Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
+        Err(_) => crate::prune_old_recordings(
+            &owner.recordings_root_for_command(context)?,
+            older_than.unwrap_or(30),
+        )?,
+    };
     if json {
         println!(
             "{}",
@@ -971,8 +1008,9 @@ fn run_prune(
     Ok(0)
 }
 
-fn run_inspect(
+async fn run_inspect(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -982,7 +1020,7 @@ fn run_inspect(
     let limit = args.usize_option("limit")?.unwrap_or(20).max(1);
     let kind = args.option("kind").map(|value| value.to_ascii_lowercase());
     let json = args.has_flag("json");
-    let events = load_recording_events(owner, context, recording_id)?;
+    let events = load_recording_events(owner, host, context, recording_id).await?;
     let filtered = events
         .into_iter()
         .filter(|event| {
@@ -1004,8 +1042,9 @@ fn run_inspect(
     Ok(0)
 }
 
-fn run_analyze(
+async fn run_analyze(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -1016,8 +1055,8 @@ fn run_analyze(
         bmux_error::bail!("recording analyze currently supports only --perf");
     }
     let json = args.has_flag("json");
-    let summary = resolve_recording_summary(owner, context, recording_id)?;
-    let events = load_recording_events(owner, context, recording_id)?;
+    let summary = resolve_recording_summary(owner, host, context, recording_id).await?;
+    let events = load_recording_events(owner, host, context, recording_id).await?;
     let report = analyze_perf_events(&events, event_kinds_include_custom(&summary.event_kinds));
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1027,8 +1066,9 @@ fn run_analyze(
     Ok(0)
 }
 
-fn run_replay(
+async fn run_replay(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
@@ -1042,18 +1082,27 @@ fn run_replay(
         .transpose()?
         .unwrap_or(ReplayMode::Watch);
     let speed = normalize_replay_speed(args.f64_option("speed")?.unwrap_or(1.0));
-    let events = load_recording_events(owner, context, recording_id)?;
+    let events = load_recording_events(owner, host, context, recording_id).await?;
     match mode {
-        ReplayMode::Watch => replay_watch(&events, speed),
-        ReplayMode::Interactive => replay_interactive(&events, speed),
+        ReplayMode::Watch => {
+            author::blocking("recording-replay", move || replay_watch(&events, speed)).await?
+        }
+        ReplayMode::Interactive => {
+            author::blocking("recording-replay", move || {
+                replay_interactive(&events, speed)
+            })
+            .await?
+        }
         ReplayMode::Verify => {
             let report = verify_recording_report(
                 owner,
+                host,
                 context,
                 &events,
                 args.option("compare-recording").as_deref(),
                 args.option("ignore").as_deref(),
-            )?;
+            )
+            .await?;
             if report.pass {
                 println!("verify PASS: {}", report.reason);
                 Ok(0)
@@ -1065,22 +1114,25 @@ fn run_replay(
     }
 }
 
-fn run_verify_smoke(
+async fn run_verify_smoke(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let Some(recording_id) = args.positional().first().copied() else {
         bmux_error::bail!("recording verify-smoke requires a recording id/name");
     };
-    let events = load_recording_events(owner, context, recording_id)?;
+    let events = load_recording_events(owner, host, context, recording_id).await?;
     let report = verify_recording_report(
         owner,
+        host,
         context,
         &events,
         args.option("compare-recording").as_deref(),
         args.option("ignore").as_deref(),
-    )?;
+    )
+    .await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(i32::from(!report.pass))
 }
@@ -1381,25 +1433,24 @@ fn list_recordings_from_dir(recordings_root: &Path) -> Result<Vec<RecordingSumma
     Ok(recordings)
 }
 
-fn list_or_query_recordings(
+async fn list_or_query_recordings(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
 ) -> Result<Vec<RecordingSummary>> {
-    let mut client = bmux_plugin::ServiceCallerDispatchClient::new(context);
-    match bmux_plugin::block_on_typed_dispatch(recording_state::client::list_recordings(
-        &mut client,
-    )) {
+    match state_client(host).list_recordings().await {
         Ok(recordings) => Ok(recordings.into_iter().map(Into::into).collect()),
         Err(_) => list_recordings_from_dir(&owner.recordings_root_for_command(context)?),
     }
 }
 
-fn resolve_recording_summary(
+async fn resolve_recording_summary(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     recording_id: &str,
 ) -> Result<RecordingSummary> {
-    let recordings = list_or_query_recordings(owner, context)?;
+    let recordings = list_or_query_recordings(owner, host, context).await?;
     let id = resolve_recording_id_prefix(recording_id, &recordings)?;
     recordings
         .into_iter()
@@ -1407,12 +1458,13 @@ fn resolve_recording_summary(
         .ok_or_else(|| bmux_error::err!("recording '{recording_id}' not found after resolving id"))
 }
 
-fn load_recording_events(
+async fn load_recording_events(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     recording_id: &str,
 ) -> Result<Vec<RecordingEventEnvelope>> {
-    let recordings = list_or_query_recordings(owner, context)?;
+    let recordings = list_or_query_recordings(owner, host, context).await?;
     let id = resolve_recording_id_prefix(recording_id, &recordings)?;
     let recording_dir = owner
         .recordings_root_for_command(context)?
@@ -1874,8 +1926,9 @@ struct VerifySmokeReport {
     monotonic_timeline: bool,
 }
 
-fn verify_recording_report(
+async fn verify_recording_report(
     owner: &RecordingOwner,
+    host: &PluginHostServices,
     context: &NativeCommandContext,
     baseline: &[RecordingEventEnvelope],
     compare_recording: Option<&str>,
@@ -1884,7 +1937,7 @@ fn verify_recording_report(
     let ignore_rules = parse_ignore_rules(ignore);
     let baseline_filtered = apply_ignore_rules(baseline, &ignore_rules);
     if let Some(other_id) = compare_recording {
-        let other = load_recording_events(owner, context, other_id)?;
+        let other = Box::pin(load_recording_events(owner, host, context, other_id)).await?;
         let other_filtered = apply_ignore_rules(&other, &ignore_rules);
         let mismatch = baseline_filtered
             .iter()
@@ -1995,8 +2048,8 @@ mod tests {
         job
     }
 
-    #[test]
-    fn cut_wait_returns_once_recording_exists_while_export_keeps_running() {
+    #[switchy_async::test]
+    async fn cut_wait_returns_once_recording_exists_while_export_keeps_running() {
         let id = Uuid::new_v4();
         let mut server = vec![
             job(id, RecordingJobStatus::Cutting),
@@ -2012,34 +2065,41 @@ mod tests {
                 assert_eq!(job_id, id);
                 polls += 1;
                 // After the cut the server reports the export as running indefinitely.
-                Ok(Some(server.next().unwrap_or_else(|| {
+                std::future::ready(Ok(Some(server.next().unwrap_or_else(|| {
                     let mut exporting = with_recording(job(id, RecordingJobStatus::Exporting));
                     exporting.export_output_path = Some("/gifs/cut.gif".to_string());
                     exporting
-                })))
+                }))))
             },
         )
+        .await
         .expect("cut wait should settle on the created recording");
         assert_eq!(settled.status, RecordingJobStatus::CutCompleted);
         assert!(settled.recording_id.is_some());
         assert_eq!(polls, 2);
     }
 
-    #[test]
-    fn cut_wait_settles_when_first_observed_status_is_exporting() {
+    #[switchy_async::test]
+    async fn cut_wait_settles_when_first_observed_status_is_exporting() {
         let id = Uuid::new_v4();
         let settled = wait_for_cut_job(
             job(id, RecordingJobStatus::Queued),
             Duration::ZERO,
             Duration::from_secs(5),
-            |_| Ok(Some(with_recording(job(id, RecordingJobStatus::Exporting)))),
+            |_| {
+                std::future::ready(Ok(Some(with_recording(job(
+                    id,
+                    RecordingJobStatus::Exporting,
+                )))))
+            },
         )
+        .await
         .expect("an exporting job already has its recording");
         assert_eq!(settled.status, RecordingJobStatus::Exporting);
     }
 
-    #[test]
-    fn cut_wait_reports_cut_failure() {
+    #[switchy_async::test]
+    async fn cut_wait_reports_cut_failure() {
         let id = Uuid::new_v4();
         let settled = wait_for_cut_job(
             job(id, RecordingJobStatus::Queued),
@@ -2048,38 +2108,41 @@ mod tests {
             |_| {
                 let mut failed = job(id, RecordingJobStatus::Failed);
                 failed.error = Some("no rolling data".to_string());
-                Ok(Some(failed))
+                std::future::ready(Ok(Some(failed)))
             },
         )
+        .await
         .expect("a failed job is settled");
         assert_eq!(settled.status, RecordingJobStatus::Failed);
         assert!(settled.recording_id.is_none());
     }
 
-    #[test]
-    fn cut_wait_times_out_instead_of_polling_forever() {
+    #[switchy_async::test]
+    async fn cut_wait_times_out_instead_of_polling_forever() {
         let id = Uuid::new_v4();
         let error = wait_for_cut_job(
             job(id, RecordingJobStatus::Queued),
             Duration::from_millis(1),
             Duration::from_millis(20),
-            |_| Ok(Some(job(id, RecordingJobStatus::Cutting))),
+            |_| std::future::ready(Ok(Some(job(id, RecordingJobStatus::Cutting)))),
         )
+        .await
         .expect_err("a cut that never produces a recording must time out");
         let message = error.to_string();
         assert!(message.contains("timed out"), "{message}");
         assert!(message.contains(&id.to_string()), "{message}");
     }
 
-    #[test]
-    fn cut_wait_fails_when_job_disappears() {
+    #[switchy_async::test]
+    async fn cut_wait_fails_when_job_disappears() {
         let id = Uuid::new_v4();
         let error = wait_for_cut_job(
             job(id, RecordingJobStatus::Queued),
             Duration::ZERO,
             Duration::from_secs(5),
-            |_| Ok(None),
+            |_| std::future::ready(Ok(None)),
         )
+        .await
         .expect_err("a vanished job is an explicit failure");
         assert!(error.to_string().contains("disappeared"), "{error}");
     }

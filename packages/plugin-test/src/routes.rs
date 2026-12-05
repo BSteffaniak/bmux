@@ -32,16 +32,17 @@ pub fn host_metadata() -> HostMetadata {
     }
 }
 
-/// The host's installation directories: only the data directory is set.
+/// The host's directories, all inside this host's data directory (removed
+/// with the host): configuration, runtime and state directories are
+/// subdirectories a plugin creates when it needs them.
 pub fn connection(data_dir: &std::path::Path) -> HostConnectionInfo {
-    // Each host's own directories, under its data directory (removed with it).
-    let dir = |name: &str| data_dir.join(name).display().to_string();
+    let under = |name: &str| data_dir.join(name).display().to_string();
     HostConnectionInfo {
-        config_dir: dir("config"),
+        config_dir: under("config"),
         config_dir_candidates: Vec::new(),
-        runtime_dir: dir("runtime"),
+        runtime_dir: under("runtime"),
         data_dir: data_dir.display().to_string(),
-        state_dir: dir("state"),
+        state_dir: under("state"),
     }
 }
 
