@@ -39,6 +39,7 @@ pub(crate) mod quic_wire;
 mod remote_io;
 pub(crate) mod scope;
 pub mod services;
+pub mod signal;
 mod task;
 pub mod time;
 mod waker;

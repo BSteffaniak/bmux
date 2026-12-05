@@ -505,4 +505,9 @@ impl HostIoRoute {
     ) -> io::Result<super::quic::Endpoint> {
         super::quic::Endpoint::bind_via(self.0, config).await
     }
+    /// # Errors
+    /// As [`super::signal::Signal::new`].
+    pub fn signal(self, kind: super::signal::SignalKind) -> io::Result<super::signal::Signal> {
+        super::signal::Signal::new_via(self.0, kind)
+    }
 }

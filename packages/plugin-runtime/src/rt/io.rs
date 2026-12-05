@@ -31,15 +31,19 @@ pub enum HostIo {
     /// QUIC endpoints and their connections and streams (`rt::quic`, with
     /// the runtime's `quic` feature).
     Quic,
+    /// Process signals and console control events delivered to the host
+    /// process ([`super::signal::Signal`]).
+    Signal,
 }
 impl HostIo {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::TcpConnect,
         Self::TcpListen,
         Self::UnixConnect,
         Self::UnixListen,
         Self::Process,
         Self::Quic,
+        Self::Signal,
     ];
     const fn bit(self) -> u32 {
         1 << (self as u32)
@@ -53,6 +57,7 @@ impl HostIo {
             Self::UnixListen => "unix-listen",
             Self::Process => "process",
             Self::Quic => "quic",
+            Self::Signal => "signal",
         }
     }
 }
@@ -231,6 +236,9 @@ pub(crate) enum OpenRequest {
     QuicStopped {
         stream: u64,
     },
+    Signal {
+        kind: super::signal::SignalKind,
+    },
 }
 impl OpenRequest {
     pub(crate) const fn capability(&self) -> HostIo {
@@ -256,6 +264,7 @@ impl OpenRequest {
             | Self::QuicReset { .. }
             | Self::QuicStop { .. }
             | Self::QuicStopped { .. } => HostIo::Quic,
+            Self::Signal { .. } => HostIo::Signal,
         }
     }
 }
@@ -290,6 +299,9 @@ pub(crate) struct ObjectInfo {
     pub(crate) peer: Option<String>,
     pub(crate) local_path: Option<OsString>,
     pub(crate) peer_path: Option<OsString>,
+    /// The effective user id of a Unix-domain stream's peer.
+    #[serde(default)]
+    pub(crate) peer_uid: Option<u32>,
     pub(crate) pid: Option<u32>,
     pub(crate) stdin: Option<u64>,
     pub(crate) stdout: Option<u64>,

@@ -430,6 +430,26 @@ mod unix {
             }
         }
 
+        /// The effective user id of the peer process, as the host observed
+        /// it when the connection was made.
+        ///
+        /// # Errors
+        /// The socket is closed or the platform reports no peer credentials.
+        pub fn peer_uid(&self) -> io::Result<u32> {
+            match &self.inner {
+                #[cfg(not(bmux_plugin_dylib))]
+                Stream::Unix(stream) => stream.peer_cred().map(|credentials| credentials.uid()),
+                #[cfg(not(bmux_plugin_dylib))]
+                Stream::Tcp(_) => Err(io::Error::other("not a Unix stream")),
+                Stream::Remote(object) => object.info()?.peer_uid.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the host reported no peer credentials",
+                    )
+                }),
+            }
+        }
+
         /// The peer's path, `None` for an unnamed peer.
         ///
         /// # Errors

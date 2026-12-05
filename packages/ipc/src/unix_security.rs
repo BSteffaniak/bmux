@@ -192,19 +192,27 @@ pub(super) fn verify_peer_with_policy(
     if policy == IdentityPolicy::Unrestricted {
         return Ok(());
     }
+    // Tokio uses SO_PEERCRED on Linux and getpeereid on macOS. A failed
+    // credential query propagates: there is no permissive fallback.
+    verify_peer_uid_with_policy(stream.peer_cred()?.uid(), policy)
+}
+
+/// Check a peer's effective user id against `policy`.
+pub(super) fn verify_peer_uid_with_policy(peer_uid: u32, policy: IdentityPolicy) -> io::Result<()> {
+    if policy == IdentityPolicy::Unrestricted {
+        return Ok(());
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        // Tokio uses SO_PEERCRED on Linux and getpeereid on macOS. A failed
-        // credential query propagates: there is no permissive fallback.
         let expected = match policy {
             IdentityPolicy::User(uid) => uid,
             IdentityPolicy::EffectiveUser | IdentityPolicy::Unrestricted => effective_uid(),
         };
-        require_uid(Some(stream.peer_cred()?.uid()), expected)
+        require_uid(Some(peer_uid), expected)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = stream;
+        let _ = peer_uid;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "local IPC peer verification is unsupported on this platform",

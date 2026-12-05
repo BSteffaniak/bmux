@@ -391,14 +391,8 @@ impl BmuxClient {
         client_name: impl Into<String>,
         principal_id: Uuid,
     ) -> Result<Self> {
-        let stream = LocalIpcStream::connect(endpoint).await?;
-        Self::connect_with_stream(
-            ClientStream::Local(stream),
-            timeout,
-            client_name,
-            principal_id,
-        )
-        .await
+        let stream = connect_local(endpoint).await?;
+        Self::connect_with_stream(stream, timeout, client_name, principal_id).await
     }
 
     /// Connect over an already-established framed duplex stream.
@@ -2053,6 +2047,35 @@ fn resolve_frame_codec_from_capabilities(
     } else {
         None
     }
+}
+
+/// Open the local endpoint. Inside a dynamic plugin library this process's
+/// runtime is the host's, reached through plug-rt: the host connects the
+/// socket on the plugin's behalf (the plugin declares `unix-connect` host IO)
+/// and reports the peer's credentials, which are checked exactly as a direct
+/// connection checks them.
+async fn connect_local(endpoint: &IpcEndpoint) -> Result<ClientStream> {
+    if !bmux_plugin_sdk::rt::is_dynamic_build() {
+        return Ok(ClientStream::Local(
+            LocalIpcStream::connect(endpoint).await?,
+        ));
+    }
+    #[cfg(unix)]
+    if let IpcEndpoint::UnixSocket(path) = endpoint {
+        let stream = bmux_plugin_sdk::rt::net::UnixStream::connect(path)
+            .await
+            .map_err(IpcTransportError::Io)?;
+        let peer = stream.peer_uid().map_err(IpcTransportError::Io)?;
+        bmux_ipc::transport::verify_peer_uid(
+            peer,
+            bmux_ipc::transport::IdentityPolicy::EffectiveUser,
+        )?;
+        return Ok(ClientStream::Bridge(ErasedIpcStream::new(Box::new(stream))));
+    }
+    // plug-rt serves no named pipes: a dynamic plugin reaches only Unix-domain endpoints.
+    Err(ClientError::Transport(
+        IpcTransportError::UnsupportedEndpoint,
+    ))
 }
 
 fn endpoint_from_paths(paths: &ConfigPaths) -> IpcEndpoint {

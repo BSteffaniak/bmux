@@ -840,6 +840,19 @@ where
 #[path = "security_policy_tests.rs"]
 mod security_policy_tests;
 
+/// Apply the peer check of [`LocalIpcStream::connect_with_policy`] to a peer uid.
+///
+/// For a Unix-domain connection another party opened: `peer_uid` is the
+/// peer's effective user id as the socket's owner observed it (for example a
+/// plugin host connecting on a dynamic plugin's behalf).
+///
+/// # Errors
+/// The peer does not satisfy `policy`, or this platform cannot verify peers.
+#[cfg(unix)]
+pub fn verify_peer_uid(peer_uid: u32, policy: IdentityPolicy) -> Result<(), IpcTransportError> {
+    unix_security::verify_peer_uid_with_policy(peer_uid, policy).map_err(Into::into)
+}
+
 /// Create and validate an owner-private directory for local IPC artifacts.
 ///
 /// `migrate_legacy` must only be selected by the owner of a managed directory,

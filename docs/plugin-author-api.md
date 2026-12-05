@@ -409,15 +409,17 @@ model.
 ## Host IO and child processes
 
 Plugins never build a runtime or reach Tokio's runtime-bound APIs
-(`tokio::net`, `tokio::process`, `tokio::spawn`, `tokio::time`). Sockets and
-child processes are host IO through plug-rt (`bmux_plugin_sdk::rt`), one API
+(`tokio::net`, `tokio::process`, `tokio::signal`, `tokio::spawn`,
+`tokio::time`). Sockets, child processes and signals are host IO through plug-rt
+(`bmux_plugin_sdk::rt`), one API
 in both packaging modes:
 
 | Module           | Types                                                                                                                                                                                                                                      | Capability                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
 | `rt::net`        | `TcpStream::connect`, `TcpListener::bind`/`accept`/`poll_accept`, `local_addr`, `peer_addr`                                                                                                                                                | `tcp-connect`, `tcp-listen`   |
-| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`                                                                                                                                                           | `unix-connect`, `unix-listen` |
+| `rt::net` (Unix) | `UnixStream::connect`, `UnixListener::bind`/`accept`, paths as `Option<PathBuf>`, `UnixStream::peer_uid`                                                                                                                                   | `unix-connect`, `unix-listen` |
 | `rt::process`    | `Command` (`args`, `env*`, `current_dir`, `stdin`/`stdout`/`stderr`, `kill_on_drop`, `spawn`, `output`, `status`), `Child` (`stdin`/`stdout`/`stderr` fields, `id`, `wait`, `try_wait`, `start_kill`, `kill`, `wait_with_output`), `Stdio` | `process`                     |
+| `rt::signal`     | `Signal::new(SignalKind)`, `recv`, `poll_recv` (interrupt, terminate, hangup, Unix suspend, Windows logoff and shutdown)                                                                                                                   | `signal`                      |
 
 Streams and pipes implement Tokio's runtime-agnostic `AsyncRead` and
 `AsyncWrite`, so `tokio::io::{split, copy, AsyncReadExt, AsyncWriteExt}`,

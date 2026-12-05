@@ -13,6 +13,7 @@ use super::abi::{
 };
 use super::host::{PlugRtHost, host_ref, lock};
 use super::io::{ObjectInfo, OpenRequest, SpawnRequest, StdioMode, denied, write_error};
+use super::signal::NativeSignal;
 use super::waker;
 use std::{
     ffi::c_void,
@@ -74,6 +75,8 @@ enum Stream {
     QuicSend(iroh::endpoint::SendStream),
     #[cfg(bmux_quic_local)]
     QuicRecv(iroh::endpoint::RecvStream),
+    /// Each delivery reads as one byte; end of stream once closed.
+    Signal(NativeSignal),
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -95,6 +98,16 @@ impl Stream {
             Self::QuicRecv(stream) => Pin::new(stream).poll_read(cx, buf),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(_) => Poll::Ready(Err(unsupported("reading"))),
+            Self::Signal(signal) => match signal.poll_recv(cx) {
+                Poll::Ready(Some(())) => {
+                    if buf.remaining() > 0 {
+                        buf.put_slice(&[1]);
+                    }
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(None) => Poll::Ready(Ok(())),
+                Poll::Pending => Poll::Pending,
+            },
             Self::Stdin(_) => Poll::Ready(Err(unsupported("reading"))),
         }
     }
@@ -108,7 +121,9 @@ impl Stream {
             Self::QuicSend(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, data),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
-            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("writing"))),
+            Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
+                Poll::Ready(Err(unsupported("writing")))
+            }
         }
     }
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -121,7 +136,9 @@ impl Stream {
             Self::QuicSend(stream) => Pin::new(stream).poll_flush(cx),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
-            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("flushing"))),
+            Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
+                Poll::Ready(Err(unsupported("flushing")))
+            }
         }
     }
     fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -134,7 +151,9 @@ impl Stream {
             Self::QuicSend(stream) => Pin::new(stream).poll_shutdown(cx),
             #[cfg(bmux_quic_local)]
             Self::QuicRecv(_) => Poll::Ready(Err(unsupported("writing"))),
-            Self::Stdout(_) | Self::Stderr(_) => Poll::Ready(Err(unsupported("shutdown"))),
+            Self::Stdout(_) | Self::Stderr(_) | Self::Signal(_) => {
+                Poll::Ready(Err(unsupported("shutdown")))
+            }
         }
     }
 }
@@ -167,6 +186,7 @@ impl Object {
             Self::Stream(Stream::Unix(stream)) => ObjectInfo {
                 local_path: stream.local_addr().ok().as_ref().and_then(unix_path),
                 peer_path: stream.peer_addr().ok().as_ref().and_then(unix_path),
+                peer_uid: stream.peer_cred().ok().map(|credentials| credentials.uid()),
                 ..ObjectInfo::default()
             },
             Self::Stream(_) => ObjectInfo::default(),
@@ -321,6 +341,16 @@ impl PlugRtHost {
                     io::ErrorKind::Unsupported,
                     "Unix-domain sockets need a Unix host",
                 )))
+            }
+            OpenRequest::Signal { kind } => {
+                let signal = NativeSignal::new(kind).map_err(io_error)?;
+                Ok((
+                    self.insert_io(
+                        scope,
+                        State::Open(Box::new(Object::Stream(Stream::Signal(signal)))),
+                    ),
+                    true,
+                ))
             }
             OpenRequest::Spawn(request) => {
                 let child = self.spawn_child(scope, &request).map_err(io_error)?;

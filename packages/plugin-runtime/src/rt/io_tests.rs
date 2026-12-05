@@ -310,3 +310,103 @@ async fn dynamic_processes_pipe_wait_and_kill_through_the_boundary() {
         );
     }
 }
+
+/// This process's effective user id, read from a file it just created.
+#[cfg(unix)]
+fn own_uid(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).unwrap().uid()
+}
+
+#[cfg(unix)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unix_peer_credentials_are_reported_bundled_and_through_the_boundary() {
+    let path = socket_path("peer-bundled");
+    let _ = std::fs::remove_file(&path);
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    {
+        let _scope = tasks.enter();
+        let listener = super::net::UnixListener::bind(&path).unwrap();
+        let (client, accepted) =
+            switchy_async::join!(super::net::UnixStream::connect(&path), listener.accept());
+        let (client, _server) = (client.unwrap(), accepted.unwrap());
+        assert_eq!(client.peer_uid().unwrap(), own_uid(&path));
+    }
+    std::fs::remove_file(&path).unwrap();
+
+    let (host, client) = dynamic(false);
+    host.bind_scope(49, BackgroundTasks::new().with_host_io(all()));
+    let route = client.host_io(49);
+    let path = socket_path("peer-dynamic");
+    let _ = std::fs::remove_file(&path);
+    let listener = route.unix_bind(&path).unwrap();
+    let (connected, accepted) = switchy_async::join!(route.unix_connect(&path), listener.accept());
+    let (connected, _server) = (connected.unwrap(), accepted.unwrap());
+    assert_eq!(connected.peer_uid().unwrap(), own_uid(&path));
+    host.unbind_scope(49);
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// Send `SIGHUP` to this process.
+#[cfg(unix)]
+fn hang_up_self() {
+    let status = std::process::Command::new("kill")
+        .args(["-HUP", &std::process::id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signals_are_delivered_bundled_and_through_the_boundary() {
+    use super::signal::{Signal, SignalKind};
+    // Undeclared: refused before anything is registered.
+    assert_eq!(
+        Signal::new(SignalKind::Hangup).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let tasks = BackgroundTasks::new().with_host_io(all());
+    let mut bundled = {
+        let _scope = tasks.enter();
+        assert_eq!(
+            Signal::new(SignalKind::Logoff).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        Signal::new(SignalKind::Hangup).unwrap()
+    };
+    hang_up_self();
+    switchy_async::time::timeout(Duration::from_secs(5), bundled.recv())
+        .await
+        .expect("bundled listener observes the signal")
+        .expect("bundled listener is open");
+
+    for shim in [false, true] {
+        let (host, client) = dynamic(shim);
+        host.bind_scope(
+            51,
+            BackgroundTasks::new().with_host_io([HostIo::TcpListen].iter().collect()),
+        );
+        assert_eq!(
+            client
+                .host_io(51)
+                .signal(SignalKind::Hangup)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        host.unbind_scope(51);
+        host.bind_scope(53, BackgroundTasks::new().with_host_io(all()));
+        let mut remote = client.host_io(53).signal(SignalKind::Hangup).unwrap();
+        assert_eq!(host.io_object_count(), 1);
+        hang_up_self();
+        switchy_async::time::timeout(Duration::from_secs(5), remote.recv())
+            .await
+            .expect("dynamic listener observes the signal")
+            .expect("dynamic listener is open");
+        // Released with its scope: the listener then reports closed.
+        host.unbind_scope(53);
+        assert_eq!(host.io_object_count(), 0);
+        assert_eq!(remote.recv().await, None);
+    }
+}
