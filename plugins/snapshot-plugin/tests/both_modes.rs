@@ -19,7 +19,7 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
     ParticipantError, ParticipantSnapshot,
 };
 use bmux_snapshot_plugin_api::snapshot_types::SnapshotError;
-use bmux_snapshot_plugin_api::{snapshot_commands, snapshot_state};
+use bmux_snapshot_plugin_api::{snapshot_changes_v1, snapshot_commands, snapshot_state};
 
 const PLUGIN: &str = "bmux.snapshot";
 
@@ -113,6 +113,30 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     assert_eq!((applied.restored_plugins, applied.failed_plugins), (0, 0));
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
     assert!(status.last_restore_epoch_ms.is_some() && status.last_restore_error.is_none());
+
+    // A reported change is saved once it settles for the debounce window.
+    let before = state
+        .status()
+        .await?
+        .map_err(|_| failed(mode, "status"))?
+        .last_write_epoch_ms;
+    switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+    host.remote::<snapshot_changes_v1::v1::Client>()
+        .mark_dirty()
+        .await?;
+    let mut saved_again = false;
+    for _ in 0..200 {
+        let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
+        if status.last_write_epoch_ms > before {
+            saved_again = true;
+            break;
+        }
+        switchy_async::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        saved_again,
+        "{mode:?}: the debounce saved the reported change"
+    );
 
     // Participants come from the activation's registry; restoring one needs
     // the host's startup admission, which a self-hosted instance never opens.

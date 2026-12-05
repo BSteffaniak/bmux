@@ -1727,10 +1727,9 @@ fn migrated_plugin_cross_calls_use_generated_clients() {
 /// The monolithic `SnapshotV4` schema plus the `SnapshotManager` +
 /// `SnapshotRuntime` machinery and the entire
 /// `packages/server/src/persistence.rs` file have been deleted.
-/// Persistence flows through the `bmux.snapshot` plugin via
-/// `SnapshotOrchestratorHandle` (trait object registered in the
-/// plugin state registry); server must not reintroduce any of the
-/// legacy schema or functions.
+/// Persistence belongs to the `bmux.snapshot` plugin, whose restore and
+/// final save run as generic host lifecycle steps; server must not
+/// reintroduce any of the legacy schema or functions.
 #[test]
 fn server_does_not_define_snapshot_schema() {
     let persistence_path =
@@ -1785,7 +1784,7 @@ fn server_does_not_define_snapshot_schema() {
             !server_source.contains(function),
             "packages/server/src/lib.rs must not define `{function}`; \
              the legacy snapshot pipeline has been replaced by \
-             `SnapshotOrchestratorHandle` dispatch",
+             plugin lifecycle steps",
         );
     }
 
@@ -1797,13 +1796,14 @@ fn server_does_not_define_snapshot_schema() {
          orchestrator via handles in the plugin state registry",
     );
 
-    // Server MUST reach the orchestrator through the trait handle.
+    // Restore and the final save are plugin lifecycle steps the server runs
+    // generically; it never drives the snapshot orchestrator itself.
     assert!(
-        server_source.contains("SnapshotOrchestratorHandle"),
-        "packages/server/src/lib.rs must reference \
-         `SnapshotOrchestratorHandle` so IPC handlers + restore hooks \
-         delegate through the trait object instead of owning \
-         persistence code directly",
+        !server_source.contains("SnapshotOrchestratorHandle")
+            && server_source.contains("bmux_plugin_runtime::startup::StartupRegistry"),
+        "packages/server/src/lib.rs must run plugins' startup steps through \
+         the generic `StartupRegistry`, never the snapshot orchestrator \
+         handle",
     );
     assert!(
         server_source.contains("bmux_snapshot_runtime::"),

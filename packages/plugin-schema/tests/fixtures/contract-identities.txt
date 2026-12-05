@@ -162,6 +162,7 @@ plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-comma
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-types 8ec76bdf18906a1f8fe5fbff78ccb8afd5c5db925037e00baed0ffa10ee105c0
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-state d78a04f7d7b26d30d1a6c1703f0825357f25ef29d3e8d887b14399d0999f65de
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-commands d3dae6ab3f13ffec85dba96698f3771f1d04f2851e314070edc01a8f9f822408
+plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-changes-v1 243381f4cc381195f69a70d88d5fa35f3678f4e04bbb839994e99b18217719ca
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl presentation-actions/v2 7a30a2deb0cc9500d13264f9d563a944e97ba24ce0bae13be1545995d81a3b67
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items-list d5c2b37d5d531466b23f30e1075dd12a863b9efc416902fe98579c37f07b69e0
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items b101d7daf7e26eebb246559ab2c8e3678be6a6cd38348ee609b225bd50352540

@@ -51,8 +51,8 @@ use bmux_snapshot_runtime::{
     StatefulPluginRegistry,
 };
 use declaration::provides::{
-    snapshot_commands, snapshot_participant_commands_v1, snapshot_participant_state_v1,
-    snapshot_state,
+    snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
+    snapshot_participant_state_v1, snapshot_state,
 };
 use switchy_log::{debug, warn};
 
@@ -250,6 +250,7 @@ impl Plugin for SnapshotPlugin {
             .provide::<dyn snapshot_commands::v1::SnapshotCommands>()
             .provide::<dyn snapshot_participant_state_v1::v1::SnapshotParticipantStateV1>()
             .provide::<dyn snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1>()
+            .provide::<dyn snapshot_changes_v1::v1::SnapshotChangesV1>()
             .commands::<dyn declaration::Commands>()
             // The host restores before it reports ready and saves the final
             // snapshot before releasing resources, in either packaging mode.
@@ -578,6 +579,20 @@ impl snapshot_commands::v1::SnapshotCommands for SnapshotPlugin {
                 failed_plugins: summary.failed_plugins as u64,
             })
             .map_err(|err| error_response("restore_failed", &err)))
+    }
+}
+
+impl snapshot_changes_v1::v1::SnapshotChangesV1 for SnapshotPlugin {
+    /// A participant's saved state changed: save once the debounce window
+    /// passes. Without a persisting orchestrator there is nothing to save.
+    fn mark_dirty(
+        &self,
+        _cx: &Call,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        if let Some(orchestrator) = self.orchestrator() {
+            orchestrator.dirty_flag().mark_dirty();
+        }
+        std::future::ready(Ok(()))
     }
 }
 

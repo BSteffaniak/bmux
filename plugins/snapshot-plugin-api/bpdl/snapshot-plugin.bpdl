@@ -7,6 +7,7 @@ capability SNAPSHOT_WRITE = bmux.snapshot.write;
 
 capability SNAPSHOT_PARTICIPANT_READ_V1 = bmux.snapshot.participant.read.v1;
 capability SNAPSHOT_PARTICIPANT_WRITE_V1 = bmux.snapshot.participant.write.v1;
+capability SNAPSHOT_CHANGES_V1 = bmux.snapshot.changes.v1;
 
 // IDs identify retained participants, not executable handles. Listing preserves
 // authoritative registration order. Restore always validates before mutation.
@@ -87,12 +88,22 @@ interface snapshot-commands {
     command restore-apply() -> result<snapshot-types.snapshot-apply-summary, snapshot-types.snapshot-error>;
 }
 
+// A participant reports that the state it saves changed. The snapshot plugin
+// saves once the change has settled for its debounce window. Reports carry
+// no state: any number of them before a save is one save.
+@capability(SNAPSHOT_CHANGES_V1)
+@access(owner-local)
+interface snapshot-changes-v1 {
+    command mark-dirty() -> unit;
+}
+
 /// What `bmux.snapshot` provides to and requires from the host and other plugins.
 world snapshot {
     provide snapshot-participant-state-v1;
     provide snapshot-participant-commands-v1;
     provide snapshot-state;
     provide snapshot-commands;
+    provide snapshot-changes-v1;
 
     provide feature bmux.snapshot;
     require plugin bmux.clients ">=0.0.1-alpha.0";

@@ -1627,18 +1627,6 @@ fn session_runtime_handle(
         .unwrap_or_else(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop)
 }
 
-/// Look up the snapshot orchestrator handle from the plugin state
-/// registry. Returns the noop orchestrator when the snapshot plugin
-/// isn't loaded or its handle isn't registered yet.
-fn snapshot_orchestrator_handle(
-    registry: &bmux_plugin::PluginStateRegistry,
-) -> bmux_snapshot_runtime::SnapshotOrchestratorHandle {
-    registry
-        .get::<bmux_snapshot_runtime::SnapshotOrchestratorHandle>()
-        .and_then(|arc| arc.read().ok().map(|guard| guard.clone()))
-        .unwrap_or_else(bmux_snapshot_runtime::SnapshotOrchestratorHandle::noop)
-}
-
 /// Look up the shared snapshot dirty flag from the plugin state
 /// registry. Returns a fresh detached flag when the snapshot plugin
 /// isn't loaded or hasn't registered one yet — flipping it is a
@@ -3904,7 +3892,6 @@ async fn handle_connection(
         principals.remove(&client_id);
     }
     mark_snapshot_dirty(&state);
-    maybe_flush_snapshot(&state, false)?;
     unsubscribe_events(&state, client_id)?;
 
     request_result
@@ -4491,34 +4478,6 @@ fn mark_snapshot_dirty(state: &Arc<ServerState>) {
     snapshot_dirty_flag(&state.plugin_states).mark_dirty();
 }
 
-/// Opportunistic snapshot flush. The snapshot plugin's debounce
-/// thread does the real flushing; this function retains the
-/// original signature so call-sites don't churn, but for `force=false`
-/// it's a no-op (the dirty flag is already set by the caller's
-/// `mark_snapshot_dirty`, and the plugin picks it up). For `force=true`
-/// we drive the orchestrator's synchronous `save_now` path via a
-/// blocking call on the current tokio runtime.
-#[allow(clippy::unnecessary_wraps)] // Signature preserved for call-site ergonomics
-fn maybe_flush_snapshot(state: &Arc<ServerState>, force: bool) -> Result<()> {
-    let _ = state;
-    if !force {
-        return Ok(());
-    }
-    let handle = snapshot_orchestrator_handle(&state.plugin_states);
-    if let Ok(rt) = switchy_async::runtime::Handle::try_current() {
-        if let Err(error) = switchy_async::task::block_in_place(|| {
-            rt.block_on(async move { handle.as_dyn().save_now_boxed().await })
-        }) {
-            warn!("forced snapshot flush failed: {error}");
-        }
-    } else {
-        // Headless / test path without a tokio runtime: just flip
-        // the dirty flag; nothing else can drive the async path.
-        snapshot_dirty_flag(&state.plugin_states).mark_dirty();
-    }
-    Ok(())
-}
-
 /// Bring a connection's selected session in step with the follow state (see
 /// `sync_selected_target_from_follow_state`) and move its session membership
 /// with it.
@@ -5002,7 +4961,6 @@ async fn dispatch_request(
 
     if response_requires_snapshot(&response) {
         mark_snapshot_dirty(state);
-        maybe_flush_snapshot(state, false)?;
     }
 
     Ok(response)
