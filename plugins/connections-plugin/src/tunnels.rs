@@ -1,0 +1,86 @@
+//! `forward-tunnels.open`: a target a saved host forwards, offered to a local
+//! program as a one-shot loopback port (see
+//! [`bmux_remote_transport::transport::tunnel`]).
+//!
+//! The stream is dialed with this machine's client device key, the one
+//! `bmux connect` uses, over the process-wide connection to the host, so a
+//! busy page opens many streams on one QUIC connection.
+use crate::cli::CLIENT_PROFILE;
+use crate::connector::{SavedHostConnector, client_transport, explain};
+use crate::identity::DeviceKey;
+use crate::transport::manager::{ConnectionManager, HostRoute};
+use bmux_connections_plugin_api::forward_tunnels::{Tunnel, TunnelError};
+use bmux_remote_transport::transport::forward::Refusal;
+use bmux_remote_transport::transport::tunnel;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+/// How long reaching the host and asking it for the target may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long an offered port waits for its one connection.
+const OFFER_WAIT: Duration = Duration::from_secs(10);
+
+/// Ask saved host `alias` for `target`, and offer the stream it opens.
+pub async fn open(
+    paths: &bmux_config::ConfigPaths,
+    alias: &str,
+    target: &str,
+) -> Result<Tunnel, TunnelError> {
+    let connector = SavedHostConnector::new(paths.clone());
+    let unreachable = |error: bmux_error::Error| TunnelError::Unreachable {
+        reason: format!("{:#}", explain(alias, error)),
+    };
+    let known = match connector.saved(alias) {
+        Ok(Some(known)) => known,
+        Ok(None) => return Err(TunnelError::HostNotFound),
+        Err(error) => return Err(unreachable(error)),
+    };
+    if crate::invoke::is_this_machine(&connector, paths, alias) {
+        return Err(TunnelError::ThisMachine);
+    }
+    let host_key = known
+        .host_key
+        .parse()
+        .map_err(|_| unreachable(bmux_error::err!("the saved host key is invalid")))?;
+    let device =
+        DeviceKey::load_or_create(&paths.state_dir, CLIENT_PROFILE).map_err(unreachable)?;
+    let manager = ConnectionManager::shared(
+        device.secret(),
+        &client_transport(paths).map_err(unreachable)?,
+    );
+    let route = HostRoute {
+        host_key,
+        addrs: known.addrs,
+        relay: known.relay,
+    };
+    let stream = match manager
+        .open_forward(&route, target, CONNECT_TIMEOUT)
+        .await
+        .map_err(unreachable)?
+    {
+        Ok(stream) => stream,
+        Err(Refusal::NotFound) => return Err(TunnelError::NotFound),
+        Err(Refusal::Forbidden) => return Err(TunnelError::Forbidden),
+        Err(Refusal::Unavailable(reason)) => return Err(TunnelError::Unavailable { reason }),
+        Err(Refusal::Busy) => {
+            return Err(TunnelError::Unavailable {
+                reason: "the host is serving as many forwarded streams as it allows".to_owned(),
+            });
+        }
+    };
+    let (offer, relay) = tunnel::offer(stream, OFFER_WAIT)
+        .await
+        .map_err(unreachable)?;
+    drop(bmux_plugin_sdk::rt::spawn_named(
+        "connections-tunnel",
+        relay,
+    ));
+    Ok(Tunnel {
+        address: offer.address.to_string(),
+        token: offer.token.iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }),
+    })
+}

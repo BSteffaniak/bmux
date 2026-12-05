@@ -5,7 +5,7 @@ use crate::roles::PermissionsGrants;
 use crate::trust::{Device, DeviceState, Role};
 use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::{
-    connections_commands, hosting_admin_state, hosting_commands, hosting_state,
+    connections_commands, forward_tunnels, hosting_admin_state, hosting_commands, hosting_state,
     pairing_client_commands, peer_trust_commands, peer_trust_state, peer_trust_types,
     saved_host_types, saved_hosts_state,
 };
@@ -372,6 +372,14 @@ pub fn invoke(owner: Option<&Host>, context: &NativeServiceContext) -> ServiceRe
             let paths = crate::cli::paths_from(&ctx.connection);
             crate::peer_trust::forget_saved_host(&paths.state_dir, &request.alias, &request.host_key)
                 .map_err(failed("known_hosts"))
+        },
+        forward_tunnels::client::OpenEndpoint => |request, ctx| {
+            require_local_or_internal(ctx)?;
+            let paths = crate::cli::paths_from(&ctx.connection);
+            crate::host::wait(async move {
+                crate::tunnels::open(&paths, &request.host, &request.target).await
+            })
+            .map_err(failed("unavailable"))
         },
         connections_commands::client::InvokeServiceEndpoint => |request, ctx| {
             require_local_or_internal(ctx)?;

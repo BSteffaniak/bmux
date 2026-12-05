@@ -796,6 +796,25 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
             .err(),
         Some(Refusal::NotFound)
     );
+    // A stream offered as a loopback port carries the same bytes to a
+    // local program that sends the token first.
+    let offered = manager
+        .open_forward(&route, "echo", Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    let (offer, relay) =
+        bmux_remote_transport::transport::tunnel::offer(offered, Duration::from_secs(10))
+            .await
+            .unwrap();
+    let relay = tokio::spawn(relay);
+    let mut local = tokio::net::TcpStream::connect(offer.address).await.unwrap();
+    local.write_all(&offer.token).await.unwrap();
+    local.write_all(b"pong").await.unwrap();
+    local.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"pong");
+    drop(local);
+    relay.await.unwrap();
     // Forwarded streams never reach the server.
     assert!(fixture.accepted.try_recv().is_err());
 

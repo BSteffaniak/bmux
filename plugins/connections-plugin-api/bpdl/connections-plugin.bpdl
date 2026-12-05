@@ -329,6 +329,42 @@ interface forward-targets {
         -> result<forward-target, forward-refusal>;
 }
 
+// Reach a target a saved host forwards (an app's name, say) from this
+// machine: `open` asks the host for the target over `bmux/forward/1`, then
+// hands back a one-shot loopback listener that relays exactly one TCP
+// connection to it. The connection's first bytes must be the token, so no
+// other local process can take the stream; the listener closes after one
+// connection or a few seconds without one. A refusal comes back before
+// any listener exists, so callers can tell "no such app" from "the host is
+// down".
+@capability(CONNECTIONS_INVOKE)
+@access(owner-local)
+interface forward-tunnels {
+    record tunnel {
+        // Loopback `ip:port` to connect to, once.
+        address: string,
+        // Bytes to send first on the connection, as lowercase hex.
+        token: string,
+    }
+
+    variant tunnel-error {
+        // No saved host by that alias.
+        host-not-found,
+        // The alias is this machine itself: reach the target locally.
+        this-machine,
+        // The host couldn't be reached, or doesn't forward streams.
+        unreachable { reason: string },
+        // The host knows no such target.
+        not-found,
+        // The host knows the target, but doesn't let this device reach it.
+        forbidden,
+        // The host knows the target but couldn't reach it.
+        unavailable { reason: string },
+    }
+
+    command open(host: string, target: string) -> result<tunnel, tunnel-error>;
+}
+
 /// What `bmux.connections` provides to and requires from the host and other plugins.
 world connections {
     provide connections-commands;
@@ -339,6 +375,7 @@ world connections {
     provide pairing-client-commands;
     provide peer-trust-commands;
     provide peer-trust-state;
+    provide forward-tunnels;
     require capability bmux.commands;
     require capability bmux.permissions.write;
     require capability bmux.permissions.read;

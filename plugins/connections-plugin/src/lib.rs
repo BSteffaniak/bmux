@@ -31,6 +31,7 @@ mod peer_trust;
 mod roles;
 mod service;
 mod transport;
+mod tunnels;
 
 // Identity, trust, pairing and the connecting side of the transport are
 // shared with every other user of remote access.

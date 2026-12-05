@@ -7,6 +7,7 @@
 pub mod delegation;
 pub mod forward;
 pub mod manager;
+pub mod tunnel;
 
 use crate::relay::RelayPolicy;
 use bmux_error::Result;

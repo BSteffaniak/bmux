@@ -48,7 +48,7 @@ async fn open_local(
 }
 
 /// Whether saved host `alias` pins this machine's own host key.
-fn is_this_machine(
+pub fn is_this_machine(
     connector: &SavedHostConnector,
     paths: &bmux_config::ConfigPaths,
     alias: &str,
