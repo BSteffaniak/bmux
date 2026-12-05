@@ -77,7 +77,7 @@ world_item := "provide" interface_ref ( "capability" dotted_ident )? ";"
             | "provide" "feature" dotted_ident ";"
             | "provide" "signal" ident string? ";"
             | "require" "optional"? "plugin" dotted_ident string? ";"
-            | "publish" string "state"? "forward"? ";"
+            | "publish" string ( "state" | "stream" )? "forward"? ";"
             | "subscribe" string ( "," string )* ";"
 interface_ref
            := ( ident "." )? ident ( "@" integer )?
@@ -553,9 +553,11 @@ identity:
   plugin marks ready during activation (`ready_signals`).
 - `require [optional] plugin <id> ["<version-req>"];` — a plugin to
   activate first (`dependencies`; optional means `required = false`).
-- `publish "<namespace>/<name>" [state] [forward];` — an event kind the
-  plugin publishes: `state` for retained (reactive) delivery, otherwise
-  broadcast; `forward` sends every emission to each streaming client.
+- `publish "<namespace>/<name>" [state | stream] [forward];` — an event kind
+  the plugin publishes: `state` for retained (reactive) delivery, `stream` for
+  an ordered stream of opaque frames (a presentation stream,
+  `<plugin id>/presentation-stream`), otherwise broadcast; `forward` sends
+  every emission to each streaming client.
 - `subscribe "<kind>", ...;` — host event kinds delivered to the plugin.
 
 A plugin's package is the BPDL file whose `plugin` id equals the plugin

@@ -18,7 +18,7 @@
 //! | `provided_features`      | `provide feature <id>`                               |
 //! | `ready_signals`          | `provide signal <name> "description"`                |
 //! | `dependencies`           | `require [optional] plugin <id> "<version-req>"`     |
-//! | `event_publications`     | `publish "<kind>" [state] [forward]`                 |
+//! | `event_publications`     | `publish "<kind>" [state \| stream] [forward]`       |
 //! | `event_subscriptions`    | `subscribe "<kind>", ...`                            |
 //! | `commands`               | plugin-level `command` and `cli-command` declarations |
 //! | `owns_namespaces`, `owns_paths` | derived from command paths and `cli-shared-namespace` |
@@ -656,6 +656,7 @@ fn world_settings(table: &mut bmux_toml::Table, package: &Package) -> Result<(),
             WorldItem::Publish {
                 kind,
                 state,
+                stream,
                 forward,
                 ..
             } => {
@@ -663,7 +664,14 @@ fn world_settings(table: &mut bmux_toml::Table, package: &Package) -> Result<(),
                 entry.insert("kind".into(), kind.clone().into());
                 entry.insert(
                     "delivery".into(),
-                    if *state { "state" } else { "broadcast" }.into(),
+                    if *state {
+                        "state"
+                    } else if *stream {
+                        "stream"
+                    } else {
+                        "broadcast"
+                    }
+                    .into(),
                 );
                 entry.insert("forward_to_streaming_clients".into(), (*forward).into());
                 publications.push(bmux_toml::Value::Table(entry));
@@ -1097,6 +1105,7 @@ mod tests {
             require optional plugin acme.spawn;
             publish \"acme.files/changes\" state forward;
             publish \"acme.files/internal\";
+            publish \"acme.files/presentation-stream\" stream forward;
             subscribe \"acme.core/started\", \"acme.core/stopped\";
         }
         component {
@@ -1154,6 +1163,7 @@ mod tests {
             Some(true)
         );
         assert_eq!(publications[1]["delivery"].as_str(), Some("broadcast"));
+        assert_eq!(publications[2]["delivery"].as_str(), Some("stream"));
         assert_eq!(
             value["event_subscriptions"][0]["kinds"],
             strings(&["acme.core/started".into(), "acme.core/stopped".into()])

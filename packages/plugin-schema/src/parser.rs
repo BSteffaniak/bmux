@@ -20,7 +20,7 @@
 //!              | 'provide' 'feature' dotted ';'
 //!              | 'provide' 'signal' NAME [STRING] ';'
 //!              | 'require' ['optional'] 'plugin' dotted [STRING] ';'
-//!              | 'publish' STRING ['state'] ['forward'] ';'
+//!              | 'publish' STRING ['state' | 'stream'] ['forward'] ';'
 //!              | 'subscribe' STRING (',' STRING)* ';'
 //! command     := 'command' NAME '(' params ')' ['title' STRING] ';'
 //! contribute  := 'contribute' [NAME '.'] NAME '@' INT '{' (NAME ':' literal),* '}'
@@ -1028,7 +1028,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `publish "<kind>" [state] [forward]` or `subscribe "<kind>", ...`.
+    /// `publish "<kind>" [state | stream] [forward]` or `subscribe "<kind>", ...`.
     fn parse_event_world_item(&mut self, docs: Docs, span: Span) -> Result<WorldItem, Error> {
         if self.check_identifier("subscribe") {
             self.advance();
@@ -1045,6 +1045,10 @@ impl Parser<'_> {
         if state {
             self.advance();
         }
+        let stream = !state && self.check_identifier("stream");
+        if stream {
+            self.advance();
+        }
         let forward = self.check_identifier("forward");
         if forward {
             self.advance();
@@ -1053,6 +1057,7 @@ impl Parser<'_> {
             docs,
             kind,
             state,
+            stream,
             forward,
             span,
         })

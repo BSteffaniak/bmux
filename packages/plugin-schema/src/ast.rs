@@ -583,6 +583,8 @@ pub enum WorldItem {
         docs: Docs,
         kind: String,
         state: bool,
+        /// An ordered stream of opaque frames rather than broadcast delivery.
+        stream: bool,
         forward: bool,
         span: Span,
     },

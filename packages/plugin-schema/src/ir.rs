@@ -378,6 +378,8 @@ pub enum WorldItem {
         kind: String,
         /// Retained state rather than broadcast delivery.
         state: bool,
+        /// An ordered stream of opaque frames (a presentation stream).
+        stream: bool,
         /// Forwarded to every streaming client.
         forward: bool,
         docs: Vec<String>,
@@ -760,11 +762,13 @@ fn manifest_world_item(item: &ast::WorldItem) -> WorldItem {
             docs,
             kind,
             state,
+            stream,
             forward,
             ..
         } => WorldItem::Publish {
             kind: kind.clone(),
             state: *state,
+            stream: *stream,
             forward: *forward,
             docs: docs.clone(),
         },
