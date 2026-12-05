@@ -434,6 +434,16 @@ impl App {
                 }
                 self.save(group);
             }
+            Notice::ConfirmCancelled(group) => {
+                // Cut short, the replay settled nothing; confirming again starts another.
+                self.toast(
+                    Tone::Warn,
+                    "Replay cut short",
+                    self.store.failures[group].signature.clone(),
+                    Some(Action::OpenFailure(group)),
+                    now,
+                );
+            }
             Notice::Verified(group) => {
                 let failure = &self.store.failures[group];
                 let (tone, title) = match &failure.verification {
@@ -444,6 +454,7 @@ impl App {
                         (Tone::Warn, "Replays agree; the fleet run differed")
                     }
                     Some(Verification::Failed(_)) => (Tone::Info, "Failed again when verified"),
+                    Some(Verification::Cancelled) => (Tone::Warn, "Verify cut short"),
                     Some(Verification::Error(_)) | None => (Tone::Bad, "Could not verify"),
                 };
                 self.toast(

@@ -1147,11 +1147,17 @@ pub fn main<B: simvar::SimBootstrap + Send + 'static>(
             .into());
         }
     };
-    let failed: Vec<_> = results.iter().filter(|r| !r.is_success()).collect();
+    // A run another run's failure cut short is neither passed nor failed.
+    let failed: Vec<_> = results.iter().filter(|r| r.is_failure()).collect();
+    let cancelled = results.iter().filter(|r| r.is_cancelled()).count();
     for result in &failed {
         println!("{result}");
     }
-    println!("{} runs, {} failed", results.len(), failed.len());
+    println!(
+        "{} runs, {} failed, {cancelled} cancelled",
+        results.len(),
+        failed.len()
+    );
     if !failed.is_empty() {
         std::process::exit(1);
     }

@@ -24,6 +24,9 @@ pub fn summary(store: &Store, now: Instant) -> String {
     if !store.failures.is_empty() {
         let _ = write!(line, " in {} groups", store.failures.len());
     }
+    if store.totals.cancelled > 0 {
+        let _ = write!(line, ", {} cancelled", store.totals.cancelled);
+    }
     line.push(')');
     if let Some(rate) = store.runs_per_second.last() {
         let _ = write!(line, ", {rate} runs/s");
@@ -93,5 +96,18 @@ mod tests {
         let line = summary(&store, Instant::now());
         assert!(line.contains("0 runs (0 passed, 0 failed)"), "{line}");
         assert!(line.contains("0 distinct traces"), "{line}");
+    }
+
+    #[test]
+    fn a_summary_names_cancelled_runs_apart_from_completed_ones() {
+        let mut store = Store::new(Instant::now());
+        store.totals.passed = 3;
+        store.totals.failed = 1;
+        store.totals.cancelled = 2;
+        let line = summary(&store, Instant::now());
+        assert!(
+            line.contains("4 runs (3 passed, 1 failed, 2 cancelled)"),
+            "{line}"
+        );
     }
 }

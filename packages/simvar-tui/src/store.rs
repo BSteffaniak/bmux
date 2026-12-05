@@ -65,8 +65,11 @@ impl Series {
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// Whether it passed.
+    /// Whether it passed: ran to its end and passed (`false` for a cancelled run too).
     pub success: bool,
+    /// Whether it was cut short (by another fleet run's failure or a stop) before it finished:
+    /// it then neither passed nor failed.
+    pub cancelled: bool,
     /// The harness's report, with how to replay it.
     pub report: String,
     /// Real time it took.
@@ -75,6 +78,37 @@ pub struct Outcome {
     pub sim_time: Duration,
     /// Simulation steps it ran.
     pub steps: u64,
+}
+
+impl Outcome {
+    /// How it ended, in one word.
+    #[must_use]
+    pub const fn end(&self) -> RunEnd {
+        if self.cancelled {
+            RunEnd::Cancelled
+        } else if self.success {
+            RunEnd::Passed
+        } else {
+            RunEnd::Failed
+        }
+    }
+
+    /// Whether it failed (a cancelled run did not).
+    #[must_use]
+    pub const fn failed(&self) -> bool {
+        matches!(self.end(), RunEnd::Failed)
+    }
+}
+
+/// How a finished run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnd {
+    /// It ran to its end and passed.
+    Passed,
+    /// It failed.
+    Failed,
+    /// It was cut short before it finished: neither passed nor failed.
+    Cancelled,
 }
 
 /// One run, as far as it got.
@@ -147,10 +181,16 @@ impl RunRecord {
         self.outcome.is_none()
     }
 
-    /// Whether it failed.
+    /// Whether it failed (a cancelled run did not).
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.outcome.as_ref().is_some_and(|o| !o.success)
+        self.outcome.as_ref().is_some_and(Outcome::failed)
+    }
+
+    /// Whether it was cut short before it finished.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.outcome.as_ref().is_some_and(|o| o.cancelled)
     }
 
     /// The value of the first shape tag starting `prefix:` (for example the personality).
@@ -188,12 +228,14 @@ pub const WORKER_HISTORY: usize = 64;
 /// One fleet worker over the session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkerStats {
-    /// Runs it finished.
+    /// Runs it finished (cancelled ones included).
     pub runs: u64,
     /// Runs of those that failed.
     pub failed: u64,
-    /// Its latest outcomes (true for passed), oldest first.
-    pub recent: VecDeque<bool>,
+    /// Runs of those cut short before they finished.
+    pub cancelled: u64,
+    /// Its latest outcomes, oldest first.
+    pub recent: VecDeque<RunEnd>,
     /// The run it is making.
     pub current: Option<RunId>,
 }
@@ -205,9 +247,12 @@ pub struct Totals {
     pub passed: u64,
     /// Runs that failed.
     pub failed: u64,
-    /// Decisions made by finished runs.
+    /// Runs cut short (by another run's failure or a stop) before they finished: neither
+    /// passed nor failed.
+    pub cancelled: u64,
+    /// Decisions made by finished runs (cancelled ones included).
     pub decisions: u64,
-    /// Passed and failed runs by shape tag.
+    /// Passed and failed runs by shape tag (cancelled runs are not counted).
     pub by_tag: BTreeMap<String, (u64, u64)>,
 }
 
@@ -341,6 +386,8 @@ pub enum Notice {
     RepeatFailure(usize),
     /// A confirming replay finished (group, whether it failed the same way).
     Confirmed(usize, bool),
+    /// A confirming replay was cut short before it finished (group): it settled nothing.
+    ConfirmCancelled(usize),
     /// Shrinking finished (group).
     Shrunk(usize),
     /// A verify job finished (group).
@@ -447,7 +494,8 @@ impl Store {
         }
     }
 
-    /// Runs finished so far by the fleet.
+    /// Runs the fleet completed so far: passed and failed, not cancelled (as simvar's
+    /// `FleetStatus::completed`).
     #[must_use]
     pub const fn completed(&self) -> u64 {
         self.totals.passed + self.totals.failed
@@ -491,6 +539,7 @@ impl Store {
                 id,
                 seed,
                 success,
+                cancelled,
                 report,
                 steps,
                 real_time,
@@ -499,7 +548,8 @@ impl Store {
                 id,
                 seed,
                 Outcome {
-                    success,
+                    success: success && !cancelled,
+                    cancelled,
                     report,
                     real_time,
                     sim_time,
@@ -585,7 +635,7 @@ impl Store {
             .entry(id)
             .or_insert_with(|| RunRecord::new(id, seed, now));
         run.seed = seed;
-        let success = outcome.success;
+        let end = outcome.end();
         let sim_time = outcome.sim_time;
         run.outcome = Some(outcome);
         let run = run.clone();
@@ -596,8 +646,14 @@ impl Store {
                 if let Some(index) = self.failures.iter().position(|g| g.confirming == Some(id)) {
                     let group = &mut self.failures[index];
                     group.confirming = None;
-                    group.reproduced = Some(!success);
-                    notices.push(Notice::Confirmed(index, !success));
+                    // A replay cut short neither reproduced the failure nor passed.
+                    if end == RunEnd::Cancelled {
+                        notices.push(Notice::ConfirmCancelled(index));
+                    } else {
+                        let reproduced = end == RunEnd::Failed;
+                        group.reproduced = Some(reproduced);
+                        notices.push(Notice::Confirmed(index, reproduced));
+                    }
                 }
             }
             RunKind::Shrink => {}
@@ -605,13 +661,15 @@ impl Store {
         if run.kind == RunKind::Fleet {
             let worker = self.workers.entry(run.worker).or_default();
             worker.runs += 1;
-            worker.failed += u64::from(!success);
-            worker.recent.push_back(success);
+            worker.failed += u64::from(end == RunEnd::Failed);
+            worker.cancelled += u64::from(end == RunEnd::Cancelled);
+            worker.recent.push_back(end);
             if worker.recent.len() > WORKER_HISTORY {
                 worker.recent.pop_front();
             }
         }
-        if success && run.kind == RunKind::Fleet {
+        // Failed runs are kept; passed and cancelled ones only while recent.
+        if end != RunEnd::Failed && run.kind == RunKind::Fleet {
             self.recent.push_back(id);
             while self.recent.len() > RECENT_RUNS {
                 if let Some(old) = self.recent.pop_front()
@@ -631,15 +689,25 @@ impl Store {
         now: Instant,
         notices: &mut Vec<Notice>,
     ) {
-        let success = !run.failed();
+        let end = run.outcome.as_ref().map_or(RunEnd::Failed, Outcome::end);
+        self.totals.decisions += run.decisions;
+        self.finished_since_tick += 1;
+        self.sim_since_tick += sim_time;
+        let success = match end {
+            RunEnd::Passed => true,
+            RunEnd::Failed => false,
+            // Cut short, it covered only part of a run and found nothing: count it, and keep
+            // it out of what runs exercised, the invariants and the failures.
+            RunEnd::Cancelled => {
+                self.totals.cancelled += 1;
+                return;
+            }
+        };
         if success {
             self.totals.passed += 1;
         } else {
             self.totals.failed += 1;
         }
-        self.totals.decisions += run.decisions;
-        self.finished_since_tick += 1;
-        self.sim_since_tick += sim_time;
         for tag in &run.shape {
             *self.shapes.entry(tag.clone()).or_default() += 1;
             let entry = self.totals.by_tag.entry(tag.clone()).or_default();
@@ -864,11 +932,28 @@ mod tests {
     }
 
     fn finish(store: &mut Store, id: RunId, seed: u64, success: bool, report: &str) -> Vec<Notice> {
+        end(store, id, seed, success, false, report)
+    }
+
+    /// Finish `id` cut short, as simvar reports a run another run's failure cancelled.
+    fn cancel(store: &mut Store, id: RunId, seed: u64) -> Vec<Notice> {
+        end(store, id, seed, false, true, "cancelled report")
+    }
+
+    fn end(
+        store: &mut Store,
+        id: RunId,
+        seed: u64,
+        success: bool,
+        cancelled: bool,
+        report: &str,
+    ) -> Vec<Notice> {
         store.apply(
             SimEvent::RunFinished {
                 id,
                 seed,
                 success,
+                cancelled,
                 report: report.into(),
                 steps: 100,
                 real_time: Duration::from_millis(10),
@@ -939,7 +1024,7 @@ mod tests {
         let worker = &store.workers[&3];
         assert_eq!(worker.runs, RECENT_RUNS as u64 + 5);
         assert_eq!(worker.recent.len(), WORKER_HISTORY);
-        assert!(worker.recent.iter().any(|passed| !passed));
+        assert!(worker.recent.contains(&RunEnd::Failed));
         assert!(store.runs.contains_key(&id(3, 1)), "pinned runs stay");
     }
 
@@ -956,6 +1041,72 @@ mod tests {
         assert_eq!(notices, [Notice::Confirmed(0, true)]);
         assert_eq!(store.failures[0].reproduced, Some(true));
         assert_eq!(store.completed(), 1);
+    }
+
+    #[test]
+    fn cancelled_runs_are_neither_passed_nor_failed() {
+        let now = Instant::now();
+        let mut store = Store::new(now);
+        start(&mut store, id(1, 1), 1, RunKind::Fleet, now);
+        finish(&mut store, id(1, 1), 1, true, "");
+        start(&mut store, id(2, 2), 2, RunKind::Fleet, now);
+        finish(&mut store, id(2, 2), 2, false, REPORT);
+        let run = id(1, 3);
+        start(&mut store, run, 3, RunKind::Fleet, now);
+        store.apply(
+            SimEvent::Telemetry {
+                id: run,
+                payload: Arc::new(Shape(vec!["personality:linux".into()])),
+            },
+            now,
+        );
+        let notices = cancel(&mut store, run, 3);
+        assert_eq!(notices, [], "a cancelled run is no failure");
+        assert_eq!(
+            (
+                store.totals.passed,
+                store.totals.failed,
+                store.totals.cancelled
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            store.completed(),
+            2,
+            "completed counts passed and failed only"
+        );
+        assert_eq!(
+            store.failures.len(),
+            1,
+            "no failure group for a cancelled run"
+        );
+        assert!(!store.totals.by_tag.contains_key("personality:linux"));
+        assert!(!store.shapes.contains_key("personality:linux"));
+        let record = &store.runs[&run];
+        assert!(record.cancelled());
+        assert!(!record.failed());
+        let worker = &store.workers[&1];
+        assert_eq!((worker.runs, worker.failed, worker.cancelled), (2, 0, 1));
+        assert_eq!(
+            worker.recent.iter().copied().collect::<Vec<_>>(),
+            [RunEnd::Passed, RunEnd::Cancelled]
+        );
+    }
+
+    #[test]
+    fn cancelled_replays_leave_their_failure_unconfirmed() {
+        let now = Instant::now();
+        let mut store = Store::new(now);
+        start(&mut store, id(1, 1), 9, RunKind::Fleet, now);
+        finish(&mut store, id(1, 1), 9, false, REPORT);
+        let job = id(0, 1);
+        store.confirming(0, job);
+        start(&mut store, job, 9, RunKind::Replay, now);
+        let notices = cancel(&mut store, job, 9);
+        assert_eq!(notices, [Notice::ConfirmCancelled(0)]);
+        assert_eq!(store.failures[0].reproduced, None);
+        assert_eq!(store.failures[0].verdict(), Verdict::Unconfirmed);
+        assert_eq!(store.totals.cancelled, 0, "replays are not fleet runs");
     }
 
     #[test]

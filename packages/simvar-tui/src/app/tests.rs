@@ -181,6 +181,7 @@ fn finish(app: &mut App, run: RunId, seed: u64, success: bool) {
             id: run,
             seed,
             success,
+            cancelled: false,
             report: if success {
                 String::new()
             } else {
@@ -306,6 +307,7 @@ fn a_failure_is_toasted_reproduced_and_then_shrunk() {
             id: job,
             seed: 42,
             success: false,
+            cancelled: false,
             report: String::new(),
             steps: 1,
             real_time: Duration::ZERO,
@@ -347,6 +349,7 @@ fn a_failure_that_does_not_reproduce_is_verified_and_shows_where_it_diverges() {
             id: job,
             seed: 42,
             success: true,
+            cancelled: false,
             report: String::new(),
             steps: 1,
             real_time: Duration::ZERO,
@@ -490,6 +493,7 @@ fn a_failed_run_opens_at_its_failure() {
             id: id(1, 1),
             seed: 99,
             success: false,
+            cancelled: false,
             report: "Error:\n6. broken\n".into(),
             steps: 1,
             real_time: Duration::ZERO,
@@ -776,6 +780,7 @@ fn a_saved_failure_that_passes_now_is_not_called_nondeterministic() {
             id: job,
             seed: 77,
             success: true,
+            cancelled: false,
             report: String::new(),
             steps: 1,
             real_time: Duration::ZERO,
@@ -820,4 +825,112 @@ fn opening_a_saved_failure_replays_up_to_the_failure_and_says_why() {
     assert!(text.contains("still run [12] after recovery"), "{text}");
     assert!(text.contains("replaying to the failure"), "{text}");
     assert!(text.contains("run 3/forever · 142 steps"), "{text}");
+}
+
+/// Start a replay job `job` of `seed` and finish it cut short, as simvar reports a job a stop
+/// cancelled.
+fn cancel_replay(app: &mut App, job: RunId, seed: u64) {
+    app.event(
+        SimEvent::RunStarted {
+            id: job,
+            seed,
+            props: vec![],
+            steps: None,
+            worker: 0,
+            kind: RunKind::Replay,
+            epoch_offset: 3,
+        },
+        Instant::now(),
+    );
+    app.event(
+        SimEvent::RunFinished {
+            id: job,
+            seed,
+            success: false,
+            cancelled: true,
+            report: String::new(),
+            steps: 1,
+            real_time: Duration::ZERO,
+            sim_time: Duration::ZERO,
+        },
+        Instant::now(),
+    );
+}
+
+#[test]
+fn a_cancelled_run_is_counted_apart_and_raises_no_failure() {
+    let (mut app, _) = app();
+    start(&mut app, id(1, 1), 7);
+    finish(&mut app, id(1, 1), 7, true);
+    start(&mut app, id(1, 2), 8);
+    app.event(
+        SimEvent::RunFinished {
+            id: id(1, 2),
+            seed: 8,
+            success: false,
+            cancelled: true,
+            report: "cut short".into(),
+            steps: 40,
+            real_time: Duration::from_millis(2),
+            sim_time: Duration::from_secs(1),
+        },
+        Instant::now(),
+    );
+    assert!(app.toasts.is_empty(), "a cancelled run is no failure");
+    assert!(app.store.failures.is_empty());
+    assert_eq!(
+        (
+            app.store.totals.passed,
+            app.store.totals.failed,
+            app.store.totals.cancelled
+        ),
+        (1, 0, 1)
+    );
+    app.tick(Instant::now());
+    let text = draw(&mut app);
+    assert!(text.contains("1 cancelled"), "{text}");
+    assert!(text.contains("⊘ 1"), "{text}");
+    assert!(text.contains("⊘1"), "the worker counts it: {text}");
+}
+
+#[test]
+fn a_replay_cut_short_leaves_its_failure_unconfirmed() {
+    let (mut app, fake) = app();
+    start(&mut app, id(1, 1), 42);
+    finish(&mut app, id(1, 1), 42, false);
+    app.tick(Instant::now());
+    let job = app.store.failures[0].confirming.unwrap();
+    cancel_replay(&mut app, job, 42);
+    let failure = &app.store.failures[0];
+    assert_eq!(failure.reproduced, None);
+    assert_eq!(failure.confirming, None);
+    assert!(app.toasts.iter().any(|t| t.title == "Replay cut short"));
+    // Nothing was settled, so neither a shrink nor a verify follows.
+    app.tick(Instant::now());
+    let calls = fake.0.lock().unwrap();
+    assert_eq!(calls.shrinks, [] as [u64; 0]);
+    assert_eq!(calls.verifies, [] as [u64; 0]);
+}
+
+#[test]
+fn a_verify_cut_short_says_so() {
+    let (mut app, _) = app();
+    start(&mut app, id(1, 1), 42);
+    finish(&mut app, id(1, 1), 42, false);
+    app.store.verifying(0, id(0, 9));
+    app.event(
+        SimEvent::Verified {
+            id: id(0, 9),
+            verification: Verification::Cancelled,
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        app.store.failures[0].verification,
+        Some(Verification::Cancelled)
+    );
+    assert!(app.toasts.iter().any(|t| t.title == "Verify cut short"));
+    key(&mut app, KeyCode::Char('f'));
+    let text = draw(&mut app);
+    assert!(text.contains("verifying was cut short"), "{text}");
 }

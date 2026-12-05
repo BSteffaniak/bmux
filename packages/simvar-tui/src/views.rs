@@ -18,7 +18,7 @@ use simvar_observer::{RunKind, SchedulerView};
 
 use crate::app::{App, Page, Tab};
 use crate::report::human;
-use crate::store::RunRecord;
+use crate::store::{RunEnd, RunRecord};
 use crate::telemetry::{RunIndex, Tone};
 use crate::theme::Theme;
 use crate::ui::{Size, Ui, bar, columns, inset, row, rows, truncate};
@@ -184,6 +184,12 @@ fn header(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect) {
             theme.muted()
         },
     ));
+    if app.store.totals.cancelled > 0 {
+        right.push(span(
+            format!("⊘ {} ", grouped(app.store.totals.cancelled)),
+            theme.warn(),
+        ));
+    }
     let text_width: u16 = right
         .iter()
         .map(|s| u16::try_from(s.width()).unwrap_or(0))
@@ -466,6 +472,14 @@ fn outcomes(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect) {
                 },
             ),
             span(" failed", theme.muted()),
+            span(
+                if totals.cancelled > 0 {
+                    format!("  ⊘ {} cancelled", grouped(totals.cancelled))
+                } else {
+                    String::new()
+                },
+                theme.warn(),
+            ),
         ]),
     );
     let max = totals
@@ -608,7 +622,8 @@ fn worker_row(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect, run: &RunRecord, s
         &[
             Size::Fixed(5),
             Size::Fill(1),
-            Size::Fixed(14),
+            // Runs, then failed and cancelled counts.
+            Size::Fixed(20),
             Size::Fixed(9),
             Size::Fixed(10),
             Size::Fixed(11),
@@ -625,14 +640,13 @@ fn worker_row(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect, run: &RunRecord, s
     let width = usize::from(parts[1].width.saturating_sub(2));
     let skip = stats.recent.len().saturating_sub(width);
     let mut strip = vec![span("▕", theme.faint())];
-    for (index, passed) in stats.recent.iter().skip(skip).enumerate() {
+    for (index, end) in stats.recent.iter().skip(skip).enumerate() {
         let newest = index + 1 == stats.recent.len() - skip;
-        let style = if *passed {
-            theme.good()
-        } else {
-            theme.bad().add_modifier(Modifier::BOLD)
+        let (glyph, style) = match end {
+            RunEnd::Passed => ("▮", theme.good()),
+            RunEnd::Failed => ("✖", theme.bad().add_modifier(Modifier::BOLD)),
+            RunEnd::Cancelled => ("⊘", theme.warn()),
         };
-        let glyph = if *passed { "▮" } else { "✖" };
         strip.push(span(
             glyph,
             if newest {
@@ -656,6 +670,14 @@ fn worker_row(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect, run: &RunRecord, s
                     String::new()
                 },
                 theme.bad(),
+            ),
+            span(
+                if stats.cancelled > 0 {
+                    format!(" ⊘{}", stats.cancelled)
+                } else {
+                    String::new()
+                },
+                theme.warn(),
             ),
         ]),
     );
@@ -796,6 +818,11 @@ fn verification_lines(theme: &Theme, group: &crate::store::FailureGroup) -> Vec<
             theme.info(),
         ),
         Some(Verification::Error(text)) => ("could not verify:", text.as_str(), theme.bad()),
+        Some(Verification::Cancelled) => (
+            "verifying was cut short before the seed's run finished, so it was not replayed",
+            "",
+            theme.warn(),
+        ),
     };
     std::iter::once(one(span(
         format!(" {heading}"),
@@ -1617,7 +1644,7 @@ fn why_it_failed(
     let tab = app.current_run();
     let report = origin
         .and_then(|o| o.outcome.as_ref())
-        .filter(|o| !o.success)
+        .filter(|o| o.failed())
         .map(|o| o.report.clone())
         .or_else(|| {
             let signature = tab?.failure.as_ref()?;
