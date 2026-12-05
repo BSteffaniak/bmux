@@ -5,7 +5,6 @@
 //! published in process or encoded across a plugin boundary.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 use crate::paint::{ExtensionRect, RenderStyle, render_text_width_u16};
 
@@ -412,100 +411,10 @@ impl CellBlock {
 
 /// Wire identity of an interactive region within one surface revision.
 ///
-/// Producers keep the typed meaning on their side in a [`HitTable`]; the host
-/// only routes the integer back.
+/// Producers keep the typed meaning on their side; the host only routes the
+/// integer back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct HitKey(pub u64);
-
-/// Producer-side typed meaning of the [`HitKey`]s one revision publishes.
-#[derive(Debug, Clone)]
-pub struct HitTable<K> {
-    keys: Vec<K>,
-}
-
-impl<K> Default for HitTable<K> {
-    fn default() -> Self {
-        Self { keys: Vec::new() }
-    }
-}
-
-impl<K: PartialEq> HitTable<K> {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { keys: Vec::new() }
-    }
-
-    /// The wire key for `key`, allocating one when it is new in this table.
-    pub fn key(&mut self, key: K) -> HitKey {
-        let index = self
-            .keys
-            .iter()
-            .position(|existing| *existing == key)
-            .unwrap_or_else(|| {
-                self.keys.push(key);
-                self.keys.len() - 1
-            });
-        HitKey(index as u64)
-    }
-
-    /// The typed meaning of a wire key.
-    #[must_use]
-    pub fn get(&self, key: HitKey) -> Option<&K> {
-        usize::try_from(key.0)
-            .ok()
-            .and_then(|index| self.keys.get(index))
-    }
-
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.keys.len()
-    }
-
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-}
-
-/// Hit tables for the last few published revisions of one surface.
-///
-/// Input addressed to a revision that is still on screen resolves; input
-/// addressed to a retired revision is rejected instead of misrouted.
-#[derive(Debug, Clone)]
-pub struct HitTables<K> {
-    retained: usize,
-    tables: BTreeMap<u64, HitTable<K>>,
-}
-
-impl<K: PartialEq> HitTables<K> {
-    /// Keep the tables of the newest `retained` revisions (at least one).
-    #[must_use]
-    pub const fn new(retained: usize) -> Self {
-        Self {
-            retained: if retained == 0 { 1 } else { retained },
-            tables: BTreeMap::new(),
-        }
-    }
-
-    /// Record the table published with `revision`.
-    pub fn publish(&mut self, revision: u64, table: HitTable<K>) {
-        self.tables.insert(revision, table);
-        while self.tables.len() > self.retained {
-            self.tables.pop_first();
-        }
-    }
-
-    /// Resolve `key` as published in `revision`.
-    #[must_use]
-    pub fn resolve(&self, revision: u64, key: HitKey) -> Option<&K> {
-        self.tables.get(&revision).and_then(|table| table.get(key))
-    }
-
-    /// Forget every revision.
-    pub fn clear(&mut self) {
-        self.tables.clear();
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -601,34 +510,6 @@ mod tests {
             ),
             Some(ExtensionRect::new(14, 4, 10, 3))
         );
-    }
-
-    #[test]
-    fn hit_tables_resolve_only_retained_revisions() {
-        #[derive(Debug, PartialEq)]
-        enum Hit {
-            Tab(u32),
-            Close,
-        }
-        let mut first = HitTable::new();
-        let tab = first.key(Hit::Tab(7));
-        let close = first.key(Hit::Close);
-        assert_eq!(first.key(Hit::Tab(7)), tab);
-        let mut tables = HitTables::new(2);
-        tables.publish(1, first);
-        assert_eq!(tables.resolve(1, tab), Some(&Hit::Tab(7)));
-        assert_eq!(tables.resolve(1, close), Some(&Hit::Close));
-        assert_eq!(tables.resolve(2, tab), None);
-        let mut second = HitTable::new();
-        second.key(Hit::Close);
-        tables.publish(2, second);
-        tables.publish(3, HitTable::new());
-        assert_eq!(
-            tables.resolve(1, tab),
-            None,
-            "retired revisions are rejected"
-        );
-        assert_eq!(tables.resolve(2, HitKey(0)), Some(&Hit::Close));
     }
 
     #[test]
