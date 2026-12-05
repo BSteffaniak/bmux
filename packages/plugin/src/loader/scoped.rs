@@ -1131,6 +1131,7 @@ impl LoadedExecution {
         {
             // Owned by this activation's scope: released when it is unbound.
             crate::activation_ports::serve_dynamic(plug_rt, *handle, &capabilities);
+            crate::stream_admission::serve_dynamic(plug_rt, *handle, &capabilities);
         }
         Ok(capabilities)
     }

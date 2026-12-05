@@ -354,3 +354,687 @@ mod tests {
         assert!(matches!(registry.lookup(local), StreamProvenance::Invalid));
     }
 }
+
+// ---- Admission from a plugin activation, in either packaging mode ----------
+
+/// The plug-rt activation service through which a dynamic plugin's
+/// activation admits streams: the host binds it when its server accepts
+/// admitted streams.
+pub const STREAM_ADMISSION_SERVICE: &str = "bmux.stream-admission";
+
+/// Bindings one dynamic activation may hold at once.
+const MAX_REMOTE_BINDINGS: usize = 1024;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum AdmissionRequest {
+    /// Hold a binding for `principal` on `connection_id` while this call is
+    /// open: cancelling the call revokes it.
+    Bind {
+        principal: Uuid,
+        connection_id: Uuid,
+    },
+    /// Serve the stream made of the calling scope's host IO objects `read`
+    /// and `write` under binding `binding`.
+    Admit { binding: u64, read: u64, write: u64 },
+}
+
+/// The first frame of a bind call.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Bound {
+    binding: u64,
+}
+
+/// Why an admission failed, on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum AdmitRefusal {
+    AtCapacity,
+    Unavailable,
+    Revoked,
+}
+
+impl From<StreamIngressError> for AdmitRefusal {
+    fn from(error: StreamIngressError) -> Self {
+        match error {
+            StreamIngressError::AtCapacity => Self::AtCapacity,
+            StreamIngressError::Unavailable => Self::Unavailable,
+            StreamIngressError::Revoked => Self::Revoked,
+        }
+    }
+}
+
+impl From<AdmitRefusal> for StreamIngressError {
+    fn from(refusal: AdmitRefusal) -> Self {
+        match refusal {
+            AdmitRefusal::AtCapacity => Self::AtCapacity,
+            AdmitRefusal::Unavailable => Self::Unavailable,
+            AdmitRefusal::Revoked => Self::Revoked,
+        }
+    }
+}
+
+/// Where an activation hands authenticated streams to the server: the
+/// server's handle in process (bundled), or the host's
+/// [`STREAM_ADMISSION_SERVICE`] (a dynamic plugin).
+#[derive(Clone, Debug)]
+pub enum IngressPort {
+    Local(StreamIngressHandle),
+    Remote { scope: u64 },
+}
+
+impl IngressPort {
+    /// The activation's port: the handle the server registered in the host
+    /// state it offered this activation (`capabilities`) when bundled, or the
+    /// admission service the host bound the activation's instance scope
+    /// (entered on this thread) inside a dynamic plugin. `None` when the
+    /// server accepts no admitted streams.
+    #[must_use]
+    pub fn for_activation(
+        capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+    ) -> Option<Self> {
+        if bmux_plugin_runtime::rt::is_dynamic_build() {
+            let scope = bmux_plugin_runtime::rt::current_instance();
+            bmux_plugin_runtime::rt::services::scope_service_provided(
+                scope,
+                STREAM_ADMISSION_SERVICE,
+            )
+            .then_some(Self::Remote { scope })
+        } else {
+            let registry =
+                crate::plugin_state::take_activation_state_registry(capabilities).ok()?;
+            StreamIngressHandle::from_host_registry(&registry).map(Self::Local)
+        }
+    }
+
+    /// A binding for `principal` on transport connection `connection_id`,
+    /// held until revoked or dropped.
+    ///
+    /// # Errors
+    /// The host serves no admission any more.
+    pub async fn bind(
+        &self,
+        principal: Uuid,
+        connection_id: Uuid,
+    ) -> Result<AdmissionBinding, StreamIngressError> {
+        // The plugin's own view of the binding's revocation, in both modes.
+        let (binding, revocation) = StreamAdmissionBinding::new(principal, connection_id);
+        let route = match self {
+            Self::Local(ingress) => BindingRoute::Local(ingress.clone()),
+            Self::Remote { scope } => BindingRoute::Remote(
+                remote_bind(*scope, Arc::clone(&binding), revocation.clone()).await?,
+            ),
+        };
+        Ok(AdmissionBinding {
+            binding,
+            revocation,
+            route,
+        })
+    }
+}
+
+enum BindingRoute {
+    Local(StreamIngressHandle),
+    Remote(RemoteBinding),
+}
+
+struct RemoteBinding {
+    scope: u64,
+    id: u64,
+    /// Holds the bind call open; aborting it cancels the call, which revokes
+    /// the host's binding.
+    holder: bmux_plugin_runtime::rt::JoinHandle<()>,
+}
+
+impl Drop for RemoteBinding {
+    fn drop(&mut self) {
+        self.holder.abort();
+    }
+}
+
+/// Open a bind call on the host and keep it open in a task of `scope` until
+/// `revocation` is revoked; the host ending the call revokes it here too.
+async fn remote_bind(
+    scope: u64,
+    binding: Arc<StreamAdmissionBinding>,
+    revocation: StreamRevocation,
+) -> Result<RemoteBinding, StreamIngressError> {
+    use bmux_plugin_runtime::rt::{self, services::StreamItem};
+    let (principal, connection_id) = (binding.subject_id, binding.connection_id);
+    let request = serde_json::to_vec(&AdmissionRequest::Bind {
+        principal,
+        connection_id,
+    })
+    .map_err(|_| StreamIngressError::Unavailable)?;
+    let mut call = rt::services::open_scope_service(scope, STREAM_ADMISSION_SERVICE, &request, 1)
+        .ok_or(StreamIngressError::Unavailable)?;
+    if call.refused().is_some() {
+        return Err(StreamIngressError::Unavailable);
+    }
+    let id = match call.next().await {
+        Ok(StreamItem::Event(frame)) => {
+            serde_json::from_slice::<Bound>(&frame)
+                .map_err(|_| StreamIngressError::Unavailable)?
+                .binding
+        }
+        _ => return Err(StreamIngressError::Unavailable),
+    };
+    let _scope = rt::enter_instance(scope);
+    let holder = rt::spawn_named("bmux-stream-admission-binding", async move {
+        switchy_async::select! {
+            () = binding.revoked() => {}
+            // The host ended the binding (its scope closed, say).
+            _ = call.next() => revocation.revoke(),
+        }
+        drop(call);
+    });
+    Ok(RemoteBinding { scope, id, holder })
+}
+
+/// One authenticated connection's binding: every stream admitted under it
+/// acts as its principal, until it is revoked (or dropped, which revokes it).
+pub struct AdmissionBinding {
+    binding: Arc<StreamAdmissionBinding>,
+    revocation: StreamRevocation,
+    route: BindingRoute,
+}
+
+impl std::fmt::Debug for AdmissionBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmissionBinding")
+            .field("connection_id", &self.binding.connection_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for AdmissionBinding {
+    fn drop(&mut self) {
+        self.revocation.revoke();
+    }
+}
+
+impl AdmissionBinding {
+    /// The handle that revokes this binding: every connection it admitted ends.
+    #[must_use]
+    pub fn revocation(&self) -> StreamRevocation {
+        self.revocation.clone()
+    }
+
+    /// Whether the binding was revoked.
+    #[must_use]
+    pub fn is_revoked(&self) -> bool {
+        self.binding.is_revoked()
+    }
+
+    /// Resolves once revoked.
+    pub async fn revoked(&self) {
+        self.binding.revoked().await;
+    }
+
+    /// Serve `stream` as one server connection acting as this binding's
+    /// principal; `hold` is kept until the server releases the stream (a
+    /// stream-limit permit, say). Ownership of the stream passes to the
+    /// server either way.
+    ///
+    /// # Errors
+    /// The server refused it (at capacity, unavailable) or the binding is
+    /// revoked.
+    pub async fn admit<H: Send + Unpin + 'static>(
+        &self,
+        stream: bmux_plugin_runtime::rt::io::HandOff,
+        hold: H,
+    ) -> Result<(), StreamIngressError> {
+        use bmux_plugin_runtime::rt::io::HandOff;
+        if self.is_revoked() {
+            return Err(StreamIngressError::Revoked);
+        }
+        match (&self.route, stream) {
+            (BindingRoute::Local(ingress), HandOff::Local(stream)) => ingress.accept(
+                ErasedIpcStream::new(Box::new(Holding {
+                    inner: stream,
+                    _hold: hold,
+                })),
+                Arc::clone(&self.binding),
+            ),
+            (BindingRoute::Remote(remote), HandOff::Remote(objects)) => {
+                remote_admit(remote, objects, hold).await
+            }
+            // A stream of the other packaging mode cannot be served here.
+            _ => Err(StreamIngressError::Unavailable),
+        }
+    }
+}
+
+/// A stream that keeps `_hold` alive until the server drops it.
+struct Holding<S, H> {
+    inner: S,
+    _hold: H,
+}
+
+impl<S: switchy_async::io::AsyncRead + Unpin, H: Unpin> switchy_async::io::AsyncRead
+    for Holding<S, H>
+{
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut switchy_async::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: switchy_async::io::AsyncWrite + Unpin, H: Unpin> switchy_async::io::AsyncWrite
+    for Holding<S, H>
+{
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+async fn remote_admit<H: Send + 'static>(
+    remote: &RemoteBinding,
+    objects: bmux_plugin_runtime::rt::io::HostObjects,
+    hold: H,
+) -> Result<(), StreamIngressError> {
+    use bmux_plugin_runtime::rt::{self, services::StreamItem};
+    let (read, write) = objects.release();
+    let request = serde_json::to_vec(&AdmissionRequest::Admit {
+        binding: remote.id,
+        read,
+        write,
+    })
+    .map_err(|_| StreamIngressError::Unavailable)?;
+    let mut call =
+        rt::services::open_scope_service(remote.scope, STREAM_ADMISSION_SERVICE, &request, 1)
+            .ok_or(StreamIngressError::Unavailable)?;
+    let decode = |bytes: &[u8]| {
+        serde_json::from_slice::<Result<(), AdmitRefusal>>(bytes)
+            .map_err(|_| StreamIngressError::Unavailable)?
+            .map_err(StreamIngressError::from)
+    };
+    match call.next().await {
+        // Admitted: the call ends when the server releases the stream.
+        Ok(StreamItem::Event(frame)) => {
+            decode(&frame)?;
+            let _scope = rt::enter_instance(remote.scope);
+            drop(rt::spawn_named("bmux-stream-admission-hold", async move {
+                let _ = call.next().await;
+                drop(hold);
+            }));
+            Ok(())
+        }
+        Ok(StreamItem::Terminal(outcome)) => decode(&outcome),
+        Err(_) => Err(StreamIngressError::Unavailable),
+    }
+}
+
+/// Serve [`STREAM_ADMISSION_SERVICE`] to dynamic instance scope `handle`
+/// when the host registry offered this activation the server's ingress.
+pub(crate) fn serve_dynamic(
+    plug_rt: &'static bmux_plugin_runtime::rt::host::PlugRtHost,
+    handle: u64,
+    capabilities: &bmux_plugin_sdk::definition::ActivationCapabilities,
+) {
+    let Ok(registry) = capabilities.take::<crate::plugin_state::ActivationStateRegistry>() else {
+        return;
+    };
+    let ingress = StreamIngressHandle::from_host_registry(&registry.0);
+    // The registry stays an activation capability for in-process users.
+    let _ = capabilities.insert(registry);
+    if let Some(ingress) = ingress {
+        plug_rt.bind_scope_services(
+            handle,
+            STREAM_ADMISSION_SERVICE,
+            Arc::new(HostAdmission {
+                plug_rt,
+                scope: handle,
+                ingress,
+                bindings: Arc::default(),
+                next: std::sync::atomic::AtomicU64::new(1),
+            }),
+        );
+    }
+}
+
+/// One dynamic activation's admissions: its bindings, and the streams made of
+/// host IO objects its own scope owns.
+struct HostAdmission {
+    plug_rt: &'static bmux_plugin_runtime::rt::host::PlugRtHost,
+    scope: u64,
+    ingress: StreamIngressHandle,
+    bindings: Arc<Mutex<BTreeMap<u64, Arc<StreamAdmissionBinding>>>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+/// Revokes and forgets a bind call's binding when the call ends or is
+/// cancelled.
+struct HeldBinding {
+    bindings: Arc<Mutex<BTreeMap<u64, Arc<StreamAdmissionBinding>>>>,
+    id: u64,
+    revocation: StreamRevocation,
+}
+
+impl Drop for HeldBinding {
+    fn drop(&mut self) {
+        self.revocation.revoke();
+        if let Ok(mut bindings) = self.bindings.lock() {
+            bindings.remove(&self.id);
+        }
+    }
+}
+
+impl HostAdmission {
+    fn bind(
+        &self,
+        principal: Uuid,
+        connection_id: Uuid,
+        events: &bmux_plugin_runtime::rt::services::StreamEvents,
+    ) -> Option<bmux_plugin_runtime::rt::services::ServiceOutcome> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (binding, revocation) = StreamAdmissionBinding::new(principal, connection_id);
+        {
+            let mut bindings = self.bindings.lock().ok()?;
+            if bindings.len() >= MAX_REMOTE_BINDINGS {
+                return None;
+            }
+            bindings.insert(id, Arc::clone(&binding));
+        }
+        let held = HeldBinding {
+            bindings: Arc::clone(&self.bindings),
+            id,
+            revocation,
+        };
+        let frame = serde_json::to_vec(&Bound { binding: id }).ok()?;
+        if events.push(frame).is_err() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            let _held = held;
+            binding.revoked().await;
+            Vec::new()
+        }))
+    }
+
+    /// Serve the stream of `read` and `write` under `binding`; the returned
+    /// receiver resolves when the server releases it.
+    fn admit(
+        &self,
+        binding: u64,
+        read: u64,
+        write: u64,
+    ) -> Result<switchy_async::sync::oneshot::Receiver<()>, AdmitRefusal> {
+        // Only objects of this activation's own scope: anything else is
+        // refused before the server sees it.
+        let stream = self
+            .plug_rt
+            .take_duplex(self.scope, read, write)
+            .map_err(|_| AdmitRefusal::Unavailable)?;
+        let binding = self
+            .bindings
+            .lock()
+            .map_err(|_| AdmitRefusal::Unavailable)?
+            .get(&binding)
+            .cloned()
+            .ok_or(AdmitRefusal::Revoked)?;
+        let (released, on_release) = switchy_async::sync::oneshot::channel();
+        self.ingress
+            .accept(
+                ErasedIpcStream::new(Box::new(Holding {
+                    inner: stream,
+                    _hold: released,
+                })),
+                binding,
+            )
+            .map_err(AdmitRefusal::from)?;
+        Ok(on_release)
+    }
+}
+
+impl bmux_plugin_runtime::rt::services::ScopeServices for HostAdmission {
+    fn provides(&self, name: &str) -> bool {
+        name == STREAM_ADMISSION_SERVICE
+    }
+
+    fn open(
+        &self,
+        name: &str,
+        request: Vec<u8>,
+        events: bmux_plugin_runtime::rt::services::StreamEvents,
+    ) -> Option<bmux_plugin_runtime::rt::services::ServiceOutcome> {
+        if name != STREAM_ADMISSION_SERVICE {
+            return None;
+        }
+        match serde_json::from_slice::<AdmissionRequest>(&request).ok()? {
+            AdmissionRequest::Bind {
+                principal,
+                connection_id,
+            } => self.bind(principal, connection_id, &events),
+            AdmissionRequest::Admit {
+                binding,
+                read,
+                write,
+            } => match self.admit(binding, read, write) {
+                Ok(on_release) => {
+                    events
+                        .push(serde_json::to_vec(&Ok::<(), AdmitRefusal>(())).ok()?)
+                        .ok()?;
+                    Some(Box::pin(async move {
+                        let _ = on_release.await;
+                        Vec::new()
+                    }))
+                }
+                Err(refusal) => {
+                    let outcome = serde_json::to_vec(&Err::<(), _>(refusal)).ok()?;
+                    Some(Box::pin(async move { outcome }))
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use bmux_plugin_runtime::background::BackgroundTasks;
+    use bmux_plugin_runtime::rt::guest::Client;
+    use bmux_plugin_runtime::rt::host::PlugRtHost;
+    use bmux_plugin_runtime::rt::io::{HandOff, HostIo};
+    use bmux_plugin_runtime::rt::quic;
+    use bmux_plugin_runtime::rt::services::StreamItem;
+    use std::time::Duration;
+    use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    type Admitted = (ErasedIpcStream, Arc<StreamAdmissionBinding>);
+
+    struct Server(switchy_async::sync::mpsc::UnboundedSender<Admitted>);
+
+    impl StreamIngress for Server {
+        fn accept(
+            &self,
+            stream: ErasedIpcStream,
+            binding: Arc<StreamAdmissionBinding>,
+        ) -> Result<(), StreamIngressError> {
+            self.0
+                .send((stream, binding))
+                .map_err(|_| StreamIngressError::Unavailable)
+        }
+    }
+
+    fn encode(request: &AdmissionRequest) -> Vec<u8> {
+        serde_json::to_vec(request).unwrap()
+    }
+
+    async fn next(call: &mut bmux_plugin_runtime::rt::services::ServiceStream) -> StreamItem {
+        switchy_async::time::timeout(Duration::from_secs(10), call.next())
+            .await
+            .expect("the host answers")
+            .expect("the call is open")
+    }
+
+    /// The endpoints and connection a test stream lives on.
+    type Kept = (quic::Endpoint, quic::Endpoint, quic::Connection);
+
+    /// A QUIC stream's host objects in `scope`, and the peer's halves.
+    async fn host_stream(
+        client: &'static Client,
+        scope: u64,
+    ) -> ((u64, u64), quic::SendStream, quic::RecvStream, Kept) {
+        let route = client.host_io(scope);
+        let config = |alpns: Vec<Vec<u8>>| quic::EndpointConfig {
+            alpns,
+            relay: quic::RelayMode::Disabled,
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            ..quic::EndpointConfig::new(quic::SecretKey::generate())
+        };
+        let server = route
+            .quic_bind(&config(vec![b"t/1".to_vec()]))
+            .await
+            .unwrap();
+        let dialer = route.quic_bind(&config(Vec::new())).await.unwrap();
+        let mut addr = quic::EndpointAddr::new(server.id());
+        for bound in server.bound_sockets() {
+            addr = addr.with_ip_addr(bound);
+        }
+        let accepting = {
+            let server = server.clone();
+            switchy_async::task::spawn(async move {
+                server
+                    .accept()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .accept()
+                    .await
+                    .unwrap()
+            })
+        };
+        let connection = dialer
+            .connect(&addr, b"t/1", quic::TransportLimits::default())
+            .await
+            .unwrap();
+        let accepted = accepting.await.unwrap();
+        let (mut send, recv) = connection.open_bi().await.unwrap();
+        send.write_all(b"ping").await.unwrap();
+        let (peer_send, peer_recv) = accepted.accept_bi().await.unwrap();
+        let HandOff::Remote(objects) = quic::hand_off(peer_send, peer_recv).unwrap() else {
+            panic!("dynamic streams hand off host objects");
+        };
+        (objects.release(), send, recv, (server, dialer, connection))
+    }
+
+    /// The host's admission service: a held binding admits the scope's own
+    /// streams as its principal, never another scope's, and closing the
+    /// bind call revokes the binding.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dynamic_activation_admits_its_own_streams_under_a_held_binding() {
+        let host = PlugRtHost::new(switchy_async::runtime::Handle::current(), "test.admission");
+        let client: &'static Client =
+            Box::leak(Box::new(unsafe { Client::adopt(host.table()) }.unwrap()));
+        let quic_io = std::iter::once(&HostIo::Quic).collect();
+        host.bind_scope(21, BackgroundTasks::new().with_host_io(quic_io));
+        host.bind_scope(22, BackgroundTasks::new().with_host_io(quic_io));
+        let (sender, mut admitted) = switchy_async::sync::mpsc::unbounded_channel();
+        let host_ref: &'static PlugRtHost = host;
+        let services = Arc::new(HostAdmission {
+            plug_rt: host_ref,
+            scope: 21,
+            ingress: StreamIngressHandle::new(Arc::new(Server(sender))),
+            bindings: Arc::default(),
+            next: std::sync::atomic::AtomicU64::new(1),
+        });
+        host.bind_scope_services(21, STREAM_ADMISSION_SERVICE, services);
+        assert!(client.scope_service_provided(21, STREAM_ADMISSION_SERVICE));
+        assert!(!client.scope_service_provided(22, STREAM_ADMISSION_SERVICE));
+
+        let principal = Uuid::new_v4();
+        let connection_id = Uuid::new_v4();
+        let mut bind = client.scope_service_open(
+            21,
+            STREAM_ADMISSION_SERVICE,
+            &encode(&AdmissionRequest::Bind {
+                principal,
+                connection_id,
+            }),
+            1,
+        );
+        let StreamItem::Event(frame) = next(&mut bind).await else {
+            panic!("a bind call answers with its binding first");
+        };
+        let binding = serde_json::from_slice::<Bound>(&frame).unwrap().binding;
+
+        // Another scope's stream objects are refused, untaken.
+        let ((foreign_read, foreign_write), _foreign_send, _foreign_recv, _foreign) =
+            host_stream(client, 22).await;
+        let mut refused = client.scope_service_open(
+            21,
+            STREAM_ADMISSION_SERVICE,
+            &encode(&AdmissionRequest::Admit {
+                binding,
+                read: foreign_read,
+                write: foreign_write,
+            }),
+            1,
+        );
+        let StreamItem::Terminal(outcome) = next(&mut refused).await else {
+            panic!("a refused admission ends at once");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Result<(), AdmitRefusal>>(&outcome).unwrap(),
+            Err(AdmitRefusal::Unavailable)
+        );
+        assert!(host.take_duplex(22, foreign_read, foreign_write).is_ok());
+
+        // Its own stream is served as the binding's principal.
+        let ((read, write), _send, mut recv, _kept) = host_stream(client, 21).await;
+        let mut admit = client.scope_service_open(
+            21,
+            STREAM_ADMISSION_SERVICE,
+            &encode(&AdmissionRequest::Admit {
+                binding,
+                read,
+                write,
+            }),
+            1,
+        );
+        let StreamItem::Event(frame) = next(&mut admit).await else {
+            panic!("an admitted stream is acknowledged");
+        };
+        assert_eq!(
+            serde_json::from_slice::<Result<(), AdmitRefusal>>(&frame).unwrap(),
+            Ok(())
+        );
+        let (stream, served) = admitted.recv().await.unwrap();
+        assert_eq!(served.subject_id(), principal);
+        assert_eq!(served.connection_id(), connection_id);
+        // A binding id is only good for this scope's own calls.
+        assert!(host.take_duplex(21, read, write).is_err(), "taken once");
+
+        // Releasing the stream ends the admit call; closing the bind call
+        // revokes the binding.
+        drop(stream);
+        assert!(matches!(next(&mut admit).await, StreamItem::Terminal(_)));
+        assert!(!served.is_revoked());
+        drop(bind);
+        switchy_async::time::timeout(Duration::from_secs(5), served.revoked())
+            .await
+            .expect("cancelling the bind call revokes the binding");
+        let mut rest = [0; 1];
+        let _ = recv.read(&mut rest).await;
+        host.unbind_scope(21);
+        host.unbind_scope(22);
+    }
+}

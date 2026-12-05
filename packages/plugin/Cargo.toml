@@ -58,6 +58,10 @@ windows-sys = { workspace = true, features = [
 ] }
 
 # Build the same trusted fixture on each native host without creating a package.
+[dev-dependencies]
+# QUIC streams to hand off in the stream admission tests.
+bmux_plugin_runtime = { workspace = true, features = ["quic"] }
+
 [[example]]
 crate-type = ["cdylib"]
 name       = "scoped_loader_native"
