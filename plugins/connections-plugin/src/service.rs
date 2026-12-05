@@ -395,9 +395,8 @@ impl pairing_client_commands::v1::PairingClientCommands for ConnectionsInstance 
             alias: request.alias,
             device_name: request.device_name.unwrap_or_else(crate::host::host_name),
         };
-        // In this plugin's own scope: its declared host IO grant applies.
         let paired = crate::paired_hosts::PairedHosts::new(self.config_paths()?)
-            .pair_in_plugin(pair, |_| {})
+            .pair(pair, |_| {})
             .await
             .map_err(failed)?;
         Ok(saved_host_types::SavedHost {

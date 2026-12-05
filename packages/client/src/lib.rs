@@ -62,8 +62,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use switchy_error_derive::Error;
-use switchy_uuid::Uuid;
 use switchy_log::{debug, trace, warn};
+use switchy_uuid::Uuid;
 
 /// Result type for client operations.
 pub type Result<T> = std::result::Result<T, ClientError>;
@@ -714,7 +714,7 @@ impl BmuxClient {
         let envelope = Envelope::new(request_id, EnvelopeKind::Request, payload);
 
         let send_started = std::time::Instant::now();
-        let write_timing = switchy_async::time::timeout(
+        let write_timing = bmux_plugin_sdk::rt::time::timeout(
             self.timeout,
             self.stream.send_envelope_with_timing(&envelope),
         )
@@ -741,20 +741,21 @@ impl BmuxClient {
         );
 
         let recv_started = std::time::Instant::now();
-        let response_envelope = switchy_async::time::timeout(self.timeout, self.stream.recv_envelope())
-            .await
-            .map_err(|_| {
-                warn!(
-                    request_id,
-                    request = request_kind,
-                    request_detail = request_detail.as_str(),
-                    timeout_ms,
-                    phase = "recv",
-                    duration_ms = started_at.elapsed().as_millis(),
-                    "ipc.request.timeout"
-                );
-                ClientError::Timeout(self.timeout)
-            })??;
+        let response_envelope =
+            bmux_plugin_sdk::rt::time::timeout(self.timeout, self.stream.recv_envelope())
+                .await
+                .map_err(|_| {
+                    warn!(
+                        request_id,
+                        request = request_kind,
+                        request_detail = request_detail.as_str(),
+                        timeout_ms,
+                        phase = "recv",
+                        duration_ms = started_at.elapsed().as_millis(),
+                        "ipc.request.timeout"
+                    );
+                    ClientError::Timeout(self.timeout)
+                })??;
         let recv_us = recv_started.elapsed().as_micros();
 
         validate_response_envelope(&response_envelope, request_id, request_kind, &started_at)?;
@@ -986,8 +987,11 @@ impl TypedDispatchClient for BmuxClient {
 // ── Streaming client with server-push event support ──────────────────────────
 
 /// Thread-safe map of in-flight request IDs to their response channels.
-type PendingMap =
-    Arc<switchy_async::sync::Mutex<BTreeMap<u64, switchy_async::sync::oneshot::Sender<Result<Response>>>>>;
+type PendingMap = Arc<
+    switchy_async::sync::Mutex<
+        BTreeMap<u64, switchy_async::sync::oneshot::Sender<Result<Response>>>,
+    >,
+>;
 
 type TimedOutMap = Arc<switchy_async::sync::Mutex<BTreeMap<u64, TimedOutRequest>>>;
 
@@ -1083,7 +1087,7 @@ pub struct StreamingBmuxClient {
     disconnect_reason: Arc<StdMutex<Option<String>>>,
     transport_failure: TransportFailure,
     /// Reads the connection; it holds the read half, so it is ended with the client.
-    reader_task: switchy_async::task::JoinHandle<()>,
+    reader_task: ClientTask<()>,
 }
 
 impl Drop for StreamingBmuxClient {
@@ -1198,7 +1202,7 @@ impl StreamingBmuxClient {
         let reader_timed_out = Arc::clone(&timed_out);
         let reader_disconnect_reason = Arc::clone(&disconnect_reason);
         let reader_failure = transport_failure.clone();
-        let reader_task = switchy_async::task::spawn(async move {
+        let reader_task = spawn_task(async move {
             Self::reader_loop(
                 reader,
                 reader_pending,
@@ -1361,7 +1365,9 @@ impl StreamingBmuxClient {
     }
 
     async fn send_pending_request(&mut self, request_id: u64, envelope: &Envelope) -> Result<()> {
-        match switchy_async::time::timeout(self.timeout, self.writer.send_envelope(envelope)).await {
+        match bmux_plugin_sdk::rt::time::timeout(self.timeout, self.writer.send_envelope(envelope))
+            .await
+        {
             Ok(Ok(())) => Ok(()),
             result => {
                 self.pending.lock().await.remove(&request_id);
@@ -1418,9 +1424,9 @@ impl StreamingBmuxClient {
         let pending = Arc::clone(&self.pending);
         let timed_out = Arc::clone(&self.timed_out);
         let transport_failure = self.transport_failure.clone();
-        let reply_task = switchy_async::task::spawn(async move {
+        let reply_task = spawn_task(async move {
             let recv_started = std::time::Instant::now();
-            let response = switchy_async::time::timeout(timeout, rx)
+            let response = bmux_plugin_sdk::rt::time::timeout(timeout, rx)
                 .await
                 .map_err(|_| {
                     transport_failure.record(format!("request timed out after {timeout:?}"));
@@ -1433,7 +1439,7 @@ impl StreamingBmuxClient {
                         elapsed_ms,
                         "streaming_ipc.request.timeout"
                     );
-                    switchy_async::task::spawn(async move {
+                    drop(spawn_task(async move {
                         pending.lock().await.remove(&request_id);
                         timed_out.lock().await.insert(
                             request_id,
@@ -1443,7 +1449,7 @@ impl StreamingBmuxClient {
                                 elapsed_ms,
                             },
                         );
-                    });
+                    }));
                     ClientError::Timeout(timeout)
                 })?
                 .map_err(|_| {
@@ -1479,9 +1485,7 @@ impl StreamingBmuxClient {
         });
         Ok(async move {
             reply_task.await.map_err(|error| {
-                ClientError::Transport(IpcTransportError::Io(std::io::Error::other(
-                    error.to_string(),
-                )))
+                ClientError::Transport(IpcTransportError::Io(std::io::Error::other(error)))
             })?
         })
     }
@@ -2094,6 +2098,59 @@ fn load_or_create_principal_id(paths: &ConfigPaths) -> Result<Uuid> {
             path: path.display().to_string(),
             source,
         }),
+    }
+}
+
+/// A client task: on the host runtime, or through plug-rt inside a dynamic
+/// plugin, whose image has no runtime of its own (bundled plugin code and
+/// hosts run them on the runtime directly).
+enum ClientTask<T> {
+    Runtime(switchy_async::task::JoinHandle<T>),
+    PlugRt(bmux_plugin_sdk::rt::JoinHandle<T>),
+}
+
+fn spawn_task<F>(future: F) -> ClientTask<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    if bmux_plugin_sdk::rt::is_dynamic_build() {
+        ClientTask::PlugRt(bmux_plugin_sdk::rt::spawn(future))
+    } else {
+        ClientTask::Runtime(switchy_async::task::spawn(future))
+    }
+}
+
+impl<T> ClientTask<T> {
+    fn abort(&self) {
+        match self {
+            Self::Runtime(task) => task.abort(),
+            Self::PlugRt(task) => task.abort(),
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for ClientTask<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientTask")
+    }
+}
+
+impl<T> std::future::Future for ClientTask<T> {
+    type Output = std::result::Result<T, String>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match self.get_mut() {
+            Self::Runtime(task) => std::pin::Pin::new(task)
+                .poll(cx)
+                .map(|result| result.map_err(|error| error.to_string())),
+            Self::PlugRt(task) => std::pin::Pin::new(task)
+                .poll(cx)
+                .map(|result| result.map_err(|error| error.to_string())),
+        }
     }
 }
 

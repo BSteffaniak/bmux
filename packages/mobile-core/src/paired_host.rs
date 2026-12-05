@@ -255,12 +255,12 @@ impl PairedHostStore {
                 device_name,
             };
             let phrase_state = Arc::clone(&progress);
-            let outcome = hosts
-                .pair(request, move |phrase| {
+            let outcome = host_io()
+                .scoped(hosts.pair(request, move |phrase| {
                     let mut state = lock(&phrase_state);
                     state.phrase = Some(phrase.to_owned());
                     state.status = PairingStatus::AwaitingApproval;
-                })
+                }))
                 .await;
             let mut state = lock(&progress);
             match outcome {
@@ -322,11 +322,18 @@ impl PairedHostStore {
     /// refuses this device.
     pub async fn open_client(&self, alias: &str) -> Result<BmuxClient> {
         self.get(alias)?;
-        self.hosts
-            .open(alias, CLIENT_NAME)
+        host_io()
+            .scoped(self.hosts.open(alias, CLIENT_NAME))
             .await
             .map_err(|error| MobileCoreError::ConnectionFailed(format!("{error:#}")))
     }
+}
+
+/// The host IO this app grants its own dialing: QUIC to saved hosts. The
+/// mobile core is the host here; no plugin runs in it.
+fn host_io() -> bmux_plugin_runtime::background::BackgroundTasks {
+    bmux_plugin_runtime::background::BackgroundTasks::new()
+        .with_host_io(std::iter::once(&bmux_plugin_runtime::rt::io::HostIo::Quic).collect())
 }
 
 impl Drop for PairedHostStore {

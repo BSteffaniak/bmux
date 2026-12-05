@@ -157,8 +157,7 @@ impl TransportConnector for SavedHostConnector {
         target: &'a str,
         client_name: &'static str,
     ) -> TransportConnectFuture<'a> {
-        // The CLI dials saved hosts outside any plugin scope.
-        Box::pin(bmux_remote_transport::host_scope(async move {
+        Box::pin(async move {
             self.open(target, client_name).await.map_err(|error| {
                 // A host that refuses this device (revoked, never paired) is
                 // `PermissionDenied`: retrying cannot succeed, so callers such
@@ -176,6 +175,6 @@ impl TransportConnector for SavedHostConnector {
                     std::io::Error::new(kind, format!("{error:#}")),
                 ))
             })
-        }))
+        })
     }
 }

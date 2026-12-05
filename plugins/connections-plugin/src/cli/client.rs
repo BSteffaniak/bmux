@@ -174,7 +174,7 @@ async fn pair_interactively(
         device_name: device_name.unwrap_or_else(crate::host::host_name),
     };
     let saved = PairedHosts::new(paths.clone())
-        .pair_in_plugin(request, |phrase| {
+        .pair(request, |phrase| {
             println!("Verify on the host: {phrase}");
             println!("Waiting for the host owner to approve...");
         })

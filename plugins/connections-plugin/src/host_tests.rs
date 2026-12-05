@@ -17,6 +17,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type Accepted = (ErasedIpcStream, Arc<StreamAdmissionBinding>);
 
+/// The host IO a host process grants its own dialing; this test is the host.
+fn host_grant() -> bmux_plugin_runtime::background::BackgroundTasks {
+    use bmux_plugin_runtime::rt::io::HostIo;
+    bmux_plugin_runtime::background::BackgroundTasks::new()
+        .with_host_io([HostIo::Quic, HostIo::TcpConnect].iter().collect())
+}
+
+fn host_scope<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
+    host_grant().scoped(future)
+}
+
 /// Synchronous host entries run on blocking threads with the host runtime
 /// entered, never on a runtime worker; tests call them the same way.
 fn blocking<T: Send>(work: impl FnOnce() -> T + Send) -> T {
@@ -25,7 +36,7 @@ fn blocking<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         scope
             .spawn(move || {
                 let _entered = runtime.enter();
-                let _granted = bmux_remote_transport::enter_host_scope();
+                let _granted = host_grant().enter();
                 work()
             })
             .join()
@@ -193,7 +204,7 @@ async fn echo_once(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let mut fixture = hosting();
         let manager = device();
         let paired = pair_device(&fixture, &manager, true).await.unwrap();
@@ -295,7 +306,7 @@ async fn pairing_then_session_streams_reach_the_server_as_the_principal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let mut fixture = hosting();
         let stranger = device();
         // The host closes the connection instead of admitting its delegation.
@@ -323,7 +334,7 @@ async fn unknown_devices_are_closed_at_the_handshake_and_pairing_needs_a_session
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rejected_and_failed_approvals_leave_no_device() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let manager = device();
         let rejected = pair_device(&fixture, &manager, false).await.unwrap_err();
@@ -374,7 +385,7 @@ async fn rejected_and_failed_approvals_leave_no_device() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hosting_policy_and_single_host_lock() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         // Another runtime of the same user cannot host at the same time.
         let second = Host::new(fixture.root.path(), settings()).unwrap();
@@ -413,7 +424,7 @@ async fn hosting_policy_and_single_host_lock() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_host_key_is_reported_as_such() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let manager = device();
         let mut wrong = route(&fixture);
@@ -431,7 +442,7 @@ async fn a_changed_host_key_is_reported_as_such() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn links_carry_external_addresses_and_the_configured_relay() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let external: std::net::SocketAddr = "192.0.2.7:4433".parse().unwrap();
         let host = Host::new(
@@ -477,7 +488,7 @@ async fn open_and_send(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_streams_are_bounded_per_connection_and_in_total() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         use crate::transport::listener::MAX_REMOTE_STREAMS;
         let mut fixture = hosting();
         let first = device();
@@ -558,7 +569,7 @@ fn loopback_transport() -> crate::transport::manager::ClientTransport {
 /// admits both as the device.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_processes_of_one_device_connect_at_once_as_that_device() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let mut fixture = hosting();
         let device_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
         let first = ConnectionManager::separate_process(&device_key, &loopback_transport());
@@ -607,7 +618,7 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
 /// `bmux/session/1`, with the reason.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unpaired_device_is_refused_on_session_v2() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let manager = device();
         let error =
@@ -630,7 +641,7 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
 /// slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let route = route(&fixture);
         let peer = bmux_plugin_sdk::rt::quic::Endpoint::bind(&crate::transport::config(
@@ -680,7 +691,7 @@ async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
 /// device itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_session_v2_is_dialed_as_the_device() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
         let endpoint =
             bmux_plugin_sdk::rt::quic::Endpoint::bind(&bmux_plugin_sdk::rt::quic::EndpointConfig {
@@ -733,7 +744,7 @@ async fn a_host_without_session_v2_is_dialed_as_the_device() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn admitted_peers_act_with_the_derived_principal_until_revoked() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let peer = bmux_plugin_sdk::rt::quic::SecretKey::generate()
             .public()
@@ -822,7 +833,7 @@ async fn echo_service() -> std::net::SocketAddr {
 /// host refuses its next forward connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let mut fixture = hosting_with(Some(Arc::new(EchoTarget(echo_service().await))));
         let manager = device();
         pair_device(&fixture, &manager, true).await.unwrap();
@@ -888,7 +899,7 @@ async fn a_paired_device_forwards_to_a_host_target_until_revoked() {
 /// A host that resolves no forward targets does not offer `bmux/forward/1`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_without_forward_targets_refuses_forwarding() {
-    bmux_remote_transport::host_scope(async move {
+    host_scope(async move {
         let fixture = hosting();
         let manager = device();
         pair_device(&fixture, &manager, true).await.unwrap();

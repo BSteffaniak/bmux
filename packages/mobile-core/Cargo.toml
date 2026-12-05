@@ -11,7 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_async = { workspace = true, features = ["io", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time", "util"] }
 bmux_attach_layout_protocol = { workspace = true }
 bmux_attach_pipeline = { workspace = true }
 bmux_attach_token_state = { workspace = true }
@@ -20,17 +19,30 @@ bmux_client = { workspace = true }
 bmux_codec = { workspace = true }
 bmux_config = { workspace = true }
 bmux_connections_plugin = { workspace = true }
+bmux_error = { workspace = true }
 bmux_ipc = { workspace = true, features = ["compression-zstd"] }
 bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_plugin_runtime = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
 bmux_session_models = { workspace = true, features = ["serde"] }
 bmux_sessions_plugin_api = { workspace = true }
 bmux_tabs_plugin_api = { workspace = true }
 bmux_terminal_grid = { workspace = true }
 bmux_terminal_protocol = { workspace = true }
-bmux_error = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "io",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "test-util",
+    "time",
+    "util",
+] }
 switchy_error_derive = { workspace = true }
 switchy_uuid = { workspace = true, features = ["native", "serde"] }
 

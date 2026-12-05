@@ -175,3 +175,36 @@ fn plugins_calling_tokio_runtime_apis_are_bundled_only() {
          {undeclared:#?}",
     );
 }
+
+/// Host IO is granted by the host, never by plugin code: a plugin's grant is
+/// what it declared (`Declarations::host_io`), bound by the loader. Plugin-side
+/// code (and libraries linked into plugins, such as the remote transport)
+/// never builds a host IO grant of its own. Inside a dynamic plugin such a
+/// grant would be inert anyway (opens go through the scope the host bound);
+/// bundled, it would bypass the declaration.
+#[test]
+fn plugin_code_never_grants_itself_host_io() {
+    const GRANTS: [&str; 3] = ["with_host_io(", "enter_host_scope", "host_scope("];
+    let root = workspace_root();
+    let mut crates = plugin_side_crates();
+    crates.push(root.join("packages/remote-transport"));
+    let mut granting = Vec::new();
+    for krate in crates {
+        // The runtime defines grants and the SDK carries declarations.
+        if krate.ends_with("plugin-runtime") || krate.ends_with("plugin-sdk") {
+            continue;
+        }
+        let mut sources = Vec::new();
+        production_sources(&krate.join("src"), &mut sources);
+        for (path, source) in sources {
+            let production = source.split("\n#[cfg(test)]").next().unwrap_or(&source);
+            if GRANTS.iter().any(|grant| production.contains(grant)) {
+                granting.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        granting.is_empty(),
+        "plugin-side code must not build host IO grants; declare host IO instead: {granting:#?}"
+    );
+}

@@ -6,8 +6,8 @@ use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
+use bmux_plugin_sdk::rt::time::Instant;
 use switchy_async::sync::Notify;
-use switchy_async::time::Instant;
 
 /// Hard limits for endpoint connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +205,7 @@ impl<T> EndpointConnectionPool<T> {
                                 release_reserved_connection(&self.inner, &endpoint);
                                 ConnectionPoolAcquireError::AdmissionTimedOut
                             })?;
-                    match switchy_async::time::timeout(remaining, connector()).await {
+                    match bmux_plugin_sdk::rt::time::timeout(remaining, connector()).await {
                         Ok(Ok(client)) => {
                             return Ok(EndpointConnectionLease::new(
                                 Arc::clone(&self.inner),
@@ -227,7 +227,10 @@ impl<T> EndpointConnectionPool<T> {
                     let remaining = deadline
                         .checked_duration_since(Instant::now())
                         .ok_or(ConnectionPoolAcquireError::AdmissionTimedOut)?;
-                    if switchy_async::time::timeout(remaining, notified).await.is_err() {
+                    if bmux_plugin_sdk::rt::time::timeout(remaining, notified)
+                        .await
+                        .is_err()
+                    {
                         return Err(ConnectionPoolAcquireError::AdmissionTimedOut);
                     }
                 }

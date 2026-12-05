@@ -74,7 +74,37 @@ pub fn register_plugin_transport_connector(
         return;
     };
     if registered.insert(plugin_id.to_owned()) {
-        host_transport_connectors().register(connector).forget();
+        host_transport_connectors()
+            .register(Arc::new(HostDialing(connector)))
+            .forget();
+    }
+}
+
+/// A plugin's client-side connector dials from this CLI process, outside any
+/// plugin scope: the CLI grants its own dialing the network host IO a
+/// transport needs (QUIC and TCP connections), and nothing else.
+#[derive(Debug)]
+struct HostDialing(Arc<dyn TransportConnector>);
+
+impl HostDialing {
+    fn grant() -> bmux_plugin_runtime::background::BackgroundTasks {
+        use bmux_plugin_runtime::rt::io::HostIo;
+        bmux_plugin_runtime::background::BackgroundTasks::new()
+            .with_host_io([HostIo::Quic, HostIo::TcpConnect].iter().collect())
+    }
+}
+
+impl TransportConnector for HostDialing {
+    fn supports(&self, target: &str) -> bool {
+        self.0.supports(target)
+    }
+
+    fn connect<'a>(
+        &'a self,
+        target: &'a str,
+        client_name: &'static str,
+    ) -> bmux_client::TransportConnectFuture<'a> {
+        Box::pin(Self::grant().scoped(self.0.connect(target, client_name)))
     }
 }
 

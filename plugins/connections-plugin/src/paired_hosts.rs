@@ -134,16 +134,6 @@ impl PairedHosts {
         request: PairRequest,
         show_phrase: impl FnOnce(&str) + Send,
     ) -> Result<PairedHost> {
-        // An embedding app dials outside any plugin scope.
-        bmux_remote_transport::host_scope(self.pair_in_plugin(request, show_phrase)).await
-    }
-
-    /// [`Self::pair`] from plugin code, under the plugin's own host IO grant.
-    pub(crate) async fn pair_in_plugin(
-        &self,
-        request: PairRequest,
-        show_phrase: impl FnOnce(&str) + Send,
-    ) -> Result<PairedHost> {
         if let Some(alias) = &request.alias {
             check_alias(alias)?;
         }
@@ -198,7 +188,7 @@ impl PairedHosts {
     /// Fails when `alias` is unknown, the host is unreachable, or it refuses
     /// this device.
     pub async fn open(&self, alias: &str, client_name: &str) -> Result<BmuxClient> {
-        bmux_remote_transport::host_scope(self.connector.open(alias, client_name)).await
+        self.connector.open(alias, client_name).await
     }
 
     fn known_hosts(&self) -> Result<KnownHosts> {
