@@ -761,6 +761,13 @@ interface tabs-status {
         blocked,
     }
 
+    // An app listening in one of the tab's panes, from the ports plugin.
+    record tab-app {
+        name: string,
+        // Its URL through this machine's ports gateway, when it runs.
+        url: string?,
+    }
+
     // The tab's most pressing coding agent (blocked, then working, then the
     // focused pane's), from the agents plugin.
     record tab-agent {
@@ -821,6 +828,8 @@ interface tabs-status {
         state-since-ms: u64?,
         // A foreground command in a non-agent pane, preferring the focused pane.
         shell-command: string?,
+        // Apps listening in the tab's panes, by name.
+        apps: list<tab-app>,
     }
 
     record tab-status-snapshot {

@@ -3318,11 +3318,16 @@ fn spawn_status_observer(
             let terminal_kind = pane_runtime_terminal_events::EVENT_KIND;
             let pane_kind = pane_runtime_events::EVENT_KIND;
             let agents_kind = bmux_agents_plugin_api::agent_states::STATE_KIND;
+            let apps_kind = bmux_ports_plugin_api::ports_apps::STATE_KIND;
             let mut terminal = None;
             let mut panes = None;
             // Without the agents plugin this never registers, and tabs carry
             // no agent.
             let mut agents = None;
+            // Likewise the ports plugin and each tab's apps. It publishes
+            // serialized state (it may be a dynamic library), so this reads
+            // the JSON form.
+            let mut apps = None;
             // Late ticks are skipped (each tick resets its interval), not
             // caught up in a burst.
             let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
@@ -3346,6 +3351,25 @@ fn spawn_status_observer(
                             }
                             agents = Some(receiver);
                         }
+                    }
+                    ready = bus.subscribe_state_json_when_registered(&apps_kind), if apps.is_none() => {
+                        if let Ok((current, receiver)) = ready {
+                            if let Ok(mut board) = board.lock() {
+                                board.set_apps(&apps_snapshot(&current));
+                            }
+                            apps = Some(receiver);
+                        }
+                    }
+                    changed = agents_changed(&mut apps) => {
+                        let Some(receiver) = apps.as_ref().filter(|_| changed) else {
+                            apps = None;
+                            continue;
+                        };
+                        let snapshot = apps_snapshot(&receiver.borrow().clone());
+                        if let Ok(mut board) = board.lock() {
+                            board.set_apps(&snapshot);
+                        }
+                        publish_tab_status(&shared, &board).await;
                     }
                     changed = agents_changed(&mut agents) => {
                         let Some(receiver) = agents.as_ref().filter(|_| changed) else {
@@ -3397,6 +3421,19 @@ fn spawn_status_observer(
 
 /// Whether the agents channel changed (`false` once it closed); pending
 /// while not subscribed.
+/// The ports plugin's apps from its serialized state; none before its first
+/// publication or from a payload that doesn't decode.
+fn apps_snapshot(
+    event: &bmux_plugin::JsonPluginEvent,
+) -> bmux_ports_plugin_api::ports_apps::AppsSnapshot {
+    serde_json::from_value(event.payload.clone()).unwrap_or_else(|_| {
+        bmux_ports_plugin_api::ports_apps::AppsSnapshot {
+            apps: Vec::new(),
+            revision: 0,
+        }
+    })
+}
+
 async fn agents_changed<T: Send + Sync>(
     receiver: &mut Option<switchy_async::sync::watch::Receiver<Arc<T>>>,
 ) -> bool {

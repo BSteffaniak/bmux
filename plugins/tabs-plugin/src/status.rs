@@ -22,8 +22,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bmux_agents_plugin_api::agent_states::{AgentSnapshot, AgentState, PaneAgent};
+use bmux_ports_plugin_api::ports_apps::AppsSnapshot;
 use bmux_tabs_plugin_api::tabs_bells::TabBells;
-use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabStatus};
+use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabApp, TabStatus};
 
 use crate::attention::{AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation};
 use switchy_uuid::Uuid;
@@ -127,6 +128,8 @@ pub struct StatusBoard {
     seen: HashMap<Uuid, RetainedSignals>,
     /// Each pane's agent, from the agents plugin.
     agents: HashMap<Uuid, PaneAgent>,
+    /// Each pane's apps, from the ports plugin.
+    apps: HashMap<Uuid, Vec<TabApp>>,
     git: HashMap<String, (Instant, Option<GitStatus>)>,
     published: Option<Vec<TabStatus>>,
     published_bells: Option<Vec<TabBells>>,
@@ -266,6 +269,31 @@ impl StatusBoard {
             .iter()
             .map(|agent| (agent.pane_id, agent.clone()))
             .collect();
+    }
+
+    /// Take the ports plugin's latest apps.
+    pub fn set_apps(&mut self, snapshot: &AppsSnapshot) {
+        self.apps.clear();
+        for app in &snapshot.apps {
+            self.apps.entry(app.pane_id).or_default().push(TabApp {
+                name: app.name.clone(),
+                url: app.url.clone(),
+            });
+        }
+    }
+
+    /// The apps in the tab's panes, by name.
+    fn tab_apps(&self, tab: &TabPanes) -> Vec<TabApp> {
+        let mut apps: Vec<TabApp> = tab
+            .panes
+            .iter()
+            .filter_map(|pane| self.apps.get(&pane.id))
+            .flatten()
+            .cloned()
+            .collect();
+        apps.sort_by(|a, b| a.name.cmp(&b.name));
+        apps.dedup_by(|a, b| a.name == b.name);
+        apps
     }
 
     /// The tab's most pressing agent: blocked, then working, then the
@@ -474,6 +502,7 @@ impl StatusBoard {
                     panes: u32::try_from(tab.panes.len()).unwrap_or(u32::MAX),
                     running_command,
                     shell_command: self.shell_command(tab),
+                    apps: self.tab_apps(tab),
                     cwd,
                     title: signals.and_then(|signals| signals.title),
                     git,
@@ -972,6 +1001,54 @@ mod tests {
         assert_eq!(parse_location("relative", here), None);
         assert_eq!(parse_location("file://host", here), None);
         assert_eq!(parse_location("file:///a%0Ab", here), None);
+    }
+
+    #[test]
+    fn tabs_carry_the_apps_in_their_panes() {
+        use bmux_ports_plugin_api::ports_apps::PaneApp;
+        let mut board = StatusBoard::default();
+        let session = Uuid::from_u128(9);
+        let tabs = [
+            tab(1, &[(11, true, None), (12, false, None)]),
+            tab(2, &[(21, true, None)]),
+        ];
+        let app = |pane: u128, name: &str| PaneApp {
+            session_id: session,
+            pane_id: Uuid::from_u128(pane),
+            name: name.into(),
+            url: Some(format!("http://{name}.localhost:1355/")),
+        };
+        let statuses = |board: &mut StatusBoard| {
+            board.build(
+                &tabs,
+                &std::collections::HashSet::new(),
+                now_ms(),
+                &mut |_| None,
+            )
+        };
+        board.set_apps(&AppsSnapshot {
+            apps: vec![app(12, "web"), app(11, "api")],
+            revision: 1,
+        });
+        let names = |status: &TabStatus| -> Vec<String> {
+            status.apps.iter().map(|app| app.name.clone()).collect()
+        };
+        let built = statuses(&mut board);
+        // Every pane of the tab, sorted by name; none in the other tab.
+        assert_eq!(names(&built[0]), ["api", "web"]);
+        assert_eq!(
+            built[0].apps[0].url.as_deref(),
+            Some("http://api.localhost:1355/")
+        );
+        assert_eq!(names(&built[1]), [] as [String; 0]);
+        // A snapshot replaces the last one whole.
+        board.set_apps(&AppsSnapshot {
+            apps: vec![app(21, "docs")],
+            revision: 2,
+        });
+        let built = statuses(&mut board);
+        assert_eq!(names(&built[0]), [] as [String; 0]);
+        assert_eq!(names(&built[1]), ["docs"]);
     }
 
     #[test]

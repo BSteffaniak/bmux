@@ -21,6 +21,7 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true, features = ["tui"] }
 bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_ports_plugin_api = { workspace = true }
 bmux_session_models = { workspace = true }
 bmux_sessions_plugin_api = { workspace = true }
 bmux_snapshot_runtime = { workspace = true }
@@ -61,6 +62,7 @@ dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
     "bmux_agents_plugin_api/fail-on-warnings",
+    "bmux_ports_plugin_api/fail-on-warnings",
     "bmux_client_state/fail-on-warnings",
     "bmux_context_state/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",

@@ -65,9 +65,33 @@ struct Inner {
 #[derive(Default)]
 pub struct Registry {
     inner: RwLock<Inner>,
+    /// Told after every change, with no lock held.
+    changed: RwLock<Option<Listener>>,
 }
 
+/// What [`Registry::on_change`] calls.
+pub type Listener = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 impl Registry {
+    /// Call `listener` after every change from now on.
+    pub fn on_change(&self, listener: Listener) {
+        *self
+            .changed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+    }
+
+    fn notify(&self) {
+        let listener = self
+            .changed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(listener) = listener {
+            listener();
+        }
+    }
+
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
         self.inner
             .write()
@@ -105,6 +129,7 @@ impl Registry {
         inner.reassign();
         let after: Vec<Label> = inner.endpoints.keys().cloned().collect();
         drop(inner);
+        self.notify();
         (before != after).then(|| after.iter().map(ToString::to_string).collect())
     }
 
@@ -133,7 +158,10 @@ impl Registry {
             .insert(name.clone(), Exposed { address, sharing });
         inner.held.insert(name.clone(), Key::Exposed(name.clone()));
         inner.reassign();
-        Ok(inner.endpoints[name].clone())
+        let endpoint = inner.endpoints[name].clone();
+        drop(inner);
+        self.notify();
+        Ok(endpoint)
     }
 
     /// Every port named by hand, by name.
@@ -162,6 +190,7 @@ impl Registry {
         }
         drop(inner);
         if removed {
+            self.notify();
             Ok(())
         } else {
             Err(Refusal::NotExposed)

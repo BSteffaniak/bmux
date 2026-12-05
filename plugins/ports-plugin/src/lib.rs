@@ -50,6 +50,7 @@ pub mod declaration {
     }
 }
 
+mod apps;
 mod cli;
 mod gateway;
 mod registry;
@@ -123,6 +124,8 @@ pub struct PortsPlugin {
     scanner: RwLock<Option<Arc<scan::Scanner>>>,
     /// Where the server instance keeps names given with `expose`.
     store: RwLock<Option<store::Store>>,
+    /// The server instance's `ports-apps` publisher, kept alive with it.
+    apps: RwLock<Option<Arc<apps::Publisher>>>,
 }
 
 impl PortsPlugin {
@@ -245,6 +248,19 @@ impl Plugin for PortsPlugin {
                     cx.events::<pane_runtime_events::v1::Client>()?,
                 ),
             )?;
+            // Views show pane apps when the host has an event bus for them.
+            match cx.host().and_then(|host| {
+                apps::Publisher::start(host, &self.registry, Arc::clone(&self.gateway))
+                    .map_err(|error| author::Error::failed(error.to_string()))
+            }) {
+                Ok(publisher) => {
+                    *self
+                        .apps
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(publisher);
+                }
+                Err(error) => switchy_log::debug!(error = %error, "ports.apps.unpublished"),
+            }
             if settings.gateway.enabled {
                 *self
                     .gateway_port

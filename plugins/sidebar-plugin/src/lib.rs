@@ -127,6 +127,11 @@ const DEFAULT_DESCRIPTION: &str = "{detail}";
 /// directory, shown with `icons = true`, the default.
 const BRANCH_ICON: &str = "\u{e0a0} ";
 const FOLDER_ICON: &str = "\u{f07b} ";
+/// Before a tab's apps: a globe.
+const APP_ICON: &str = "\u{f0ac} ";
+
+/// The default status line: the tab's apps, when it has any.
+const DEFAULT_STATUS: &str = concat!("{", "app_icon}{", "apps}");
 
 /// Below this width, cards are one line whatever the density, and their
 /// state shows only in their glyph.
@@ -166,7 +171,7 @@ impl Default for Settings {
             heading: "Tabs".to_string(),
             title_template: "{state_icon} {name}".to_string(),
             description_template: DEFAULT_DESCRIPTION.to_string(),
-            status_template: String::new(),
+            status_template: DEFAULT_STATUS.to_string(),
             maximum_visible_items: 20,
             content_height: false,
             collapse_below_width: 80,
@@ -2120,6 +2125,8 @@ fn render_template(
     const FACT_TOKEN: &str = concat!("{", "fact}");
     const FOLDER_ICON_TOKEN: &str = concat!("{", "folder_icon}");
     const BRANCH_ICON_TOKEN: &str = concat!("{", "branch_icon}");
+    const APP_ICON_TOKEN: &str = concat!("{", "app_icon}");
+    const APPS_TOKEN: &str = concat!("{", "apps}");
     let TemplateTab {
         tab,
         index,
@@ -2144,6 +2151,12 @@ fn render_template(
         BRANCH_ICON,
         activity.and_then(|activity| activity.branch.as_ref()),
     );
+    let apps = activity.map_or_else(String::new, |activity| activity.apps.join(", "));
+    let app_icon = if icons && !apps.is_empty() {
+        APP_ICON
+    } else {
+        ""
+    };
     template
         .replace("{{", "\u{0}")
         .replace("}}", "\u{1}")
@@ -2189,8 +2202,10 @@ fn render_template(
             "{detail}",
             activity.map_or("", |activity| activity.detail.as_str()),
         )
+        .replace(APPS_TOKEN, &apps)
         .replace(FOLDER_ICON_TOKEN, folder_icon)
         .replace(BRANCH_ICON_TOKEN, branch_icon)
+        .replace(APP_ICON_TOKEN, app_icon)
         .replace('\u{0}', "{")
         .replace('\u{1}', "}")
 }
@@ -3110,6 +3125,7 @@ mod tests {
             state_since_ms: None,
             panes: 1,
             shell_command: None,
+            apps: Vec::new(),
             running_command: None,
             cwd: None,
             title: None,
@@ -3511,6 +3527,49 @@ mod tests {
         );
     }
 
+    /// The default status line lists a tab's apps after a globe, and is empty
+    /// (so its row is hidden) for a tab without apps.
+    #[test]
+    fn the_status_line_lists_a_tabs_apps() {
+        let tab = tabs_list::TabListEntry {
+            id: Uuid::from_u128(10),
+            name: "web".to_string(),
+            active: false,
+            workspace: "default".to_string(),
+            workspace_id: switchy_uuid::Uuid::nil(),
+        };
+        let activity = |apps: &[&str]| activity::TabActivity {
+            state: activity::TabState::Idle,
+            summary: None,
+            short_summary: None,
+            detail: String::new(),
+            command: None,
+            cwd: None,
+            branch: None,
+            agent: None,
+            git: None,
+            message: None,
+            since: None,
+            apps: apps.iter().map(|&app| app.to_owned()).collect(),
+        };
+        let render = |apps: &[&str], icons| {
+            render_template(
+                DEFAULT_STATUS,
+                TemplateTab {
+                    tab: &tab,
+                    index: 0,
+                    show_index: false,
+                    icons,
+                },
+                None,
+                Some(&activity(apps)),
+            )
+        };
+        assert_eq!(render(&["api", "web"], true), format!("{APP_ICON}api, web"));
+        assert_eq!(render(&["api"], false), "api");
+        assert_eq!(render(&[], true), "");
+    }
+
     /// `{folder_icon}` and `{branch_icon}` are the Nerd Font icons beside a
     /// directory and branch the tab has, and nothing with `icons = false`.
     #[test]
@@ -3534,6 +3593,7 @@ mod tests {
             git: None,
             message: None,
             since: None,
+            apps: Vec::new(),
         };
         let render = |icons| {
             render_template(
@@ -3897,6 +3957,7 @@ mod tests {
                 state_since_ms: activity.map(|_| now - 5_000),
                 panes: 1,
                 shell_command: None,
+                apps: Vec::new(),
                 running_command: None,
                 cwd: None,
                 title: None,
@@ -4172,6 +4233,7 @@ mod tests {
             state_since_ms: Some(now - 5_000),
             panes: 1,
             shell_command: None,
+            apps: Vec::new(),
             running_command: Some("claude".into()),
             cwd: Some("/work/bmux".into()),
             title: None,
@@ -4593,6 +4655,7 @@ mod tests {
                     state_since_ms: Some(now - 1_000),
                     panes: 1,
                     shell_command: None,
+                    apps: Vec::new(),
                     running_command: Some("claude".into()),
                     cwd: Some(format!("/work/repo-{index}")),
                     title: None,
@@ -5428,6 +5491,7 @@ mod tests {
             git: None,
             message: None,
             since: Some("1h 12m".into()),
+            apps: Vec::new(),
         };
         let mut state = CompanionState::new(shown_settings(), None);
         let mut shown = |width| {
@@ -5712,6 +5776,7 @@ mod tests {
                         state_since_ms: None,
                         panes: 2,
                         shell_command: None,
+                        apps: Vec::new(),
                         running_command: Some("cargo nextest run".into()),
                         cwd: Some("/Users/someone/GitHub/project/plugins/sidebar".into()),
                         title: None,
@@ -5968,6 +6033,7 @@ mod tests {
                     state_since_ms: Some(now - 60_000),
                     panes: 1,
                     shell_command: None,
+                    apps: Vec::new(),
                     running_command: Some("claude".into()),
                     cwd: None,
                     title: None,

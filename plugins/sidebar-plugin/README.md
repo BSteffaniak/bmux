@@ -103,7 +103,7 @@ show_index = true
 heading = "Tabs"
 title_template = "{state_icon} {name}"
 description_template = "{detail}"
-status_template = ""
+status_template = "{app_icon}{apps}"   # a tab's apps (the ports plugin's); "" hides them
 maximum_visible_items = 20
 content_height = false
 collapse_below_width = 80
@@ -114,7 +114,7 @@ remember_width = true       # start from the width last resized to on this machi
 remember_groups = true      # remember manual expansion and collapse choices
 working_indicator = "spinner" # or "static": a still ◉
 density = "comfortable"     # or "compact": one line per tab
-icons = true                # Nerd Font folder and branch icons
+icons = true                # Nerd Font folder, branch and app icons
 
 [plugins.settings."bmux.sidebar".workspace_colors]
 bmux = "magenta"            # a terminal color name, or "#rrggbb"
@@ -144,9 +144,11 @@ changes leave the scroll where it is.
 
 Templates support `{state_icon}`, `{state}`, `{name}`, `{command}`, `{cwd}`,
 `{branch}`, `{detail}`, `{marker}`, `{index}`, `{id}`, `{active}`, `{fact}`,
-`{fact_detail}`, `{fact_icon}`, `{folder_icon}` and `{branch_icon}`. The two
-icons expand to the Nerd Font icon and a space when the tab has a directory or
-branch to mark and `icons = true`, and to nothing otherwise, so a custom
+`{fact_detail}`, `{fact_icon}`, `{folder_icon}`, `{branch_icon}`, `{apps}` and
+`{app_icon}`. `{apps}` is the names of the apps listening in the tab's panes
+(see the ports plugin), comma-separated. The icons expand to the Nerd Font icon
+and a space when the tab has a directory, branch or app to mark and
+`icons = true`, and to nothing otherwise, so a custom
 description such as `"{folder_icon}{cwd} {branch_icon}{branch}"` follows the
 setting. Descriptions wrap to two display-cell-safe lines; status renders on a
 separate line when configured.
@@ -169,7 +171,8 @@ its name unless `workspace_colors` sets it), which also runs down its tabs as
 a thin rail; a blank row sets each group off from the next. While a group's
 tabs scroll under the top, its header stays pinned there. The header sums up
 what its tabs are doing: how many need input (`◆`), failed (`▲`), are done
-(`✓`), are working (`◉`), wait on background shells (`◌`), run a shell command
+(`✓`), are working (`◉`), wait on background shells (`◌`), run a shell
+command
 (`›`) and have stopped (`■`), most pressing first, or how many tabs it holds
 when none is doing anything.
 Click a header (or press Enter or space on it) to collapse or expand its group;

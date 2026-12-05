@@ -446,6 +446,7 @@ mod tests {
                     state_since_ms: None,
                     panes: 1,
                     shell_command: None,
+                    apps: Vec::new(),
                     running_command: None,
                     cwd: None,
                     title: None,

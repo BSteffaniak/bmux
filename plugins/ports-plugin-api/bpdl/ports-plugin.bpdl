@@ -80,6 +80,26 @@ interface ports-commands {
     command unexpose(name: string) -> result<unit, ports-types.ports-error>;
 }
 
+// Every app found in a pane, published whenever they change, so views can
+// show a pane's apps beside it without asking. Apps named with `expose`
+// belong to no pane and aren't in it.
+interface ports-apps {
+    record pane-app {
+        session-id: uuid,
+        pane-id: uuid,
+        name: string,
+        // Its URL through this machine's gateway, when the gateway runs.
+        url: string?,
+    }
+
+    record apps-snapshot {
+        apps: list<pane-app>,
+        revision: u64,
+    }
+
+    @state events apps-snapshot;
+}
+
 /// What `bmux.ports` provides to and requires from the host and other plugins.
 world ports {
     provide ports-state;
@@ -93,6 +113,9 @@ world ports {
     // Apps on saved hosts (`api.desk.localhost`), when remote access is
     // installed.
     require optional connections.forward-tunnels;
+    // The apps found in panes. Consumed on the server (the tabs plugin shows
+    // each tab's apps), so it is not forwarded.
+    publish "bmux.ports/ports-apps" state;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

@@ -181,6 +181,9 @@ pub struct TabActivity {
     /// How long the tab has been in its state, when that is known: since its
     /// agent started working or stopped.
     pub since: Option<String>,
+    /// The names of the apps listening in the tab's panes (the ports
+    /// plugin's), sorted.
+    pub apps: Vec<String>,
 }
 
 impl TabActivity {
@@ -423,6 +426,7 @@ impl ActivityView {
             git: status.git.clone(),
             message,
             since,
+            apps: status.apps.iter().map(|app| app.name.clone()).collect(),
         })
     }
 
@@ -515,6 +519,7 @@ mod tests {
             state_since_ms: None,
             panes: 1,
             shell_command: None,
+            apps: Vec::new(),
             running_command: None,
             cwd: None,
             title: None,
