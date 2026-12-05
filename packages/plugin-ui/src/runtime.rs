@@ -140,6 +140,14 @@ pub trait PluginUi {
         let _ = cx;
     }
 
+    /// Whether the UI waits on the host's answer to space it asked for (a
+    /// layout request it changed) to decide something: then the next
+    /// allocation reaches [`Self::resized`] even when it is the space the
+    /// surface already has. Otherwise an unchanged allocation is skipped.
+    fn awaits_allocation(&self) -> bool {
+        false
+    }
+
     /// Keyboard focus moved onto (`focused`) or off the region `region`.
     /// Observing focus changes nothing about input; return a message to
     /// show it (light a heading, highlight the focused row).
@@ -340,7 +348,8 @@ impl<A: PluginUi> UiRuntime<A> {
         self.allocate(ExtensionRect::new(self.cx.x, self.cx.y, width, height))
     }
 
-    /// The host allocated the surface `rect` of the terminal.
+    /// The host allocated the surface `rect` of the terminal. An unchanged
+    /// allocation is skipped unless the app [awaits one](PluginUi::awaits_allocation).
     pub fn allocate(&mut self, rect: ExtensionRect) -> PluginSurfacePublication {
         let cx = ViewCx {
             width: rect.w,
@@ -348,7 +357,7 @@ impl<A: PluginUi> UiRuntime<A> {
             x: rect.x,
             y: rect.y,
         };
-        if cx == self.cx && self.rendered {
+        if cx == self.cx && self.rendered && !self.app.awaits_allocation() {
             return PluginSurfacePublication::default();
         }
         self.cx = cx;

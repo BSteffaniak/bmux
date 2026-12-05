@@ -13,35 +13,27 @@ pub mod declaration {
 mod activity;
 mod look;
 mod personal_tabs;
+mod ui;
 mod view;
 
-use bmux_plugin::layout::{
-    LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest, PluginLayoutSnapshot,
-};
-use bmux_plugin::surface::{
-    PluginSurface, PluginSurfaceId, PluginSurfaceRegion, PluginSurfaceSnapshot,
-};
-use bmux_plugin::{
-    AttachInputEvent, AttachInputResult, ExtensionRect, RenderColor, RenderNamedColor, RenderStyle,
-};
+use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::surface::PluginSurfaceRegion;
+use bmux_plugin::{ExtensionRect, RenderColor, RenderNamedColor, RenderStyle};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::{TypedServiceEndpoint as _, prelude::*};
-use bmux_presentation_scene::scene::{HitTable, HitTables};
 use bmux_presentation_state::visibility::{
     PresentationVisibility, VisibilityCommand, VisibilitySettings,
 };
 use bmux_presentation_state::{PresentationEntityRef, PresentationFact, PresentationFactRole};
 use bmux_tabs_plugin_api::{personal_view, tabs_list, tabs_status};
 use bmux_tui_components::panel_window::{PanelShape, WindowControl, WindowControls};
-use bmux_tui_components::virtual_list::{CursorInput, CursorOutcome, ItemCursor};
-use std::sync::Mutex;
+use bmux_tui_components::virtual_list::ItemCursor;
 use switchy_uuid::Uuid;
 
 const OWNER: &str = "bmux.sidebar";
 const LAYOUT_ID: &str = "sidebar";
 const SURFACE_ID: &str = "sidebar";
-const RETAINED_ID: Uuid = Uuid::from_u128(0x626d_7578_5f73_6964_6562_6172_0000_0001);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placement {
@@ -477,20 +469,15 @@ impl std::fmt::Debug for FactSource {
     }
 }
 
+/// The sidebar's state: what it lists and how, and how the user is engaged
+/// with it. It is the sidebar's [`bmux_plugin_ui::PluginUi`] (see `ui.rs`).
 #[derive(Debug)]
 struct CompanionState {
-    // None selects the legacy process-local presentation until runtime ownership
-    // is threaded through installation; explicit owners never publish globally.
-    surfaces: Option<std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>>,
-    layouts: Option<std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>>,
     facts: Option<FactSource>,
     visibility: PresentationVisibility,
-    subscription: Option<rt::JoinHandle<()>>,
+    /// The last allocation the host gave the shown sidebar.
     allocation: Option<ExtensionRect>,
-    allocation_publication_pending: bool,
-    presentation_pending: std::cell::Cell<bool>,
     settings: Settings,
-    revision: u64,
     /// The broadcast catalog as received, before client-local selection.
     catalog: tabs_list::TabListSnapshot,
     /// This attachment's own selection (`tabs-local-view`), when known.
@@ -512,8 +499,6 @@ struct CompanionState {
     activity: activity::ActivityView,
     /// The rows' measurements and scroll position.
     list: std::cell::RefCell<bmux_tui_components::virtual_list::VirtualListState<SidebarHit>>,
-    /// What each published revision's region keys mean.
-    hits: std::cell::RefCell<HitTables<SidebarHit>>,
     /// Bumped whenever what the rows are made of changes, other than tab
     /// status: the tab list or the manual group choices.
     rows_epoch: u64,
@@ -566,6 +551,8 @@ struct Engagement {
 /// screen, and the width then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ResizeDrag {
+    /// The region pressed: the resize edge or the scrollbar's thumb.
+    origin: SidebarHit,
     start_col: u16,
     start_width: u16,
     restore_width: u16,
@@ -687,8 +674,7 @@ fn region_item(region: &str) -> Option<SidebarHit> {
 /// The file in the local state directory that remembers collapsed groups.
 const GROUPS_FILE: &str = "sidebar-collapsed-groups";
 
-/// The owner-local region id of a tab row, and its inverse, for events without
-/// a typed key (the stateless service fallback has no hit table).
+/// The owner-local region id of a tab row, and its inverse.
 fn tab_region_id(id: Uuid) -> String {
     format!("tab:{id}")
 }
@@ -705,21 +691,10 @@ struct CardPlace {
     /// Its row in the list.
     row: usize,
     hovered: bool,
-    /// The revision its fields' selection ids belong to.
+    /// The selection revision of its fields: the rows' epoch.
     revision: u64,
     /// The cells its detail line may use.
     detail_width: usize,
-}
-
-impl Drop for CompanionState {
-    fn drop(&mut self) {
-        if let Some(task) = self.subscription.take() {
-            task.abort();
-        }
-        if let Some(registry) = &self.surfaces {
-            registry.remove_owner(OWNER);
-        }
-    }
 }
 
 impl CompanionState {
@@ -769,17 +744,10 @@ impl CompanionState {
             engaged: Engagement::default(),
             edge_colors: EdgeColors::default(),
             palette: look::Palette::default(),
-            surfaces: None,
-            layouts: None,
             facts: None,
             visibility: PresentationVisibility::new(settings.visibility, local_state_dir),
-            subscription: None,
             allocation: None,
-            allocation_publication_pending: false,
-            presentation_pending: std::cell::Cell::new(false),
-            hits: std::cell::RefCell::new(HitTables::new(4)),
             settings,
-            revision: 0,
             catalog: tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
                 revision: 0,
@@ -822,15 +790,10 @@ impl CompanionState {
             || self.allocated_width() <= self.settings.collapsed_width
     }
 
-    /// Take a focus change for the region `hook` names: the focused row is
-    /// the keyboard's, and is highlighted. Returns whether anything changed
-    /// (and republishes it).
-    fn set_focus(&mut self, hook: &str, focused: bool) -> bool {
-        // `owner:surface:region`, where the region id has colons of its own.
-        let row = hook
-            .splitn(3, ':')
-            .nth(2)
-            .and_then(region_item)
+    /// Take a focus change for the region `region`: the focused row is the
+    /// keyboard's, and is highlighted. Returns whether anything changed.
+    fn set_focus(&mut self, region: &str, focused: bool) -> bool {
+        let row = region_item(region)
             .filter(|item| matches!(item, SidebarHit::Tab(_) | SidebarHit::Group(_)));
         let previous = (self.engaged.focused, self.cursor.clone());
         self.engaged.focused = focused;
@@ -842,11 +805,7 @@ impl CompanionState {
         } else {
             self.cursor.set_hovered(None);
         }
-        if previous == (self.engaged.focused, self.cursor.clone()) {
-            return false;
-        }
-        self.revision = self.revision.saturating_add(1).max(1);
-        publish_companion(self).is_ok()
+        previous != (self.engaged.focused, self.cursor.clone())
     }
 
     /// Resize to the strip floor or to an expanded width.
@@ -899,15 +858,15 @@ impl CompanionState {
         write().map_err(|error| format!("remembering sidebar width in {}: {error}", file.display()))
     }
 
+    /// Take the host's allocation `rect`; returns whether it changed. A
+    /// restore that still got a strip expands explicitly (the layout request
+    /// follows the width mode).
     fn resize(&mut self, rect: ExtensionRect) -> bool {
         if std::mem::take(&mut self.expand_if_strip)
             && self.width_mode == WidthMode::Responsive
             && rect.w <= self.settings.collapsed_width
         {
             self.width_mode = WidthMode::Expanded;
-            if let Err(error) = publish_layout(self) {
-                switchy_log::warn!(%error, "sidebar restore publication failed");
-            }
         }
         if self.allocation == Some(rect) {
             return false;
@@ -915,23 +874,6 @@ impl CompanionState {
         self.allocation = Some(rect);
         self.settle_scroll(true);
         true
-    }
-
-    fn publish_allocation(
-        &mut self,
-        rect: ExtensionRect,
-        publish: impl FnOnce(&Self) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let changed = self.resize(rect);
-        if !changed && !self.allocation_publication_pending {
-            return Ok(());
-        }
-        self.allocation_publication_pending = true;
-        self.presentation_pending.set(true);
-        publish(self)?;
-        self.presentation_pending.set(false);
-        self.allocation_publication_pending = false;
-        Ok(())
     }
 
     fn tab_fact(&self, tab: &tabs_list::TabListEntry) -> Option<PresentationFact> {
@@ -942,8 +884,9 @@ impl CompanionState {
     }
 
     /// Every listed row as a component, keyed by what it shows.
-    fn row_views(&self, revision: u64) -> Vec<(SidebarHit, view::RowView)> {
+    fn row_views(&self) -> Vec<(SidebarHit, view::RowView)> {
         let palette = self.palette;
+        let revision = self.rows_epoch;
         let rows = self.rows();
         let keys = rows
             .iter()
@@ -1381,13 +1324,9 @@ impl CompanionState {
     }
 
     /// The pointer's row on the scrollbar's track, which starts below the
-    /// heading.
-    fn track_row(&self, event: &AttachInputEvent) -> Option<i32> {
-        let top = i32::from(self.allocation.map_or(0, |rect| rect.y)) + 1;
-        event
-            .screen_row
-            .map(|row| i32::from(row) - top)
-            .or_else(|| event.row.map(|row| i32::from(row) - 1))
+    /// heading, from its row on the screen.
+    fn track_row(&self, screen_row: u16) -> i32 {
+        i32::from(screen_row) - i32::from(self.allocation.map_or(0, |rect| rect.y)) - 1
     }
 
     /// Rows the list may use below the heading: the allocation's, or the
@@ -1413,7 +1352,7 @@ impl CompanionState {
         if self.is_strip() {
             return;
         }
-        let rows = self.row_views(self.revision);
+        let rows = self.row_views();
         let keys = rows.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         let _list = self.synced_list(&rows);
         let height = u64::from(self.list_height(&keys));
@@ -1427,7 +1366,7 @@ impl CompanionState {
 
     /// Scroll so `item`'s row is visible.
     fn reveal_item(&self, item: SidebarHit) {
-        let rows = self.row_views(self.revision);
+        let rows = self.row_views();
         let keys = rows.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         let _list = self.synced_list(&rows);
         let height = u64::from(self.list_height(&keys));
@@ -1436,7 +1375,7 @@ impl CompanionState {
 
     /// Scroll by `rows`; returns whether the position moved.
     fn scroll_rows(&self, rows: i64) -> bool {
-        let views = self.row_views(self.revision);
+        let views = self.row_views();
         let keys = views.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         let _list = self.synced_list(&views);
         let height = u64::from(self.list_height(&keys));
@@ -1644,7 +1583,6 @@ impl CompanionState {
         let collapsed = self.group_collapsed(workspace)?;
         self.group_overrides.insert(workspace, !collapsed);
         self.rows_changed();
-        self.revision = self.revision.saturating_add(1).max(1);
         self.settle_scroll(false);
         let keys = self.item_keys();
         self.cursor.retain(&keys);
@@ -1726,15 +1664,13 @@ impl CompanionState {
             let filters_tabs = self.settings.grouping == Grouping::Workspace
                 && self.settings.other_workspace_tabs == OtherWorkspaceTabs::Active;
             self.settle_scroll(switched || (!follows_focus && !filters_tabs));
-            self.revision = self.revision.saturating_add(1).max(1);
         }
     }
 
     /// Fact and status text can change rows' geometry; the list measures
-    /// rows whose text changed when it next syncs. Republish, and optionally
-    /// keep the active tab in view.
-    fn remeasure(&mut self, reveal_active: bool) {
-        self.revision = self.revision.saturating_add(1).max(1);
+    /// rows whose text changed when it next syncs. Optionally keep the
+    /// active tab in view.
+    fn remeasure(&self, reveal_active: bool) {
         self.settle_scroll(reveal_active);
     }
 
@@ -1771,8 +1707,6 @@ async fn next_selection(slot: &mut Option<SelectionReceiver>) -> Option<Uuid> {
         return rx.borrow_and_update().context_id;
     }
 }
-
-type CompanionHandle = std::sync::Arc<Mutex<Option<CompanionState>>>;
 
 #[derive(Default)]
 pub struct SidebarPlugin;
@@ -1844,13 +1778,19 @@ fn input_endpoint() -> bmux_plugin::AttachInputEndpoint {
     }
 }
 
+/// The sidebar's mounted UI.
+type UiHandle = bmux_plugin_ui::UiHandle<CompanionState>;
+
 /// An independently owned sidebar presentation. Hosts retain this value until
-/// teardown and route geometry/input through the supplied registries.
+/// teardown; dropping it takes the sidebar's surface, layout, input and
+/// commands down and stops its feed.
 pub struct SidebarPresentation {
-    owner: CompanionHandle,
-    layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
-    allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
+    // Held for its drop, which takes the sidebar's surface, layout and input down.
+    ui: bmux_plugin_ui::MountedUi<CompanionState>,
     input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
+    /// The feed task following tabs, status, facts and appearance, when
+    /// installed for a runtime.
+    task: Option<rt::JoinHandle<()>>,
 }
 
 impl SidebarPresentation {
@@ -1895,6 +1835,7 @@ impl SidebarPresentation {
         if !bmux_plugin_sdk::rt::runtime_available() {
             return Err("sidebar companion requires an async runtime".to_string());
         }
+        let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
         let (initial, mut tabs_rx) = resources
             .events
             .subscribe_state::<tabs_list::TabListSnapshot>(&tabs_list::STATE_KIND)
@@ -1904,201 +1845,125 @@ impl SidebarPresentation {
         let mut facts_rx = facts.subscribe()?;
         let (initial_status, mut status_rx) = subscribe_tab_status(&resources.events)?;
         let (initial_appearance, mut appearance_rx) = subscribe_appearance(&resources.events);
-        let presentation = Self::install_with_state(
-            settings,
-            resources.layouts.clone(),
-            resources.allocations.clone(),
-            resources.input.clone(),
-            resources.surfaces.clone(),
-            resources.plugin_local_state_dir(OWNER),
-        )?;
-        {
-            let mut guard = presentation
-                .owner
-                .lock()
-                .map_err(|_| "sidebar state lock poisoned".to_string())?;
-            let companion = guard
-                .as_mut()
-                .ok_or_else(|| "sidebar companion is closed".to_string())?;
-            companion.facts = Some(facts);
-            companion.activity.replace(initial_status.as_ref().clone());
-            if let Some(appearance) = &initial_appearance {
-                companion.apply_appearance(appearance);
-            }
-            companion.selected_context_id = initial_selection;
-            companion.set_personal(initial_personal.as_ref().clone());
-            companion.replace_tabs(initial.as_ref().clone());
-            publish_companion(companion)?;
-            let owner = std::sync::Arc::downgrade(&presentation.owner);
-            companion.subscription = Some(rt::spawn_named("sidebar-presentation", async move {
-                // Ages and working/done states change with time alone.
-                let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
-                // The working spinner's frames, only while one can be on screen.
-                let mut frame = spinner_frames();
-                loop {
-                    let animating = animating(&owner);
-                    let mut changes = Changes::default();
-                    switchy_async::select! {
-                        result = tabs_rx.changed() => {
-                            if result.is_err() { break; }
-                            changes.tabs = Some(tabs_rx.borrow_and_update().as_ref().clone());
-                        }
-                        result = personal_rx.changed() => {
-                            if result.is_err() { break; }
-                            changes.personal =
-                                Some(personal_rx.borrow_and_update().as_ref().clone());
-                        }
-                        context_id = next_selection(&mut selection_rx) => {
-                            changes.selection = Some(SelectionChange(context_id));
-                        }
-                        result = facts_rx.changed() => {
-                            if result.is_err() { break; }
-                            facts_rx.borrow_and_update();
-                        }
-                        result = status_rx.changed() => {
-                            if result.is_err() { break; }
-                            changes.status = Some(status_rx.borrow_and_update().as_ref().clone());
-                        }
-                        appearance = next_appearance(&mut appearance_rx) => {
-                            changes.appearance = Some(appearance);
-                        }
-                        _ = tick.tick() => {
-                            // Late ticks are skipped, not caught up in a burst.
-                            tick.reset();
-                            changes.ticked = true;
-                        }
-                        _ = frame.tick(), if animating => {
-                            frame.reset();
-                            changes.animated = true;
-                        }
+        let mut companion = CompanionState::new(settings, resources.plugin_local_state_dir(OWNER));
+        companion.facts = Some(facts);
+        companion.activity.replace(initial_status.as_ref().clone());
+        if let Some(appearance) = &initial_appearance {
+            companion.apply_appearance(appearance);
+        }
+        companion.selected_context_id = initial_selection;
+        companion.set_personal(initial_personal.as_ref().clone());
+        companion.replace_tabs(initial.as_ref().clone());
+        let mut presentation = Self::mount(companion, resources);
+        let ui = presentation.ui.handle();
+        presentation.task = Some(rt::spawn_named("sidebar-presentation", async move {
+            // Ages and working/done states change with time alone.
+            let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
+            // The working spinner's frames, only while one can be on screen.
+            let mut frame = spinner_frames();
+            loop {
+                let animating = ui.read(CompanionState::animates).unwrap_or(false);
+                let mut changes = Changes::default();
+                switchy_async::select! {
+                    result = tabs_rx.changed() => {
+                        if result.is_err() { break; }
+                        changes.tabs = Some(tabs_rx.borrow_and_update().as_ref().clone());
                     }
-                    if !apply_and_publish(&owner, changes) {
-                        break;
+                    result = personal_rx.changed() => {
+                        if result.is_err() { break; }
+                        changes.personal =
+                            Some(personal_rx.borrow_and_update().as_ref().clone());
+                    }
+                    context_id = next_selection(&mut selection_rx) => {
+                        changes.selection = Some(SelectionChange(context_id));
+                    }
+                    result = facts_rx.changed() => {
+                        if result.is_err() { break; }
+                        facts_rx.borrow_and_update();
+                    }
+                    result = status_rx.changed() => {
+                        if result.is_err() { break; }
+                        changes.status = Some(status_rx.borrow_and_update().as_ref().clone());
+                    }
+                    appearance = next_appearance(&mut appearance_rx) => {
+                        changes.appearance = Some(appearance);
+                    }
+                    _ = tick.tick() => {
+                        // Late ticks are skipped, not caught up in a burst.
+                        tick.reset();
+                        changes.ticked = true;
+                    }
+                    _ = frame.tick(), if animating => {
+                        frame.reset();
+                        changes.animated = true;
                     }
                 }
-            }));
-            drop(guard);
-        }
+                // Ticks and spinner frames draw only when they change what
+                // the sidebar shows.
+                ui.update_if(|companion| companion.apply_changes(changes));
+            }
+        }));
         Ok(presentation)
     }
 
-    /// Install into presentation-local registries, without facts, a state
-    /// subscription or remembered visibility. Callers feed snapshots through
-    /// [`Self::publish`].
+    /// Install into `resources` without facts, a state subscription or
+    /// remembered state. Callers feed snapshots through [`Self::publish`].
     ///
     /// # Errors
-    /// Returns invalid settings or layout publication errors.
+    /// Returns invalid settings.
     pub fn install(
         settings: Option<&bmux_toml::Value>,
-        layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
-        allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
-        input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
-        surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
-    ) -> Result<Self, String> {
-        Self::install_with_state(settings, layouts, allocations, input, surfaces, None)
-    }
-
-    fn install_with_state(
-        settings: Option<&bmux_toml::Value>,
-        layouts: std::sync::Arc<bmux_plugin::layout::PluginLayoutRegistry>,
-        allocations: std::sync::Arc<bmux_plugin::layout::AllocationRegistry>,
-        input: std::sync::Arc<bmux_plugin::AttachPresentationInputRegistry>,
-        surfaces: std::sync::Arc<bmux_plugin::surface::PluginSurfaceRegistry>,
-        local_state_dir: Option<std::path::PathBuf>,
+        resources: &bmux_plugin::AttachPresentationResources,
     ) -> Result<Self, String> {
         let settings = Settings::parse(settings).map_err(|error| error.to_string())?;
-        let mut companion = CompanionState::new(settings, local_state_dir);
-        companion.surfaces = Some(surfaces);
-        companion.layouts = Some(layouts.clone());
-        publish_layout(&companion)?;
-        let owner = std::sync::Arc::new(Mutex::new(Some(companion)));
-        register_input_callbacks(
-            &owner,
-            &|id, handler| allocations.register(id, handler),
-            &|endpoint, handler| input.register(endpoint, handler),
-        );
-        register_visibility_commands(&owner, &input);
-        register_width_commands(&owner, &input);
-        register_focus_observer(&owner, &input);
-        Ok(Self {
-            owner,
-            layouts,
-            allocations,
-            input,
-        })
+        Ok(Self::mount(CompanionState::new(settings, None), resources))
+    }
+
+    /// Mount `companion` as the sidebar's UI in `resources`, with its
+    /// commands.
+    fn mount(
+        companion: CompanionState,
+        resources: &bmux_plugin::AttachPresentationResources,
+    ) -> Self {
+        let ui = bmux_plugin_ui::MountedUi::mount(resources, companion, ui_mount(), None);
+        register_visibility_commands(&resources.input, &ui.handle());
+        register_width_commands(&resources.input, &ui.handle());
+        Self {
+            ui,
+            input: resources.input.clone(),
+            task: None,
+        }
     }
 
     /// Apply the authoritative snapshot for this presentation.
     ///
     /// # Errors
-    /// Returns state-lock or surface-publication errors.
+    /// Never: the result is kept for callers of the former publisher.
     pub fn publish(&self, snapshot: tabs_list::TabListSnapshot) -> Result<(), String> {
-        publish_for_installation(&self.owner, snapshot)
+        self.ui.update(|companion| companion.replace_tabs(snapshot));
+        Ok(())
     }
 }
 
 impl Drop for SidebarPresentation {
     fn drop(&mut self) {
-        self.allocations
-            .remove(&PluginLayoutId::new(OWNER, LAYOUT_ID));
-        self.input.remove(&input_endpoint());
-        self.input.remove_commands(OWNER);
-        if let Ok(mut owner) = self.owner.lock() {
-            *owner = None;
+        if let Some(task) = self.task.take() {
+            task.abort();
         }
-        self.layouts.remove_owner(OWNER);
+        // The mounted UI takes its surface, layout and input down with it.
+        self.input.remove_commands(OWNER);
     }
 }
 
-fn register_input_callbacks(
-    owner: &CompanionHandle,
-    allocation: &dyn Fn(PluginLayoutId, bmux_plugin::layout::AllocationHandler),
-    input: &dyn Fn(bmux_plugin::AttachInputEndpoint, bmux_plugin::AttachPresentationInputHandler),
-) {
-    let allocation_owner = owner.clone();
-    allocation(
-        PluginLayoutId::new(OWNER, LAYOUT_ID),
-        std::sync::Arc::new(move |rect| {
-            let Ok(mut guard) = allocation_owner.lock() else {
-                return;
-            };
-            // A hidden sidebar's request allocates nothing; keep the last
-            // shown geometry so showing it again restores scroll and layout.
-            if let Some(companion) = guard.as_mut().filter(|companion| companion.visible())
-                && let Err(error) = companion.publish_allocation(rect, publish_companion)
-            {
-                switchy_log::warn!(%error, "sidebar resize publication failed");
-            }
-        }),
-    );
-    let owner = owner.clone();
-    input(
-        input_endpoint(),
-        std::sync::Arc::new(move |event| handle_local_input(&owner, event)),
-    );
-}
-
-/// Follow the sidebar's keyboard focus in this client, to show it: the
-/// heading lights up and the focused row is highlighted.
-fn register_focus_observer(
-    owner: &CompanionHandle,
-    input: &bmux_plugin::AttachPresentationInputRegistry,
-) {
-    let owner = std::sync::Arc::downgrade(owner);
-    input.register_focus_changed(
-        input_endpoint(),
-        std::sync::Arc::new(move |hook, focused| {
-            let Some(owner) = owner.upgrade() else {
-                return false;
-            };
-            let Ok(mut guard) = owner.lock() else {
-                return false;
-            };
-            guard
-                .as_mut()
-                .is_some_and(|companion| companion.set_focus(hook, focused))
-        }),
-    );
+/// Where the sidebar's UI is shown: its surface in its layout split, taking
+/// input at the sidebar's endpoint.
+fn ui_mount() -> bmux_plugin_ui::Mount {
+    bmux_plugin_ui::Mount::new(
+        OWNER,
+        SURFACE_ID,
+        bmux_plugin::surface::PluginSurfaceTarget::Layout(PluginLayoutId::new(OWNER, LAYOUT_ID)),
+    )
+    .input(input_endpoint())
 }
 
 /// Commands that step the sidebar's width in this runtime.
@@ -2106,130 +1971,43 @@ const WIDTH_COMMANDS: [&str; 2] = ["widen", "narrow"];
 
 /// Answer `widen` and `narrow` in this runtime: like visibility, the width
 /// one attach client shows is presentation state.
-fn register_width_commands(
-    owner: &CompanionHandle,
-    input: &bmux_plugin::AttachPresentationInputRegistry,
-) {
+fn register_width_commands(input: &bmux_plugin::AttachPresentationInputRegistry, ui: &UiHandle) {
     for name in WIDTH_COMMANDS {
-        let owner = std::sync::Arc::downgrade(owner);
+        let ui = ui.clone();
         input.register_command(
             OWNER,
             name,
             std::sync::Arc::new(move |_| {
-                let Some(owner) = owner.upgrade() else {
-                    return AttachInputResult::default();
-                };
-                let Ok(mut guard) = owner.lock() else {
-                    return AttachInputResult::default();
-                };
-                guard
-                    .as_mut()
-                    .map_or_else(AttachInputResult::default, |companion| {
-                        step_width(companion, name == "widen")
-                    })
+                let mut result = ui.input(ui::Msg::Width {
+                    widen: name == "widen",
+                });
+                result.consumed = true;
+                result
             }),
         );
-    }
-}
-
-/// Widen or narrow the sidebar by [`WIDTH_STEP`] cells and remember it.
-fn step_width(companion: &mut CompanionState, widen: bool) -> AttachInputResult {
-    // From a strip (minimized, or the host's below `collapse_below_width`),
-    // widening starts from the remembered expanded width, not the strip's.
-    let responsive_strip = companion.visible()
-        && companion.is_strip()
-        && companion.width_mode == WidthMode::Responsive;
-    let width = if widen && (responsive_strip || companion.width_mode == WidthMode::Collapsed) {
-        companion.width
-    } else if responsive_strip {
-        companion.allocated_width()
-    } else {
-        companion.requested_width()
-    };
-    let width = if widen {
-        width.saturating_add(WIDTH_STEP)
-    } else {
-        width.saturating_sub(WIDTH_STEP)
-    };
-    let changed = companion.set_width(width);
-    if changed {
-        // The edge moved out from under the pointer; the next move re-hovers it.
-        companion.engaged.edge_hovered = false;
-    }
-    let dirty = changed && companion.visible() && republish_width(companion, true);
-    let status_message = if changed {
-        companion.remember_width().err()
-    } else {
-        None
-    };
-    AttachInputResult {
-        consumed: true,
-        dirty,
-        status_message,
-        ..AttachInputResult::default()
     }
 }
 
 /// Answer `toggle`, `show` and `hide` in this runtime: what one attach client
 /// shows is presentation state, not plugin state.
 fn register_visibility_commands(
-    owner: &CompanionHandle,
     input: &bmux_plugin::AttachPresentationInputRegistry,
+    ui: &UiHandle,
 ) {
     for name in VisibilityCommand::NAMES {
         let Some(command) = VisibilityCommand::from_name(name) else {
             continue;
         };
-        let owner = std::sync::Arc::downgrade(owner);
+        let ui = ui.clone();
         input.register_command(
             OWNER,
             name,
             std::sync::Arc::new(move |_| {
-                let Some(owner) = owner.upgrade() else {
-                    return AttachInputResult::default();
-                };
-                let Ok(mut guard) = owner.lock() else {
-                    return AttachInputResult::default();
-                };
-                guard
-                    .as_mut()
-                    .map_or_else(AttachInputResult::default, |companion| {
-                        apply_visibility(companion, command)
-                    })
+                let mut result = ui.input(ui::Msg::Visibility(command));
+                result.consumed = true;
+                result
             }),
         );
-    }
-}
-
-fn apply_visibility(
-    companion: &mut CompanionState,
-    command: VisibilityCommand,
-) -> AttachInputResult {
-    let (changed, status_message) = match companion.visibility.apply(command) {
-        Ok(changed) => (changed, None),
-        // The new state still applies to this client; say it was not kept.
-        Err(error) => (true, Some(error)),
-    };
-    if changed {
-        if !companion.visible() {
-            companion.cursor.set_hovered(None);
-            companion.engaged = Engagement::default();
-            companion.resize = None;
-            companion.width_mode = WidthMode::Responsive;
-            companion.expand_if_strip = false;
-        }
-        companion.revision = companion.revision.saturating_add(1).max(1);
-        companion.presentation_pending.set(true);
-        if let Err(error) = publish_layout(companion).and_then(|()| publish_companion(companion)) {
-            switchy_log::warn!(%error, "sidebar visibility publication failed");
-        }
-    }
-    AttachInputResult {
-        consumed: true,
-        dirty: changed,
-        status_message,
-        release_capture: changed && !companion.visible(),
-        ..AttachInputResult::default()
     }
 }
 
@@ -2269,111 +2047,11 @@ fn layout_request(
     )
 }
 
-/// Publish the layout request for the companion's current visibility.
-fn publish_layout(companion: &CompanionState) -> Result<(), String> {
-    let Some(layouts) = companion.layouts.as_deref() else {
-        return Ok(());
-    };
-    let request = layout_request(
-        &companion.settings,
-        companion.width,
-        companion.visible(),
-        companion.width_mode,
-    );
-    if layouts.requests().contains(&request) {
-        return Ok(());
-    }
-    layouts
-        .publish(
-            OWNER,
-            PluginLayoutSnapshot {
-                revision: layouts.owner_revision(OWNER).unwrap_or(0).saturating_add(1),
-                requests: vec![request],
-            },
-        )
-        .map_err(|error| format!("publishing sidebar layout: {error:?}"))?;
-    Ok(())
-}
-
-fn publish_for_installation(
-    owner: &CompanionHandle,
-    snapshot: tabs_list::TabListSnapshot,
-) -> Result<(), String> {
-    let mut guard = owner
-        .lock()
-        .map_err(|_| "sidebar state lock poisoned".to_string())?;
-    if let Some(companion) = guard.as_mut() {
-        companion.replace_tabs(snapshot);
-        companion.presentation_pending.set(true);
-        return publish_companion(companion);
-    }
-    drop(guard);
-    Ok(())
-}
-
 /// A field's selection, semantic and text id: short, since every selectable
 /// word repeats it and the surface's metadata is bounded. Positions are unique
 /// within a surface, which is all the ids must be.
 fn selection_id(index: usize, field: &str) -> String {
     format!("{index}:{}", field.get(..1).unwrap_or(field))
-}
-
-/// Publish the sidebar's surfaces and return the revision applied (publishing
-/// may rebase it).
-fn publish_surfaces(
-    registry: &bmux_plugin::surface::PluginSurfaceRegistry,
-    revision: u64,
-    surfaces: Vec<PluginSurface>,
-) -> Result<u64, String> {
-    let rejected =
-        match registry.publish_advancing(OWNER, PluginSurfaceSnapshot { revision, surfaces }) {
-            Ok(published) => return Ok(published.revision),
-            Err(rejected) => rejected,
-        };
-    let (error, mut snapshot) = (rejected.error, rejected.snapshot);
-    // Text selection is the part of the surface that grows with what it
-    // shows; drawing the tabs without it beats drawing nothing.
-    if snapshot
-        .surfaces
-        .iter()
-        .all(|surface| surface.metadata.is_none())
-    {
-        return Err(format!("publishing sidebar surface: {error:?}"));
-    }
-    switchy_log::warn!(
-        ?error,
-        "sidebar surface rejected; publishing it without text selection"
-    );
-    for surface in &mut snapshot.surfaces {
-        surface.metadata = None;
-    }
-    registry
-        .publish_advancing(OWNER, snapshot)
-        .map(|published| published.revision)
-        .map_err(|error| format!("publishing sidebar surface: {error:?}"))
-}
-
-fn publish_companion(companion: &CompanionState) -> Result<(), String> {
-    let revision = companion.revision.max(1);
-    // A companion publishes only into the registry of the runtime that
-    // installed it; an uninstalled one has nowhere to publish.
-    let Some(registry) = companion.surfaces.as_deref() else {
-        // Nowhere to publish: nothing is waiting to be published either.
-        companion.presentation_pending.set(false);
-        return Ok(());
-    };
-    // A hidden sidebar keeps its identity and state but draws nothing.
-    let (surfaces, hits) = if companion.visible() {
-        let (surface, hits) = build_surface_with_hits(companion, revision);
-        (vec![surface], hits)
-    } else {
-        (Vec::new(), HitTable::new())
-    };
-    // Publishing may rebase the revision; input arrives with the applied one.
-    let applied = publish_surfaces(registry, revision, surfaces)?;
-    companion.hits.borrow_mut().publish(applied, hits);
-    companion.presentation_pending.set(false);
-    Ok(())
 }
 
 fn tab_fact(
@@ -2707,67 +2385,29 @@ fn strip_summary(state: &CompanionState) -> Vec<bmux_tui::text::Line> {
         .collect()
 }
 
-#[cfg(test)]
-fn build_surface(state: &CompanionState, revision: u64) -> PluginSurface {
-    build_surface_with_hits(state, revision).0
-}
-
-// Paint and logical descriptions share the same measured scroll projection.
-
-/// The sidebar's interactive regions from the regions its components
-/// painted: a region per visible row (keyed in `hits`, and recorded in
-/// `placed`) and the resize edge.
-fn sidebar_regions(
-    painted: Vec<PluginSurfaceRegion>,
-    hits: &mut HitTable<SidebarHit>,
-    placed: &mut std::collections::BTreeSet<SidebarHit>,
-    drag: Option<ColumnGesture>,
-) -> Vec<PluginSurfaceRegion> {
-    let mut regions = Vec::new();
-    for hit in painted {
-        // The list registers each row for keyboard focus too, under the same
-        // id; the pointer regions are the interactive ones.
-        if hit
-            .interaction
-            .as_ref()
-            .is_some_and(|interaction| !interaction.pointer_events)
-        {
-            continue;
-        }
-        let item = if hit.local_id == view::RESIZE_EDGE {
-            Some(SidebarHit::ResizeEdge)
-        } else if hit.local_id == view::SCROLLBAR {
-            Some(SidebarHit::Scrollbar)
-        } else if hit.local_id.starts_with(view::WINDOW_ID) {
-            region_item(&hit.local_id)
-        } else {
-            hit.local_id
-                .strip_prefix(view::LIST_ID)
-                .and_then(|rest| rest.strip_prefix(".item."))
-                .and_then(region_item)
-        };
-        let Some(item) = item.filter(|item| placed.insert(*item)) else {
-            continue;
-        };
-        let cursor = match item {
-            SidebarHit::ResizeEdge => bmux_plugin::surface::PluginSurfaceCursor::ResizeHorizontal,
-            SidebarHit::Scrollbar => thumb_cursor(drag),
-            SidebarHit::Tab(_) | SidebarHit::Group(_) | SidebarHit::Control(_) => {
-                bmux_plugin::surface::PluginSurfaceCursor::Pointer
-            }
-        };
-        let region = PluginSurfaceRegion::new(item_region_id(item), hit.rect)
-            .endpoint(input_endpoint())
-            .focusable(cursor)
-            .key(hits.key(item));
-        // Rows take the keyboard under the pointer, like panes, where the
-        // user has focus-on-hover; the resize edge never does.
-        regions.push(match item {
-            SidebarHit::ResizeEdge | SidebarHit::Scrollbar | SidebarHit::Control(_) => region,
-            SidebarHit::Tab(_) | SidebarHit::Group(_) => region.focus_on_hover(),
-        });
+/// The row or chrome a region a component painted is, when it takes input:
+/// the list registers each row for keyboard focus too, under the same id; the
+/// pointer regions are the interactive ones.
+fn painted_item(hit: &PluginSurfaceRegion) -> Option<SidebarHit> {
+    if hit
+        .interaction
+        .as_ref()
+        .is_some_and(|interaction| !interaction.pointer_events)
+    {
+        return None;
     }
-    regions
+    if hit.local_id == view::RESIZE_EDGE {
+        Some(SidebarHit::ResizeEdge)
+    } else if hit.local_id == view::SCROLLBAR {
+        Some(SidebarHit::Scrollbar)
+    } else if hit.local_id.starts_with(view::WINDOW_ID) {
+        region_item(&hit.local_id)
+    } else {
+        hit.local_id
+            .strip_prefix(view::LIST_ID)
+            .and_then(|rest| rest.strip_prefix(".item."))
+            .and_then(region_item)
+    }
 }
 
 /// The plain text of the fields on screen, by selection scope: exactly the
@@ -2894,63 +2534,6 @@ fn sidebar_view<'a>(
     }
 }
 
-fn build_surface_with_hits(
-    state: &CompanionState,
-    revision: u64,
-) -> (PluginSurface, HitTable<SidebarHit>) {
-    let mut hits = HitTable::new();
-    let rows = if state.is_strip() {
-        Vec::new()
-    } else {
-        state.row_views(revision)
-    };
-    let component = sidebar_view(state, &rows);
-    let (width, height) = component.size;
-    let size = bmux_tui::geometry::Size::new(width, height);
-    let layout = bmux_tui::component::Component::layout(
-        &component,
-        bmux_tui::component::Constraints::tight(size),
-        &mut bmux_tui::component::LayoutCx::new(),
-    );
-    let painted = bmux_plugin::component_viewport::ComponentViewport::new(
-        layout,
-        bmux_tui::geometry::Rect::new(0, 0, width, height),
-        bmux_tui::geometry::Point::new(0, 0),
-    )
-    .map(|viewport| viewport.paint(&component));
-    let Some(painted) = painted else {
-        let surface = PluginSurface::layout(
-            PluginSurfaceId::new(OWNER, SURFACE_ID, RETAINED_ID),
-            revision,
-            PluginLayoutId::new(OWNER, LAYOUT_ID),
-            Vec::new(),
-        )
-        .opaque(true);
-        return (surface, hits);
-    };
-    let mut surface = PluginSurface::layout(
-        PluginSurfaceId::new(OWNER, SURFACE_ID, RETAINED_ID),
-        revision,
-        PluginLayoutId::new(OWNER, LAYOUT_ID),
-        bmux_plugin::component_render::buffer_render_ops(&painted.buffer),
-    )
-    .opaque(true);
-    let mut placed = std::collections::BTreeSet::new();
-    let drag = state.resize.map(|drag| drag.mode);
-    for region in sidebar_regions(painted.hits, &mut hits, &mut placed, drag) {
-        surface = surface.interactive_region(region);
-    }
-    // Fields are laid out at the list's width, one column short of the
-    // sidebar's while the scrollbar shows.
-    let text = visible_field_text(&rows, &placed, component.list_columns.1);
-    surface.metadata = Some(bmux_plugin::surface::PluginSurfaceMetadata {
-        selection: Some(painted.selection),
-        semantics: Some(painted.semantics),
-        text,
-    });
-    (surface, hits)
-}
-
 /// This client's selection changed, to this tab (or none).
 struct SelectionChange(Option<Uuid>);
 
@@ -2997,7 +2580,6 @@ impl CompanionState {
             if !self.animates() {
                 return false;
             }
-            self.presentation_pending.set(true);
             return true;
         }
         let status_changed = status.is_some();
@@ -3030,49 +2612,14 @@ impl CompanionState {
             // view; status updates and ticks keep the scroll.
             self.remeasure(!ticked && !status_changed);
         }
-        self.presentation_pending.set(true);
         true
     }
-}
-
-/// Apply `changes` to the sidebar `owner` holds and republish it when they
-/// change what it shows. Returns `false` once the sidebar is gone.
-fn apply_and_publish(
-    owner: &std::sync::Weak<Mutex<Option<CompanionState>>>,
-    changes: Changes,
-) -> bool {
-    let Some(owner) = owner.upgrade() else {
-        return false;
-    };
-    let Ok(mut guard) = owner.lock() else {
-        return false;
-    };
-    let Some(companion) = guard.as_mut() else {
-        return false;
-    };
-    if companion.apply_changes(changes)
-        && let Err(error) = publish_companion(companion)
-    {
-        switchy_log::warn!(%error, "sidebar publication failed");
-    }
-    true
 }
 
 /// Ticks for the working spinner's frames. Its consumer resets it after
 /// each tick, so frames missed while idle or busy are skipped.
 fn spinner_frames() -> rt::time::Interval {
     rt::time::interval(std::time::Duration::from_millis(look::SPINNER_FRAME_MS))
-}
-
-/// Whether the sidebar `owner` holds shows a working spinner.
-fn animating(owner: &std::sync::Weak<Mutex<Option<CompanionState>>>) -> bool {
-    owner.upgrade().is_some_and(|owner| {
-        owner
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(CompanionState::animates))
-            .unwrap_or(false)
-    })
 }
 
 /// The receiver of this attachment's client-local selection.
@@ -3205,23 +2752,6 @@ fn subscribe_personal_view(
         .map_err(|error| format!("subscribing to the personal tab view: {error}"))
 }
 
-/// What an event is addressed to: through the hit table of the revision it
-/// was published with when it carries a typed key (a retired revision
-/// resolves to nothing), otherwise through its owner-local region id.
-fn hit(companion: &CompanionState, event: &AttachInputEvent) -> Option<SidebarHit> {
-    let target = event.target.as_ref()?;
-    target.key.map_or_else(
-        || region_item(&target.region),
-        |key| {
-            companion
-                .hits
-                .borrow()
-                .resolve(target.revision, key)
-                .copied()
-        },
-    )
-}
-
 /// The list's scrollbar at column `x`, colored as the appearance colors
 /// scrollbars: a subtle track and an accent thumb, both lit while the
 /// column is hovered or the thumb dragged.
@@ -3318,361 +2848,6 @@ impl EdgeColors {
     }
 }
 
-/// Press, drag and release on the column facing the panes (the resize edge,
-/// carrying the scrollbar's thumb while the rows overflow). The first
-/// movement decides: sideways resizes (within the minimum and maximum, and
-/// remembered on release); up or down from the thumb scrolls, from where it
-/// was grabbed; released without moving on the track, the list jumps there.
-fn update_resize(owner: &CompanionHandle, event: &AttachInputEvent) -> Option<AttachInputResult> {
-    if event.event_kind != "pointer" {
-        return None;
-    }
-    let mut guard = owner.lock().ok()?;
-    let companion = guard.as_mut()?;
-    // Where the pointer is on the screen: a drag past the sidebar's own
-    // edge has no surface column.
-    let screen_col = event.screen_col.or_else(|| {
-        let x = companion.allocation.map_or(0, |rect| rect.x);
-        event.col.map(|col| x.saturating_add(col))
-    })?;
-    let row = companion.track_row(event).unwrap_or(0);
-    let result = match (event.phase.as_str(), companion.resize) {
-        ("down", None)
-            if event.button.as_deref() == Some("left")
-                && matches!(
-                    hit(companion, event),
-                    Some(SidebarHit::ResizeEdge | SidebarHit::Scrollbar)
-                ) =>
-        {
-            let grab = (hit(companion, event) == Some(SidebarHit::Scrollbar))
-                .then(|| companion.scrollbar_geometry())
-                .flatten()
-                .map(|(_, layout)| row - i32::from(layout.thumb_start));
-            companion.resize = Some(ResizeDrag {
-                start_col: screen_col,
-                start_width: companion.allocated_width(),
-                restore_width: companion.width,
-                start_row: row,
-                grab,
-                mode: ColumnGesture::Undecided,
-            });
-            AttachInputResult {
-                consumed: true,
-                preserve_focus: true,
-                capture_pointer: true,
-                // Republishing while dragging bumps the revision; keep the drag.
-                preserve_capture_across_revisions: true,
-                dirty: republish_width(companion, false),
-                ..AttachInputResult::default()
-            }
-        }
-        ("drag", Some(drag)) => AttachInputResult {
-            consumed: true,
-            preserve_focus: true,
-            dirty: drag_column(companion, drag, screen_col, row),
-            ..AttachInputResult::default()
-        },
-        ("up", Some(drag)) => {
-            companion.resize = None;
-            let status_message = match drag.mode {
-                ColumnGesture::Resize => companion.remember_width().err(),
-                ColumnGesture::Undecided if drag.grab.is_none() => {
-                    // A click on the track jumps there.
-                    if let Some((_, layout)) = companion.scrollbar_geometry()
-                        && (0..i32::from(layout.track_len)).contains(&row)
-                    {
-                        companion.scroll_thumb_to(layout, row - i32::from(layout.thumb_len) / 2);
-                    }
-                    None
-                }
-                ColumnGesture::Undecided | ColumnGesture::Scroll => None,
-            };
-            AttachInputResult {
-                consumed: true,
-                preserve_focus: true,
-                release_capture: true,
-                dirty: republish_width(companion, false),
-                status_message,
-                ..AttachInputResult::default()
-            }
-        }
-        // The drag owns the pointer until it is released.
-        (_, Some(_)) => AttachInputResult {
-            consumed: true,
-            preserve_focus: true,
-            ..AttachInputResult::default()
-        },
-        _ => return None,
-    };
-    drop(guard);
-    Some(result)
-}
-
-/// One step of a drag on the column facing the panes: decide what it is by
-/// its first movement, then resize or scroll. Returns whether anything
-/// changed.
-fn drag_column(
-    companion: &mut CompanionState,
-    mut drag: ResizeDrag,
-    screen_col: u16,
-    row: i32,
-) -> bool {
-    let sideways = i32::from(screen_col) - i32::from(drag.start_col);
-    if drag.mode == ColumnGesture::Undecided {
-        if sideways != 0 {
-            drag.mode = ColumnGesture::Resize;
-        } else if row != drag.start_row && drag.grab.is_some() {
-            drag.mode = ColumnGesture::Scroll;
-        }
-    }
-    companion.resize = Some(drag);
-    match drag.mode {
-        ColumnGesture::Resize => {
-            let width = match companion.settings.placement {
-                Placement::Left => i32::from(drag.start_width) + sideways,
-                Placement::Right => i32::from(drag.start_width) - sideways,
-            };
-            let width = u16::try_from(width.max(0)).unwrap_or(u16::MAX);
-            if !companion.set_width(width) {
-                return false;
-            }
-            if matches!(companion.width_mode, WidthMode::Collapsed) {
-                companion.width = drag.restore_width;
-            }
-            republish_width(companion, true)
-        }
-        ColumnGesture::Scroll => {
-            if let (Some(grab), Some((_, layout))) = (drag.grab, companion.scrollbar_geometry()) {
-                companion.scroll_thumb_to(layout, row - grab);
-            }
-            republish_width(companion, false)
-        }
-        ColumnGesture::Undecided => false,
-    }
-}
-
-/// Republish after a width or resize-edge change; `layout` when the width
-/// changed and the host must allocate it. Returns whether anything changed.
-fn republish_width(companion: &mut CompanionState, layout: bool) -> bool {
-    companion.revision = companion.revision.saturating_add(1).max(1);
-    let published = if layout {
-        companion.presentation_pending.set(true);
-        publish_layout(companion).and_then(|()| publish_companion(companion))
-    } else {
-        publish_companion(companion)
-    };
-    if let Err(error) = &published {
-        switchy_log::warn!(%error, "sidebar resize publication failed");
-    }
-    published.is_ok()
-}
-
-fn update_hover(owner: &CompanionHandle, event: &AttachInputEvent) -> bool {
-    if !matches!(event.phase.as_str(), "enter" | "move" | "leave") {
-        return false;
-    }
-    let Ok(mut guard) = owner.lock() else {
-        return false;
-    };
-    let Some(companion) = guard.as_mut() else {
-        return false;
-    };
-    let hovered = if event.phase == "leave" {
-        None
-    } else {
-        hit(companion, event)
-    };
-    let previous = companion.cursor.clone();
-    let previous_engagement = companion.engaged;
-    // The column facing the panes lights up anywhere on it, thumb included.
-    companion.engaged.edge_hovered = matches!(
-        hovered,
-        Some(SidebarHit::ResizeEdge | SidebarHit::Scrollbar)
-    );
-    companion.engaged.control_hovered = match hovered {
-        Some(SidebarHit::Control(control)) => Some(control),
-        _ => None,
-    };
-    let row = hovered.filter(|hit| matches!(hit, SidebarHit::Tab(_) | SidebarHit::Group(_)));
-    if !companion.cursor.set_hovered(row) && previous_engagement == companion.engaged {
-        return false;
-    }
-    companion.revision = companion.revision.saturating_add(1).max(1);
-    if publish_companion(companion).is_err() {
-        companion.cursor = previous;
-        companion.engaged = previous_engagement;
-        return false;
-    }
-    true
-}
-
-fn update_scroll(owner: &CompanionHandle, event: &AttachInputEvent) -> bool {
-    if event.phase != "wheel" || event.wheel_delta == 0 {
-        return false;
-    }
-    let Ok(mut guard) = owner.lock() else {
-        return false;
-    };
-    let Some(companion) = guard.as_mut() else {
-        return false;
-    };
-    if companion.is_strip() {
-        return false;
-    }
-    let previous_scroll = companion.list.borrow().scroll;
-    if !companion.scroll_rows(if event.wheel_delta > 0 { -1 } else { 1 }) {
-        return true;
-    }
-    companion.revision = companion.revision.saturating_add(1).max(1);
-    if publish_companion(companion).is_err() {
-        companion.list.borrow_mut().scroll = previous_scroll;
-        return false;
-    }
-    true
-}
-
-fn update_keyboard(owner: &CompanionHandle, event: &AttachInputEvent) -> Option<AttachInputResult> {
-    if event.event_kind != "key" || !matches!(event.phase.as_str(), "press" | "repeat") {
-        return None;
-    }
-    let mut guard = owner.lock().ok()?;
-    let companion = guard.as_mut()?;
-    let target = hit(companion, event).filter(|hit| *hit != SidebarHit::ResizeEdge)?;
-    if matches!(target, SidebarHit::Control(_)) && event.key.as_deref() != Some("esc") {
-        return None;
-    }
-    let input = match event.key.as_deref()? {
-        "up" => CursorInput::Up,
-        "down" => CursorInput::Down,
-        "home" => CursorInput::Home,
-        "end" => CursorInput::End,
-        // Escape hands the keyboard back to the panes.
-        "esc" => {
-            drop(guard);
-            return Some(AttachInputResult {
-                consumed: true,
-                release_capture: true,
-                ..AttachInputResult::default()
-            });
-        }
-        // On a header, left collapses, right expands and space toggles.
-        key @ ("left" | "right" | "space") => {
-            let SidebarHit::Group(workspace) = target else {
-                return None;
-            };
-            let collapsed = companion.group_collapsed(workspace)?;
-            let toggle = match key {
-                "left" => !collapsed,
-                "right" => collapsed,
-                _ => true,
-            };
-            let status_message = toggle.then(|| companion.toggle_group(workspace)).flatten();
-            let dirty = toggle && publish_companion(companion).is_ok();
-            drop(guard);
-            return Some(AttachInputResult {
-                consumed: true,
-                dirty,
-                status_message,
-                ..AttachInputResult::default()
-            });
-        }
-        _ => return None,
-    };
-    let previous_scroll = companion.list.borrow().scroll;
-    let previous_cursor = companion.cursor.clone();
-    // The keyboard moves from the focused row; the highlight follows it.
-    let keys = companion.item_keys();
-    companion.cursor.set_cursor(Some(target));
-    if let CursorOutcome::Moved(next) = companion.cursor.apply(&keys, input) {
-        companion.cursor.set_hovered(Some(next));
-        companion.reveal_item(next);
-    } else {
-        companion.cursor.set_hovered(Some(target));
-    }
-    let dirty = {
-        companion.revision = companion.revision.saturating_add(1).max(1);
-        if publish_companion(companion).is_ok() {
-            true
-        } else {
-            companion.list.borrow_mut().scroll = previous_scroll;
-            companion.cursor = previous_cursor;
-            false
-        }
-    };
-    drop(guard);
-    Some(AttachInputResult {
-        consumed: true,
-        dirty,
-        ..AttachInputResult::default()
-    })
-}
-
-/// A left press or Enter on a tab's card switches to that tab: answered here,
-/// as an `activate-tab` invocation the attach client runs, because a handled
-/// endpoint never reaches the plugin's service.
-fn activate_tab(owner: &CompanionHandle, event: &AttachInputEvent) -> Option<AttachInputResult> {
-    if !is_activation(event) {
-        return None;
-    }
-    let mut guard = owner.lock().ok()?;
-    let companion = guard.as_mut()?;
-    match hit(companion, event)? {
-        // The tab shown takes the keyboard: activating it leaves the sidebar.
-        SidebarHit::Tab(target) => {
-            drop(guard);
-            Some(AttachInputResult {
-                consumed: true,
-                preserve_focus: true,
-                release_capture: true,
-                service_invocation: activate_tab_invocation(target),
-                ..AttachInputResult::default()
-            })
-        }
-        // A header collapses or expands its workspace's group.
-        SidebarHit::Group(workspace) => {
-            let status_message = companion.toggle_group(workspace);
-            let dirty = publish_companion(companion).is_ok();
-            drop(guard);
-            Some(AttachInputResult {
-                consumed: true,
-                dirty,
-                status_message,
-                ..AttachInputResult::default()
-            })
-        }
-        SidebarHit::Control(WindowControl::Minimize) => {
-            if companion.is_strip() {
-                companion.restore();
-            } else {
-                companion.width_mode = WidthMode::Collapsed;
-            }
-            Some(AttachInputResult {
-                consumed: true,
-                preserve_focus: true,
-                dirty: republish_width(companion, true),
-                ..AttachInputResult::default()
-            })
-        }
-        SidebarHit::Control(WindowControl::Close) => {
-            Some(apply_visibility(companion, VisibilityCommand::Hide))
-        }
-        SidebarHit::Control(WindowControl::Maximize)
-        | SidebarHit::ResizeEdge
-        | SidebarHit::Scrollbar => None,
-    }
-}
-
-/// A left press, or Enter, both of which switch to the tab under them.
-fn is_activation(event: &AttachInputEvent) -> bool {
-    let key = event.event_kind == "key"
-        && matches!(event.phase.as_str(), "press" | "repeat")
-        && event.key.as_deref() == Some("enter");
-    let pointer = event.event_kind == "pointer"
-        && event.phase == "down"
-        && event.button.as_deref() == Some("left");
-    key || pointer
-}
-
 /// The workspaces plugin's `activate-tab` command for `tab`, for the client
 /// to run: it shows that exact tab, switching to its workspace when it is in
 /// another one.
@@ -3697,53 +2872,6 @@ fn activate_tab_invocation(tab: Uuid) -> Option<bmux_plugin::AttachInputServiceI
         response_endpoint: None,
         payload,
     })
-}
-
-fn handle_local_input(
-    owner: &CompanionHandle,
-    event: &AttachInputEvent,
-) -> Option<AttachInputResult> {
-    // A failed allocation/model publication leaves authoritative data intact,
-    // but old hooks must not navigate or activate against its unpublished geometry.
-    // Retry the complete snapshot and consume this event even after repair: it
-    // originated from the previous presentation.
-    if let Ok(guard) = owner.lock()
-        && let Some(companion) = guard.as_ref()
-        && companion.presentation_pending.get()
-    {
-        return Some(AttachInputResult {
-            consumed: true,
-            dirty: publish_companion(companion).is_ok(),
-            ..AttachInputResult::default()
-        });
-    }
-    if let Some(result) = update_resize(owner, event) {
-        return Some(result);
-    }
-    if let Some(result) = activate_tab(owner, event) {
-        return Some(result);
-    }
-    if let Some(result) = update_keyboard(owner, event) {
-        return Some(result);
-    }
-    if event.event_kind != "pointer" {
-        return None;
-    }
-    if update_scroll(owner, event) {
-        return Some(AttachInputResult {
-            consumed: true,
-            dirty: true,
-            ..AttachInputResult::default()
-        });
-    }
-    if update_hover(owner, event) {
-        return Some(AttachInputResult {
-            consumed: false,
-            dirty: true,
-            ..AttachInputResult::default()
-        });
-    }
-    None
 }
 
 bmux_plugin_sdk::plugin!(SidebarPlugin, create = |_| Ok(SidebarPlugin));
@@ -3778,11 +2906,18 @@ mod tests {
         }
         let first_facts = Arc::new(PresentationFactRegistry::new());
         let second_facts = Arc::new(PresentationFactRegistry::new());
-        let first =
-            SidebarPresentation::install_scoped(None, &first_resources, first_facts.clone())
-                .unwrap();
-        let second =
-            SidebarPresentation::install_scoped(None, &second_resources, second_facts).unwrap();
+        let first = SidebarPresentation::install_scoped(
+            Some(&shown_toml()),
+            &first_resources,
+            first_facts.clone(),
+        )
+        .unwrap();
+        let second = SidebarPresentation::install_scoped(
+            Some(&shown_toml()),
+            &second_resources,
+            second_facts,
+        )
+        .unwrap();
         let saved_second = second_resources.surfaces.owner_snapshot(OWNER).unwrap();
         let before = first_resources
             .surfaces
@@ -3833,7 +2968,133 @@ mod tests {
     }
 
     use super::*;
-    use bmux_plugin::RenderOp;
+    use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegistry, PluginSurfaceSnapshot};
+    use bmux_plugin::{AttachInputEvent, AttachInputResult, RenderOp};
+    use bmux_plugin_ui::{Effects, Element, PluginUi, UiRuntime, ViewCx};
+
+    /// A borrowed sidebar state, drawn by the runtime exactly as the mounted
+    /// one is.
+    struct Viewed<'a>(&'a CompanionState);
+
+    impl PluginUi for Viewed<'_> {
+        type Msg = ui::Msg;
+
+        fn view(&self, cx: &ViewCx) -> Element<ui::Msg> {
+            self.0.view(cx)
+        }
+
+        fn update(&mut self, _msg: ui::Msg, _fx: &mut Effects) {}
+
+        fn visible(&self) -> bool {
+            PluginUi::visible(self.0)
+        }
+    }
+
+    /// The sidebar's surface as the runtime publishes it for `state`, drawn
+    /// at the size it needs (the view follows `state.allocation`).
+    fn build_surface(state: &CompanionState) -> PluginSurface {
+        let mut ui = UiRuntime::new(Viewed(state), ui_mount());
+        let registry = PluginSurfaceRegistry::new(16);
+        registry
+            .apply(OWNER, ui.render())
+            .expect("the sidebar's publication is valid");
+        main_surface(&registry).expect("the sidebar's surface")
+    }
+
+    /// The sidebar's own surface in `registry`.
+    fn main_surface(registry: &PluginSurfaceRegistry) -> Option<PluginSurface> {
+        registry
+            .owner_snapshot(OWNER)?
+            .surfaces
+            .into_iter()
+            .find(|surface| surface.id.local_id == SURFACE_ID)
+    }
+
+    /// The sidebar's surfaces the host shows.
+    fn shown_surfaces(registry: &PluginSurfaceRegistry) -> Vec<PluginSurface> {
+        registry
+            .owner_snapshot(OWNER)
+            .map(|snapshot| {
+                snapshot
+                    .surfaces
+                    .into_iter()
+                    .filter(|surface| surface.visible)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Everything a surface paints: its plain ops, then its keyed items in
+    /// key order, which is the order the host paints them in.
+    fn surface_ops(surface: &PluginSurface) -> Vec<RenderOp> {
+        let mut items = surface.items.iter().collect::<Vec<_>>();
+        items.sort_by(|left, right| left.key.cmp(&right.key));
+        surface
+            .ops
+            .iter()
+            .cloned()
+            .chain(items.into_iter().filter_map(|item| match &item.item {
+                bmux_plugin::RenderLayerItem::Op(op) => Some(op.clone()),
+                bmux_plugin::RenderLayerItem::Graphic(_) => None,
+            }))
+            .collect()
+    }
+
+    /// A sidebar driven through the runtime as an attach client drives it:
+    /// input events in, published change sets applied to a registry.
+    struct Ui {
+        runtime: UiRuntime<CompanionState>,
+        registry: PluginSurfaceRegistry,
+    }
+
+    impl Ui {
+        fn new(state: CompanionState) -> Self {
+            let mut ui = Self {
+                runtime: UiRuntime::new(state, ui_mount()),
+                registry: PluginSurfaceRegistry::new(16),
+            };
+            let publication = ui.runtime.render();
+            ui.apply(publication);
+            ui
+        }
+
+        fn apply(&self, publication: bmux_plugin::surface::PluginSurfacePublication) {
+            if !publication.is_empty() {
+                self.registry
+                    .apply(OWNER, publication)
+                    .expect("the sidebar's publication is valid");
+            }
+        }
+
+        /// The sidebar's answer to `event`; `None` when it declines it.
+        fn input(&mut self, event: &AttachInputEvent) -> Option<AttachInputResult> {
+            let (result, publication) = self.runtime.input(event);
+            self.apply(publication);
+            Some(result).filter(|result| *result != AttachInputResult::default())
+        }
+
+        /// Keyboard focus moved onto or off `region`: whether that changed
+        /// what the sidebar shows.
+        fn focus(&mut self, region: &str, focused: bool) -> bool {
+            let publication = self.runtime.focus_changed(region, focused);
+            let changed = !publication.is_empty();
+            self.apply(publication);
+            changed
+        }
+
+        fn update(&mut self, change: impl FnOnce(&mut CompanionState)) {
+            let publication = self.runtime.with_app(change);
+            self.apply(publication);
+        }
+
+        fn state(&self) -> &CompanionState {
+            self.runtime.app()
+        }
+
+        fn surface(&self) -> PluginSurface {
+            main_surface(&self.registry).expect("the sidebar's surface")
+        }
+    }
 
     /// Most tests exercise a shown sidebar; the shipped default is hidden.
     fn shown_toml() -> bmux_toml::Value {
@@ -3883,14 +3144,8 @@ mod tests {
     #[test]
     fn republish_advances_past_retained_owner_revision() {
         let resources = bmux_plugin::AttachPresentationResources::isolated(64);
-        let presentation = SidebarPresentation::install(
-            None,
-            resources.layouts.clone(),
-            resources.allocations.clone(),
-            resources.input.clone(),
-            resources.surfaces.clone(),
-        )
-        .expect("install sidebar");
+        let presentation =
+            SidebarPresentation::install(Some(&shown_toml()), &resources).expect("install sidebar");
         presentation
             .publish(tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
@@ -3907,11 +3162,11 @@ mod tests {
                 },
             )
             .expect("seed higher owner revision");
+        // Another publisher replaced the sidebar's surfaces: its next change
+        // cannot patch them, so it publishes them whole, above the retained
+        // revision.
         presentation
-            .publish(tabs_list::TabListSnapshot {
-                tabs: Vec::new(),
-                revision: 1,
-            })
+            .publish(one_tab(Uuid::from_u128(7)))
             .expect("republish above retained revision");
         let revision = || {
             resources
@@ -3921,16 +3176,7 @@ mod tests {
                 .revision
         };
         assert_eq!(revision(), 10);
-        let foreign_identity = std::sync::Arc::new(Mutex::new(None));
-        publish_for_installation(
-            &foreign_identity,
-            tabs_list::TabListSnapshot {
-                tabs: Vec::new(),
-                revision: 99,
-            },
-        )
-        .unwrap();
-        assert_eq!(revision(), 10);
+        assert_eq!(shown_surfaces(&resources.surfaces).len(), 1);
         assert!(
             resources
                 .layouts
@@ -3952,14 +3198,7 @@ mod tests {
     #[test]
     fn two_runtimes_keep_independent_sidebars() {
         let install = |resources: &bmux_plugin::AttachPresentationResources| {
-            SidebarPresentation::install(
-                None,
-                resources.layouts.clone(),
-                resources.allocations.clone(),
-                resources.input.clone(),
-                resources.surfaces.clone(),
-            )
-            .unwrap()
+            SidebarPresentation::install(Some(&shown_toml()), resources).unwrap()
         };
         let (first_resources, second_resources) = (
             bmux_plugin::AttachPresentationResources::isolated(64),
@@ -3967,15 +3206,18 @@ mod tests {
         );
         let first = install(&first_resources);
         let second = install(&second_resources);
-        first
-            .publish(tabs_list::TabListSnapshot {
-                tabs: Vec::new(),
-                revision: 1,
-            })
-            .unwrap();
-        assert!(first_resources.surfaces.owner_snapshot(OWNER).is_some());
-        assert!(second_resources.surfaces.owner_snapshot(OWNER).is_none());
+        let saved = second_resources.surfaces.owner_snapshot(OWNER).unwrap();
+        first.publish(one_tab(Uuid::from_u128(1))).unwrap();
+        assert_ne!(
+            first_resources.surfaces.owner_snapshot(OWNER).unwrap(),
+            saved
+        );
+        assert_eq!(
+            second_resources.surfaces.owner_snapshot(OWNER).unwrap(),
+            saved
+        );
         drop(first);
+        assert!(first_resources.surfaces.owner_snapshot(OWNER).is_none());
         assert!(
             second_resources
                 .layouts
@@ -4051,11 +3293,9 @@ mod tests {
         }
     }
 
+    /// The sidebar's surfaces the host shows (a hidden one is published hidden).
     fn sidebar_surface_count(resources: &bmux_plugin::AttachPresentationResources) -> usize {
-        resources
-            .surfaces
-            .owner_snapshot(OWNER)
-            .map_or(0, |snapshot| snapshot.surfaces.len())
+        shown_surfaces(&resources.surfaces).len()
     }
 
     #[switchy_async::test]
@@ -4085,11 +3325,14 @@ mod tests {
                 },
             )
             .unwrap();
-        let guard = presentation.owner.lock().unwrap();
-        let companion = guard.as_ref().unwrap();
-        let tab = companion.snapshot.tabs[0].clone();
-        let fact = companion.tab_fact(&tab);
-        drop(guard);
+        let (tab, fact) = presentation
+            .ui
+            .read(|companion| {
+                let tab = companion.snapshot.tabs[0].clone();
+                let fact = companion.tab_fact(&tab);
+                (tab, fact)
+            })
+            .unwrap();
         assert_eq!(
             fact.as_ref().map(|fact| fact.short_text.as_str()),
             Some("building")
@@ -4151,14 +3394,8 @@ mod tests {
             .notify(&id, ExtensionRect::new(28, 0, 0, 0));
         assert_eq!(sidebar_surface_count(&resources), 0);
         assert_eq!(
-            presentation
-                .owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .allocation,
-            Some(shown)
+            presentation.ui.read(|companion| companion.allocation),
+            Some(Some(shown))
         );
         resources.input.command(OWNER, "show", &[]).unwrap();
         assert_eq!(sidebar_surface_count(&resources), 1);
@@ -4383,9 +3620,9 @@ mod tests {
             ],
             revision: 1,
         });
-        let before = build_surface(&state, 1);
+        let before = build_surface(&state);
         state.cursor.set_hovered(Some(SidebarHit::Tab(second)));
-        let after = build_surface(&state, 2);
+        let after = build_surface(&state);
         // The first card's row is untouched; the hovered card's is restyled.
         assert_eq!(painted_row(&before, 1), painted_row(&after, 1));
         assert_ne!(painted_row(&before, 2), painted_row(&after, 2));
@@ -4405,13 +3642,9 @@ mod tests {
         let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
         let revision = |presentation: &SidebarPresentation| {
             presentation
-                .owner
-                .lock()
+                .ui
+                .read(|companion| companion.snapshot.revision)
                 .unwrap()
-                .as_ref()
-                .unwrap()
-                .snapshot
-                .revision
         };
         assert_eq!(revision(&presentation), 1);
         resources
@@ -4425,14 +3658,17 @@ mod tests {
         })
         .await
         .unwrap();
-        let owner = presentation.owner.clone();
+        let ui = presentation.ui.handle();
         drop(presentation);
+        assert!(resources.surfaces.owner_snapshot(OWNER).is_none());
         resources
             .events
             .publish_state(&tabs_list::STATE_KIND, snapshot(3))
             .unwrap();
         switchy_async::task::yield_now().await;
-        assert!(owner.lock().unwrap().is_none());
+        // The feed stopped: the snapshot is not taken, nor anything published.
+        assert_eq!(ui.read(|companion| companion.snapshot.revision), Some(2));
+        assert!(resources.surfaces.owner_snapshot(OWNER).is_none());
     }
 
     #[switchy_async::test]
@@ -4456,16 +3692,16 @@ mod tests {
         let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
         let listed = |presentation: &SidebarPresentation| {
             presentation
-                .owner
-                .lock()
+                .ui
+                .read(|companion| {
+                    companion
+                        .snapshot
+                        .tabs
+                        .iter()
+                        .map(|tab| tab.name.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap()
-                .as_ref()
-                .unwrap()
-                .snapshot
-                .tabs
-                .iter()
-                .map(|tab| tab.name.clone())
-                .collect::<Vec<_>>()
         };
         assert_eq!(listed(&presentation).len(), 3, "the catalog without a view");
         // The runtime's generic fallback for forwarded plugin-bus payloads.
@@ -4535,17 +3771,17 @@ mod tests {
         let presentation = SidebarPresentation::install_for_runtime(None, &resources).unwrap();
         let active = |presentation: &SidebarPresentation| {
             presentation
-                .owner
-                .lock()
+                .ui
+                .read(|companion| {
+                    companion
+                        .snapshot
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.active)
+                        .map(|tab| tab.id)
+                        .collect::<Vec<_>>()
+                })
                 .unwrap()
-                .as_ref()
-                .unwrap()
-                .snapshot
-                .tabs
-                .iter()
-                .filter(|tab| tab.active)
-                .map(|tab| tab.id)
-                .collect::<Vec<_>>()
         };
         assert_eq!(active(&presentation), vec![second]);
 
@@ -4580,13 +3816,9 @@ mod tests {
         switchy_async::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 let revision = presentation
-                    .owner
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .snapshot
-                    .revision;
+                    .ui
+                    .read(|companion| companion.snapshot.revision)
+                    .unwrap();
                 if revision == 2 {
                     break;
                 }
@@ -4601,223 +3833,49 @@ mod tests {
     #[test]
     fn independent_installations_route_allocations_and_release_registries() {
         let create = || {
-            let layouts = std::sync::Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(4));
-            let allocations =
-                std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default());
-            let input = std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new());
-            let surfaces = std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4));
-            let presentation = SidebarPresentation::install(
-                Some(&shown_toml()),
-                layouts.clone(),
-                allocations.clone(),
-                input,
-                surfaces.clone(),
-            )
-            .unwrap();
-            (presentation, layouts, allocations, surfaces)
+            let resources = bmux_plugin::AttachPresentationResources::isolated(4);
+            let presentation =
+                SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
+            (presentation, resources)
         };
-        let (first, first_layouts, first_allocations, first_surfaces) = create();
-        let (second, second_layouts, second_allocations, second_surfaces) = create();
+        let (first, first_resources) = create();
+        let (second, second_resources) = create();
         let id = PluginLayoutId::new(OWNER, LAYOUT_ID);
-        first_allocations.notify(&id, ExtensionRect::new(0, 0, 12, 5));
-        second_allocations.notify(&id, ExtensionRect::new(0, 0, 30, 10));
-        let saved = second_surfaces.owner_snapshot(OWNER).unwrap();
+        first_resources
+            .allocations
+            .notify(&id, ExtensionRect::new(0, 0, 12, 5));
+        second_resources
+            .allocations
+            .notify(&id, ExtensionRect::new(0, 0, 30, 10));
+        let saved = second_resources.surfaces.owner_snapshot(OWNER).unwrap();
         assert_ne!(
-            first_surfaces.owner_snapshot(OWNER).unwrap().surfaces,
+            first_resources
+                .surfaces
+                .owner_snapshot(OWNER)
+                .unwrap()
+                .surfaces,
             saved.surfaces
         );
         drop(first);
-        first_allocations.notify(&id, ExtensionRect::new(0, 0, 40, 10));
-        assert!(first_surfaces.owner_snapshot(OWNER).is_none());
+        first_resources
+            .allocations
+            .notify(&id, ExtensionRect::new(0, 0, 40, 10));
+        assert!(first_resources.surfaces.owner_snapshot(OWNER).is_none());
         assert_eq!(
-            first_layouts.requests(),
+            first_resources.layouts.requests(),
             [] as [bmux_plugin::layout::PluginLayoutRequest; 0]
         );
         assert_eq!(
-            second_surfaces.owner_snapshot(OWNER).unwrap().surfaces,
+            second_resources
+                .surfaces
+                .owner_snapshot(OWNER)
+                .unwrap()
+                .surfaces,
             saved.surfaces
         );
-        assert_eq!(second_layouts.requests().len(), 1);
+        assert_eq!(second_resources.layouts.requests().len(), 1);
         drop(second);
-        assert!(second_surfaces.owner_snapshot(OWNER).is_none());
-    }
-
-    #[test]
-    fn owned_presentations_publish_and_teardown_independently() {
-        let first_registry =
-            std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4));
-        let second_registry =
-            std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4));
-        let mut first = CompanionState::new(shown_settings(), None);
-        first.surfaces = Some(first_registry.clone());
-        let mut second = CompanionState::new(shown_settings(), None);
-        second.surfaces = Some(second_registry.clone());
-        first
-            .publish_allocation(ExtensionRect::new(0, 0, 12, 5), publish_companion)
-            .unwrap();
-        second
-            .publish_allocation(ExtensionRect::new(0, 0, 30, 10), publish_companion)
-            .unwrap();
-        let saved = second_registry.owner_snapshot(OWNER).unwrap();
-        assert_ne!(
-            first_registry.owner_snapshot(OWNER).unwrap().surfaces,
-            saved.surfaces
-        );
-        first
-            .publish_allocation(ExtensionRect::new(0, 0, 20, 5), publish_companion)
-            .unwrap();
-        assert_eq!(
-            second_registry.owner_snapshot(OWNER).unwrap().surfaces,
-            saved.surfaces
-        );
-        drop(first);
-        assert!(first_registry.owner_snapshot(OWNER).is_none());
-        assert!(second_registry.owner_snapshot(OWNER).is_some());
-        drop(second);
-        assert!(second_registry.owner_snapshot(OWNER).is_none());
-    }
-
-    #[test]
-    fn dropping_companion_releases_idle_subscription() {
-        let runtime = switchy_async::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let (_sender, mut receiver) = switchy_async::sync::watch::channel(());
-            let retained = std::sync::Arc::new(());
-            let owned = retained.clone();
-            let mut companion = CompanionState::new(shown_settings(), None);
-            companion.subscription = Some(rt::spawn(async move {
-                let _ = receiver.changed().await;
-                drop(owned);
-            }));
-            switchy_async::task::yield_now().await;
-            assert_eq!(std::sync::Arc::strong_count(&retained), 2);
-            drop(companion);
-            switchy_async::task::yield_now().await;
-            assert_eq!(std::sync::Arc::strong_count(&retained), 1);
-        });
-    }
-
-    #[test]
-    fn allocation_publication_retries_without_reapplying_resize() {
-        let mut state = CompanionState::new(shown_settings(), None);
-        let rect = ExtensionRect::new(0, 0, 12, 5);
-        assert!(
-            state
-                .publish_allocation(rect, |_| Err("rejected".to_string()))
-                .is_err()
-        );
-        assert!(state.allocation_publication_pending);
-        state.list.borrow_mut().scroll.set_vertical_offset(1);
-        state
-            .publish_allocation(rect, |current| {
-                assert_eq!(current.scroll_offset(), 1);
-                Ok(())
-            })
-            .unwrap();
-        assert!(!state.allocation_publication_pending);
-        state
-            .publish_allocation(rect, |_| {
-                panic!("unchanged successful allocation republished")
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn unpublished_snapshot_consumes_input_until_repaired() {
-        let mut state = CompanionState::new(shown_settings(), None);
-        state.surfaces = Some(std::sync::Arc::new(
-            bmux_plugin::surface::PluginSurfaceRegistry::new(0),
-        ));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
-        let snapshot = tabs_list::TabListSnapshot {
-            tabs: vec![],
-            revision: 42,
-        };
-        assert!(super::publish_for_installation(&owner, snapshot).is_err());
-        let event = AttachInputEvent {
-            click_count: 0,
-            target: None,
-            hook_id: format!("bmux.sidebar:sidebar:tab:{}", Uuid::from_u128(1)),
-            event_kind: "key".to_string(),
-            phase: "press".to_string(),
-            key: Some("enter".to_string()),
-            button: None,
-            col: None,
-            row: None,
-            wheel_delta: 0,
-            modifiers: bmux_plugin::render::AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
-        };
-        let rejected = super::handle_local_input(&owner, &event).unwrap();
-        assert!(rejected.consumed);
-        assert!(!rejected.dirty);
-        {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
-            assert_eq!(state.snapshot.revision, 42);
-            assert!(state.presentation_pending.get());
-            state.surfaces = Some(std::sync::Arc::new(
-                bmux_plugin::surface::PluginSurfaceRegistry::new(1),
-            ));
-            drop(guard);
-        }
-        let repaired = super::handle_local_input(&owner, &event).unwrap();
-        assert!(repaired.consumed);
-        assert!(repaired.dirty);
-        assert!(
-            !owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .presentation_pending
-                .get()
-        );
-        // A subsequent allocation failure uses the same input suspension path
-        // while retaining the host's new allocation and authoritative snapshot.
-        let rect = ExtensionRect::new(0, 0, 9, 3);
-        {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
-            assert!(
-                state
-                    .publish_allocation(rect, |_| Err("rejected".to_string()))
-                    .is_err()
-            );
-            assert_eq!(state.allocation, Some(rect));
-            assert_eq!(state.snapshot.revision, 42);
-            drop(guard);
-        }
-        let repaired = super::handle_local_input(&owner, &event).unwrap();
-        assert!(repaired.consumed && repaired.dirty);
-        assert!(
-            !owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .presentation_pending
-                .get()
-        );
-    }
-
-    /// Address `tab` through a hit table recorded for a test revision, as the
-    /// host would after a successful publication.
-    fn test_target(state: &CompanionState, tab: Uuid) -> bmux_plugin::AttachInputTarget {
-        let mut table = HitTable::new();
-        let key = table.key(SidebarHit::Tab(tab));
-        state.hits.borrow_mut().publish(u64::MAX, table);
-        bmux_plugin::AttachInputTarget {
-            surface: SURFACE_ID.to_string(),
-            region: tab_region_id(tab),
-            revision: u64::MAX,
-            key: Some(key),
-        }
+        assert!(second_resources.surfaces.owner_snapshot(OWNER).is_none());
     }
 
     /// Two workspaces' tabs: `bmux` (tabs 1–3, tab 1 shown) with agents
@@ -4934,7 +3992,7 @@ mod tests {
             background: "#1a1b26".into(),
             ..bmux_appearance::RuntimeAppearance::default()
         });
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let text = surface_text(&surface, 32, 8);
         assert_eq!(
             text,
@@ -4973,7 +4031,7 @@ mod tests {
         assert_ne!(swatch, notes, "workspaces have their own colors");
         // Flat: no headers and no rails.
         let flat = grouped_state(shown_settings(), None);
-        let text = surface_text(&build_surface(&flat, 1), 32, 6);
+        let text = surface_text(&build_surface(&flat), 32, 6);
         assert_eq!(text[1], "▎ ◉ build            working 5s");
         assert_eq!(text[4], "  ○ todo");
     }
@@ -4982,7 +4040,7 @@ mod tests {
     #[test]
     fn attention_states_show_solid_pills() {
         let state = grouped_state(grouped(), None);
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let text = surface_text(&surface, 32, 4);
         let row = u16::try_from(
             text.iter()
@@ -5014,7 +4072,7 @@ mod tests {
     fn working_tabs_spin_unless_set_still() {
         let glyph = |settings: Settings| {
             let state = grouped_state(settings, None);
-            let surface = build_surface(&state, 1);
+            let surface = build_surface(&state);
             painted_row(&surface, 2)
                 .into_iter()
                 .find(|(x, ..)| *x == 2)
@@ -5070,7 +4128,7 @@ mod tests {
     #[test]
     fn compact_cards_are_one_line() {
         let card_rows = |state: &CompanionState| {
-            surface_text(&build_surface(state, 1), state.allocated_width(), 14)
+            surface_text(&build_surface(state), state.allocated_width(), 14)
                 .into_iter()
                 .filter(|line| !line.trim().is_empty())
                 .count()
@@ -5084,7 +4142,7 @@ mod tests {
         assert_eq!(card_rows(&state), 1 + 4);
         state.allocation = Some(ExtensionRect::new(0, 0, 16, 14));
         assert_eq!(card_rows(&state), 1 + 2);
-        let text = surface_text(&build_surface(&state, 1), 16, 3);
+        let text = surface_text(&build_surface(&state), 16, 3);
         assert_eq!(text[2], "  ◆ review", "no summary beside the name");
         let parsed = Settings::parse(Some(&bmux_toml::Value::Table(
             bmux_toml::from_str::<bmux_toml::Table>(
@@ -5172,7 +4230,7 @@ mod tests {
         let detail = |width: u16| {
             let mut state = fixture_with_details(shown_settings());
             state.allocation = Some(ExtensionRect::new(0, 0, width, 14));
-            surface_text(&build_surface(&state, 1), width, 3)[2]
+            surface_text(&build_surface(&state), width, 3)[2]
                 .trim()
                 .to_string()
         };
@@ -5206,7 +4264,7 @@ mod tests {
             },
             None,
         );
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let swatch = painted_row(&surface, 1)
             .into_iter()
             .find(|(x, ..)| *x == 0)
@@ -5239,7 +4297,7 @@ mod tests {
         docs.agent.as_mut().unwrap().finished_at_ms = None;
         docs.running_command = None;
         state.activity.replace(snapshot);
-        let text = surface_text(&build_surface(&state, 1), 32, 6);
+        let text = surface_text(&build_surface(&state), 32, 6);
         let row = text.iter().find(|line| line.contains("docs")).unwrap();
         assert!(
             row.contains("○ docs") && row.ends_with("claude"),
@@ -5267,7 +4325,7 @@ mod tests {
             Some(AgentActivity::Idle)
         );
         state.activity.replace(snapshot);
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let text = surface_text(&surface, 32, 6);
         let row = text.iter().position(|line| line.contains("docs")).unwrap();
         assert!(text[row].contains("✓ docs"), "{text:?}");
@@ -5296,7 +4354,7 @@ mod tests {
         let mut state = grouped_state(grouped(), None);
         state.allocation = Some(ExtensionRect::new(0, 0, 32, 5));
         let header_row = |state: &CompanionState| {
-            let surface = build_surface(state, 1);
+            let surface = build_surface(state);
             let text = surface_text(&surface, 32, 5);
             let regions = surface
                 .interactive_regions
@@ -5324,17 +4382,11 @@ mod tests {
     #[test]
     fn clicking_a_header_collapses_its_group_and_it_is_remembered() {
         let dir = scratch_dir();
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(grouped_state(
-            grouped(),
-            Some(dir.clone()),
-        ))));
+        let mut ui = Ui::new(grouped_state(grouped(), Some(dir.clone())));
         let bmux = format!("group:{}", Uuid::from_u128(100));
-        let result = super::handle_local_input(&owner, &press(&bmux)).unwrap();
+        let result = ui.input(&press(&bmux)).unwrap();
         assert!(result.consumed && result.service_invocation.is_none());
-        let text = {
-            let guard = owner.lock().unwrap();
-            surface_text(&build_surface(guard.as_ref().unwrap(), 1), 32, 4)
-        };
+        let text = surface_text(&ui.surface(), 32, 4);
         assert_eq!(
             text,
             [
@@ -5346,9 +4398,9 @@ mod tests {
             "{}",
             text.join("\n")
         );
-        drop(owner);
+        drop(ui);
         let again = grouped_state(grouped(), Some(dir.clone()));
-        assert_eq!(surface_text(&build_surface(&again, 1), 32, 2)[1], text[1]);
+        assert_eq!(surface_text(&build_surface(&again), 32, 2)[1], text[1]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5356,19 +4408,10 @@ mod tests {
     /// toggles like a click.
     #[test]
     fn header_keys_collapse_and_expand_its_group() {
-        let owner =
-            std::sync::Arc::new(std::sync::Mutex::new(Some(grouped_state(grouped(), None))));
+        let mut ui = Ui::new(grouped_state(grouped(), None));
         let notes = Uuid::from_u128(200);
         let region = format!("group:{notes}");
-        let collapsed = |owner: &CompanionHandle| {
-            owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .group_collapsed(notes)
-                .unwrap()
-        };
+        let collapsed = |ui: &Ui| ui.state().group_collapsed(notes).unwrap();
         for (pressed, expected) in [
             ("left", true),
             ("left", true),
@@ -5377,8 +4420,8 @@ mod tests {
             ("space", true),
             ("enter", false),
         ] {
-            super::handle_local_input(&owner, &key(&region, pressed)).unwrap();
-            assert_eq!(collapsed(&owner), expected, "after {pressed}");
+            ui.input(&key(&region, pressed)).unwrap();
+            assert_eq!(collapsed(&ui), expected, "after {pressed}");
         }
     }
 
@@ -5396,7 +4439,7 @@ mod tests {
                 None,
             );
             let names = |state: &CompanionState| {
-                surface_text(&build_surface(state, 1), 32, 8)
+                surface_text(&build_surface(state), 32, 8)
                     .iter()
                     .filter_map(|line| {
                         ["build", "review", "docs", "todo"]
@@ -5408,7 +4451,7 @@ mod tests {
             assert_eq!(names(&state), ["build", "review", "docs"], "{grouping:?}");
             // The heading sums up only the listed tabs.
             assert_eq!(
-                surface_text(&build_surface(&state, 1), 32, 1)[0],
+                surface_text(&build_surface(&state), 32, 1)[0],
                 " TABS              ◆1 ◉1 ■1 ▾ ×"
             );
             state.select(Some(Uuid::from_u128(4)));
@@ -5428,9 +4471,10 @@ mod tests {
             )
             .unwrap(),
         );
-        let mut state = grouped_state(Settings::parse(Some(&options)).unwrap(), None);
-        let text =
-            |state: &CompanionState| surface_text(&build_surface(state, 1), 32, 12).join("\n");
+        let mut settings = Settings::parse(Some(&options)).unwrap();
+        settings.visibility.visible = true;
+        let mut state = grouped_state(settings, None);
+        let text = |state: &CompanionState| surface_text(&build_surface(state), 32, 12).join("\n");
         assert!(text(&state).contains("todo"));
         state.toggle_group(Uuid::from_u128(200));
         state.select(Some(Uuid::from_u128(2)));
@@ -5454,7 +4498,7 @@ mod tests {
         };
         let notes = Uuid::from_u128(200);
         let shown = |state: &CompanionState| {
-            surface_text(&build_surface(state, 1), 32, 12)
+            surface_text(&build_surface(state), 32, 12)
                 .iter()
                 .any(|line| line.contains("todo"))
         };
@@ -5481,10 +4525,10 @@ mod tests {
             )
             .unwrap(),
         );
-        let settings = Settings::parse(Some(&options)).unwrap();
+        let mut settings = Settings::parse(Some(&options)).unwrap();
+        settings.visibility.visible = true;
         let mut state = grouped_state(settings, None);
-        let text =
-            |state: &CompanionState| surface_text(&build_surface(state, 1), 32, 12).join("\n");
+        let text = |state: &CompanionState| surface_text(&build_surface(state), 32, 12).join("\n");
         state.select(Some(Uuid::from_u128(4)));
         let rendered = text(&state);
         assert!(rendered.contains("◆1 ◉1 ■1 ▾"));
@@ -5526,7 +4570,7 @@ mod tests {
     fn a_narrow_header_drops_the_least_pressing_counts_first() {
         let mut state = grouped_state(grouped(), None);
         state.allocation = Some(ExtensionRect::new(0, 0, 16, 14));
-        let header = surface_text(&build_surface(&state, 1), 16, 2)[1].clone();
+        let header = surface_text(&build_surface(&state), 16, 2)[1].clone();
         assert!(header.ends_with("◆1 ◉1 ▾"), "{header:?}");
         assert!(header.contains("bmux"), "{header:?}");
     }
@@ -5595,7 +4639,7 @@ mod tests {
             let state = working_cards();
             state.scroll_rows(offset);
             assert_eq!(state.scroll_offset(), u64::try_from(offset).unwrap());
-            let surface = build_surface(&state, 1);
+            let surface = build_surface(&state);
             let text = surface_text(&surface, 32, 8);
             let titles = (1..8_u16)
                 .filter(|row| text[usize::from(*row)].contains("tab-"))
@@ -5636,7 +4680,7 @@ mod tests {
         for offset in 0..=6_i64 {
             let state = working_cards();
             state.scroll_rows(offset);
-            let surface = build_surface(&state, 1);
+            let surface = build_surface(&state);
             let text = surface_text(&surface, 32, 8);
             let mut covered = std::collections::BTreeSet::new();
             for region in tab_regions(&surface) {
@@ -5675,12 +4719,11 @@ mod tests {
     /// tab: the click asks the workspaces plugin to activate it.
     #[test]
     fn clicking_a_tab_in_another_workspace_activates_it() {
-        let owner =
-            std::sync::Arc::new(std::sync::Mutex::new(Some(grouped_state(grouped(), None))));
+        let mut ui = Ui::new(grouped_state(grouped(), None));
         let other = Uuid::from_u128(4);
         let region = tab_region_id(other);
         for event in [press(&region), key(&region, "enter")] {
-            let result = super::handle_local_input(&owner, &event).unwrap();
+            let result = ui.input(&event).unwrap();
             assert!(result.consumed);
             // The tab shown takes the keyboard, not the sidebar.
             assert!(result.preserve_focus && result.release_capture);
@@ -5692,43 +4735,28 @@ mod tests {
     /// focused row is highlighted; Escape hands the keyboard back.
     #[test]
     fn the_sidebar_shows_when_it_has_the_keyboard() {
-        let owner =
-            std::sync::Arc::new(std::sync::Mutex::new(Some(grouped_state(grouped(), None))));
-        let heading_style = |owner: &CompanionHandle| {
-            let guard = owner.lock().unwrap();
-            let surface = build_surface(guard.as_ref().unwrap(), 1);
-            drop(guard);
-            painted_row(&surface, 0)
+        let mut ui = Ui::new(grouped_state(grouped(), None));
+        let heading_style = |ui: &Ui| {
+            painted_row(&ui.surface(), 0)
                 .into_iter()
                 .find(|(_, text, _)| text.contains("TABS"))
                 .map(|(_, _, style)| style)
                 .unwrap()
         };
-        let unfocused = heading_style(&owner);
+        let unfocused = heading_style(&ui);
         let review = Uuid::from_u128(2);
-        let hook = format!("{OWNER}:{SURFACE_ID}:{}", tab_region_id(review));
-        {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
-            assert!(state.set_focus(&hook, true));
-            assert_eq!(state.cursor.hovered(), Some(&SidebarHit::Tab(review)));
-            drop(guard);
-        }
-        let focused = heading_style(&owner);
+        let region = tab_region_id(review);
+        assert!(ui.focus(&region, true));
+        assert_eq!(ui.state().cursor.hovered(), Some(&SidebarHit::Tab(review)));
+        let focused = heading_style(&ui);
         assert_ne!(focused, unfocused);
         assert!(focused.underline);
         // Losing focus puts it back.
-        {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
-            assert!(state.set_focus(&hook, false));
-            assert_eq!(state.cursor.hovered(), None);
-            assert!(!state.set_focus(&hook, false));
-            drop(guard);
-        }
-        assert_eq!(heading_style(&owner), unfocused);
-        let escape =
-            super::handle_local_input(&owner, &key(&tab_region_id(review), "esc")).unwrap();
+        assert!(ui.focus(&region, false));
+        assert_eq!(ui.state().cursor.hovered(), None);
+        assert!(!ui.focus(&region, false));
+        assert_eq!(heading_style(&ui), unfocused);
+        let escape = ui.input(&key(&region, "esc")).unwrap();
         assert!(escape.consumed && escape.release_capture);
     }
 
@@ -5737,7 +4765,7 @@ mod tests {
     #[test]
     fn rows_take_focus_by_hover_and_the_edge_and_scrollbar_do_not() {
         let state = working_cards();
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let hover = |id: &str| {
             surface
                 .interactive_regions
@@ -5756,14 +4784,14 @@ mod tests {
     #[test]
     fn the_scrollbar_is_slim_until_the_sidebar_is_in_use() {
         let mut state = working_cards();
-        let thumb = build_surface(&state, 1)
+        let thumb = build_surface(&state)
             .interactive_regions
             .into_iter()
             .find(|region| region.local_id == view::SCROLLBAR)
             .expect("a thumb while the rows overflow")
             .rect;
         let thumb_glyph = |state: &CompanionState| {
-            painted_row(&build_surface(state, 2), thumb.y)
+            painted_row(&build_surface(state), thumb.y)
                 .into_iter()
                 .find(|(x, _, _)| *x == thumb.x)
                 .map(|(_, text, _)| text)
@@ -5783,7 +4811,7 @@ mod tests {
     #[test]
     fn the_edge_column_carries_the_scrollbar_and_its_gestures() {
         let state = working_cards();
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let region = |surface: &PluginSurface, id: &str| {
             surface
                 .interactive_regions
@@ -5800,7 +4828,7 @@ mod tests {
             "the list gives up only that column"
         );
 
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
+        let mut ui = Ui::new(state);
         let pointer = |region: &str, phase: &str, col: u16, row: u16| AttachInputEvent {
             screen_col: Some(col),
             screen_row: Some(row),
@@ -5809,13 +4837,11 @@ mod tests {
                 ..press(region)
             }
         };
-        let offset =
-            |owner: &CompanionHandle| owner.lock().unwrap().as_ref().unwrap().scroll_offset();
-        let width = |owner: &CompanionHandle| owner.lock().unwrap().as_ref().unwrap().width;
+        let offset = |ui: &Ui| ui.state().scroll_offset();
+        let width = |ui: &Ui| ui.state().width;
         // The thumb shows a hand that grabs it, closed while it scrolls.
-        let thumb_cursor = |owner: &CompanionHandle| {
-            let guard = owner.lock().unwrap();
-            build_surface(guard.as_ref().unwrap(), 9)
+        let thumb_cursor = |ui: &Ui| {
+            ui.surface()
                 .interactive_regions
                 .into_iter()
                 .find(|region| region.local_id == view::SCROLLBAR)
@@ -5828,65 +4854,106 @@ mod tests {
             })
         };
         assert_eq!(
-            thumb_cursor(&owner),
+            thumb_cursor(&ui),
             hand(bmux_tui::pointer::PointerShape::Grab)
         );
         // Grab the thumb at its top and drag it to the bottom of the track.
-        let grabbed =
-            super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "down", 31, thumb.y))
-                .unwrap();
+        let grabbed = ui
+            .input(&pointer(view::SCROLLBAR, "down", 31, thumb.y))
+            .unwrap();
         assert!(grabbed.capture_pointer && grabbed.preserve_focus);
-        super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "drag", 31, 6)).unwrap();
-        let bottom = offset(&owner);
+        ui.input(&pointer(view::SCROLLBAR, "drag", 31, 6)).unwrap();
+        let bottom = offset(&ui);
         assert!(bottom > 0, "dragging the thumb down scrolls down");
         assert_eq!(
-            thumb_cursor(&owner),
+            thumb_cursor(&ui),
             hand(bmux_tui::pointer::PointerShape::Grabbing)
         );
-        super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "up", 31, 6)).unwrap();
+        ui.input(&pointer(view::SCROLLBAR, "up", 31, 6)).unwrap();
         assert_eq!(
-            thumb_cursor(&owner),
+            thumb_cursor(&ui),
             hand(bmux_tui::pointer::PointerShape::Grab)
         );
         // A click on the track near the top jumps there, and resizes nothing.
-        let before = width(&owner);
-        super::handle_local_input(&owner, &pointer(RESIZE_EDGE_REGION, "down", 31, 1)).unwrap();
-        let clicked =
-            super::handle_local_input(&owner, &pointer(RESIZE_EDGE_REGION, "up", 31, 1)).unwrap();
+        let before = width(&ui);
+        ui.input(&pointer(RESIZE_EDGE_REGION, "down", 31, 1))
+            .unwrap();
+        let clicked = ui.input(&pointer(RESIZE_EDGE_REGION, "up", 31, 1)).unwrap();
         assert!(clicked.release_capture);
-        assert!(
-            offset(&owner) < bottom,
-            "a click on the track jumps toward it"
-        );
-        assert_eq!(width(&owner), before);
+        assert!(offset(&ui) < bottom, "a click on the track jumps toward it");
+        assert_eq!(width(&ui), before);
         // Pressing the track and moving sideways resizes, and scrolls nothing.
-        let scrolled = offset(&owner);
-        super::handle_local_input(&owner, &pointer(RESIZE_EDGE_REGION, "down", 31, 6)).unwrap();
-        super::handle_local_input(&owner, &pointer(RESIZE_EDGE_REGION, "drag", 35, 6)).unwrap();
-        super::handle_local_input(&owner, &pointer(RESIZE_EDGE_REGION, "up", 35, 6)).unwrap();
-        assert_eq!(width(&owner), 36);
-        assert_eq!(offset(&owner), scrolled);
+        let scrolled = offset(&ui);
+        ui.input(&pointer(RESIZE_EDGE_REGION, "down", 31, 6))
+            .unwrap();
+        ui.input(&pointer(RESIZE_EDGE_REGION, "drag", 35, 6))
+            .unwrap();
+        ui.input(&pointer(RESIZE_EDGE_REGION, "up", 35, 6)).unwrap();
+        assert_eq!(width(&ui), 36);
+        assert_eq!(offset(&ui), scrolled);
         // Sideways from the thumb resizes too: the first movement decides.
-        let thumb = {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
+        ui.update(|state| {
             state.resize(ExtensionRect::new(0, 0, 36, 8));
-            let surface = build_surface(state, 2);
-            drop(guard);
-            region(&surface, view::SCROLLBAR).unwrap()
-        };
-        let scrolled = offset(&owner);
-        let wider = width(&owner);
-        super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "down", 35, thumb.y)).unwrap();
-        super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "drag", 37, thumb.y)).unwrap();
-        super::handle_local_input(&owner, &pointer(view::SCROLLBAR, "up", 37, thumb.y)).unwrap();
-        assert_eq!(width(&owner), wider + 2);
-        assert_eq!(offset(&owner), scrolled);
+        });
+        let thumb = region(&ui.surface(), view::SCROLLBAR).unwrap();
+        let scrolled = offset(&ui);
+        let wider = width(&ui);
+        ui.input(&pointer(view::SCROLLBAR, "down", 35, thumb.y))
+            .unwrap();
+        ui.input(&pointer(view::SCROLLBAR, "drag", 37, thumb.y))
+            .unwrap();
+        ui.input(&pointer(view::SCROLLBAR, "up", 37, thumb.y))
+            .unwrap();
+        assert_eq!(width(&ui), wider + 2);
+        assert_eq!(offset(&ui), scrolled);
 
         // Rows that fit: the edge alone, no thumb.
-        let fitting = build_surface(&grouped_state(grouped(), None), 1);
+        let fitting = build_surface(&grouped_state(grouped(), None));
         assert!(region(&fitting, view::SCROLLBAR).is_none());
         assert!(region(&fitting, RESIZE_EDGE_REGION).is_some());
+    }
+
+    /// A drag that takes its own region off the sidebar (the thumb, dragged
+    /// sideways until the sidebar is a strip without a scrollbar) still
+    /// reaches the sidebar until it is released.
+    #[test]
+    fn a_drag_keeps_its_region_until_released() {
+        let mut ui = Ui::new(working_cards());
+        let thumb = ui
+            .surface()
+            .interactive_regions
+            .into_iter()
+            .find(|region| region.local_id == view::SCROLLBAR)
+            .expect("a thumb while the rows overflow")
+            .rect;
+        let pointer = |phase: &str, col: u16| AttachInputEvent {
+            phase: phase.to_string(),
+            screen_col: Some(col),
+            screen_row: Some(thumb.y),
+            ..press(view::SCROLLBAR)
+        };
+        assert!(ui.input(&pointer("down", 31)).unwrap().capture_pointer);
+        assert!(ui.input(&pointer("drag", 0)).unwrap().consumed);
+        assert_eq!(ui.state().width_mode, WidthMode::Collapsed);
+        let strip = ui.surface();
+        assert_eq!(
+            strip
+                .interactive_regions
+                .iter()
+                .filter(|region| region.local_id == view::SCROLLBAR)
+                .count(),
+            1,
+            "the strip shows no scrollbar, but the drag keeps its region"
+        );
+        let released = ui.input(&pointer("up", 0)).unwrap();
+        assert!(released.release_capture);
+        assert_eq!(ui.state().resize, None);
+        assert!(
+            ui.surface()
+                .interactive_regions
+                .iter()
+                .all(|region| region.local_id != view::SCROLLBAR)
+        );
     }
 
     /// The scrollbar takes its colors from the appearance as Bcode's lists
@@ -5899,7 +4966,7 @@ mod tests {
         appearance.cursor = "#ff8800".into();
         appearance.border.active = "#00ffaa".into();
         state.edge_colors = EdgeColors::from_appearance(&appearance);
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let column = (1..7)
             .flat_map(|row| painted_row(&surface, row))
             .filter(|(x, ..)| *x == 31)
@@ -5940,33 +5007,27 @@ mod tests {
 
     impl Installed {
         fn new(placement: &str, rect: ExtensionRect, state_dir: &std::path::Path) -> Self {
-            let layouts = std::sync::Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(4));
-            let allocations =
-                std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default());
-            let input = std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new());
-            let surfaces = std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4));
+            let resources = bmux_plugin::AttachPresentationResources::isolated(4);
             let mut settings = bmux_toml::Table::new();
             settings.insert("visible".into(), bmux_toml::Value::Boolean(true));
             settings.insert(
                 "placement".into(),
                 bmux_toml::Value::String(placement.into()),
             );
-            let presentation = SidebarPresentation::install_with_state(
-                Some(&bmux_toml::Value::Table(settings)),
-                layouts.clone(),
-                allocations.clone(),
-                input.clone(),
-                surfaces.clone(),
-                Some(state_dir.to_path_buf()),
-            )
-            .unwrap();
-            allocations.notify(&PluginLayoutId::new(OWNER, LAYOUT_ID), rect);
+            let settings = Settings::parse(Some(&bmux_toml::Value::Table(settings))).unwrap();
+            let presentation = SidebarPresentation::mount(
+                CompanionState::new(settings, Some(state_dir.to_path_buf())),
+                &resources,
+            );
+            resources
+                .allocations
+                .notify(&PluginLayoutId::new(OWNER, LAYOUT_ID), rect);
             Self {
                 _presentation: presentation,
-                layouts,
-                allocations,
-                input,
-                surfaces,
+                layouts: resources.layouts,
+                allocations: resources.allocations,
+                input: resources.input,
+                surfaces: resources.surfaces,
             }
         }
 
@@ -6134,31 +5195,8 @@ mod tests {
             sidebar.reallocate(resolved.allocations[0].rect);
             resolved.remaining.w
         };
-        let surface = || {
-            sidebar
-                .surfaces
-                .owner_snapshot(OWNER)
-                .unwrap()
-                .surfaces
-                .remove(0)
-        };
-        let click = |control| {
-            let id = item_region_id(SidebarHit::Control(control));
-            let snapshot = sidebar.surfaces.owner_snapshot(OWNER).unwrap();
-            let region = snapshot.surfaces[0]
-                .interactive_regions
-                .iter()
-                .find(|region| region.local_id == id)
-                .unwrap();
-            let mut event = press(&id);
-            let target = event.target.as_mut().unwrap();
-            target.revision = snapshot.revision;
-            target.key = region.key;
-            let result = sidebar.input.dispatch(&input_endpoint(), &event);
-            assert!(
-                matches!(result, bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed && result.dirty)
-            );
-        };
+        let surface = || main_surface(&sidebar.surfaces).unwrap();
+        let click = |control| click_control(&sidebar, control);
         assert!(surface_text(&surface(), 28, 1)[0].ends_with("▾ ×"));
         click(WindowControl::Minimize);
         assert_eq!(sidebar.requested_width(), 2);
@@ -6187,7 +5225,7 @@ mod tests {
             sidebar.layouts.requests()[0].operation,
             bmux_plugin::layout::LayoutOperation::Hidden
         ));
-        assert_eq!(sidebar.surfaces.owner_snapshot(OWNER).unwrap().surfaces, []);
+        assert_eq!(shown_surfaces(&sidebar.surfaces), []);
         assert!(
             sidebar
                 .input
@@ -6200,22 +5238,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Clicks `control` on the sidebar's latest published surface.
+    /// Clicks `control` on the sidebar's latest published surface. (The
+    /// host follows the layout request it changes; a click that changes only
+    /// that redraws nothing itself.)
     fn click_control(sidebar: &Installed, control: WindowControl) {
         let id = item_region_id(SidebarHit::Control(control));
-        let snapshot = sidebar.surfaces.owner_snapshot(OWNER).unwrap();
-        let region = snapshot.surfaces[0]
-            .interactive_regions
-            .iter()
-            .find(|region| region.local_id == id)
-            .unwrap();
-        let mut event = press(&id);
-        let target = event.target.as_mut().unwrap();
-        target.revision = snapshot.revision;
-        target.key = region.key;
-        let result = sidebar.input.dispatch(&input_endpoint(), &event);
         assert!(
-            matches!(result, bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed && result.dirty)
+            main_surface(&sidebar.surfaces)
+                .unwrap()
+                .interactive_regions
+                .iter()
+                .any(|region| region.local_id == id),
+            "{id} is shown"
+        );
+        let result = sidebar.input.dispatch(&input_endpoint(), &press(&id));
+        assert!(
+            matches!(result, bmux_plugin::AttachPresentationInputDispatch::Handled(result) if result.consumed)
         );
     }
 
@@ -6241,13 +5279,7 @@ mod tests {
         let dir = scratch_dir();
         let sidebar = Installed::new("left", ExtensionRect::new(0, 0, 28, 20), &dir);
         let heading = |sidebar: &Installed, width| {
-            let surface = sidebar
-                .surfaces
-                .owner_snapshot(OWNER)
-                .unwrap()
-                .surfaces
-                .remove(0);
-            surface_text(&surface, width, 1)[0].clone()
+            surface_text(&main_surface(&sidebar.surfaces).unwrap(), width, 1)[0].clone()
         };
         // Narrow: the host shows the strip; restoring it expands it.
         assert_eq!(host_frame(&sidebar, 60), (2, 58));
@@ -6345,7 +5377,7 @@ mod tests {
             assert_eq!(state.scroll_offset(), 0, "{options:?}");
             state.replace_tabs(tabs(11));
             assert!(state.scroll_offset() > 0, "{options:?}");
-            let text = surface_text(&build_surface(&state, 1), 32, 8).join("\n");
+            let text = surface_text(&build_surface(&state), 32, 8).join("\n");
             assert!(text.contains("tab-11"), "{options:?}: {text}");
         }
     }
@@ -6422,7 +5454,7 @@ mod tests {
             // Two two-row cards in two rows: the scrollbar shows.
             state.allocation = Some(ExtensionRect::new(0, 0, 32, 4));
             state.settle_scroll(false);
-            let surface = build_surface(&state, 1);
+            let surface = build_surface(&state);
             assert!(state.list_columns(2).1.is_some(), "the scrollbar shows");
             // Left of the scrollbar's column.
             surface_text(&surface, 31, 3)[2].trim().to_string()
@@ -6470,7 +5502,7 @@ mod tests {
         assert_eq!(labels(&[0, 1, 2]), ["◆1", "◉1", "›1", "■1"]);
         assert_eq!(labels(&[0, 1, 2, 3]), ["◆1", "◉1", "›2", "■1"]);
         state.resize(ExtensionRect::new(0, 0, 2, 5));
-        let text = |state: &CompanionState| surface_text(&build_surface(state, 1), 2, 5);
+        let text = |state: &CompanionState| surface_text(&build_surface(state), 2, 5);
         assert_eq!(text(&state), ["▸│", "◆│", "◉│", "›│", "■│"]);
         state.apply_changes(Changes {
             tabs: None,
@@ -6547,24 +5579,32 @@ mod tests {
     /// the presentation's registered endpoint.
     #[test]
     fn clicking_or_entering_a_tab_card_switches_to_it() {
-        let input = std::sync::Arc::new(bmux_plugin::AttachPresentationInputRegistry::new());
-        let presentation = SidebarPresentation::install(
-            Some(&shown_toml()),
-            std::sync::Arc::new(bmux_plugin::layout::PluginLayoutRegistry::new(4)),
-            std::sync::Arc::new(bmux_plugin::layout::AllocationRegistry::default()),
-            input.clone(),
-            std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(4)),
-        )
-        .unwrap();
+        let resources = bmux_plugin::AttachPresentationResources::isolated(4);
+        let presentation = SidebarPresentation::install(Some(&shown_toml()), &resources).unwrap();
         let second = Uuid::from_u128(2);
-        let target = {
-            let guard = presentation.owner.lock().unwrap();
-            test_target(guard.as_ref().unwrap(), second)
-        };
+        presentation
+            .publish(tabs_list::TabListSnapshot {
+                tabs: [1, 2]
+                    .map(|index| tabs_list::TabListEntry {
+                        id: Uuid::from_u128(index),
+                        name: format!("tab-{index}"),
+                        active: index == 1,
+                        workspace: "default".to_string(),
+                        workspace_id: Uuid::nil(),
+                    })
+                    .to_vec(),
+                revision: 1,
+            })
+            .unwrap();
         let event =
             |kind: &str, phase: &str, button: Option<&str>, key: Option<&str>| AttachInputEvent {
                 click_count: 0,
-                target: Some(target.clone()),
+                target: Some(bmux_plugin::AttachInputTarget {
+                    surface: SURFACE_ID.to_string(),
+                    region: tab_region_id(second),
+                    revision: 0,
+                    key: None,
+                }),
                 hook_id: format!("{OWNER}:{SURFACE_ID}:{}", tab_region_id(second)),
                 event_kind: kind.to_string(),
                 phase: phase.to_string(),
@@ -6584,7 +5624,7 @@ mod tests {
             event("key", "press", None, Some("enter")),
         ] {
             let bmux_plugin::AttachPresentationInputDispatch::Handled(result) =
-                input.dispatch(&input_endpoint(), &event)
+                resources.input.dispatch(&input_endpoint(), &event)
             else {
                 panic!("{} {} was not handled", event.event_kind, event.phase);
             };
@@ -6600,54 +5640,12 @@ mod tests {
             event("pointer", "up", Some("left"), None),
         ] {
             let switched = matches!(
-                input.dispatch(&input_endpoint(), &event),
+                resources.input.dispatch(&input_endpoint(), &event),
                 bmux_plugin::AttachPresentationInputDispatch::Handled(result)
                     if result.service_invocation.is_some()
             );
             assert!(!switched, "{} {:?}", event.phase, event.button);
         }
-    }
-
-    #[test]
-    fn retired_revisions_and_unknown_keys_resolve_to_no_tab() {
-        let state = CompanionState::new(shown_settings(), None);
-        let target = test_target(&state, Uuid::from_u128(5));
-        let event = |target| AttachInputEvent {
-            click_count: 0,
-            target,
-            hook_id: String::new(),
-            event_kind: "pointer".to_string(),
-            phase: "enter".to_string(),
-            button: None,
-            key: None,
-            col: None,
-            row: None,
-            wheel_delta: 0,
-            modifiers: bmux_plugin::render::AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
-        };
-        assert_eq!(
-            hit(&state, &event(Some(target.clone()))),
-            Some(SidebarHit::Tab(Uuid::from_u128(5)))
-        );
-        let retired = bmux_plugin::AttachInputTarget {
-            revision: 3,
-            ..target.clone()
-        };
-        assert_eq!(hit(&state, &event(Some(retired))), None);
-        let unknown = bmux_plugin::AttachInputTarget {
-            key: Some(bmux_presentation_scene::scene::HitKey(9)),
-            ..target
-        };
-        assert_eq!(hit(&state, &event(Some(unknown))), None);
-        assert_eq!(hit(&state, &event(None)), None);
-        assert_eq!(
-            region_tab_id(&tab_region_id(Uuid::from_u128(5))),
-            Some(Uuid::from_u128(5))
-        );
     }
 
     /// The surface's tab card regions, without the resize edge.
@@ -6661,16 +5659,15 @@ mod tests {
 
     /// What a surface paints on row `y`: each run's column, text and style.
     fn painted_row(surface: &PluginSurface, y: u16) -> Vec<(u16, String, RenderStyle)> {
-        surface
-            .ops
-            .iter()
+        surface_ops(surface)
+            .into_iter()
             .filter_map(|op| match op {
                 RenderOp::TextRun {
                     x,
                     y: row,
                     text,
                     style,
-                } if *row == y => Some((*x, text.clone(), *style)),
+                } if row == y => Some((x, text, style)),
                 _ => None,
             })
             .collect()
@@ -6679,14 +5676,14 @@ mod tests {
     /// The surface's text, row by row, as text runs paint it.
     fn surface_text(surface: &PluginSurface, width: u16, rows: u16) -> Vec<String> {
         let mut grid = vec![vec![' '; usize::from(width)]; usize::from(rows)];
-        for op in &surface.ops {
+        for op in surface_ops(surface) {
             if let RenderOp::TextRun { x, y, text, .. } = op
-                && *y < rows
+                && y < rows
             {
                 for (offset, ch) in text.chars().enumerate() {
-                    let column = usize::from(*x) + offset;
+                    let column = usize::from(x) + offset;
                     if column < usize::from(width) {
-                        grid[usize::from(*y)][column] = ch;
+                        grid[usize::from(y)][column] = ch;
                     }
                 }
             }
@@ -6747,16 +5744,18 @@ mod tests {
                     .collect(),
                 revision: 1,
             });
-            let registry = bmux_plugin::surface::PluginSurfaceRegistry::new(4);
-            publish_surfaces(&registry, 1, vec![build_surface(&state, 1)]).unwrap();
-            registry.owner_snapshot(OWNER).unwrap().surfaces.remove(0)
+            // Mounted, as an attach client shows it: the runtime retries a
+            // publication the host refuses without its text selection.
+            let resources = bmux_plugin::AttachPresentationResources::isolated(4);
+            let _mounted = bmux_plugin_ui::MountedUi::mount(&resources, state, ui_mount(), None);
+            main_surface(&resources.surfaces).unwrap()
         };
         // 100 rows of cards (about 45 tabs) keep their text selection.
         assert!(cards(100).metadata.is_some());
         // Far more than the host bounds still draws every visible card.
         let extreme = cards(1_000);
         assert!(extreme.metadata.is_none());
-        assert!(extreme.ops.len() > 100);
+        assert!(surface_ops(&extreme).len() > 100);
     }
 
     /// A surface the host rejects for its metadata is drawn without it.
@@ -6774,28 +5773,29 @@ mod tests {
             }],
             revision: 1,
         });
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         // Every painted run fits the text limit here; the selection metadata,
         // which holds every field's text, does not.
-        let longest_run = surface
-            .ops
-            .iter()
+        let longest_run = surface_ops(&surface)
+            .into_iter()
             .filter_map(|op| match op {
                 RenderOp::TextRun { text, .. } => Some(text.len()),
                 _ => None,
             })
             .max()
             .unwrap();
-        let registry = bmux_plugin::surface::PluginSurfaceRegistry::with_limits(
-            4,
-            4_096,
-            longest_run,
-            1 << 20,
-        );
-        publish_surfaces(&registry, 1, vec![surface]).unwrap();
-        let published = registry.owner_snapshot(OWNER).unwrap();
-        assert!(published.surfaces[0].metadata.is_none());
-        assert_ne!(published.surfaces[0].ops.len(), 0);
+        let mut resources = bmux_plugin::AttachPresentationResources::isolated(4);
+        resources.surfaces =
+            std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::with_limits(
+                4,
+                4_096,
+                longest_run,
+                1 << 20,
+            ));
+        let _mounted = bmux_plugin_ui::MountedUi::mount(&resources, state, ui_mount(), None);
+        let published = main_surface(&resources.surfaces).unwrap();
+        assert!(published.metadata.is_none());
+        assert_ne!(surface_ops(&published).len(), 0);
     }
 
     #[test]
@@ -6878,7 +5878,7 @@ mod tests {
             ],
             revision: 1,
         });
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let text = surface_text(&surface, 32, 10);
         assert_eq!(
             text,
@@ -6905,7 +5905,7 @@ mod tests {
     /// Each named card's painted state glyph with its color, and what its
     /// first line says after the name (its summary).
     fn painted_cards(state: &CompanionState, names: &[&str]) -> Vec<PaintedCard> {
-        let surface = build_surface(state, 1);
+        let surface = build_surface(state);
         let text = surface_text(&surface, 32, 10);
         names
             .iter()
@@ -6916,15 +5916,18 @@ mod tests {
                     .and_then(|row| u16::try_from(row).ok())
                     .unwrap_or_else(|| panic!("no card for {name}: {text:?}"));
                 // The glyph painted last over the title is the one shown.
-                let glyph = surface.ops.iter().rev().find_map(|op| match op {
-                    RenderOp::TextRun {
-                        x: 2,
-                        y,
-                        text,
-                        style,
-                    } if *y == row => Some((text.clone(), style.fg)),
-                    _ => None,
-                });
+                let glyph = surface_ops(&surface)
+                    .into_iter()
+                    .rev()
+                    .find_map(|op| match op {
+                        RenderOp::TextRun {
+                            x: 2,
+                            y,
+                            text,
+                            style,
+                        } if y == row => Some((text, style.fg)),
+                        _ => None,
+                    });
                 let summary = text[usize::from(row)]
                     .split_once(*name)
                     .map_or("", |(_, rest)| rest)
@@ -7042,47 +6045,43 @@ mod tests {
                 .collect(),
             revision: 1,
         });
-        state.surfaces = Some(std::sync::Arc::new(
-            bmux_plugin::surface::PluginSurfaceRegistry::new(8),
-        ));
-        let target = test_target(&state, Uuid::from_u128(2));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
-        let key = |name: &str| AttachInputEvent {
-            click_count: 0,
-            target: Some(target.clone()),
-            hook_id: String::new(),
-            event_kind: "key".to_string(),
-            phase: "press".to_string(),
-            button: None,
-            key: Some(name.to_string()),
-            col: None,
-            row: None,
-            wheel_delta: 0,
-            modifiers: bmux_plugin::render::AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
-        };
-        let hovered = |owner: &CompanionHandle| {
-            owner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .cursor
-                .hovered()
-                .copied()
-        };
-        assert!(update_keyboard(&owner, &key("end")).unwrap().consumed);
-        assert_eq!(hovered(&owner), Some(SidebarHit::Tab(Uuid::from_u128(4))));
-        assert!(update_keyboard(&owner, &key("home")).unwrap().consumed);
-        assert_eq!(hovered(&owner), Some(SidebarHit::Tab(Uuid::from_u128(1))));
-        assert!(update_keyboard(&owner, &key("x")).is_none());
+        let mut ui = Ui::new(state);
+        let region = tab_region_id(Uuid::from_u128(2));
+        let hovered = |ui: &Ui| ui.state().cursor.hovered().copied();
+        assert!(ui.input(&key(&region, "end")).unwrap().consumed);
+        assert_eq!(hovered(&ui), Some(SidebarHit::Tab(Uuid::from_u128(4))));
+        assert!(ui.input(&key(&region, "home")).unwrap().consumed);
+        assert_eq!(hovered(&ui), Some(SidebarHit::Tab(Uuid::from_u128(1))));
+        assert!(ui.input(&key(&region, "x")).is_none());
     }
 
+    /// The pointer over a row highlights it, over the column facing the
+    /// panes lights that column, and leaving clears both; hover never keeps
+    /// the input from what is under the sidebar.
     #[test]
-    fn rejected_interaction_publication_restores_scroll_and_hover() {
+    fn hover_highlights_rows_and_lights_the_edge() {
+        let mut ui = Ui::new(grouped_state(grouped(), None));
+        let review = Uuid::from_u128(2);
+        let pointer = |region: &str, phase: &str| AttachInputEvent {
+            phase: phase.to_string(),
+            button: None,
+            ..press(region)
+        };
+        let entered = ui.input(&pointer(&tab_region_id(review), "enter")).unwrap();
+        assert!(!entered.consumed && entered.dirty);
+        assert_eq!(ui.state().cursor.hovered(), Some(&SidebarHit::Tab(review)));
+        // Moving within the row changes nothing.
+        assert!(ui.input(&pointer(&tab_region_id(review), "move")).is_none());
+        ui.input(&pointer(RESIZE_EDGE_REGION, "enter")).unwrap();
+        assert!(ui.state().engaged.edge_hovered);
+        assert_eq!(ui.state().cursor.hovered(), None);
+        ui.input(&pointer(RESIZE_EDGE_REGION, "leave")).unwrap();
+        assert_eq!(ui.state().engaged, Engagement::default());
+    }
+
+    /// Down moves the highlight to the next tab and scrolls it into view.
+    #[test]
+    fn down_moves_the_highlight_and_scrolls_to_it() {
         let mut state = CompanionState::new(
             Settings {
                 maximum_visible_items: 1,
@@ -7102,62 +6101,23 @@ mod tests {
                 .collect(),
             revision: 1,
         });
-        // Reject all surface publications without changing the production publisher.
-        state.surfaces = Some(std::sync::Arc::new(
-            bmux_plugin::surface::PluginSurfaceRegistry::new(0),
-        ));
-        let target = test_target(&state, Uuid::from_u128(1));
-        let owner = std::sync::Arc::new(std::sync::Mutex::new(Some(state)));
-        let mut event = AttachInputEvent {
-            click_count: 0,
-            target: Some(target),
-            hook_id: String::new(),
-            event_kind: "pointer".to_string(),
-            phase: "enter".to_string(),
-            button: None,
-            key: None,
-            col: None,
-            row: None,
-            wheel_delta: 0,
-            modifiers: bmux_plugin::render::AttachInputModifiers::default(),
-            focused_pane: None,
-            hovered_pane: None,
-            screen_col: None,
-            screen_row: None,
-        };
-        assert!(!update_hover(&owner, &event));
+        let mut ui = Ui::new(state);
+        let down = ui
+            .input(&key(&tab_region_id(Uuid::from_u128(1)), "down"))
+            .unwrap();
+        assert!(down.consumed && down.dirty);
         assert_eq!(
-            owner.lock().unwrap().as_ref().unwrap().cursor.hovered(),
-            None
-        );
-        event.phase = "wheel".to_string();
-        event.wheel_delta = -1;
-        assert!(!update_scroll(&owner, &event));
-        assert_eq!(owner.lock().unwrap().as_ref().unwrap().scroll_offset(), 0);
-        event.event_kind = "key".to_string();
-        event.phase = "press".to_string();
-        event.key = Some("down".to_string());
-        assert!(!update_keyboard(&owner, &event).unwrap().dirty);
-        {
-            let mut guard = owner.lock().unwrap();
-            let state = guard.as_mut().unwrap();
-            assert_eq!(state.scroll_offset(), 0);
-            assert_eq!(state.cursor.hovered(), None);
-            state.surfaces = Some(std::sync::Arc::new(
-                bmux_plugin::surface::PluginSurfaceRegistry::new(1),
-            ));
-            drop(guard);
-        }
-        // A retry must apply exactly one navigation, not accumulate failed moves.
-        assert!(update_keyboard(&owner, &event).unwrap().dirty);
-        let guard = owner.lock().unwrap();
-        let state = guard.as_ref().unwrap();
-        assert_eq!(
-            state.cursor.hovered(),
+            ui.state().cursor.hovered(),
             Some(&SidebarHit::Tab(Uuid::from_u128(2)))
         );
-        assert!(state.scroll_offset() > 0);
-        drop(guard);
+        assert!(ui.state().scroll_offset() > 0);
+        let regions = ui.surface().interactive_regions;
+        assert!(
+            regions
+                .iter()
+                .any(|region| region.local_id == tab_region_id(Uuid::from_u128(2))),
+            "the highlighted tab is on screen"
+        );
     }
 
     #[test]
@@ -7186,7 +6146,7 @@ mod tests {
         assert!(state.scroll_rows(1));
         assert_eq!(state.list_height(&state.item_keys()), 2);
         assert_eq!(state.list.borrow().total_height(), 6);
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         assert_eq!(tab_regions(&surface).len(), 2);
         // The rows overflow, so the edge's column carries the scrollbar.
         assert_eq!(
@@ -7198,18 +6158,17 @@ mod tests {
             ExtensionRect::new(0, 2, state.settings.width - 1, 1)
         );
         assert!(
-            surface
-                .ops
-                .iter()
+            surface_ops(&surface)
+                .into_iter()
                 .filter_map(|op| match op {
-                    RenderOp::TextRun { y, text, .. } if !text.trim().is_empty() => Some(*y),
+                    RenderOp::TextRun { y, text, .. } if !text.trim().is_empty() => Some(y),
                     _ => None,
                 })
                 .all(|y| y <= 2)
         );
         state.reveal_item(SidebarHit::Tab(Uuid::from_u128(2)));
         assert_eq!(state.scroll_offset(), 4);
-        assert_eq!(tab_regions(&build_surface(&state, 2)).len(), 1);
+        assert_eq!(tab_regions(&build_surface(&state)).len(), 1);
         assert!(state.resize(ExtensionRect::new(0, 0, 20, 5)));
         assert_eq!(state.list_height(&state.item_keys()), 3);
         assert_eq!(state.allocated_width(), 20);
@@ -7221,7 +6180,7 @@ mod tests {
         assert_eq!(state.scroll_offset(), 0);
         assert!(state.resize(ExtensionRect::new(0, 0, 12, 1)));
         assert_eq!(
-            tab_regions(&build_surface(&state, 3)),
+            tab_regions(&build_surface(&state)),
             [] as [&bmux_plugin::surface::PluginSurfaceRegion; 0]
         );
     }
@@ -7246,7 +6205,7 @@ mod tests {
             revision: 1,
         });
         assert_eq!(state.scroll_offset(), 3);
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         assert_eq!(tab_regions(&surface).len(), 2);
         assert_eq!(
             tab_regions(&surface)[1].local_id,
@@ -7281,7 +6240,7 @@ mod tests {
             ],
             revision: 1,
         });
-        let before = build_surface(&state, 1);
+        let before = build_surface(&state);
         facts
             .publish(
                 &producer,
@@ -7299,7 +6258,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let after = build_surface(&state, 2);
+        let after = build_surface(&state);
         // Only the card the fact is about changes.
         assert_eq!(painted_row(&before, 1), painted_row(&after, 1));
         assert_ne!(painted_row(&before, 2), painted_row(&after, 2));
@@ -7330,8 +6289,8 @@ mod tests {
         });
         let iterations = 10_000_u32;
         let started = Instant::now();
-        for revision in 1..=iterations {
-            std::hint::black_box(build_surface(&state, u64::from(revision)));
+        for _ in 1..=iterations {
+            std::hint::black_box(build_surface(&state));
         }
         let average_ns = started.elapsed().as_nanos() / u128::from(iterations);
         eprintln!("sidebar 2,000-tab/32-visible projection average: {average_ns} ns");
@@ -7355,7 +6314,7 @@ mod tests {
             }],
             revision: 1,
         });
-        assert_eq!(tab_regions(&build_surface(&state, 1)).len(), 1);
+        assert_eq!(tab_regions(&build_surface(&state)).len(), 1);
 
         state.replace_tabs(tabs_list::TabListSnapshot {
             tabs: (0..2_000)
@@ -7369,7 +6328,7 @@ mod tests {
                 .collect(),
             revision: 2,
         });
-        let surface = build_surface(&state, 2);
+        let surface = build_surface(&state);
         assert_eq!(tab_regions(&surface).len(), 32);
         assert_eq!(state.scroll_offset(), 1_968);
     }
@@ -7393,7 +6352,7 @@ mod tests {
             }],
             revision: 1,
         });
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let metadata = surface
             .metadata
             .as_ref()
@@ -7404,11 +6363,10 @@ mod tests {
         assert_ne!(metadata.semantics.as_ref().unwrap().regions(), []);
         // The heading, the one card and a spacer: the background covers
         // exactly those rows.
-        let rows = surface
-            .ops
-            .iter()
+        let rows = surface_ops(&surface)
+            .into_iter()
             .filter_map(|op| match op {
-                RenderOp::TextRun { y, .. } => Some(*y),
+                RenderOp::TextRun { y, .. } => Some(y),
                 _ => None,
             })
             .collect::<std::collections::BTreeSet<_>>();
@@ -7429,10 +6387,11 @@ mod tests {
             }],
             revision: 1,
         });
-        let surface = build_surface(&state, 1);
+        let surface = build_surface(&state);
         let tabs = tab_regions(&surface);
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].local_id, format!("tab:{id}"));
+        assert_eq!(region_tab_id(&tabs[0].local_id), Some(id));
         assert!(surface.accepts_input);
     }
 }

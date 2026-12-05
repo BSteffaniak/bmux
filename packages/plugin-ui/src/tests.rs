@@ -287,6 +287,54 @@ fn rows_and_columns_share_what_is_left_among_fills() {
 }
 
 #[test]
+fn an_unchanged_allocation_reaches_only_a_ui_awaiting_one() {
+    /// Counts the allocations it is told of, and awaits one while `waiting`.
+    struct Sized {
+        resized: usize,
+        waiting: bool,
+    }
+    impl PluginUi for Sized {
+        type Msg = ();
+        fn view(&self, _cx: &ViewCx) -> Element<()> {
+            Element::text(format!("{}", self.resized), RenderStyle::new())
+        }
+        fn update(&mut self, (): (), _fx: &mut Effects) {}
+        fn resized(&mut self, _cx: ViewCx) {
+            self.resized += 1;
+            self.waiting = false;
+        }
+        fn awaits_allocation(&self) -> bool {
+            self.waiting
+        }
+    }
+    let mut ui = UiRuntime::new(
+        Sized {
+            resized: 0,
+            waiting: false,
+        },
+        Mount::new(
+            OWNER,
+            "sized",
+            PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 4, 1)),
+        ),
+    );
+    let rect = ExtensionRect::new(0, 0, 4, 1);
+    assert!(!ui.allocate(rect).is_empty());
+    assert!(
+        ui.allocate(rect).is_empty(),
+        "an unchanged allocation is skipped"
+    );
+    assert_eq!(ui.app().resized, 1);
+    // The UI asked for space and waits for the host's answer: the same
+    // allocation reaches it, once.
+    ui.with_app(|app| app.waiting = true);
+    assert!(!ui.allocate(rect).is_empty());
+    assert_eq!(ui.app().resized, 2);
+    assert!(ui.allocate(rect).is_empty());
+    assert_eq!(ui.app().resized, 2);
+}
+
+#[test]
 fn a_mounted_ui_follows_its_allocation_and_takes_its_input() {
     use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
     let resources = bmux_plugin::AttachPresentationResources::isolated(8);
