@@ -140,7 +140,9 @@ fn macos_path(pid: libc::pid_t) -> Option<String> {
     let capacity = u32::try_from(buffer.len()).ok()?;
     // SAFETY: the buffer holds exactly `capacity` writable bytes.
     let written = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), capacity) };
-    let written = usize::try_from(written).ok().filter(|written| *written > 0)?;
+    let written = usize::try_from(written)
+        .ok()
+        .filter(|written| *written > 0)?;
     buffer.truncate(written);
     String::from_utf8(buffer).ok()
 }
@@ -283,7 +285,10 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let members = loop {
             let members = foreground_group_members(group).unwrap();
-            if members.len() >= 2 || std::time::Instant::now() > deadline {
+            // The forked child shows the shell's command line until it
+            // execs `sleep`; wait for the exec, not just the fork.
+            let execed = members.iter().any(|member| member.command == "sleep 30");
+            if (members.len() >= 2 && execed) || std::time::Instant::now() > deadline {
                 break members;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -296,14 +301,19 @@ mod tests {
             .map(|member| member.command.as_str())
             .collect::<Vec<_>>();
         assert!(
-            commands.iter().any(|command| command.starts_with("/bin/sh -c")),
+            commands
+                .iter()
+                .any(|command| command.starts_with("/bin/sh -c")),
             "{commands:?}"
         );
         assert!(commands.contains(&"sleep 30"), "{commands:?}");
         assert!(members.iter().all(|member| member.pgid == group));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !foreground_group_members(group).unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "the group never emptied");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the group never emptied"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
